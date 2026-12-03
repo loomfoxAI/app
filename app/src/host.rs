@@ -41,6 +41,8 @@ pub mod kind {
     pub const INPUT: u8 = 5;
     pub const RESIZE: u8 = 6;
     pub const KILL: u8 = 7;
+    /// This app becomes the one whose input reaches the session (it was typed into).
+    pub const TAKE: u8 = 8;
 
     pub const WELCOME: u8 = 101;
     pub const SESSIONS: u8 = 102;
@@ -328,6 +330,26 @@ mod tests {
             terminal.write(b"again\r".to_vec());
             wait_for("the answer", || screen(&terminal).contains("got-again"));
             terminal.kill();
+        }
+
+        #[test]
+        fn only_the_app_last_typed_into_answers_the_program() {
+            let (_tmp, dir) = host();
+            let first = connect(&dir);
+            let (spec, meta) = sh("while read line; do echo got-$line; done", json!({}));
+            let (one, info) = first.spawn(&spec, GridSize::default(), meta).unwrap();
+            let second = connect(&dir);
+            let two = second.attach(&second.list().unwrap()[0]).unwrap();
+            // The second app attached last: the first only watches, and its stray input (say,
+            // an answer to a query) is dropped.
+            first.send_input_for_test(info.id, b"stray\r");
+            two.write(b"second\r".to_vec());
+            wait_for("the second app's line", || screen(&one).contains("got-second"));
+            assert!(!screen(&two).contains("got-stray"));
+            // Typing into the first app makes it the one that answers.
+            one.write(b"first\r".to_vec());
+            wait_for("the first app's line", || screen(&two).contains("got-first"));
+            one.kill();
         }
 
         #[test]

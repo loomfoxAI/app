@@ -30,6 +30,9 @@ struct Session {
     input: Option<File>,
     /// Clients that see this session's output.
     watchers: Vec<(u64, Sender<Frame>)>,
+    /// The one client whose input and resizes reach the program: the last to attach or to be
+    /// typed into. Others only watch, so a query is answered once, not by every app.
+    active: Option<u64>,
     /// Closed by the app: forget it once the program is gone.
     killed: bool,
 }
@@ -167,6 +170,9 @@ fn serve(stream: UnixStream, state: Shared) {
         state.clients.remove(&client);
         for session in state.sessions.values_mut() {
             session.watchers.retain(|(watcher, _)| *watcher != client);
+            if session.active == Some(client) {
+                session.active = session.watchers.last().map(|(watcher, _)| *watcher);
+            }
         }
         if state.clients.is_empty() {
             state.alone_since = Some(Instant::now());
@@ -188,9 +194,19 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
         },
         kind::SPAWN => spawn(state, client, sender, frame.id, &frame.value()),
         kind::ATTACH => attach(state, client, sender, frame.id),
+        kind::TAKE => {
+            if let Some(session) = lock(state).sessions.get_mut(&frame.id)
+                && session.watchers.iter().any(|(watcher, _)| *watcher == client)
+            {
+                session.active = Some(client);
+            }
+        },
         kind::INPUT => {
-            let input =
-                lock(state).sessions.get(&frame.id).and_then(|session| session.input.as_ref()?.try_clone().ok());
+            let input = lock(state)
+                .sessions
+                .get(&frame.id)
+                .filter(|session| session.active == Some(client))
+                .and_then(|session| session.input.as_ref()?.try_clone().ok());
             if let Some(mut input) = input {
                 let _ = input.write_all(&frame.body);
             }
@@ -198,7 +214,9 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
         kind::RESIZE => {
             if let Some(size) = size_from(&frame.value()) {
                 let mut state = lock(state);
-                if let Some(session) = state.sessions.get_mut(&frame.id) {
+                if let Some(session) = state.sessions.get_mut(&frame.id)
+                    && session.active == Some(client)
+                {
                     session.info.size = size;
                     if let Some(pty) = session.pty.as_mut() {
                         pty.resize(size);
@@ -242,6 +260,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
             pty: Some(pty),
             input: Some(input),
             watchers: vec![(client, sender.clone())],
+            active: Some(client),
             killed: false,
         },
     );
@@ -386,6 +405,7 @@ fn attach(state: &Shared, client: u64, sender: &Sender<Frame>, id: u64) {
             None
         } else {
             session.watchers.push((client, sender.clone()));
+            session.active = Some(client);
             session.pty.as_ref().and_then(HostPty::foreground_group)
         }
     };

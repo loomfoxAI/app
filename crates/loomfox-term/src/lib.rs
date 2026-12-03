@@ -84,7 +84,13 @@ pub enum TermEvent {
 /// A PTY owned by another process (the session host): where input, resizes and kills go.
 /// The output comes back through the [`Feed`] [`Terminal::remote`] returns.
 pub trait Backend: Send + Sync {
+    /// Input the terminal itself sends: answers to the program's queries.
     fn input(&self, bytes: Vec<u8>);
+    /// Input the user typed or pasted here. When several apps show one program, only the one
+    /// typed into last answers its queries.
+    fn typed(&self, bytes: Vec<u8>) {
+        self.input(bytes);
+    }
     fn resize(&self, size: GridSize);
     fn kill(&self);
 }
@@ -112,6 +118,9 @@ impl Io {
 struct Listener {
     events: async_channel::Sender<TermEvent>,
     pty: Arc<FairMutex<Option<Io>>>,
+    /// Set while old output is replayed: queries in it (cursor position, colours, device
+    /// attributes) must not be answered into the live program as if typed.
+    replaying: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl EventListener for Listener {
@@ -124,6 +133,9 @@ impl EventListener for Listener {
             Event::ChildExit(status) => TermEvent::Exited(status.code()),
             // Replies to queries such as cursor position reports.
             Event::PtyWrite(text) => {
+                if self.replaying.load(std::sync::atomic::Ordering::SeqCst) {
+                    return;
+                }
                 if let Some(io) = self.pty.lock().as_ref() {
                     io.input(text.into_bytes());
                 }
@@ -244,7 +256,7 @@ impl Terminal {
 
         let (sender, events) = async_channel::unbounded();
         let pty_slot = Arc::new(FairMutex::new(None));
-        let listener = Listener { events: sender, pty: pty_slot.clone() };
+        let listener = Listener { events: sender, pty: pty_slot.clone(), replaying: Arc::default() };
         let config = Config { scrolling_history: 10_000, ..Config::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size.term_size(), listener.clone())));
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
@@ -265,14 +277,19 @@ impl Terminal {
     pub fn remote(backend: Arc<dyn Backend>, pid: u32, program: &str, size: GridSize) -> (Self, Feed) {
         let (sender, events) = async_channel::unbounded();
         let io = Io::Remote(backend);
-        let listener = Listener { events: sender.clone(), pty: Arc::new(FairMutex::new(Some(io.clone()))) };
+        let replaying = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let listener = Listener {
+            events: sender.clone(),
+            pty: Arc::new(FairMutex::new(Some(io.clone()))),
+            replaying: replaying.clone(),
+        };
         let config = Config { scrolling_history: 10_000, ..Config::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size.term_size(), listener)));
         let program = std::path::Path::new(program)
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or(program.to_string());
-        let feed = Feed { term: term.clone(), parser: Processor::new(), events: sender };
+        let feed = Feed { term: term.clone(), parser: Processor::new(), events: sender, replaying };
         let terminal = Self { term, pty: io, events, size, pid, program, spec_title: None, title: None, exit: None };
         (terminal, feed)
     }
@@ -314,7 +331,10 @@ impl Terminal {
                 term.scroll_display(Scroll::Bottom);
             }
         }
-        self.pty.input(bytes);
+        match &self.pty {
+            Io::Remote(backend) => backend.typed(bytes),
+            local => local.input(bytes),
+        }
     }
 
     /// Pastes `text`, wrapped in bracketed-paste markers when the program asked for them.
@@ -562,11 +582,29 @@ pub struct Feed {
     term: Arc<FairMutex<Term<Listener>>>,
     parser: Processor,
     events: async_channel::Sender<TermEvent>,
+    replaying: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Feed {
     /// Parses `bytes` into the screen.
     pub fn output(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut *self.term.lock(), bytes);
+        let _ = self.events.try_send(TermEvent::Wakeup);
+    }
+
+    /// Parses output saved from before this terminal existed. Nothing in it is answered: a
+    /// query in old output would otherwise type its answer into the program now. (Clipboard
+    /// requests, OSC 52, are never acted on by these terminals.)
+    pub fn replay(&mut self, bytes: &[u8]) {
+        use std::sync::atomic::Ordering;
+        struct Reset<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        self.replaying.store(true, Ordering::SeqCst);
+        let _reset = Reset(&self.replaying);
         self.parser.advance(&mut *self.term.lock(), bytes);
         let _ = self.events.try_send(TermEvent::Wakeup);
     }
@@ -660,6 +698,49 @@ mod tests {
             assert!(wait_for(&mut terminal, |t| t.exit().is_some()));
             assert_ne!(terminal.exit(), Some(Some(0)));
         }
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Recorder {
+        input: Mutex<Vec<u8>>,
+        typed: Mutex<Vec<u8>>,
+    }
+
+    impl Backend for Recorder {
+        fn input(&self, bytes: Vec<u8>) {
+            self.input.lock().unwrap().extend(bytes);
+        }
+        fn typed(&self, bytes: Vec<u8>) {
+            self.typed.lock().unwrap().extend(bytes);
+        }
+        fn resize(&self, _: GridSize) {}
+        fn kill(&self) {}
+    }
+
+    /// Cursor position, device attributes, background colour, DECRQSS, XTVERSION and an OSC 52
+    /// clipboard read.
+    const QUERIES: &[u8] = b"old\x1b[6n\x1b[c\x1b]11;?\x07\x1bP$qm\x1b\\\x1b[>q\x1b]52;c;?\x07 output";
+
+    #[test]
+    fn replayed_queries_are_not_answered() {
+        let recorder = Arc::new(Recorder::default());
+        let (terminal, mut feed) = Terminal::remote(recorder.clone(), 1, "sh", GridSize::default());
+        feed.replay(QUERIES);
+        assert!(recorder.input.lock().unwrap().is_empty(), "{:?}", recorder.input.lock().unwrap());
+        assert!(terminal.snapshot().text().contains("old output"));
+        // Live output is answered as before, by this terminal only.
+        feed.output(b"\x1b[6n");
+        assert!(!recorder.input.lock().unwrap().is_empty());
+        // Typing goes the typed way.
+        terminal.write(b"ls\r".to_vec());
+        assert_eq!(*recorder.typed.lock().unwrap(), b"ls\r");
     }
 }
 

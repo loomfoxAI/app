@@ -107,6 +107,12 @@ impl Host {
         frame.write(&mut *lock(&self.out))
     }
 
+    /// Input as the terminal itself sends it (not typed), for tests.
+    #[cfg(test)]
+    pub fn send_input_for_test(&self, id: u64, bytes: &[u8]) {
+        let _ = self.send(Frame::new(kind::INPUT, id, bytes.to_vec()));
+    }
+
     /// The host's sessions, oldest first.
     pub fn list(&self) -> io::Result<Vec<Info>> {
         let (sender, answer) = mpsc::channel();
@@ -188,7 +194,12 @@ fn route(routes: &Mutex<Routes>, frame: Frame) {
                 },
             }
         },
-        kind::REPLAY | kind::OUTPUT => {
+        kind::REPLAY => {
+            if let Some(feed) = routes.feeds.get_mut(&frame.id) {
+                feed.replay(&frame.body);
+            }
+        },
+        kind::OUTPUT => {
             if let Some(feed) = routes.feeds.get_mut(&frame.id) {
                 feed.output(&frame.body);
             }
@@ -212,6 +223,13 @@ struct Remote {
 impl Backend for Remote {
     fn input(&self, bytes: Vec<u8>) {
         if let Some(id) = self.id.get() {
+            let _ = self.host.send(Frame::new(kind::INPUT, *id, bytes));
+        }
+    }
+
+    fn typed(&self, bytes: Vec<u8>) {
+        if let Some(id) = self.id.get() {
+            let _ = self.host.send(Frame::new(kind::TAKE, *id, Vec::new()));
             let _ = self.host.send(Frame::new(kind::INPUT, *id, bytes));
         }
     }
