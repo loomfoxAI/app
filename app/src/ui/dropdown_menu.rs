@@ -1352,7 +1352,8 @@ impl RenderOnce for DropdownMenu {
                     .snap_to_window_with_margin(WINDOW_MARGIN)
                     .child(panel),
             )
-            .with_priority(1)
+            // Above dialogs (priority 2), so a menu inside a dialog is not drawn under it.
+            .with_priority(3)
         });
 
         // The trigger keeps its own height even when a flex parent stretches this wrapper,

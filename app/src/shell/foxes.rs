@@ -225,7 +225,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn create_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let form = &self.new_fox;
         let name = form.name.read(cx).text().trim().to_string();
@@ -610,18 +610,28 @@ impl Shell {
             .child(muted(format!("· {project}")))
             .child(path_tip)
             .child(div().flex_none().text_xs().text_color(git_color).child(git_line))
-            .child(div().flex_1())
+            .child(div().flex_1().min_w(px(8.0)))
             .children(counts)
+            // Shrinks first, so the IDE button always fits.
             .when_some(note, |this, note| {
                 this.child(
-                    div().flex_none().max_w(px(280.0)).truncate().text_xs().text_color(brand::apricot()).child(note),
+                    div()
+                        .flex_shrink(1.0)
+                        .min_w(px(80.0))
+                        .max_w(px(320.0))
+                        .truncate()
+                        .text_xs()
+                        .text_color(brand::apricot())
+                        .child(note),
                 )
             })
             .child(
-                Button::new("ide", "IDE")
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-                    .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.foreground)),
+                div().flex_none().child(
+                    Button::new("ide", "IDE")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.foreground)),
+                ),
             )
     }
 }

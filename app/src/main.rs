@@ -74,7 +74,8 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_SELECT=text` selects the first row whose fox or branch contains `text`.
     /// - `LOOMFOX_SCREENSHOT_TYPE=text` types `text` into the active tab (`\n` is Enter).
     /// - `LOOMFOX_SCREENSHOT_ADD_FOX=kit` adds that fox to the selected project.
-    /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens the New fox dialog.
+    /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens the New fox dialog (with `LOOMFOX_SCREENSHOT_REPORTS=1`,
+    ///   its Reports to menu too); any other value creates a fox of that name through it.
     /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
     ///   and prints the tabs after.
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
@@ -123,8 +124,18 @@ mod screenshot {
                 let _ = window.update(cx, |shell, window, cx| shell.add_fox_here(&fox, window, cx));
                 cx.background_executor().timer(Duration::from_millis(2000)).await;
             }
-            if env("LOOMFOX_SCREENSHOT_NEW_FOX").is_some() {
-                let _ = window.update(cx, |shell, window, cx| shell.show_new_fox(window, cx));
+            if let Some(new_fox) = env("LOOMFOX_SCREENSHOT_NEW_FOX") {
+                let name = (new_fox != "1").then_some(new_fox);
+                let _ = window.update(cx, |shell, window, cx| shell.show_new_fox(name.as_deref(), window, cx));
+                if env("LOOMFOX_SCREENSHOT_REPORTS").is_some() {
+                    // The menu anchors to its trigger, which needs the dialog drawn first.
+                    cx.background_executor().timer(Duration::from_millis(500)).await;
+                    let _ = window.update(cx, |shell, _, cx| shell.show_reports_menu(cx));
+                    cx.background_executor().timer(Duration::from_millis(800)).await;
+                }
+                if name.is_some() {
+                    cx.background_executor().timer(Duration::from_millis(2500)).await;
+                }
             }
             if let Some(keys) = env("LOOMFOX_SCREENSHOT_KEYS") {
                 for key in keys.split(',').map(|key| key.trim().to_string()).collect::<Vec<_>>() {

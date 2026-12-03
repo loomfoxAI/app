@@ -450,8 +450,26 @@ impl Shell {
         self.select_worktree(Some(path), window, cx);
     }
 
-    pub fn show_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens New fox's Reports to menu (the dialog must be on screen already).
+    pub fn show_reports_menu(&mut self, cx: &mut Context<Self>) {
+        self.new_fox.reports_open = true;
+        cx.notify();
+    }
+
+    /// Opens New fox. With `name`, fills it in (role "tester", the first skill ticked) and
+    /// presses Create.
+    pub fn show_new_fox(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        if let Some(name) = name {
+            let name = name.to_string();
+            self.new_fox.name.update(cx, |input, cx| input.set_text(name, window, cx));
+            self.new_fox.role.update(cx, |input, cx| input.set_text("tester", window, cx));
+            self.new_fox.memory.update(cx, |input, cx| input.set_text("Made by the screenshot check.", window, cx));
+            if let Some(skill) = self.current_company().and_then(|company| company.skills.first()) {
+                self.new_fox.skills.insert(skill.name.clone());
+            }
+            self.create_new_fox(window, cx);
+        }
     }
 
     /// Adds `fox` to the selected project, as "+ Add fox to project" does.

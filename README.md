@@ -345,7 +345,9 @@ The screenshot run also understands these variables:
   that row's first tab.
 - `LOOMFOX_SCREENSHOT_SELECT=<fox or branch text>` selects a row.
 - `LOOMFOX_SCREENSHOT_ADD_FOX=<fox>` adds that fox to the selected project.
-- `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens New fox.
+- `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens New fox, and `LOOMFOX_SCREENSHOT_REPORTS=1` also opens its
+  Reports to menu. Any other value creates a fox of that name through the dialog, with role
+  "tester", the first skill ticked and "Add to {project}" on.
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
   prints the tab list.
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
