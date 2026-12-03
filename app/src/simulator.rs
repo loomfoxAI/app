@@ -76,6 +76,17 @@ fn simctl(args: &[&str]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// One screen capture as PNG bytes. simctl's `-` (stdout) target is taken as a file name in
+/// the working directory, so it writes to a temp file and reads that back.
+fn capture(udid: &str) -> Result<Vec<u8>, String> {
+    let path = std::env::temp_dir().join(format!("loomfox-sim-{}-{udid}.png", std::process::id()));
+    let target = path.to_string_lossy().to_string();
+    let result = simctl(&["io", udid, "screenshot", "--type=png", &target])
+        .and_then(|_| std::fs::read(&path).map_err(|error| error.to_string()));
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
 /// A PNG as the BGRA image GPUI draws.
 fn decode(png: &[u8]) -> Option<Arc<RenderImage>> {
     let mut rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?.into_rgba8();
@@ -157,10 +168,7 @@ impl SimulatorView {
             }
             loop {
                 let shot_udid = udid.clone();
-                let shot = cx
-                    .background_executor()
-                    .spawn(async move { simctl(&["io", &shot_udid, "screenshot", "--type=png", "-"]) })
-                    .await;
+                let shot = cx.background_executor().spawn(async move { capture(&shot_udid) }).await;
                 let frame = match &shot {
                     Ok(png) => decode(png),
                     Err(_) => None,
@@ -390,13 +398,22 @@ impl Render for SimulatorView {
         let screen = match &self.frame {
             Some(frame) => div()
                 .h_full()
+                .max_w_full()
+                .aspect_ratio({
+                    // Width over height of the screen, plus the bezel's padding.
+                    let size = frame.size(0);
+                    (size.width.0 as f32 + 60.0) / (size.height.0 as f32 + 60.0).max(1.0)
+                })
                 .p(px(10.0))
                 .rounded(px(44.0))
                 .bg(gpui::black())
                 .border_2()
                 .border_color(theme.border)
                 .child(
-                    img(ImageSource::Render(frame.clone())).h_full().rounded(px(34.0)).object_fit(ObjectFit::Contain),
+                    img(ImageSource::Render(frame.clone()))
+                        .size_full()
+                        .rounded(px(34.0))
+                        .object_fit(ObjectFit::Contain),
                 )
                 .into_any_element(),
             None => div()

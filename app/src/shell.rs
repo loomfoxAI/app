@@ -361,7 +361,13 @@ impl Shell {
         // Titles (a page's, an unsaved file's) show in the tab bar.
         match &tab {
             Tab::Terminal(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
-            Tab::Markdown(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
+            Tab::Markdown(view) => {
+                cx.observe(view, |_, _, cx| cx.notify()).detach();
+                cx.subscribe_in(view, window, |this, _, event: &crate::markdown::OpenFile, window, cx| {
+                    this.open_file(event.0.clone(), window, cx)
+                })
+                .detach();
+            },
             Tab::Viewer(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
             Tab::Simulator(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
             Tab::Browser(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
@@ -382,6 +388,7 @@ impl Shell {
     pub(crate) fn open_new_tab_kind(&mut self, kind: NewTabKind, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(cx);
         let mono = self.mono.clone();
+        let root = self.current_company().map(|company| company.path.clone());
         let tab = match kind {
             NewTabKind::Browser => Tab::Browser(cx.new(|cx| BrowserView::new(None, window, cx))),
             NewTabKind::Markdown => {
@@ -391,7 +398,7 @@ impl Shell {
                 if let Err(error) = std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                     eprintln!("loomfox: couldn't create {}: {error}", path.display());
                 }
-                Tab::Markdown(cx.new(|cx| MarkdownView::new(path, mono, window, cx)))
+                Tab::Markdown(cx.new(|cx| MarkdownView::new(path, root, mono, window, cx)))
             },
             NewTabKind::Mobile => Tab::Simulator(cx.new(SimulatorView::new)),
         };
@@ -422,8 +429,9 @@ impl Shell {
             }
         }
         let mono = self.mono.clone();
+        let root = self.current_company().map(|company| company.path.clone());
         let tab = if crate::viewer::is_markdown(&path) {
-            Tab::Markdown(cx.new(|cx| MarkdownView::new(path, mono, window, cx)))
+            Tab::Markdown(cx.new(|cx| MarkdownView::new(path, root, mono, window, cx)))
         } else {
             Tab::Viewer(cx.new(|cx| FileViewer::new(path, mono, cx)))
         };

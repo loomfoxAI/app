@@ -61,6 +61,14 @@ pub fn normalize_url(input: &str) -> Option<String> {
     Some(format!("https://www.google.com/search?q={query}"))
 }
 
+/// Whether the web view may load `url`. Pages can't send it to other apps (`vscode:`, `file:`,
+/// system settings links): only web pages and in-page content load.
+pub fn web_allowed(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme().to_ascii_lowercase().as_str(), "http" | "https" | "about" | "data" | "blob")
+    })
+}
+
 fn remember(url: &str) {
     RECENT.with(|recent| {
         let mut recent = recent.borrow_mut();
@@ -100,6 +108,7 @@ pub struct BrowserView {
 
 impl BrowserView {
     pub fn new(url: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let url = url.filter(|url| web_allowed(url));
         let url_bar = cx.new(|cx| TextInput::new(cx).placeholder("Search or enter address, or a port like 3000"));
         if let Some(url) = &url {
             url_bar.update(cx, |input, cx| input.set_text(url.clone(), window, cx));
@@ -170,6 +179,11 @@ impl BrowserView {
     }
 
     pub fn navigate(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !web_allowed(&url) {
+            self.url_bar.update(cx, |input, cx| input.set_invalid(true, cx));
+            return;
+        }
+        self.url_bar.update(cx, |input, cx| input.set_invalid(false, cx));
         remember(&url);
         self.url = Some(url.clone());
         {
@@ -240,6 +254,7 @@ impl BrowserView {
         let built = wry::WebViewBuilder::new()
             .with_url(url)
             .with_bounds(rect)
+            .with_navigation_handler(|url| web_allowed(&url))
             .with_document_title_changed_handler(move |title| {
                 let mut page = title_page.borrow_mut();
                 page.title = Some(title);
@@ -412,5 +427,15 @@ mod tests {
         assert_eq!(normalize_url("c++").as_deref(), Some("https://www.google.com/search?q=c%2B%2B"));
         assert_eq!(normalize_url("   "), None);
         assert_eq!(normalize_url("0").as_deref(), Some("https://www.google.com/search?q=0"));
+    }
+
+    #[test]
+    fn the_web_view_loads_only_web_pages() {
+        assert!(web_allowed("https://example.com"));
+        assert!(web_allowed("HTTP://localhost:3000"));
+        assert!(web_allowed("about:blank"));
+        for refused in ["file:///etc/passwd", "vscode://file/x", "javascript:alert(1)", "x-apple.systempreferences:x"] {
+            assert!(!web_allowed(refused), "{refused}");
+        }
     }
 }

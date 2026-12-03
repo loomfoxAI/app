@@ -6,9 +6,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, InteractiveText,
-    SharedString, StrikethroughStyle, StyledText, Subscription, TextRun, UnderlineStyle, Window, actions, div,
-    prelude::*, px,
+    AnyElement, AnyView, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
+    InteractiveText, SharedString, StrikethroughStyle, StyledText, Subscription, TextRun, UnderlineStyle, WeakEntity,
+    Window, actions, div, prelude::*, px,
 };
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -19,6 +19,79 @@ use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::textarea::Textarea;
 
 actions!(markdown, [Save]);
+
+/// A relative link to a file inside the company folder was clicked: open it in a tab.
+pub struct OpenFile(pub PathBuf);
+
+/// Where a link may go. Link text comes from repos and agents, so only web and mail links reach
+/// the OS, and relative links only open files inside the company folder, in Loomfox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    External(String),
+    File(PathBuf),
+    Refused,
+}
+
+const ALLOWED_SCHEMES: &[&str] = &["http", "https", "mailto"];
+
+/// What clicking `dest` in a file in `dir` does. `root` is the company folder; relative links
+/// that resolve outside it (or to nothing) are refused, as is every scheme but http(s) and mailto.
+pub fn classify_link(dest: &str, dir: &Path, root: Option<&Path>) -> LinkTarget {
+    let dest = dest.trim();
+    match url::Url::parse(dest) {
+        Ok(url) => {
+            if ALLOWED_SCHEMES.contains(&url.scheme().to_ascii_lowercase().as_str()) {
+                LinkTarget::External(url.to_string())
+            } else {
+                LinkTarget::Refused
+            }
+        },
+        Err(url::ParseError::RelativeUrlWithoutBase) => {
+            let (Some(root), Ok(base)) = (root, url::Url::from_directory_path(dir)) else { return LinkTarget::Refused };
+            let Ok(mut joined) = base.join(dest) else { return LinkTarget::Refused };
+            joined.set_fragment(None);
+            joined.set_query(None);
+            if joined.scheme() != "file" {
+                return LinkTarget::Refused;
+            }
+            let Ok(path) = joined.to_file_path() else { return LinkTarget::Refused };
+            // Canonical paths, so `..` and symlinks can't step outside the company folder.
+            match (path.canonicalize(), root.canonicalize()) {
+                (Ok(path), Ok(root)) if path.starts_with(&root) && path.is_file() => LinkTarget::File(path),
+                _ => LinkTarget::Refused,
+            }
+        },
+        Err(_) => LinkTarget::Refused,
+    }
+}
+
+/// The hover text for a link: its destination, or why it won't open.
+struct LinkTip(SharedString);
+
+impl Render for LinkTip {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        div()
+            .max_w(px(480.0))
+            .px_2()
+            .py_1()
+            .rounded(px(6.0))
+            .bg(brand::panel_raised())
+            .border_1()
+            .border_color(theme.border)
+            .text_xs()
+            .text_color(theme.foreground)
+            .child(self.0.clone())
+    }
+}
+
+/// What links in a Markdown tab need to resolve and open.
+#[derive(Clone)]
+struct Links {
+    dir: PathBuf,
+    root: Option<PathBuf>,
+    view: WeakEntity<MarkdownView>,
+}
 
 /// A run of inline text with one style.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -272,12 +345,22 @@ pub struct MarkdownView {
     error: Option<String>,
     focus: FocusHandle,
     mono: SharedString,
+    /// The company folder, which relative links may not leave.
+    root: Option<PathBuf>,
     _change: Subscription,
 }
 
+impl EventEmitter<OpenFile> for MarkdownView {}
+
 impl MarkdownView {
     /// Opens `path` in Preview, or in Source when it is empty or doesn't exist yet (⌘S creates it).
-    pub fn new(path: PathBuf, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        path: PathBuf,
+        root: Option<PathBuf>,
+        mono: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (text, error, preview) = match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let preview = !text.trim().is_empty();
@@ -303,6 +386,7 @@ impl MarkdownView {
             error,
             focus: cx.focus_handle(),
             mono,
+            root,
             _change: change,
         }
     }
@@ -359,17 +443,11 @@ impl Focusable for MarkdownView {
 }
 
 /// Inline spans as one text element with a run per span; links are clickable.
-fn spans_element(
-    id: impl Into<gpui::ElementId>,
-    spans: &[Span],
-    base: Hsla,
-    link_color: Hsla,
-    code_bg: Hsla,
-    mono: &SharedString,
-) -> AnyElement {
+fn spans_element(id: impl Into<gpui::ElementId>, spans: &[Span], colors: &Colors, mono: &SharedString) -> AnyElement {
+    let (base, code_bg) = (colors.fg, colors.code_bg);
     let mut text = String::new();
     let mut runs = Vec::new();
-    let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    let mut links: Vec<(Range<usize>, String, LinkTarget)> = Vec::new();
     for span in spans {
         if span.text.is_empty() {
             continue;
@@ -383,7 +461,11 @@ fn spans_element(
         if span.italic {
             font.style = FontStyle::Italic;
         }
-        let link = span.link.is_some();
+        let target =
+            span.link.as_deref().map(|dest| classify_link(dest, &colors.links.dir, colors.links.root.as_deref()));
+        let link = matches!(target, Some(LinkTarget::External(_) | LinkTarget::File(_)));
+        let link_color = colors.link;
+        let base = if target == Some(LinkTarget::Refused) { colors.muted } else { base };
         runs.push(TextRun {
             len: span.text.len(),
             font,
@@ -392,20 +474,34 @@ fn spans_element(
             underline: link.then(|| UnderlineStyle { thickness: px(1.0), color: Some(link_color), wavy: false }),
             strikethrough: span.strike.then(|| StrikethroughStyle { thickness: px(1.0), color: Some(base) }),
         });
-        if let Some(url) = &span.link {
-            links.push((start..text.len(), url.clone()));
+        if let (Some(dest), Some(target)) = (&span.link, target) {
+            links.push((start..text.len(), dest.clone(), target));
         }
     }
     let styled = StyledText::new(text).with_runs(runs);
     if links.is_empty() {
         return styled.into_any_element();
     }
-    let (ranges, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+    let ranges: Vec<Range<usize>> = links.iter().map(|(range, ..)| range.clone()).collect();
+    let tips = links.clone();
+    let view = colors.links.view.clone();
     InteractiveText::new(id, styled)
-        .on_click(ranges, move |ix, _, cx| {
-            if let Some(url) = urls.get(ix) {
-                cx.open_url(url);
-            }
+        .on_click(ranges, move |ix, _, cx| match links.get(ix).map(|(_, _, target)| target) {
+            Some(LinkTarget::External(url)) => cx.open_url(url),
+            Some(LinkTarget::File(path)) => {
+                let path = path.clone();
+                let _ = view.update(cx, |_, cx| cx.emit(OpenFile(path)));
+            },
+            _ => {},
+        })
+        .tooltip(move |index, _, cx| {
+            let (_, dest, target) = tips.iter().find(|(range, ..)| range.contains(&index))?;
+            let text = match target {
+                LinkTarget::Refused => format!("Link type not allowed: {dest}"),
+                LinkTarget::File(path) => format!("Open {} in a tab", crate::shell::display_path(path)),
+                LinkTarget::External(url) => url.clone(),
+            };
+            Some(AnyView::from(cx.new(|_| LinkTip(text.into()))))
         })
         .into_any_element()
 }
@@ -416,6 +512,7 @@ struct Colors {
     border: Hsla,
     link: Hsla,
     code_bg: Hsla,
+    links: Links,
 }
 
 fn render_blocks(blocks: &[Block], prefix: &str, colors: &Colors, mono: &SharedString) -> Vec<AnyElement> {
@@ -424,8 +521,7 @@ fn render_blocks(blocks: &[Block], prefix: &str, colors: &Colors, mono: &SharedS
         .enumerate()
         .map(|(ix, block)| {
             let id = SharedString::from(format!("{prefix}-{ix}"));
-            let inline =
-                |spans: &[Span]| spans_element(id.clone(), spans, colors.fg, colors.link, colors.code_bg, mono);
+            let inline = |spans: &[Span]| spans_element(id.clone(), spans, colors, mono);
             match block {
                 Block::Heading(level, spans) => {
                     let size = match level {
@@ -499,7 +595,7 @@ fn render_blocks(blocks: &[Block], prefix: &str, colors: &Colors, mono: &SharedS
                             .px_2()
                             .py_1()
                             .when(bold, |this| this.font_weight(FontWeight::SEMIBOLD))
-                            .child(spans_element(key, spans, colors.fg, colors.link, colors.code_bg, mono))
+                            .child(spans_element(key, spans, colors, mono))
                     };
                     div()
                         .flex()
@@ -531,6 +627,11 @@ impl Render for MarkdownView {
             border: theme.border,
             link: brand::apricot(),
             code_bg: brand::panel_raised(),
+            links: Links {
+                dir: self.path.parent().map(Path::to_path_buf).unwrap_or_default(),
+                root: self.root.clone(),
+                view: cx.entity().downgrade(),
+            },
         };
         let toggle = |id: &'static str, label: &'static str, on: bool, preview: bool, cx: &mut Context<Self>| {
             Button::new(id, label)
@@ -651,6 +752,46 @@ mod tests {
                 rows: vec![vec![vec![plain("1")], vec![plain("2")]]]
             }
         );
+    }
+
+    #[test]
+    fn only_web_and_mail_links_reach_the_os() {
+        let dir = Path::new("/tmp");
+        for allowed in ["https://example.com/a", "HTTP://example.com", "mailto:fox@example.com"] {
+            assert!(matches!(classify_link(allowed, dir, None), LinkTarget::External(_)), "{allowed}");
+        }
+        for refused in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "vscode://file/x",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "ssh://host",
+            "data:text/html,hi",
+            "#section",
+            "notes.md",
+        ] {
+            assert_eq!(classify_link(refused, dir, None), LinkTarget::Refused, "{refused}");
+        }
+    }
+
+    #[test]
+    fn relative_links_stay_inside_the_company_folder() {
+        let outer = tempfile::tempdir().unwrap();
+        let company = outer.path().join("company");
+        let docs = company.join("projects/docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(docs.join("next.md"), "x").unwrap();
+        std::fs::write(company.join("company.toml"), "x").unwrap();
+        std::fs::write(outer.path().join("secret.txt"), "x").unwrap();
+        let root = Some(company.as_path());
+        let file = |path: PathBuf| LinkTarget::File(path.canonicalize().unwrap());
+        assert_eq!(classify_link("next.md#part", &docs, root), file(docs.join("next.md")));
+        assert_eq!(classify_link("../../company.toml", &docs, root), file(company.join("company.toml")));
+        assert_eq!(classify_link("../../../secret.txt", &docs, root), LinkTarget::Refused);
+        let absolute = outer.path().join("secret.txt").display().to_string();
+        assert_eq!(classify_link(&absolute, &docs, root), LinkTarget::Refused);
+        assert_eq!(classify_link("missing.md", &docs, root), LinkTarget::Refused);
+        assert_eq!(classify_link("//evil.example/x", &docs, root), LinkTarget::Refused);
     }
 
     #[test]

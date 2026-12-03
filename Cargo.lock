@@ -3246,6 +3246,7 @@ dependencies = [
  "pulldown-cmark",
  "serde_json",
  "tempfile",
+ "url",
  "wry",
 ]
 
