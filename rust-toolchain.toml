@@ -1,0 +1,5 @@
+[toolchain]
+# Matches the Zed commit GPUI is pinned to (see hyuskui's README).
+channel = "1.100.0"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

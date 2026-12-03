@@ -1,0 +1,8 @@
+[package]
+name = "loomfox-agents"
+description = "Agent sessions: which fox runs which CLI agent on which worktree. Types and a stub for now; no PTY yet."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]

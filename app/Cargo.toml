@@ -1,0 +1,23 @@
+[package]
+name = "loomfox"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "loomfox"
+path = "src/main.rs"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+loomfox-core.workspace = true
+loomfox-agents.workspace = true
+loomfox-term.workspace = true
+# Dev only, for checking the layout without Screen Recording permission:
+# `LOOMFOX_SCREENSHOT=out.png cargo run -p loomfox --features screenshot` draws the window
+# offscreen through GPUI's test-support `render_to_image`, saves the PNG and quits.
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]

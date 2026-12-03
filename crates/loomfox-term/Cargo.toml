@@ -1,0 +1,8 @@
+[package]
+name = "loomfox-term"
+description = "Placeholder for the terminal: alacritty_terminal state drawn with GPUI. Not Zed's GPL terminal_view."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
