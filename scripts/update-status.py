@@ -14,6 +14,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 
 MAX_MESSAGE = 200
@@ -63,10 +64,28 @@ def package_name(package_id):
 
 
 def cargo(path, log, build_id, bundle):
-    """Counts compiler artifacts on stdin against the last build's count."""
+    """Counts compiler artifacts on stdin against the last build's count.
+
+    The file is rewritten at most four times a second, from a timer, so a burst of up-to-date
+    crates followed by one long compile still shows where the build is.
+    """
     total = previous(path)
-    done = 0
-    last = 0.0
+    state = {"done": 0, "message": ""}
+    lock = threading.Lock()
+    stop = threading.Event()
+
+    def flush():
+        written = None
+        while not stop.wait(0.25):
+            with lock:
+                current = (state["done"], state["message"])
+            if current != written:
+                written = current
+                done, message = current
+                write(path, "building", done, max(total, done) if total else 0, message, build_id, bundle)
+
+    timer = threading.Thread(target=flush, daemon=True)
+    timer.start()
     with open(log, "a") as out:
         for line in sys.stdin:
             try:
@@ -76,19 +95,19 @@ def cargo(path, log, build_id, bundle):
                 continue
             reason = message.get("reason")
             if reason == "compiler-artifact":
-                done += 1
                 name = package_name(message.get("package_id", ""))
-                now = time.monotonic()
-                if now - last > 0.25:
-                    last = now
-                    shown_total = max(total, done) if total else 0
+                with lock:
+                    state["done"] += 1
                     # Up-to-date crates count towards the bar but aren't "compiling".
-                    compiling = f"Compiling {name}" if name and not message.get("fresh") else ""
-                    write(path, "building", done, shown_total, compiling, build_id, bundle)
+                    if name and not message.get("fresh"):
+                        state["message"] = f"Compiling {name}"
             elif reason == "compiler-message":
                 rendered = message.get("message", {}).get("rendered")
                 if rendered:
                     out.write(rendered)
+    stop.set()
+    timer.join()
+    done = state["done"]
     write(path, "building", done, done, "", build_id, bundle, units=done)
 
 
