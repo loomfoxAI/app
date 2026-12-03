@@ -180,6 +180,10 @@ impl Shell {
             },
             None => {},
         }
+        if std::env::var_os("LOOMFOX_LOG_UPDATE").is_some() {
+            let stage = status.as_ref().map(|status| format!("{:?} {}/{}", status.stage, status.done, status.total));
+            eprintln!("loomfox: update progress {}", stage.as_deref().unwrap_or("done"));
+        }
         state.progress = status;
         cx.notify();
         if finished {
