@@ -1,27 +1,30 @@
 //! The window: top bar with the mode switcher, then (in Code mode) the company rail, the
 //! worktree sidebar, the session tabs with their terminal, the right panel, and the footer.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Div, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
 };
-use loomfox_agents::{AgentKind, Session, SessionSource, SessionStatus, StubSessions};
+use loomfox_agents::{AgentKind, SessionStatus};
 
 use crate::brand;
 use crate::data::{CompanyView, WorktreeRow};
 use crate::fonts;
+use crate::terminal_view::{Launch, TerminalView};
 use crate::icons::{
-    CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FOLDER, FOLDER_OPEN, GIT_BRANCH, PLUS, SQUARE_TERMINAL,
-    USERS, X, icon,
+    BOT, CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FOLDER, FOLDER_OPEN, GIT_BRANCH, PLUS, SPARKLES,
+    SQUARE_TERMINAL, USERS, X, icon,
 };
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::avatar::Avatar;
 use crate::ui::badge::{Badge, BadgeVariant};
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::kbd::Kbd;
 use crate::ui::progress::Progress;
+use crate::ui::popover::{Align, Side};
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::separator::Separator;
 use crate::ui::tabs::Tabs;
@@ -39,56 +42,167 @@ const FOOTER: f32 = 32.0;
 const RIGHT_TABS: [(&[u8], &str); 4] =
     [(FOLDER, "Files"), (USERS, "Agents"), (GIT_BRANCH, "Source control"), (CIRCLE_CHECK, "Checks")];
 
+/// A worktree's session tabs. Every worktree keeps its own, and switching worktrees only
+/// switches which set shows: the processes keep running.
+struct TabSet {
+    tabs: Vec<Entity<TerminalView>>,
+    active: usize,
+}
+
+/// Where a tab set belongs: (company, worktree). The worktree index one past the company's
+/// worktrees is "main · your shell".
+type TabKey = (usize, usize);
+
 pub struct Shell {
     companies: Vec<CompanyView>,
     mono: SharedString,
     mode: usize,
     company: usize,
     worktree: usize,
-    tab: usize,
     right_tab: usize,
     /// Folders open in the Files tree.
     expanded: HashSet<PathBuf>,
-    sessions: Vec<Session>,
+    tab_sets: HashMap<TabKey, TabSet>,
+    new_tab_menu_open: bool,
 }
 
 impl Shell {
-    pub fn new(companies: Vec<CompanyView>, mono: SharedString) -> Self {
+    pub fn new(companies: Vec<CompanyView>, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut shell = Self {
             companies,
             mono,
             mode: CODE_MODE,
             company: 0,
             worktree: 0,
-            tab: 0,
             right_tab: 0,
             expanded: HashSet::new(),
-            sessions: Vec::new(),
+            tab_sets: HashMap::new(),
+            new_tab_menu_open: false,
         };
-        shell.select_company(0);
+        // Every worktree, and each company's own shell, starts with one shell tab.
+        for company in 0..shell.companies.len() {
+            for worktree in 0..=shell.companies[company].worktrees.len() {
+                shell.open_tab((company, worktree), Launch::Shell, cx);
+            }
+        }
+        shell.select_company(0, window, cx);
         shell
     }
 
-    fn select_company(&mut self, ix: usize) {
+    fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.company = ix;
         self.expanded.clear();
         if let Some(path) = &self.companies[ix].path {
             self.expanded.insert(path.join("projects"));
         }
-        self.select_worktree(0);
+        self.select_worktree(0, window, cx);
     }
 
-    fn select_worktree(&mut self, ix: usize) {
+    fn select_worktree(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.worktree = ix;
-        self.tab = 0;
-        self.sessions = match self.companies[self.company].worktrees.get(ix) {
-            Some(tree) => StubSessions.sessions(&tree.path),
-            None => Vec::new(),
-        };
+        self.focus_active(window, cx);
     }
 
     fn current_company(&self) -> &CompanyView {
         &self.companies[self.company]
+    }
+
+    fn key(&self) -> TabKey {
+        (self.company, self.worktree)
+    }
+
+    fn main_index(&self, company: usize) -> usize {
+        self.companies[company].worktrees.len()
+    }
+
+    /// The folder a worktree's tabs run in, and a note when it is not the worktree itself.
+    fn cwd(&self, (company, worktree): TabKey) -> (PathBuf, Option<&'static str>) {
+        let view = &self.companies[company];
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let fallback = |note_company: &'static str, note_home: &'static str| match &view.path {
+            Some(path) if path.is_dir() => (path.clone(), Some(note_company)),
+            _ => (home.clone(), Some(note_home)),
+        };
+        match view.worktrees.get(worktree) {
+            Some(tree) if tree.exists() => (tree.path.clone(), None),
+            Some(_) => fallback("folder missing · running in the company folder", "folder missing · running in your home folder"),
+            None => match view.main_dir() {
+                Some(dir) if dir.is_dir() => (dir, None),
+                _ => (home.clone(), Some("no company folder · running in your home folder")),
+            },
+        }
+    }
+
+    fn open_tab(&mut self, key: TabKey, launch: Launch, cx: &mut Context<Self>) -> Entity<TerminalView> {
+        let (cwd, _) = self.cwd(key);
+        let company = &self.companies[key.0];
+        let mut env = HashMap::new();
+        if let Some(tree) = company.worktrees.get(key.1) {
+            env.insert("LOOMFOX_FOX".to_string(), tree.fox.clone());
+            env.insert("LOOMFOX_COMPANY".to_string(), company.name.clone());
+        }
+        let mono = self.mono.clone();
+        let view = cx.new(|cx| TerminalView::new(launch, cwd, env, mono, cx));
+        // Titles and exits change the tab bar and the sidebar.
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        let set = self.tab_sets.entry(key).or_insert_with(|| TabSet { tabs: Vec::new(), active: 0 });
+        set.tabs.push(view.clone());
+        set.active = set.tabs.len() - 1;
+        view
+    }
+
+    fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.key();
+        if let Some(set) = self.tab_sets.get_mut(&key)
+            && ix < set.tabs.len()
+        {
+            // Dropping the view drops its Terminal, which hangs up on the process.
+            set.tabs.remove(ix);
+            if set.active >= set.tabs.len() {
+                set.active = set.tabs.len().saturating_sub(1);
+            }
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn active_view(&self) -> Option<&Entity<TerminalView>> {
+        let set = self.tab_sets.get(&self.key())?;
+        set.tabs.get(set.active)
+    }
+
+    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.active_view() {
+            let handle = view.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+    }
+
+    /// The status a worktree shows: its most urgent tab's.
+    fn worktree_status(&self, key: TabKey, cx: &App) -> SessionStatus {
+        let statuses = self.tab_sets.get(&key).into_iter().flat_map(|set| set.tabs.iter().map(|tab| tab.read(cx).status()));
+        SessionStatus::most_urgent(statuses)
+    }
+
+    /// The agent shown in a worktree's sidebar line: its first agent tab's, else the shell.
+    fn worktree_agent(&self, key: TabKey, cx: &App) -> String {
+        self.tab_sets
+            .get(&key)
+            .into_iter()
+            .flat_map(|set| set.tabs.iter())
+            .find_map(|tab| match tab.read(cx).launch() {
+                Launch::Agent(agent) => Some(agent.label().to_string()),
+                Launch::Shell => None,
+            })
+            .unwrap_or_else(|| "shell".into())
+    }
+
+    /// Types `text` into the active tab, for the screenshot check.
+    #[cfg(feature = "screenshot")]
+    pub fn type_into_active(&self, text: &str, cx: &App) {
+        if let Some(view) = self.active_view() {
+            view.read(cx).type_text(text);
+        }
     }
 }
 
@@ -118,7 +232,7 @@ impl Render for Shell {
             .text_color(theme.foreground)
             .child(self.top_bar(&theme, cx))
             .child(body)
-            .when(self.mode == CODE_MODE, |this| this.child(self.footer(&theme)))
+            .when(self.mode == CODE_MODE, |this| this.child(self.footer(&theme, cx)))
     }
 }
 
@@ -193,8 +307,8 @@ impl Shell {
                 .border_color(if selected { brand::fox_orange() } else { gpui::transparent_black() })
                 .cursor_pointer()
                 .child(Avatar::new(company.initials.clone()).size(px(32.0)).radius(px(8.0)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select_company(ix);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.select_company(ix, window, cx);
                     cx.notify();
                 }));
             Tooltip::new(("company-tip", ix), company.name.clone()).trigger(button)
@@ -278,7 +392,7 @@ impl Shell {
                             .pb_3()
                             .child(section_label("Worktrees", theme))
                             .children(rows)
-                            .child(your_shell_row(theme))
+                            .child(self.your_shell_row(theme, cx))
                             .child(
                                 div()
                                     .flex()
@@ -302,7 +416,9 @@ impl Shell {
 
     fn worktree_row(&self, ix: usize, tree: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let selected = ix == self.worktree;
-        let color = status_color(tree.status);
+        let status = self.worktree_status((self.company, ix), cx);
+        let agent = self.worktree_agent((self.company, ix), cx);
+        let color = status_color(status);
         let fox_initial: String = tree.fox.chars().take(1).collect::<String>().to_uppercase();
         div()
             .id(("worktree", ix))
@@ -316,8 +432,8 @@ impl Shell {
             .when(selected, |this| this.bg(brand::panel_raised()).border_1().border_color(theme.border))
             .when(!selected, |this| this.border_1().border_color(gpui::transparent_black()))
             .hover(|style| style.bg(brand::panel_raised()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_worktree(ix);
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_worktree(ix, window, cx);
                 cx.notify();
             }))
             // The fox's portrait goes here once foxes have one.
@@ -334,10 +450,55 @@ impl Shell {
                             .truncate()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{} · {} · {}", tree.fox, tree.agent, tree.status.label())),
+                            .child(format!("{} · {agent} · {}", tree.fox, status.label())),
                     ),
             )
             .child(div().flex_none().size(px(8.0)).rounded_full().bg(color))
+    }
+}
+
+impl Shell {
+    fn your_shell_row(&self, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ix = self.main_index(self.company);
+        let selected = self.worktree == ix;
+        let status = self.worktree_status((self.company, ix), cx);
+        div()
+            .id("main-shell")
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .border_1()
+            .when(selected, |this| this.bg(brand::panel_raised()).border_color(theme.border))
+            .when(!selected, |this| this.border_color(gpui::transparent_black()))
+            .hover(|style| style.bg(brand::panel_raised()))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.select_worktree(ix, window, cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(26.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.secondary)
+                    .child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().font_weight(FontWeight::MEDIUM).child("main"))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("your shell")),
+            )
+            .child(div().flex_none().size(px(8.0)).rounded_full().bg(status_color(status)))
     }
 }
 
@@ -350,36 +511,6 @@ fn section_label(label: &str, theme: &Theme) -> Div {
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted_foreground)
         .child(label.to_uppercase())
-}
-
-fn your_shell_row(theme: &Theme) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .py(px(6.0))
-        .rounded(px(6.0))
-        .hover(|style| style.bg(brand::panel_raised()))
-        .child(
-            div()
-                .size(px(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_full()
-                .bg(theme.secondary)
-                .child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().font_weight(FontWeight::MEDIUM).child("main"))
-                .child(div().text_xs().text_color(theme.muted_foreground).child("your shell")),
-        )
 }
 
 fn status_color(status: SessionStatus) -> Hsla {
@@ -395,10 +526,12 @@ fn status_color(status: SessionStatus) -> Hsla {
 impl Shell {
     fn main(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let company = self.current_company();
-        let (title, path) = match company.worktrees.get(self.worktree) {
-            Some(tree) => (format!("{}/{}", tree.fox, tree.branch), display_path(&tree.path)),
-            None => ("main".to_string(), "your shell".to_string()),
+        let (cwd, note) = self.cwd(self.key());
+        let title = match company.worktrees.get(self.worktree) {
+            Some(tree) => format!("{}/{}", tree.fox, tree.branch),
+            None => "main · your shell".to_string(),
         };
+        let path = display_path(&cwd);
         let header = div()
             .flex_none()
             .h(px(48.0))
@@ -411,6 +544,9 @@ impl Shell {
             .child(icon(GIT_BRANCH).text_color(brand::fox_orange()))
             .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(path))
+            .when_some(note, |this, note| {
+                this.child(div().flex_none().text_xs().text_color(brand::apricot()).child(note))
+            })
             .child(
                 Button::new("ide", "IDE")
                     .variant(ButtonVariant::Outline)
@@ -429,51 +565,114 @@ impl Shell {
             .child(self.terminal(theme))
     }
 
+    fn new_tab(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab_menu_open = false;
+        self.open_tab(self.key(), launch, cx);
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
     fn tab_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let tabs = self.sessions.iter().enumerate().map(|(ix, session)| {
-            let selected = ix == self.tab;
-            div()
-                .id(("session-tab", ix))
-                .flex_none()
-                .max_w(px(260.0))
-                .h_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pl_3()
-                .pr_2()
-                .border_r_1()
-                .border_color(theme.border)
-                .cursor_pointer()
-                .when(selected, |this| this.bg(theme.background).border_t_2().border_color(brand::fox_orange()))
-                .when(!selected, |this| this.text_color(theme.muted_foreground).hover(|style| style.bg(brand::panel_raised())))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = ix;
-                    cx.notify();
-                }))
-                .child(status_icon(session.status))
-                .child(agent_mark(&session.agent, theme))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if selected { theme.foreground } else { theme.muted_foreground })
-                        .child(session.fox.clone().unwrap_or_else(|| "you".into())),
-                )
-                .child(div().min_w_0().truncate().text_xs().child(session.task.clone()))
-                .child(
-                    div()
-                        .id(("close-tab", ix))
-                        .flex_none()
-                        .size(px(18.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .hover(|style| style.bg(theme.accent))
-                        .child(icon(X).size(px(12.0)).text_color(theme.muted_foreground)),
-                )
-        });
+        let fox = self.current_company().worktrees.get(self.worktree).map(|tree| tree.fox.clone());
+        let (views, active) = match self.tab_sets.get(&self.key()) {
+            Some(set) => (set.tabs.clone(), set.active),
+            None => (Vec::new(), 0),
+        };
+        let tabs: Vec<_> = views
+            .iter()
+            .enumerate()
+            .map(|(ix, view)| {
+                let selected = ix == active;
+                let (title, status, launch) = {
+                    let view = view.read(cx);
+                    (view.title(), view.status(), view.launch().clone())
+                };
+                let fox = matches!(launch, Launch::Agent(_)).then(|| fox.clone()).flatten();
+                div()
+                    .id(("session-tab", ix))
+                    .flex_none()
+                    .max_w(px(240.0))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl_3()
+                    .pr_2()
+                    .border_r_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(theme.background).border_t_2().border_color(brand::fox_orange()))
+                    .when(!selected, |this| {
+                        this.text_color(theme.muted_foreground).hover(|style| style.bg(brand::panel_raised()))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(set) = this.tab_sets.get_mut(&this.key()) {
+                            set.active = ix;
+                        }
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    }))
+                    .child(status_icon(status))
+                    .child(agent_mark(&launch, theme))
+                    .when_some(fox, |this, fox| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if selected { theme.foreground } else { theme.muted_foreground })
+                                .child(fox),
+                        )
+                    })
+                    .child(div().min_w_0().truncate().text_xs().child(title))
+                    .child(
+                        div()
+                            .id(("close-tab", ix))
+                            .flex_none()
+                            .size(px(18.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .hover(|style| style.bg(theme.accent))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(ix, window, cx);
+                            }))
+                            .child(icon(X).size(px(12.0)).text_color(theme.muted_foreground)),
+                    )
+            })
+            .collect();
+        let menu_icon = |glyph: &'static [u8]| icon(glyph).size(px(14.0)).text_color(theme.muted_foreground);
+        let new_tab_menu = DropdownMenu::new("new-tab-menu", self.new_tab_menu_open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .width(px(200.0))
+            .trigger(
+                Button::new("new-session", "")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon_only()
+                    .leading(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground)),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.new_tab_menu_open = *open;
+                cx.notify();
+            }))
+            .item(
+                MenuItem::new("Terminal")
+                    .icon(menu_icon(SQUARE_TERMINAL))
+                    .on_select(cx.listener(|this, _, window, cx| this.new_tab(Launch::Shell, window, cx))),
+            )
+            .item(
+                MenuItem::new("Claude Code")
+                    .icon(menu_icon(SPARKLES))
+                    .on_select(cx.listener(|this, _, window, cx| this.new_tab(Launch::Agent(AgentKind::Claude), window, cx))),
+            )
+            .item(
+                MenuItem::new("Codex")
+                    .icon(menu_icon(BOT))
+                    .on_select(cx.listener(|this, _, window, cx| this.new_tab(Launch::Agent(AgentKind::Codex), window, cx))),
+            );
         div()
             .flex_none()
             .h(px(38.0))
@@ -482,66 +681,24 @@ impl Shell {
             .bg(brand::panel())
             .border_b_1()
             .border_color(theme.border)
-            .overflow_hidden()
             .child(div().flex_shrink(1.0).min_w_0().h_full().flex().overflow_hidden().children(tabs))
-            .child(
-                div().flex_none().px_1().child(
-                    Button::new("new-session", "")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .icon_only()
-                        .leading(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground)),
-                ),
-            )
+            .child(div().flex_none().px_1().child(new_tab_menu))
     }
 
-    fn terminal(&self, theme: &Theme) -> impl IntoElement {
-        let lines = match self.sessions.get(self.tab) {
-            Some(session) => loomfox_term::sample_transcript(
-                session.fox.as_deref().unwrap_or("you"),
-                session.agent.label(),
-                &session.task,
-            ),
-            None => vec!["$ ".to_string()],
-        };
-        let last = lines.len().saturating_sub(1);
-        let rendered = lines.into_iter().enumerate().map(|(ix, line)| {
-            let color = if line.starts_with('$') {
-                brand::apricot()
-            } else if line.starts_with('?') {
-                brand::fox_orange()
-            } else if line.trim_start().starts_with('⎿') {
-                theme.muted_foreground
-            } else {
-                theme.foreground
-            };
-            div()
-                .min_h(px(20.0))
-                .text_color(color)
-                .child(line)
-                .when(ix == last, |this| this.child(div().ml_2().w(px(8.0)).h(px(16.0)).bg(theme.foreground.opacity(0.7))).flex().items_center())
-        });
-        ScrollArea::new("terminal")
-            .flex_1()
-            .min_h_0()
-            .bg(theme.background)
-            .child(
-                div()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .font_family(self.mono.clone())
-                    .text_size(px(13.0))
-                    .line_height(px(20.0))
-                    .child(
-                        div()
-                            .mb_3()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("sample output · the live terminal (PTY) is not wired yet"),
-                    )
-                    .children(rendered),
-            )
+    fn terminal(&self, theme: &Theme) -> AnyElement {
+        match self.active_view() {
+            Some(view) => div().flex_1().min_h_0().flex().child(view.clone()).into_any_element(),
+            None => div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.background)
+                .text_color(theme.muted_foreground)
+                .child("No tabs. Open one with +.")
+                .into_any_element(),
+        }
     }
 }
 
@@ -561,7 +718,13 @@ fn status_icon(status: SessionStatus) -> AnyElement {
 }
 
 /// A small mark for the agent CLI: a tinted letter tile until real logos are added.
-fn agent_mark(agent: &AgentKind, theme: &Theme) -> Div {
+fn agent_mark(launch: &Launch, theme: &Theme) -> Div {
+    let agent = match launch {
+        Launch::Shell => {
+            return div().flex_none().child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground));
+        },
+        Launch::Agent(agent) => agent,
+    };
     let (glyph, fg, bg) = match agent {
         AgentKind::Claude => ("✳".to_string(), gpui::rgb(0xd97757).into(), gpui::rgb(0x2a1d18).into()),
         AgentKind::Codex => ("◎".to_string(), theme.foreground, theme.secondary),
@@ -756,13 +919,14 @@ impl Shell {
         }
     }
 
-    fn footer(&self, theme: &Theme) -> Div {
+    fn footer(&self, theme: &Theme, cx: &App) -> Div {
         let needs: Vec<String> = self
             .current_company()
             .worktrees
             .iter()
-            .filter(|tree| tree.status == SessionStatus::NeedsYou)
-            .map(|tree| format!("{} · {}", tree.fox, tree.branch))
+            .enumerate()
+            .filter(|(ix, _)| self.worktree_status((self.company, *ix), cx) == SessionStatus::NeedsYou)
+            .map(|(_, tree)| format!("{} · {}", tree.fox, tree.branch))
             .collect();
         let needs = if needs.is_empty() { "nothing".to_string() } else { needs.join(", ") };
         let foxes = self.current_company().worktrees.len();

@@ -5,6 +5,7 @@ mod data;
 mod fonts;
 mod icons;
 mod shell;
+mod terminal_view;
 mod theme;
 mod ui;
 
@@ -27,7 +28,7 @@ fn main() {
                 window_min_size: Some(size(px(1000.0), px(600.0))),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| shell::Shell::new(data::load(), mono)),
+            |window, cx| cx.new(|cx| shell::Shell::new(data::load(), mono, window, cx)),
         )
         .expect("failed to open the Loomfox window");
         cx.activate(true);
@@ -46,13 +47,21 @@ mod screenshot {
 
     use crate::shell::Shell;
 
-    /// With `LOOMFOX_SCREENSHOT=path`, saves the window as drawn after two seconds and quits.
+    /// With `LOOMFOX_SCREENSHOT=path`, saves the window as drawn and quits. With
+    /// `LOOMFOX_SCREENSHOT_TYPE=text` as well, types `text` into the active tab first (`\n`
+    /// becomes Enter) and gives the output time to arrive.
     pub fn schedule(window: WindowHandle<Shell>, cx: &mut App) {
         let Some(out) = std::env::var_os("LOOMFOX_SCREENSHOT") else {
             return;
         };
+        let typed = std::env::var("LOOMFOX_SCREENSHOT_TYPE").ok().map(|text| text.replace("\\n", "\r").replace('\n', "\r"));
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_secs(2)).await;
+            // Let the login shell print its prompt.
+            cx.background_executor().timer(Duration::from_millis(4000)).await;
+            if let Some(text) = typed {
+                let _ = window.update(cx, |shell, _, cx| shell.type_into_active(&text, cx));
+                cx.background_executor().timer(Duration::from_millis(2000)).await;
+            }
             match window.update(cx, |_, window, _| window.render_to_image()) {
                 Ok(Ok(image)) => match image.save(&out) {
                     Ok(()) => eprintln!("loomfox: saved {}", out.to_string_lossy()),

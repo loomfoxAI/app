@@ -3,7 +3,6 @@
 
 use std::path::PathBuf;
 
-use loomfox_agents::{AgentKind, SessionStatus};
 use loomfox_core::Loomfox;
 
 pub struct CompanyView {
@@ -15,14 +14,27 @@ pub struct CompanyView {
     pub worktrees: Vec<WorktreeRow>,
     /// The worktree rows are samples, not read from disk.
     pub sample_worktrees: bool,
+    main_repo: Option<PathBuf>,
 }
 
 pub struct WorktreeRow {
     pub fox: String,
     pub branch: String,
-    pub agent: AgentKind,
-    pub status: SessionStatus,
     pub path: PathBuf,
+}
+
+impl WorktreeRow {
+    /// Sample rows name folders that may not exist.
+    pub fn exists(&self) -> bool {
+        self.path.is_dir()
+    }
+}
+
+impl CompanyView {
+    /// Where "main · your shell" runs: the first project's repo, else the company folder.
+    pub fn main_dir(&self) -> Option<PathBuf> {
+        self.main_repo.clone().or_else(|| self.path.clone())
+    }
 }
 
 const SAMPLE_COMPANIES: [(&str, &str); 4] =
@@ -47,9 +59,6 @@ fn from_core(company: loomfox_core::Company) -> CompanyView {
         .map(|tree| WorktreeRow {
             fox: tree.fox.unwrap_or_else(|| "you".into()),
             branch: tree.branch,
-            // Session state is not tracked yet.
-            agent: AgentKind::Claude,
-            status: SessionStatus::Idle,
             path: tree.path,
         })
         .collect();
@@ -57,6 +66,7 @@ fn from_core(company: loomfox_core::Company) -> CompanyView {
     let base = company.path.join("projects/booking/worktrees");
     CompanyView {
         initials: company.initials(),
+        main_repo: projects.iter().find_map(|project| project.repo()),
         projects: projects.into_iter().map(|project| project.name).collect(),
         worktrees: if sample_worktrees { sample_worktrees_in(&base) } else { worktrees },
         sample_worktrees,
@@ -75,21 +85,16 @@ fn samples() -> Vec<CompanyView> {
             projects: vec!["booking".into(), "discovery".into(), "landing".into()],
             worktrees: sample_worktrees_in(&PathBuf::from("~/loomfox/…/projects/booking/worktrees")),
             sample_worktrees: true,
+            main_repo: None,
         })
         .collect()
 }
 
 fn sample_worktrees_in(base: &std::path::Path) -> Vec<WorktreeRow> {
-    let row = |fox: &str, branch: &str, agent, status| WorktreeRow {
+    let row = |fox: &str, branch: &str| WorktreeRow {
         fox: fox.into(),
         branch: branch.into(),
-        agent,
-        status,
         path: base.join(format!("{fox}-{branch}")),
     };
-    vec![
-        row("ren", "fix-auth-redirect", AgentKind::Claude, SessionStatus::NeedsYou),
-        row("kit", "booking-calendar", AgentKind::Codex, SessionStatus::Working),
-        row("mika", "api-tests", AgentKind::Claude, SessionStatus::Ready),
-    ]
+    vec![row("ren", "fix-auth-redirect"), row("kit", "booking-calendar"), row("mika", "api-tests")]
 }

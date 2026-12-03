@@ -6,6 +6,7 @@
 pub mod avatar;
 pub mod badge;
 pub mod button;
+pub mod dropdown_menu;
 pub mod kbd;
 pub mod popover;
 pub mod progress;

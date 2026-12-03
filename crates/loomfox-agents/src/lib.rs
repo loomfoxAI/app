@@ -1,7 +1,8 @@
 //! Agent sessions: a fox running a CLI agent (Claude Code, Codex, ...) on a worktree.
 //!
-//! Only the types the UI needs exist so far. [`StubSessions`] serves a fixed sample so the Code
-//! mode shell has something to draw; spawning agents in a PTY comes with `loomfox-term`.
+//! Only the types the UI needs exist so far. The app runs each session in a PTY through
+//! `loomfox-term`; reading agent state (waiting on you, thinking) from the agent itself comes
+//! later, so status is derived from the process alone.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -25,6 +26,13 @@ impl AgentKind {
     }
 }
 
+impl AgentKind {
+    /// The command that starts the agent CLI, looked up on the login shell's PATH.
+    pub fn command(&self) -> &str {
+        self.label()
+    }
+}
+
 impl fmt::Display for AgentKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.label())
@@ -45,6 +53,22 @@ pub enum SessionStatus {
 }
 
 impl SessionStatus {
+    /// From the process alone: running is working, a clean exit is ready, anything else
+    /// (a failure, a signal) needs you. `exit` is `None` while running and `Some(code)` after,
+    /// with `code` `None` when a signal ended it.
+    pub fn from_exit(exit: Option<Option<i32>>) -> Self {
+        match exit {
+            None => SessionStatus::Working,
+            Some(Some(0)) => SessionStatus::Ready,
+            Some(_) => SessionStatus::NeedsYou,
+        }
+    }
+
+    /// The status a worktree shows for its sessions: the most urgent one, idle with none.
+    pub fn most_urgent(statuses: impl IntoIterator<Item = SessionStatus>) -> Self {
+        statuses.into_iter().min().unwrap_or(SessionStatus::Idle)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SessionStatus::NeedsYou => "needs you",
@@ -69,35 +93,6 @@ pub struct Session {
     pub worktree: PathBuf,
 }
 
-/// Lists the sessions of a worktree. The real implementation will read `sessions/*.jsonl` and
-/// track live PTYs.
-pub trait SessionSource {
-    fn sessions(&self, worktree: &std::path::Path) -> Vec<Session>;
-}
-
-/// A fixed sample, the same for every worktree.
-#[derive(Default)]
-pub struct StubSessions;
-
-impl SessionSource for StubSessions {
-    fn sessions(&self, worktree: &std::path::Path) -> Vec<Session> {
-        let session = |id: &str, fox: &str, task: &str, agent: AgentKind, status| Session {
-            id: id.to_string(),
-            fox: Some(fox.to_string()),
-            task: task.to_string(),
-            agent,
-            status,
-            worktree: worktree.to_path_buf(),
-        };
-        vec![
-            session("s1", "ren", "Fix auth redirect loop", AgentKind::Claude, SessionStatus::NeedsYou),
-            session("s2", "kit", "Add booking calendar", AgentKind::Codex, SessionStatus::Working),
-            session("s3", "mika", "Write API tests", AgentKind::Claude, SessionStatus::Ready),
-            session("s4", "sora", "Refactor payments", AgentKind::Other("gemini".into()), SessionStatus::Idle),
-        ]
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,10 +112,17 @@ mod tests {
     }
 
     #[test]
-    fn stub_sessions_point_at_the_worktree() {
-        let tree = std::path::Path::new("/tmp/ren-fix-auth");
-        let sessions = StubSessions.sessions(tree);
-        assert_eq!(sessions.len(), 4);
-        assert!(sessions.iter().all(|session| session.worktree == tree));
+    fn status_from_process_exit() {
+        assert_eq!(SessionStatus::from_exit(None), SessionStatus::Working);
+        assert_eq!(SessionStatus::from_exit(Some(Some(0))), SessionStatus::Ready);
+        assert_eq!(SessionStatus::from_exit(Some(Some(127))), SessionStatus::NeedsYou);
+        assert_eq!(SessionStatus::from_exit(Some(None)), SessionStatus::NeedsYou);
+    }
+
+    #[test]
+    fn most_urgent_status_wins() {
+        let statuses = [SessionStatus::Ready, SessionStatus::Working, SessionStatus::NeedsYou];
+        assert_eq!(SessionStatus::most_urgent(statuses), SessionStatus::NeedsYou);
+        assert_eq!(SessionStatus::most_urgent([]), SessionStatus::Idle);
     }
 }

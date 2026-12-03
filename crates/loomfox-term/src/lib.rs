@@ -1,34 +1,496 @@
-//! The terminal behind each session tab. A placeholder for now.
+//! Terminals for session tabs.
 //!
-//! Plan: run the agent CLI in a PTY with `alacritty_terminal` (Apache-2.0), keep its grid here,
-//! and draw the grid with GPUI in the app. Zed's `terminal_view` is GPL, so none of its code is
-//! copied.
+//! A [`Terminal`] runs one program in a PTY and keeps its screen with `alacritty_terminal`
+//! (Apache-2.0). The UI reads a [`Snapshot`] of the visible cells, sends input with
+//! [`Terminal::write`], and redraws when [`Terminal::events`] yields. Nothing here comes from
+//! Zed's GPL `terminal` or `terminal_view` crates.
 
-/// A fixed transcript the app shows where the live terminal will go.
-pub fn sample_transcript(fox: &str, agent: &str, task: &str) -> Vec<String> {
-    vec![
-        format!("$ {agent} --worktree . \"{task}\""),
-        String::new(),
-        format!("{fox} ({agent}) · reading the codebase"),
-        "  ⎿ Read src/auth/session.rs (212 lines)".to_string(),
-        "  ⎿ Read src/routes/login.rs (88 lines)".to_string(),
-        "  ⎿ Grep \"redirect_to\" · 14 matches in 6 files".to_string(),
-        String::new(),
-        "The redirect loop comes from `require_login` sending users back to".to_string(),
-        "`/login?next=/login` when the session cookie is missing its domain.".to_string(),
-        String::new(),
-        "  ⎿ Edit src/auth/session.rs  +6 −2".to_string(),
-        "  ⎿ Bash cargo test -p auth   ✓ 42 passed".to_string(),
-        String::new(),
-        "? Allow pushing branch ren/fix-auth to origin?  [y/N]".to_string(),
-    ]
+mod color;
+mod keys;
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::Flags;
+use alacritty_terminal::term::test::TermSize;
+use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::tty;
+use alacritty_terminal::vte::ansi::CursorShape as VteCursorShape;
+
+pub use color::{Palette, Rgb, TermColor, rgb};
+pub use keys::{KeyInput, key_to_bytes};
+
+/// What to run, and where.
+#[derive(Clone, Debug, Default)]
+pub struct SpawnSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: HashMap<String, String>,
+    /// A title to show until the program sets one.
+    pub title: Option<String>,
+}
+
+/// The terminal's size: the grid and the pixel size of one cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridSize {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_width: u16,
+    pub cell_height: u16,
+}
+
+impl Default for GridSize {
+    fn default() -> Self {
+        Self { cols: 80, rows: 24, cell_width: 8, cell_height: 16 }
+    }
+}
+
+impl GridSize {
+    fn window_size(self) -> WindowSize {
+        WindowSize {
+            num_lines: self.rows.max(1),
+            num_cols: self.cols.max(1),
+            cell_width: self.cell_width,
+            cell_height: self.cell_height,
+        }
+    }
+
+    fn term_size(self) -> TermSize {
+        TermSize::new(self.cols.max(1) as usize, self.rows.max(1) as usize)
+    }
+}
+
+/// Something the UI may want to react to. Every variant means "redraw".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TermEvent {
+    /// New output.
+    Wakeup,
+    /// The program set its title (OSC 0/2). `None` resets it.
+    Title(Option<String>),
+    Bell,
+    /// The program exited. `None` if it was killed by a signal.
+    Exited(Option<i32>),
+}
+
+/// Forwards alacritty's events to the UI's channel, and answers the PTY for it.
+#[derive(Clone)]
+struct Listener {
+    events: async_channel::Sender<TermEvent>,
+    pty: Arc<FairMutex<Option<EventLoopSender>>>,
+}
+
+impl EventListener for Listener {
+    fn send_event(&self, event: Event) {
+        let event = match event {
+            Event::Wakeup => TermEvent::Wakeup,
+            Event::Title(title) => TermEvent::Title(Some(title)),
+            Event::ResetTitle => TermEvent::Title(None),
+            Event::Bell => TermEvent::Bell,
+            Event::ChildExit(status) => TermEvent::Exited(status.code()),
+            // Replies to queries such as cursor position reports.
+            Event::PtyWrite(text) => {
+                if let Some(sender) = self.pty.lock().as_ref() {
+                    let _ = sender.send(Msg::Input(text.into_bytes().into()));
+                }
+                return;
+            },
+            _ => return,
+        };
+        // The channel is unbounded, so this only fails once the UI dropped the terminal.
+        let _ = self.events.try_send(event);
+    }
+}
+
+/// How the cursor is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Beam,
+    Underline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CursorSnapshot {
+    pub col: usize,
+    /// Row on screen, 0 at the top.
+    pub row: usize,
+    pub shape: CursorShape,
+}
+
+/// One cell as the UI draws it. `fg` and `bg` are already swapped for inverse video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellSnapshot {
+    pub c: char,
+    pub fg: TermColor,
+    pub bg: TermColor,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub strikeout: bool,
+    /// The first half of a double-width character; the next cell is its spacer.
+    pub wide: bool,
+    /// The second half of a double-width character: draw nothing.
+    pub spacer: bool,
+}
+
+impl Default for CellSnapshot {
+    fn default() -> Self {
+        Self {
+            c: ' ',
+            fg: TermColor::Foreground,
+            bg: TermColor::Background,
+            bold: false,
+            italic: false,
+            underline: false,
+            strikeout: false,
+            wide: false,
+            spacer: false,
+        }
+    }
+}
+
+/// The visible screen.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub cols: usize,
+    pub rows: Vec<Vec<CellSnapshot>>,
+    /// `None` while scrolled away from the bottom or hidden by the program.
+    pub cursor: Option<CursorSnapshot>,
+    /// Lines scrolled back from the bottom.
+    pub display_offset: usize,
+    /// DECCKM, for [`key_to_bytes`].
+    pub app_cursor: bool,
+}
+
+impl Snapshot {
+    /// The screen as plain text, one line per row with trailing spaces trimmed.
+    pub fn text(&self) -> String {
+        self.rows
+            .iter()
+            .map(|row| {
+                let line: String = row.iter().filter(|cell| !cell.spacer).map(|cell| cell.c).collect();
+                line.trim_end().to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
+/// A program running in a PTY, and its screen.
+pub struct Terminal {
+    term: Arc<FairMutex<Term<Listener>>>,
+    pty: EventLoopSender,
+    events: async_channel::Receiver<TermEvent>,
+    size: GridSize,
+    pid: u32,
+    program: String,
+    spec_title: Option<String>,
+    title: Option<String>,
+    exit: Option<Option<i32>>,
+}
+
+impl Terminal {
+    /// Starts `spec.program` in a new PTY of `size`.
+    pub fn spawn(spec: SpawnSpec, size: GridSize) -> io::Result<Self> {
+        let mut env = spec.env.clone();
+        env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
+        env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(spec.program.clone(), spec.args.clone())),
+            working_directory: Some(spec.cwd.clone()),
+            // Keep the last output of a program that exits right away.
+            drain_on_exit: true,
+            env,
+            #[cfg(target_os = "windows")]
+            escape_args: true,
+        };
+        let pty = tty::new(&options, size.window_size(), 0)?;
+        let pid = pty.child().id();
+
+        let (sender, events) = async_channel::unbounded();
+        let pty_slot = Arc::new(FairMutex::new(None));
+        let listener = Listener { events: sender, pty: pty_slot.clone() };
+        let config = Config { scrolling_history: 10_000, ..Config::default() };
+        let term = Arc::new(FairMutex::new(Term::new(config, &size.term_size(), listener.clone())));
+        let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
+        let channel = event_loop.channel();
+        *pty_slot.lock() = Some(channel.clone());
+        event_loop.spawn();
+
+        let program = std::path::Path::new(&spec.program)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or(spec.program.clone());
+        Ok(Self { term, pty: channel, events, size, pid, program, spec_title: spec.title, title: None, exit: None })
+    }
+
+    /// Events from the PTY thread. Await `recv()` to know when to redraw, then call
+    /// [`Terminal::apply`] for each event.
+    pub fn events(&self) -> async_channel::Receiver<TermEvent> {
+        self.events.clone()
+    }
+
+    /// Records a title or exit from `event`.
+    pub fn apply(&mut self, event: &TermEvent) {
+        match event {
+            TermEvent::Title(title) => self.title = title.clone(),
+            TermEvent::Exited(code) => self.exit = Some(*code),
+            TermEvent::Wakeup | TermEvent::Bell => {},
+        }
+    }
+
+    /// Drains pending events without waiting and applies them. Returns how many there were.
+    pub fn poll(&mut self) -> usize {
+        let mut count = 0;
+        while let Ok(event) = self.events.try_recv() {
+            self.apply(&event);
+            count += 1;
+        }
+        count
+    }
+
+    /// Sends input to the program. Typing scrolls back to the bottom, as in most terminals.
+    pub fn write(&self, bytes: impl Into<Vec<u8>>) {
+        let bytes = bytes.into();
+        if bytes.is_empty() || self.exit.is_some() {
+            return;
+        }
+        {
+            let mut term = self.term.lock();
+            if term.grid().display_offset() != 0 {
+                term.scroll_display(Scroll::Bottom);
+            }
+        }
+        let _ = self.pty.send(Msg::Input(bytes.into()));
+    }
+
+    /// Pastes `text`, wrapped in bracketed-paste markers when the program asked for them.
+    pub fn paste(&self, text: &str) {
+        let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        if bracketed {
+            // Pasted text must not be able to end the bracket early.
+            let text = text.replace("\x1b[201~", "");
+            self.write(format!("\x1b[200~{text}\x1b[201~"));
+        } else {
+            self.write(text);
+        }
+    }
+
+    pub fn resize(&mut self, size: GridSize) {
+        if size == self.size || size.cols == 0 || size.rows == 0 {
+            return;
+        }
+        self.size = size;
+        self.term.lock().resize(size.term_size());
+        let _ = self.pty.send(Msg::Resize(size.window_size()));
+    }
+
+    pub fn size(&self) -> GridSize {
+        self.size
+    }
+
+    /// Scrolls the view by `lines`: positive goes back into history.
+    pub fn scroll(&self, lines: i32) {
+        if lines != 0 {
+            self.term.lock().scroll_display(Scroll::Delta(lines));
+        }
+    }
+
+    /// Whether the program switched arrows to application mode (DECCKM), for [`key_to_bytes`].
+    pub fn app_cursor(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// The visible screen, read under the terminal's lock.
+    pub fn snapshot(&self) -> Snapshot {
+        let term = self.term.lock();
+        let content = term.renderable_content();
+        let cols = term.columns();
+        let lines = term.screen_lines();
+        let offset = content.display_offset as i32;
+        let mut rows = vec![vec![CellSnapshot::default(); cols]; lines];
+        for indexed in content.display_iter {
+            let row = indexed.point.line.0 + offset;
+            let col = indexed.point.column.0;
+            if row < 0 || row as usize >= lines || col >= cols {
+                continue;
+            }
+            let cell = &indexed.cell;
+            let flags = cell.flags;
+            let (mut fg, mut bg) = (TermColor::from(cell.fg), TermColor::from(cell.bg));
+            if flags.contains(Flags::DIM)
+                && let TermColor::Indexed(index @ 0..=7) = fg
+            {
+                fg = TermColor::Dim(index);
+            } else if flags.contains(Flags::DIM) && fg == TermColor::Foreground {
+                fg = TermColor::DimForeground;
+            }
+            if flags.contains(Flags::INVERSE) {
+                std::mem::swap(&mut fg, &mut bg);
+            }
+            rows[row as usize][col] = CellSnapshot {
+                c: if flags.contains(Flags::HIDDEN) { ' ' } else { cell.c },
+                fg,
+                bg,
+                bold: flags.contains(Flags::BOLD),
+                italic: flags.contains(Flags::ITALIC),
+                underline: flags.intersects(Flags::ALL_UNDERLINES),
+                strikeout: flags.contains(Flags::STRIKEOUT),
+                wide: flags.contains(Flags::WIDE_CHAR),
+                spacer: flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER),
+            };
+        }
+        let cursor_row = content.cursor.point.line.0 + offset;
+        let shape = match content.cursor.shape {
+            VteCursorShape::Block | VteCursorShape::HollowBlock => Some(CursorShape::Block),
+            VteCursorShape::Beam => Some(CursorShape::Beam),
+            VteCursorShape::Underline => Some(CursorShape::Underline),
+            VteCursorShape::Hidden => None,
+        };
+        let cursor = shape.filter(|_| cursor_row >= 0 && (cursor_row as usize) < lines).map(|shape| CursorSnapshot {
+            col: content.cursor.point.column.0,
+            row: cursor_row as usize,
+            shape,
+        });
+        Snapshot {
+            cols,
+            rows,
+            cursor,
+            display_offset: content.display_offset,
+            app_cursor: content.mode.contains(TermMode::APP_CURSOR),
+        }
+    }
+
+    /// The selected text. Selection is not wired to the UI yet, so this is usually `None`.
+    pub fn selection_text(&self) -> Option<String> {
+        self.term.lock().selection_to_string()
+    }
+
+    /// The tab title: the spawn title, else the program's own (OSC 0/2), else its name.
+    pub fn title(&self) -> &str {
+        self.spec_title.as_deref().or(self.title.as_deref()).unwrap_or(&self.program)
+    }
+
+    /// The title the program set, if any.
+    pub fn program_title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub fn program(&self) -> &str {
+        &self.program
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// `None` while running; `Some(code)` once exited (`code` is `None` after a signal).
+    pub fn exit(&self) -> Option<Option<i32>> {
+        self.exit
+    }
+
+    /// Stops the program: the PTY loop shuts down and hangs up on it.
+    pub fn kill(&self) {
+        let _ = self.pty.send(Msg::Shutdown);
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.kill();
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    fn sh(script: &str) -> SpawnSpec {
+        SpawnSpec {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            cwd: std::env::temp_dir(),
+            ..Default::default()
+        }
+    }
+
+    /// Polls until `done` holds or five seconds pass.
+    fn wait_for(terminal: &mut Terminal, done: impl Fn(&Terminal) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            terminal.poll();
+            if done(terminal) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
     #[test]
-    fn transcript_mentions_the_task() {
-        let lines = super::sample_transcript("ren", "claude", "Fix auth");
-        assert!(lines[0].contains("Fix auth"));
+    fn runs_a_program_and_sees_it_exit() {
+        let mut terminal = Terminal::spawn(sh("printf hello; sleep 0.2"), GridSize::default()).unwrap();
+        assert!(wait_for(&mut terminal, |t| t.snapshot().text().contains("hello")), "no output");
+        assert!(wait_for(&mut terminal, |t| t.exit().is_some()), "exit not observed");
+        assert_eq!(terminal.exit(), Some(Some(0)));
+        assert_eq!(terminal.title(), "sh");
+    }
+
+    #[test]
+    fn reports_a_failing_exit_code_and_title() {
+        let script = "printf '\\033]0;busy fox\\007'; sleep 0.1; exit 3";
+        let mut terminal = Terminal::spawn(sh(script), GridSize::default()).unwrap();
+        assert!(wait_for(&mut terminal, |t| t.exit().is_some()));
+        assert_eq!(terminal.exit(), Some(Some(3)));
+        assert_eq!(terminal.program_title(), Some("busy fox"));
+        assert_eq!(terminal.title(), "busy fox");
+    }
+
+    #[test]
+    fn spawn_title_wins_over_the_program_title() {
+        let spec = SpawnSpec { title: Some("Fix auth".into()), ..sh("printf '\\033]0;other\\007'") };
+        let mut terminal = Terminal::spawn(spec, GridSize::default()).unwrap();
+        assert!(wait_for(&mut terminal, |t| t.exit().is_some()));
+        assert_eq!(terminal.title(), "Fix auth");
+    }
+
+    #[test]
+    fn input_reaches_the_program_and_colors_parse() {
+        let script = "read line; printf '\\033[31m%s\\033[0m' \"$line\"; sleep 0.2";
+        let mut terminal = Terminal::spawn(sh(script), GridSize::default()).unwrap();
+        terminal.write(b"fox\r".to_vec());
+        assert!(wait_for(&mut terminal, |t| t.snapshot().text().contains("fox")));
+        // The echoed input is uncolored; the printf output is red.
+        let snapshot = terminal.snapshot();
+        let red = snapshot.rows.iter().flatten().any(|cell| cell.c == 'f' && cell.fg == TermColor::Indexed(1));
+        assert!(red, "expected a red 'f' in:\n{}", snapshot.text());
+    }
+
+    #[test]
+    fn resize_changes_the_grid() {
+        let mut terminal = Terminal::spawn(sh("sleep 0.3"), GridSize::default()).unwrap();
+        terminal.resize(GridSize { cols: 100, rows: 30, cell_width: 8, cell_height: 16 });
+        let snapshot = terminal.snapshot();
+        assert_eq!((snapshot.cols, snapshot.rows.len()), (100, 30));
+    }
+
+    #[test]
+    fn missing_program_does_not_panic() {
+        let spec = SpawnSpec { program: "/definitely/not/here".into(), ..sh("") };
+        // Either spawning fails or the child exits non-zero; both are fine, a panic is not.
+        if let Ok(mut terminal) = Terminal::spawn(spec, GridSize::default()) {
+            assert!(wait_for(&mut terminal, |t| t.exit().is_some()));
+            assert_ne!(terminal.exit(), Some(Some(0)));
+        }
     }
 }
