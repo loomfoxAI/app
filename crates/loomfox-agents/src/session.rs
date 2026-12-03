@@ -1,0 +1,248 @@
+//! Session records: `projects/{project}/sessions/{YYYY-MM-DD-HHMMSS}-{id}.jsonl`.
+//!
+//! One file per session, one JSON object per line, append-only. Times are UTC. Each line has
+//! `ts` (RFC 3339, UTC) and `event`:
+//!
+//! ```text
+//! {"ts":"2026-12-03T14:05:09Z","event":"start","session":"2026-12-03-140509-3fa2c1","agent":"claude",
+//!  "fox":"ren","company":"Kitsune Studio","project":"booking","worktree":"/…/worktrees/ren-fix-auth",
+//!  "task":null,"cmd":"claude --settings …"}
+//! {"ts":"2026-12-03T14:05:12Z","event":"status","status":"working","detail":"UserPromptSubmit"}
+//! {"ts":"2026-12-03T14:06:40Z","event":"status","status":"needs_you","detail":"Claude needs your permission"}
+//! {"ts":"2026-12-03T14:09:02Z","event":"exit","code":0}
+//! ```
+//!
+//! `status` is `working`, `needs_you`, `ready` or `idle`; `detail` is optional. `code` is null
+//! when a signal ended the process. The app and the agent hooks both append; each line is one
+//! `write` on a file opened for appending, so lines from the two don't interleave.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::SessionStatus;
+
+/// What happened.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum SessionEvent {
+    Start {
+        session: String,
+        /// `claude`, `codex`, `shell`, ...
+        agent: String,
+        fox: Option<String>,
+        company: Option<String>,
+        project: Option<String>,
+        worktree: String,
+        task: Option<String>,
+        cmd: String,
+    },
+    Status {
+        status: SessionStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    Exit {
+        code: Option<i32>,
+    },
+}
+
+/// One line of a session file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Record {
+    pub ts: String,
+    #[serde(flatten)]
+    pub event: SessionEvent,
+}
+
+impl Record {
+    pub fn now(event: SessionEvent) -> Self {
+        Self { ts: rfc3339(SystemTime::now()), event }
+    }
+}
+
+/// Appends `event` to the session file at `path`, as one line.
+pub fn append(path: &Path, event: SessionEvent) -> io::Result<()> {
+    let mut line = serde_json::to_string(&Record::now(event)).map_err(io::Error::other)?;
+    line.push('\n');
+    let mut file = OpenOptions::new().append(true).create(true).open(path)?;
+    file.write_all(line.as_bytes())
+}
+
+/// Every record of a session file. Lines that don't parse are skipped.
+pub fn read(path: &Path) -> io::Result<Vec<Record>> {
+    let file = File::open(path)?;
+    Ok(BufReader::new(file).lines().map_while(Result::ok).filter_map(|line| serde_json::from_str(&line).ok()).collect())
+}
+
+/// The last status a session reported, if any.
+pub fn latest_status(records: &[Record]) -> Option<SessionStatus> {
+    records.iter().rev().find_map(|record| match record.event {
+        SessionEvent::Status { status, .. } => Some(status),
+        _ => None,
+    })
+}
+
+/// A new session file in `sessions_dir`.
+#[derive(Clone, Debug)]
+pub struct SessionFile {
+    /// `{YYYY-MM-DD-HHMMSS}-{id}`, also the file stem.
+    pub id: String,
+    pub path: PathBuf,
+}
+
+impl SessionFile {
+    /// Picks a name in `sessions_dir` (creating the folder) without writing the file yet.
+    pub fn new(sessions_dir: &Path) -> io::Result<Self> {
+        std::fs::create_dir_all(sessions_dir)?;
+        let now = SystemTime::now();
+        let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let (date, time) = civil(since_epoch.as_secs());
+        // Short and unique enough within one second: nanoseconds mixed with the process id.
+        let entropy = since_epoch.subsec_nanos() ^ std::process::id().rotate_left(16);
+        let id = format!("{date}-{}-{:06x}", time.replace(':', ""), entropy & 0xff_ffff);
+        Ok(Self { path: sessions_dir.join(format!("{id}.jsonl")), id })
+    }
+}
+
+/// Follows a session file as other processes append to it.
+#[derive(Debug)]
+pub struct Tail {
+    path: PathBuf,
+    offset: u64,
+}
+
+impl Tail {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into(), offset: 0 }
+    }
+
+    /// Records appended since the last call. Only whole lines are read, so a line still being
+    /// written is picked up next time.
+    pub fn poll(&mut self) -> Vec<Record> {
+        let Ok(mut file) = File::open(&self.path) else {
+            return Vec::new();
+        };
+        let Ok(len) = file.metadata().map(|meta| meta.len()) else {
+            return Vec::new();
+        };
+        if len <= self.offset || file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return Vec::new();
+        }
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_err() {
+            return Vec::new();
+        }
+        let Some(end) = text.rfind('\n') else {
+            return Vec::new();
+        };
+        self.offset += end as u64 + 1;
+        text[..end].lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+    }
+}
+
+/// `2026-12-03T14:05:09Z`.
+pub fn rfc3339(time: SystemTime) -> String {
+    let secs = time.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let (date, time) = civil(secs);
+    format!("{date}T{time}Z")
+}
+
+/// UTC date (`YYYY-MM-DD`) and time (`HH:MM:SS`) for seconds since the Unix epoch, by Howard
+/// Hinnant's days-to-civil algorithm.
+fn civil(secs: u64) -> (String, String) {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (format!("{year:04}-{month:02}-{day:02}"), format!("{:02}:{:02}:{:02}", rem / 3600, (rem % 3600) / 60, rem % 60))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start() -> SessionEvent {
+        SessionEvent::Start {
+            session: "s1".into(),
+            agent: "claude".into(),
+            fox: Some("ren".into()),
+            company: Some("Kitsune".into()),
+            project: Some("booking".into()),
+            worktree: "/p/worktrees/ren-x".into(),
+            task: None,
+            cmd: "claude".into(),
+        }
+    }
+
+    #[test]
+    fn civil_dates() {
+        assert_eq!(civil(0), ("1970-01-01".into(), "00:00:00".into()));
+        assert_eq!(civil(951_782_400), ("2000-02-29".into(), "00:00:00".into()));
+        assert_eq!(civil(1_796_303_109), ("2026-12-03".into(), "13:05:09".into()));
+    }
+
+    #[test]
+    fn round_trips_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SessionFile::new(&dir.path().join("sessions")).unwrap();
+        assert!(file.path.to_string_lossy().ends_with(".jsonl"));
+        append(&file.path, start()).unwrap();
+        append(&file.path, SessionEvent::Status { status: SessionStatus::Working, detail: None }).unwrap();
+        append(&file.path, SessionEvent::Status { status: SessionStatus::NeedsYou, detail: Some("permission".into()) })
+            .unwrap();
+        append(&file.path, SessionEvent::Exit { code: Some(0) }).unwrap();
+
+        let records = read(&file.path).unwrap();
+        assert_eq!(records.len(), 4);
+        assert_eq!(records[0].event, start());
+        assert_eq!(latest_status(&records), Some(SessionStatus::NeedsYou));
+        assert_eq!(records[3].event, SessionEvent::Exit { code: Some(0) });
+        assert!(records[0].ts.ends_with('Z') && records[0].ts.len() == 20);
+    }
+
+    #[test]
+    fn writes_the_documented_shape() {
+        let line = serde_json::to_value(Record {
+            ts: "t".into(),
+            event: SessionEvent::Status { status: SessionStatus::NeedsYou, detail: None },
+        })
+        .unwrap();
+        assert_eq!(line, serde_json::json!({"ts": "t", "event": "status", "status": "needs_you"}));
+        let exit = serde_json::to_value(Record { ts: "t".into(), event: SessionEvent::Exit { code: None } }).unwrap();
+        assert_eq!(exit, serde_json::json!({"ts": "t", "event": "exit", "code": null}));
+        let parsed: Record =
+            serde_json::from_str(r#"{"ts":"t","event":"status","status":"ready","detail":"Stop"}"#).unwrap();
+        assert_eq!(parsed.event, SessionEvent::Status { status: SessionStatus::Ready, detail: Some("Stop".into()) });
+    }
+
+    #[test]
+    fn tail_reads_only_new_whole_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut tail = Tail::new(&path);
+        assert!(tail.poll().is_empty());
+        append(&path, start()).unwrap();
+        assert_eq!(tail.poll().len(), 1);
+        assert!(tail.poll().is_empty());
+        // Half a line: not read until it ends.
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        file.write_all(br#"{"ts":"t","event":"exit","#).unwrap();
+        assert!(tail.poll().is_empty());
+        file.write_all(b"\"code\":3}\n").unwrap();
+        assert_eq!(tail.poll()[0].event, SessionEvent::Exit { code: Some(3) });
+        // Garbage lines are skipped.
+        file.write_all(b"not json\n").unwrap();
+        assert!(tail.poll().is_empty());
+    }
+}

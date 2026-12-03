@@ -1,0 +1,212 @@
+//! Agents report their state by running the loomfox binary in hook mode, which appends a
+//! `status` event to the session file:
+//!
+//! ```text
+//! loomfox hook --session <file.jsonl> --claude <HookEvent>   # JSON from Claude Code on stdin
+//! loomfox hook --session <file.jsonl> --codex <payload-json> # Codex `notify` appends the payload
+//! loomfox hook --session <file.jsonl> --status needs_you [--detail <text>]
+//! ```
+//!
+//! Claude Code gets the hooks through `claude --settings <file>` with [`claude_settings`];
+//! Codex gets them through `codex -c notify=[...]` with [`codex_notify_override`]. Neither
+//! touches the user's own settings files.
+
+use std::io::Read;
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use crate::SessionStatus;
+use crate::session::{self, SessionEvent};
+
+/// The Claude Code hook events Loomfox listens to, and the status each means.
+pub const CLAUDE_HOOKS: [(&str, SessionStatus); 6] = [
+    ("SessionStart", SessionStatus::Idle),
+    ("UserPromptSubmit", SessionStatus::Working),
+    ("PreToolUse", SessionStatus::Working),
+    // After you answer a permission prompt the tool runs; this moves the tab off "needs you".
+    ("PostToolUse", SessionStatus::Working),
+    ("Notification", SessionStatus::NeedsYou),
+    ("Stop", SessionStatus::Ready),
+];
+
+pub fn claude_status(event: &str) -> Option<SessionStatus> {
+    CLAUDE_HOOKS.iter().find(|(name, _)| *name == event).map(|(_, status)| *status)
+}
+
+/// Quotes `text` for a POSIX shell.
+pub fn sh_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// The `--settings` JSON for one Claude Code session: a command hook per event in
+/// [`CLAUDE_HOOKS`] that runs `loomfox hook`.
+pub fn claude_settings(loomfox: &Path, session: &Path) -> Value {
+    let mut hooks = serde_json::Map::new();
+    for (event, _) in CLAUDE_HOOKS {
+        let command = format!(
+            "{} hook --session {} --claude {event}",
+            sh_quote(&loomfox.to_string_lossy()),
+            sh_quote(&session.to_string_lossy())
+        );
+        hooks.insert(
+            event.to_string(),
+            json!([{ "hooks": [{ "type": "command", "command": command, "timeout": 10 }] }]),
+        );
+    }
+    json!({ "hooks": hooks })
+}
+
+/// The `-c` value that points Codex's `notify` at `loomfox hook --codex` for one session.
+/// Codex parses it as TOML; JSON strings are valid TOML basic strings.
+pub fn codex_notify_override(loomfox: &Path, session: &Path) -> String {
+    let argv = [
+        loomfox.to_string_lossy().to_string(),
+        "hook".into(),
+        "--session".into(),
+        session.to_string_lossy().to_string(),
+        "--codex".into(),
+    ];
+    let items: Vec<String> = argv.iter().map(|arg| serde_json::to_string(arg).unwrap_or_default()).collect();
+    format!("notify=[{}]", items.join(","))
+}
+
+/// Runs hook mode with the arguments after `hook`. Reads stdin only for `--claude`.
+pub fn run(args: &[String], stdin: impl Read) -> Result<(), String> {
+    let mut session = None;
+    let mut claude = None;
+    let mut codex = None;
+    let mut status = None;
+    let mut detail = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().cloned().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--session" => session = Some(value()?),
+            "--claude" => claude = Some(value()?),
+            "--codex" => codex = Some(value()?),
+            "--status" => status = Some(value()?),
+            "--detail" => detail = Some(value()?),
+            other => return Err(format!("unknown argument {other}")),
+        }
+    }
+    let session = session.ok_or("--session is required")?;
+
+    let event = if let Some(event) = claude {
+        let Some(status) = claude_status(&event) else {
+            return Ok(());
+        };
+        let mut input = String::new();
+        let _ = stdin.take(1 << 20).read_to_string(&mut input);
+        let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+        let detail = payload.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or(event);
+        SessionEvent::Status { status, detail: Some(detail) }
+    } else if let Some(payload) = codex {
+        let payload: Value = serde_json::from_str(&payload).map_err(|error| format!("codex payload: {error}"))?;
+        // Codex documents only `agent-turn-complete` so far.
+        if payload.get("type").and_then(Value::as_str) != Some("agent-turn-complete") {
+            return Ok(());
+        }
+        let detail = payload.get("last-assistant-message").and_then(Value::as_str).map(|text| truncate(text, 200));
+        SessionEvent::Status { status: SessionStatus::Ready, detail }
+    } else if let Some(status) = status {
+        let status: SessionStatus =
+            serde_json::from_value(Value::String(status.clone())).map_err(|_| format!("unknown status {status}"))?;
+        SessionEvent::Status { status, detail }
+    } else {
+        return Err("one of --claude, --codex or --status is required".into());
+    };
+    session::append(Path::new(&session), event).map_err(|error| format!("{session}: {error}"))
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::{latest_status, read};
+
+    fn args(list: &[&str]) -> Vec<String> {
+        list.iter().map(|arg| arg.to_string()).collect()
+    }
+
+    #[test]
+    fn claude_events_map_to_statuses() {
+        assert_eq!(claude_status("Notification"), Some(SessionStatus::NeedsYou));
+        assert_eq!(claude_status("Stop"), Some(SessionStatus::Ready));
+        assert_eq!(claude_status("UserPromptSubmit"), Some(SessionStatus::Working));
+        assert_eq!(claude_status("PreToolUse"), Some(SessionStatus::Working));
+        assert_eq!(claude_status("SessionStart"), Some(SessionStatus::Idle));
+        assert_eq!(claude_status("SessionEnd"), None);
+    }
+
+    #[test]
+    fn claude_hook_appends_status_with_the_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let stdin = r#"{"hook_event_name":"Notification","message":"Claude needs your permission","notification_type":"permission_prompt"}"#;
+        run(&args(&["--session", file.to_str().unwrap(), "--claude", "Notification"]), stdin.as_bytes()).unwrap();
+        run(&args(&["--session", file.to_str().unwrap(), "--claude", "Stop"]), "{}".as_bytes()).unwrap();
+        let records = read(&file).unwrap();
+        assert_eq!(
+            records[0].event,
+            SessionEvent::Status {
+                status: SessionStatus::NeedsYou,
+                detail: Some("Claude needs your permission".into())
+            }
+        );
+        assert_eq!(
+            records[1].event,
+            SessionEvent::Status { status: SessionStatus::Ready, detail: Some("Stop".into()) }
+        );
+    }
+
+    #[test]
+    fn codex_turn_complete_is_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let payload = r#"{"type":"agent-turn-complete","thread-id":"t","turn-id":"1","cwd":"/x","input-messages":["hi"],"last-assistant-message":"Done."}"#;
+        run(&args(&["--session", file.to_str().unwrap(), "--codex", payload]), "".as_bytes()).unwrap();
+        run(&args(&["--session", file.to_str().unwrap(), "--codex", r#"{"type":"other"}"#]), "".as_bytes()).unwrap();
+        let records = read(&file).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].event,
+            SessionEvent::Status { status: SessionStatus::Ready, detail: Some("Done.".into()) }
+        );
+    }
+
+    #[test]
+    fn explicit_status_and_bad_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let session = file.to_str().unwrap();
+        run(&args(&["--session", session, "--status", "needs_you", "--detail", "look"]), "".as_bytes()).unwrap();
+        assert_eq!(latest_status(&read(&file).unwrap()), Some(SessionStatus::NeedsYou));
+        assert!(run(&args(&["--session", session, "--status", "sleepy"]), "".as_bytes()).is_err());
+        assert!(run(&args(&["--status", "ready"]), "".as_bytes()).is_err());
+        assert!(run(&args(&["--session"]), "".as_bytes()).is_err());
+    }
+
+    #[test]
+    fn settings_and_notify_point_at_the_session() {
+        let exe = Path::new("/Apps/Loom fox/loomfox");
+        let session = Path::new("/p/sessions/a'b.jsonl");
+        let settings = claude_settings(exe, session);
+        let command = settings["hooks"]["Notification"][0]["hooks"][0]["command"].as_str().unwrap();
+        assert_eq!(
+            command,
+            r"'/Apps/Loom fox/loomfox' hook --session '/p/sessions/a'\''b.jsonl' --claude Notification"
+        );
+        assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["type"], "command");
+        assert_eq!(settings["hooks"].as_object().unwrap().len(), CLAUDE_HOOKS.len());
+
+        let notify = codex_notify_override(exe, Path::new("/p/s.jsonl"));
+        assert_eq!(notify, r#"notify=["/Apps/Loom fox/loomfox","hook","--session","/p/s.jsonl","--codex"]"#);
+    }
+}

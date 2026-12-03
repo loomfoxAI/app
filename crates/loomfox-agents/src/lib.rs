@@ -4,6 +4,9 @@
 //! `loomfox-term`; reading agent state (waiting on you, thinking) from the agent itself comes
 //! later, so status is derived from the process alone.
 
+pub mod hook;
+pub mod session;
+
 use std::fmt;
 use std::path::PathBuf;
 
@@ -40,7 +43,8 @@ impl fmt::Display for AgentKind {
 }
 
 /// Where a session stands, in the order the UI sorts them: what needs you first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     /// Waiting on a person: a question, a permission prompt, a review.
     NeedsYou,
@@ -61,6 +65,20 @@ impl SessionStatus {
             None => SessionStatus::Working,
             Some(Some(0)) => SessionStatus::Ready,
             Some(_) => SessionStatus::NeedsYou,
+        }
+    }
+
+    /// What a tab shows. The process exit wins (0 is ready, anything else needs you). While it
+    /// runs, the agent's latest reported status counts; without one, a shell sitting at a
+    /// prompt is idle and an agent is working.
+    pub fn effective(is_shell: bool, reported: Option<SessionStatus>, exit: Option<Option<i32>>) -> Self {
+        if exit.is_some() {
+            return Self::from_exit(exit);
+        }
+        match reported {
+            Some(status) => status,
+            None if is_shell => SessionStatus::Idle,
+            None => SessionStatus::Working,
         }
     }
 
@@ -101,7 +119,10 @@ mod tests {
     fn statuses_sort_needs_you_first() {
         let mut statuses = [SessionStatus::Idle, SessionStatus::Ready, SessionStatus::NeedsYou, SessionStatus::Working];
         statuses.sort();
-        assert_eq!(statuses, [SessionStatus::NeedsYou, SessionStatus::Working, SessionStatus::Ready, SessionStatus::Idle]);
+        assert_eq!(
+            statuses,
+            [SessionStatus::NeedsYou, SessionStatus::Working, SessionStatus::Ready, SessionStatus::Idle]
+        );
     }
 
     #[test]
@@ -117,6 +138,24 @@ mod tests {
         assert_eq!(SessionStatus::from_exit(Some(Some(0))), SessionStatus::Ready);
         assert_eq!(SessionStatus::from_exit(Some(Some(127))), SessionStatus::NeedsYou);
         assert_eq!(SessionStatus::from_exit(Some(None)), SessionStatus::NeedsYou);
+    }
+
+    #[test]
+    fn effective_status_precedence() {
+        use SessionStatus::*;
+        assert_eq!(SessionStatus::effective(true, None, None), Idle);
+        assert_eq!(SessionStatus::effective(false, None, None), Working);
+        assert_eq!(SessionStatus::effective(false, Some(NeedsYou), None), NeedsYou);
+        assert_eq!(SessionStatus::effective(false, Some(Ready), None), Ready);
+        // The process exit beats whatever the agent said last.
+        assert_eq!(SessionStatus::effective(false, Some(Working), Some(Some(0))), Ready);
+        assert_eq!(SessionStatus::effective(false, Some(Ready), Some(Some(1))), NeedsYou);
+        assert_eq!(SessionStatus::effective(true, None, Some(None)), NeedsYou);
+    }
+
+    #[test]
+    fn statuses_serialize_snake_case() {
+        assert_eq!(serde_json::to_string(&SessionStatus::NeedsYou).unwrap(), "\"needs_you\"");
     }
 
     #[test]

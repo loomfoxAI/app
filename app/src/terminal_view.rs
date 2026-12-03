@@ -5,17 +5,20 @@
 //! own column, so a fallback font with other advances can't push the rest of the row out of line.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, StrikethroughStyle, TextAlign, TextRun,
-    UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, StrikethroughStyle, TextAlign,
+    TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, size,
 };
+use loomfox_agents::hook;
+use loomfox_agents::session::{self, SessionEvent, SessionFile, Tail};
 use loomfox_agents::{AgentKind, SessionStatus};
 use loomfox_term::{
-    CellSnapshot, CursorShape, GridSize, KeyInput, Palette, Rgb, Snapshot, SpawnSpec, TermColor, Terminal, key_to_bytes,
+    CellSnapshot, CursorShape, GridSize, KeyInput, Palette, Rgb, Snapshot, SpawnSpec, TermColor, TermEvent, Terminal,
+    key_to_bytes,
 };
 
 const FONT_SIZE: f32 = 13.0;
@@ -24,6 +27,8 @@ const PADDING: f32 = 12.0;
 /// After a burst of output, wait this long before the next redraw, so a flood of output
 /// redraws at most ~120 times a second.
 const REDRAW_THROTTLE: Duration = Duration::from_millis(8);
+/// How often a tab reads its session file for new statuses.
+const SESSION_POLL: Duration = Duration::from_millis(400);
 
 /// What a tab runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,11 +40,41 @@ pub enum Launch {
     Agent(AgentKind),
 }
 
+impl Launch {
+    /// The `agent` field of the session record.
+    pub fn agent_name(&self) -> String {
+        match self {
+            Launch::Shell => "shell".into(),
+            Launch::Agent(agent) => agent.command().to_string(),
+        }
+    }
+}
+
+/// Where a tab records its session: a new file in the project's `sessions/`.
+pub struct Record {
+    pub file: SessionFile,
+    pub fox: Option<String>,
+    pub company: Option<String>,
+    pub project: Option<String>,
+}
+
+/// A tab's session file, followed for the statuses the agent's hooks append.
+struct Session {
+    path: PathBuf,
+    tail: Tail,
+    reported: Option<SessionStatus>,
+    detail: Option<String>,
+}
+
+/// The tab's process ended; the shell refreshes git status then.
+pub struct Exited;
+
 pub struct TerminalView {
     terminal: Option<Terminal>,
     /// Why the process could not start.
     error: Option<String>,
     launch: Launch,
+    session: Option<Session>,
     /// Shown as the title until the program sets one.
     name: String,
     focus: FocusHandle,
@@ -49,11 +84,29 @@ pub struct TerminalView {
     scroll_remainder: f32,
 }
 
+impl EventEmitter<Exited> for TerminalView {}
+
+/// The command an agent tab runs, with Loomfox's hooks pointed at the session file.
+fn agent_command(agent: &AgentKind, session: Option<&Path>) -> String {
+    let command = agent.command().to_string();
+    let (Some(session), Ok(exe)) = (session, std::env::current_exe()) else {
+        return command;
+    };
+    match agent {
+        AgentKind::Claude => {
+            format!("{command} --settings {}", hook::sh_quote(&hook::claude_settings(&exe, session).to_string()))
+        },
+        AgentKind::Codex => format!("{command} -c {}", hook::sh_quote(&hook::codex_notify_override(&exe, session))),
+        AgentKind::Other(_) => command,
+    }
+}
+
 impl TerminalView {
     pub fn new(
         launch: Launch,
         cwd: PathBuf,
         env: HashMap<String, String>,
+        record: Option<Record>,
         mono: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -62,17 +115,39 @@ impl TerminalView {
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| shell.clone());
-        let (args, name) = match &launch {
-            Launch::Shell => (vec!["-l".to_string()], shell_name.clone()),
+        let session_path = record.as_ref().map(|record| record.file.path.clone());
+        let (args, name, cmd) = match &launch {
+            Launch::Shell => (vec!["-l".to_string()], shell_name.clone(), format!("{shell} -l")),
             Launch::Agent(agent) => {
-                let command = agent.command();
+                let bare = agent.command();
+                let command = agent_command(agent, session_path.as_deref());
                 let script = format!(
-                    "command -v {command} >/dev/null 2>&1 || {{ printf '\\033[33mloomfox: `{command}` is not on your PATH \
+                    "command -v {bare} >/dev/null 2>&1 || {{ printf '\\033[33mloomfox: `{bare}` is not on your PATH \
                      (looked up with {shell_name} -l). Install it, then open a new tab.\\033[0m\\n'; exit 127; }}; exec {command}"
                 );
-                (vec!["-lc".to_string(), script], agent.label().to_string())
+                (vec!["-lc".to_string(), script], agent.label().to_string(), command)
             },
         };
+        let mut env = env;
+        if let Some(path) = &session_path {
+            env.insert("LOOMFOX_SESSION".into(), path.to_string_lossy().to_string());
+        }
+        let session = record.map(|record| {
+            let start = SessionEvent::Start {
+                session: record.file.id.clone(),
+                agent: launch.agent_name(),
+                fox: record.fox,
+                company: record.company,
+                project: record.project,
+                worktree: cwd.to_string_lossy().to_string(),
+                task: None,
+                cmd: cmd.clone(),
+            };
+            if let Err(error) = session::append(&record.file.path, start) {
+                eprintln!("loomfox: could not write {}: {error}", record.file.path.display());
+            }
+            Session { tail: Tail::new(&record.file.path), path: record.file.path, reported: None, detail: None }
+        });
         let spec = SpawnSpec { program: shell, args, cwd, env, title: None };
         let (terminal, error) = match Terminal::spawn(spec, GridSize::default()) {
             Ok(terminal) => (Some(terminal), None),
@@ -90,6 +165,13 @@ impl TerminalView {
                         if let Some(terminal) = view.terminal.as_mut() {
                             batch.iter().for_each(|event| terminal.apply(event));
                         }
+                        if let Some(code) = batch.iter().find_map(|event| match event {
+                            TermEvent::Exited(code) => Some(*code),
+                            _ => None,
+                        }) {
+                            view.record_exit(code);
+                            cx.emit(Exited);
+                        }
                         cx.notify();
                     });
                     if applied.is_err() {
@@ -100,15 +182,55 @@ impl TerminalView {
             })
             .detach();
         }
+        if session.is_some() {
+            // Follow the statuses the agent's hooks append.
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(SESSION_POLL).await;
+                    if this.update(cx, |view, cx| view.poll_session(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         Self {
             terminal,
             error,
             launch,
+            session,
             name,
             focus: cx.focus_handle(),
             mono,
             palette: Palette::loomfox(),
             scroll_remainder: 0.0,
+        }
+    }
+
+    fn record_exit(&mut self, code: Option<i32>) {
+        if let Some(session) = &mut self.session {
+            // Statuses appended before the exit still count for the detail line.
+            session.tail.poll();
+            if let Err(error) = session::append(&session.path, SessionEvent::Exit { code }) {
+                eprintln!("loomfox: could not write {}: {error}", session.path.display());
+            }
+        }
+    }
+
+    fn poll_session(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        let mut changed = false;
+        for record in session.tail.poll() {
+            if let SessionEvent::Status { status, detail } = record.event {
+                changed |= session.reported != Some(status) || session.detail != detail;
+                session.reported = Some(status);
+                session.detail = detail;
+            }
+        }
+        if changed {
+            cx.notify();
         }
     }
 
@@ -126,11 +248,24 @@ impl TerminalView {
             .to_string()
     }
 
+    /// The process exit first, then what the agent last reported, then running (idle for a
+    /// shell at its prompt, working for an agent).
     pub fn status(&self) -> SessionStatus {
-        match &self.terminal {
-            Some(terminal) => SessionStatus::from_exit(terminal.exit()),
-            None => SessionStatus::NeedsYou,
-        }
+        let Some(terminal) = &self.terminal else {
+            return SessionStatus::NeedsYou;
+        };
+        let reported = self.session.as_ref().and_then(|session| session.reported);
+        SessionStatus::effective(self.launch == Launch::Shell, reported, terminal.exit())
+    }
+
+    /// What the agent said with its last status, such as Claude's notification message.
+    pub fn status_detail(&self) -> Option<&str> {
+        self.session.as_ref().and_then(|session| session.detail.as_deref())
+    }
+
+    #[cfg(feature = "screenshot")]
+    pub fn session_path(&self) -> Option<&Path> {
+        self.session.as_ref().map(|session| session.path.as_path())
     }
 
     /// Types `text` into the program, for the screenshot check.
@@ -142,7 +277,9 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(terminal) = &self.terminal else { return };
+        let Some(terminal) = &self.terminal else {
+            return;
+        };
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         if modifiers.platform {
@@ -179,7 +316,9 @@ impl TerminalView {
     }
 
     fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(terminal) = &self.terminal else { return };
+        let Some(terminal) = &self.terminal else {
+            return;
+        };
         let delta = event.delta.pixel_delta(px(LINE_HEIGHT)).y;
         self.scroll_remainder += f32::from(delta) / LINE_HEIGHT;
         let lines = self.scroll_remainder.trunc();
@@ -188,6 +327,16 @@ impl TerminalView {
             // Scrolling up (positive delta) goes back into history.
             terminal.scroll(lines as i32);
             cx.notify();
+        }
+    }
+}
+
+impl Drop for TerminalView {
+    /// A tab closed while its process ran: the process is hung up on, so record that.
+    fn drop(&mut self) {
+        let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none());
+        if running && let Some(session) = &self.session {
+            let _ = session::append(&session.path, SessionEvent::Exit { code: None });
         }
     }
 }
@@ -237,7 +386,9 @@ impl Render for TerminalView {
         let mono = self.mono.clone();
         let palette = self.palette.clone();
         let exit_line = exit.map(|code| match code {
-            Some(code) => format!("Process exited with code {code}. Close the tab, or open a new one with +."),
+            Some(code) => {
+                format!("Process exited with code {code}. Close the tab, or open a new one with +.")
+            },
             None => "Process was stopped by a signal. Close the tab, or open a new one with +.".to_string(),
         });
         root.flex()
@@ -246,7 +397,9 @@ impl Render for TerminalView {
                 canvas(
                     move |bounds, window, cx| prepaint(&view, &mono, bounds, window, cx),
                     // No cursor once the program is gone.
-                    move |bounds, frame, window, cx| paint(frame, &palette, focused, exit.is_some(), bounds, window, cx),
+                    move |bounds, frame, window, cx| {
+                        paint(frame, &palette, focused, exit.is_some(), bounds, window, cx)
+                    },
                 )
                 .flex_1()
                 .min_h_0()
@@ -276,14 +429,18 @@ struct Frame {
 }
 
 /// Measures a cell, resizes the PTY to fit `bounds`, and takes the screen.
-fn prepaint(view: &Entity<TerminalView>, mono: &SharedString, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Frame {
+fn prepaint(
+    view: &Entity<TerminalView>,
+    mono: &SharedString,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Frame {
     let font = gpui::font(mono.clone());
     let text_system = window.text_system();
     let font_id = text_system.resolve_font(&font);
-    let cell_width = text_system
-        .advance(font_id, px(FONT_SIZE), 'm')
-        .map(|advance| advance.width)
-        .unwrap_or(px(FONT_SIZE * 0.6));
+    let cell_width =
+        text_system.advance(font_id, px(FONT_SIZE), 'm').map(|advance| advance.width).unwrap_or(px(FONT_SIZE * 0.6));
     let usable = size(bounds.size.width - px(PADDING * 2.0), bounds.size.height - px(PADDING * 2.0));
     let cols = (f32::from(usable.width) / f32::from(cell_width)).floor().max(1.0) as u16;
     let rows = (f32::from(usable.height) / LINE_HEIGHT).floor().max(1.0) as u16;
@@ -300,8 +457,18 @@ fn prepaint(view: &Entity<TerminalView>, mono: &SharedString, bounds: Bounds<Pix
     Frame { snapshot, font, cell_width }
 }
 
-fn paint(frame: Frame, palette: &Palette, focused: bool, exited: bool, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
-    let Some(snapshot) = frame.snapshot else { return };
+fn paint(
+    frame: Frame,
+    palette: &Palette,
+    focused: bool,
+    exited: bool,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(snapshot) = frame.snapshot else {
+        return;
+    };
     let cell_width = frame.cell_width;
     let line_height = px(LINE_HEIGHT);
     let origin = bounds.origin + point(px(PADDING), px(PADDING));
@@ -334,7 +501,9 @@ fn paint(frame: Frame, palette: &Palette, focused: bool, exited: bool, bounds: B
             CursorShape::Block if focused => fill(Bounds::new(at, size(width, line_height)), color),
             CursorShape::Block => outline(Bounds::new(at, size(width, line_height)), color, gpui::BorderStyle::Solid),
             CursorShape::Beam => fill(Bounds::new(at, size(px(2.0), line_height)), color),
-            CursorShape::Underline => fill(Bounds::new(at + point(px(0.0), line_height - px(2.0)), size(width, px(2.0))), color),
+            CursorShape::Underline => {
+                fill(Bounds::new(at + point(px(0.0), line_height - px(2.0)), size(width, px(2.0))), color)
+            },
         };
         window.paint_quad(quad);
     }

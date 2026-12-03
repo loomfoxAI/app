@@ -1,100 +1,102 @@
-//! What the Code mode shell shows, read from `~/loomfox` through loomfox-core. Where the folder
-//! has nothing yet (no companies, no worktrees), sample rows stand in and say so.
+//! What the Code mode shell shows, read from the Loomfox folder through loomfox-core and git.
+//! Loading runs git, so the app calls [`load`] and [`statuses`] off the UI thread (except once
+//! at startup).
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
-use loomfox_core::Loomfox;
+use loomfox_core::git::{self, GitStatus};
+use loomfox_core::{Loomfox, WorktreeKind};
 
+/// `LOOMFOX_ROOT` if set, else `~/loomfox`.
+pub fn root() -> Option<PathBuf> {
+    std::env::var_os("LOOMFOX_ROOT").map(PathBuf::from).or_else(Loomfox::default_root)
+}
+
+#[derive(Clone)]
 pub struct CompanyView {
     pub name: String,
     pub initials: String,
-    /// The company folder; `None` for a sample company.
-    pub path: Option<PathBuf>,
-    pub projects: Vec<String>,
-    pub worktrees: Vec<WorktreeRow>,
-    /// The worktree rows are samples, not read from disk.
-    pub sample_worktrees: bool,
-    main_repo: Option<PathBuf>,
-}
-
-pub struct WorktreeRow {
-    pub fox: String,
-    pub branch: String,
     pub path: PathBuf,
+    pub foxes: Vec<String>,
+    pub projects: Vec<ProjectView>,
+    /// Every code project's worktrees, project by project, each project's main checkout first.
+    pub rows: Vec<WorktreeRow>,
 }
 
-impl WorktreeRow {
-    /// Sample rows name folders that may not exist.
-    pub fn exists(&self) -> bool {
-        self.path.is_dir()
-    }
+#[derive(Clone)]
+pub struct ProjectView {
+    pub name: String,
+    pub path: PathBuf,
+    /// `repo/`, for code projects.
+    pub repo: Option<PathBuf>,
+    /// The branch checked out in `repo/`, the default base for a new worktree.
+    pub current_branch: Option<String>,
+    /// Git's message if listing the worktrees failed.
+    pub error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct WorktreeRow {
+    /// Index into the company's `projects`.
+    pub project: usize,
+    pub kind: WorktreeKind,
+    pub fox: Option<String>,
+    /// The branch, else the detached HEAD or folder name.
+    pub label: String,
+    pub path: PathBuf,
+    pub exists: bool,
 }
 
 impl CompanyView {
-    /// Where "main · your shell" runs: the first project's repo, else the company folder.
-    pub fn main_dir(&self) -> Option<PathBuf> {
-        self.main_repo.clone().or_else(|| self.path.clone())
+    pub fn code_projects(&self) -> impl Iterator<Item = (usize, &ProjectView)> {
+        self.projects.iter().enumerate().filter(|(_, project)| project.repo.is_some())
     }
 }
 
-const SAMPLE_COMPANIES: [(&str, &str); 4] =
-    [("Kitsune Studio", "KS"), ("Crane Robotics", "CR"), ("Badger Design", "BD"), ("den-labs", "DL")];
-
-/// Every company of every globe, or the samples if there are none.
-pub fn load() -> Vec<CompanyView> {
-    let root = std::env::var_os("LOOMFOX_ROOT").map(PathBuf::from).or_else(Loomfox::default_root);
-    let companies: Vec<CompanyView> = root
-        .and_then(|root| Loomfox::open(root).ok())
-        .map(|loomfox| loomfox.globes().iter().flat_map(|globe| globe.companies()).map(from_core).collect())
-        .unwrap_or_default();
-    if companies.is_empty() { samples() } else { companies }
-}
-
-fn from_core(company: loomfox_core::Company) -> CompanyView {
-    let foxes: Vec<String> = company.foxes().into_iter().map(|fox| fox.name).collect();
-    let projects = company.projects();
-    let worktrees: Vec<WorktreeRow> = projects
-        .iter()
-        .flat_map(|project| project.worktrees(&foxes))
-        .map(|tree| WorktreeRow {
-            fox: tree.fox.unwrap_or_else(|| "you".into()),
-            branch: tree.branch,
-            path: tree.path,
-        })
-        .collect();
-    let sample_worktrees = worktrees.is_empty();
-    let base = company.path.join("projects/booking/worktrees");
-    CompanyView {
-        initials: company.initials(),
-        main_repo: projects.iter().find_map(|project| project.repo()),
-        projects: projects.into_iter().map(|project| project.name).collect(),
-        worktrees: if sample_worktrees { sample_worktrees_in(&base) } else { worktrees },
-        sample_worktrees,
-        name: company.name,
-        path: Some(company.path),
-    }
-}
-
-fn samples() -> Vec<CompanyView> {
-    SAMPLE_COMPANIES
-        .iter()
-        .map(|(name, initials)| CompanyView {
-            name: name.to_string(),
-            initials: initials.to_string(),
-            path: None,
-            projects: vec!["booking".into(), "discovery".into(), "landing".into()],
-            worktrees: sample_worktrees_in(&PathBuf::from("~/loomfox/…/projects/booking/worktrees")),
-            sample_worktrees: true,
-            main_repo: None,
-        })
-        .collect()
-}
-
-fn sample_worktrees_in(base: &std::path::Path) -> Vec<WorktreeRow> {
-    let row = |fox: &str, branch: &str| WorktreeRow {
-        fox: fox.into(),
-        branch: branch.into(),
-        path: base.join(format!("{fox}-{branch}")),
+/// Every company of every globe under `root`.
+pub fn load(root: Option<PathBuf>) -> Vec<CompanyView> {
+    let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else {
+        return Vec::new();
     };
-    vec![row("ren", "fix-auth-redirect"), row("kit", "booking-calendar"), row("mika", "api-tests")]
+    loomfox.globes().iter().flat_map(|globe| globe.companies()).map(company).collect()
+}
+
+fn company(company: loomfox_core::Company) -> CompanyView {
+    let foxes: Vec<String> = company.foxes().into_iter().map(|fox| fox.name).collect();
+    let mut projects = Vec::new();
+    let mut rows = Vec::new();
+    for (ix, project) in company.projects().into_iter().enumerate() {
+        let repo = project.repo();
+        let (trees, error) = match project.code_worktrees(&foxes) {
+            Ok(trees) => (trees, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+        rows.extend(trees.into_iter().map(|tree| WorktreeRow {
+            project: ix,
+            kind: tree.kind,
+            label: tree.label(),
+            fox: tree.fox,
+            exists: tree.exists,
+            path: tree.path,
+        }));
+        projects.push(ProjectView {
+            name: project.name.clone(),
+            current_branch: repo.as_deref().and_then(git::current_branch),
+            repo,
+            path: project.path,
+            error,
+        });
+    }
+    CompanyView { initials: company.initials(), name: company.name, path: company.path, foxes, projects, rows }
+}
+
+/// `git status` for every existing worktree.
+pub fn statuses(companies: &[CompanyView]) -> HashMap<PathBuf, GitStatus> {
+    companies
+        .iter()
+        .flat_map(|company| company.rows.iter())
+        .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
+        .filter_map(|row| Some((row.path.clone(), git::status(&row.path).ok()?)))
+        .collect()
 }

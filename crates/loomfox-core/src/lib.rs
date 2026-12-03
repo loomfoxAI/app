@@ -17,6 +17,7 @@
 //! is an empty list, and an unreadable or missing `*.toml` falls back to the folder name.
 
 mod fs;
+pub mod git;
 mod resolve;
 
 use std::io;
@@ -53,10 +54,7 @@ impl Loomfox {
 
     /// One globe per account, sorted by account name.
     pub fn globes(&self) -> Vec<Globe> {
-        subdirs(&self.root.join("globes"))
-            .into_iter()
-            .map(|(account, path)| Globe { account, path })
-            .collect()
+        subdirs(&self.root.join("globes")).into_iter().map(|(account, path)| Globe { account, path }).collect()
     }
 }
 
@@ -150,6 +148,52 @@ impl Project {
             .collect()
     }
 
+    pub fn sessions_dir(&self) -> PathBuf {
+        self.path.join("sessions")
+    }
+
+    /// The worktrees of a code project: the main checkout (`repo/`) first, then the worktrees
+    /// git knows about, then folders under `worktrees/` that git doesn't know (flagged). A
+    /// project without `repo/` has none. Errors are git's own message.
+    pub fn code_worktrees(&self, foxes: &[String]) -> Result<Vec<CodeWorktree>, String> {
+        let Some(repo) = self.repo() else {
+            return Ok(Vec::new());
+        };
+        let listed = git::list_worktrees(&repo)?;
+        let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let repo_canonical = canonical(&repo);
+        let mut trees: Vec<CodeWorktree> = listed
+            .into_iter()
+            .filter(|tree| !tree.bare)
+            .map(|tree| {
+                let main = canonical(&tree.path) == repo_canonical;
+                let fox = if main {
+                    None
+                } else {
+                    tree.path.file_name().and_then(|name| split_worktree_dir(&name.to_string_lossy(), foxes).0)
+                };
+                CodeWorktree {
+                    kind: if main { WorktreeKind::Main } else { WorktreeKind::Linked },
+                    fox,
+                    branch: tree.branch,
+                    head: tree.head,
+                    exists: tree.path.is_dir() && !tree.prunable,
+                    path: if main { repo.clone() } else { tree.path },
+                }
+            })
+            .collect();
+        trees.sort_by_key(|tree| tree.kind != WorktreeKind::Main);
+        let known: Vec<PathBuf> = trees.iter().map(|tree| canonical(&tree.path)).collect();
+        for (dir, path) in subdirs(&self.path.join("worktrees")) {
+            if known.contains(&canonical(&path)) {
+                continue;
+            }
+            let (fox, _) = split_worktree_dir(&dir, foxes);
+            trees.push(CodeWorktree { kind: WorktreeKind::NotGit, fox, branch: None, head: None, exists: true, path });
+        }
+        Ok(trees)
+    }
+
     /// `sessions/*.jsonl`, oldest first (the file names are dates).
     pub fn sessions(&self) -> Vec<PathBuf> {
         list_dir(&self.path.join("sessions"))
@@ -174,6 +218,44 @@ pub struct Worktree {
     pub fox: Option<String>,
     pub branch: String,
     pub path: PathBuf,
+}
+
+/// What a code worktree is to git.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeKind {
+    /// The repository's own checkout, `repo/`: "main · your shell".
+    Main,
+    /// A worktree git knows about.
+    Linked,
+    /// A folder under `worktrees/` that is not a git worktree.
+    NotGit,
+}
+
+/// A worktree of a code project, from `git worktree list` and the `worktrees/` folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeWorktree {
+    pub kind: WorktreeKind,
+    /// The fox named by the folder (`{fox}-{branch}`); `None` for the main checkout.
+    pub fox: Option<String>,
+    /// `None` when detached or not a git worktree.
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub path: PathBuf,
+    /// False when git still lists it but the folder is gone.
+    pub exists: bool,
+}
+
+impl CodeWorktree {
+    /// The branch, else the short HEAD, else the folder name.
+    pub fn label(&self) -> String {
+        if let Some(branch) = &self.branch {
+            return branch.clone();
+        }
+        if let Some(head) = &self.head {
+            return format!("detached {}", &head[..head.len().min(7)]);
+        }
+        self.path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default()
+    }
 }
 
 /// Splits `{fox}-{branch}`. A known fox name wins (longest first); otherwise the first `-`.
@@ -207,11 +289,7 @@ pub fn initials(name: &str) -> String {
 
 /// Subdirectories of `dir` as `(name, path)`, sorted by name, hidden ones skipped.
 fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
-    list_dir(dir)
-        .into_iter()
-        .filter(|entry| entry.is_dir)
-        .map(|entry| (entry.name, entry.path))
-        .collect()
+    list_dir(dir).into_iter().filter(|entry| entry.is_dir).map(|entry| (entry.name, entry.path)).collect()
 }
 
 /// A top-level string value from a TOML file, if the file reads and parses and has it.
@@ -323,6 +401,41 @@ mod tests {
         let split: Vec<(Option<&str>, &str)> =
             worktrees.iter().map(|tree| (tree.fox.as_deref(), tree.branch.as_str())).collect();
         assert_eq!(split, [(Some("ren"), "fix-auth"), (Some("sly-fox"), "landing"), (Some("stranger"), "feature")]);
+    }
+
+    #[test]
+    fn code_worktrees_from_git_and_the_folder() {
+        let project_dir = crate::git::tests::project_with_repo();
+        let project =
+            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        let foxes = vec!["ren".to_string(), "sly-fox".to_string()];
+
+        // Just the main checkout.
+        let trees = project.code_worktrees(&foxes).unwrap();
+        assert_eq!(trees.len(), 1);
+        assert_eq!((trees[0].kind, trees[0].branch.as_deref()), (WorktreeKind::Main, Some("main")));
+
+        crate::git::add_worktree(&project.path, Some("sly-fox"), "sly-fox/landing", "main").unwrap();
+        fixture::mkdir(&project.path, "worktrees/ren-stray");
+        let trees = project.code_worktrees(&foxes).unwrap();
+        let summary: Vec<(WorktreeKind, Option<&str>, String)> =
+            trees.iter().map(|tree| (tree.kind, tree.fox.as_deref(), tree.label())).collect();
+        assert_eq!(
+            summary,
+            [
+                (WorktreeKind::Main, None, "main".to_string()),
+                (WorktreeKind::Linked, Some("sly-fox"), "sly-fox/landing".to_string()),
+                (WorktreeKind::NotGit, Some("ren"), "ren-stray".to_string()),
+            ]
+        );
+        assert!(trees.iter().all(|tree| tree.exists));
+    }
+
+    #[test]
+    fn projects_without_a_repo_have_no_code_worktrees() {
+        let dir = fixture::loomfox();
+        let project = Project { name: "x".into(), kind: None, path: dir.path().join("nowhere") };
+        assert_eq!(project.code_worktrees(&[]).unwrap(), Vec::new());
     }
 
     #[test]

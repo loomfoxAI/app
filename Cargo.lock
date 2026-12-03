@@ -2765,6 +2765,11 @@ dependencies = [
 [[package]]
 name = "loomfox-agents"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "loomfox-core"

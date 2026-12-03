@@ -14,17 +14,19 @@ app/                    binary `loomfox`: the GPUI window
   src/main.rs           opens the window (1440x900, transparent titlebar)
   src/shell.rs          the Code mode shell (see "The window" below)
   src/terminal_view.rs  one tab's live terminal: input, scrolling, painting the grid
-  src/data.rs           what the shell shows, read through loomfox-core, with sample fallbacks
+  src/data.rs           what the shell shows: companies, code projects and worktrees, from
+                        loomfox-core and git
   src/brand.rs          brandbook colors the theme has no slot for (apricot, success, ...)
   src/fonts.rs          bundled Inter and JetBrains Mono; IBM Plex Mono if installed
   src/theme.rs          hyuskui theme; the dark palette is edited toward the brandbook
   src/icons.rs          hyuskui's Lucide icons
   src/ui/               hyuskui components (button, badge, avatar, tabs, tooltip, kbd,
-                        scroll_area, progress, separator, popover, dropdown_menu), copied in
+                        scroll_area, progress, separator, popover, dropdown_menu, dialog,
+                        input, label), copied in
                         and yours to edit
   assets/fonts/         TTFs and their licenses (SIL OFL 1.1)
 crates/loomfox-core     no UI: the ~/loomfox folder as data
-crates/loomfox-agents   session types (AgentKind, SessionStatus, Session); status from process exit
+crates/loomfox-agents   session types, the sessions/*.jsonl format, and `loomfox hook`
 crates/loomfox-term     terminals: a PTY and screen state (alacritty_terminal), key and color helpers
 ```
 
@@ -45,6 +47,72 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 
   Both list files only. Reading them is the agent runtime's job.
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
+- `git` runs the `git` command (no libgit2):
+  - `list_worktrees` parses `git worktree list --porcelain`.
+  - `status` parses `git status --porcelain=v1 -b` into ahead, behind and a changed-file count.
+  - `check_branch_name` runs `git check-ref-format --branch`.
+  - `add_worktree` runs `git worktree add -b {branch} worktrees/{fox}-{slug} {base}` in `repo/`.
+    The slug is the branch with `/` turned into `-`, and a leading `{fox}-` is not repeated.
+    Failures return git's stderr.
+- `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
+  git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
+  `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
+
+### Session records (loomfox-agents)
+
+Every tab Loomfox opens in a project worktree writes
+`projects/{project}/sessions/{YYYY-MM-DD-HHMMSS}-{6 hex}.jsonl`. This includes plain shell tabs,
+whose `agent` is `"shell"`. Each file holds one JSON object per line, is append-only, and uses
+UTC times:
+
+```
+{"ts":"2026-12-03T14:05:09Z","event":"start","session":"2026-12-03-140509-3fa2c1","agent":"claude","fox":"ren","company":"Kitsune Studio","project":"booking","worktree":"/…/worktrees/ren-fix-auth","task":null,"cmd":"claude --settings '…'"}
+{"ts":"2026-12-03T14:05:12Z","event":"status","status":"working","detail":"UserPromptSubmit"}
+{"ts":"2026-12-03T14:06:40Z","event":"status","status":"needs_you","detail":"Claude needs your permission to use Bash"}
+{"ts":"2026-12-03T14:09:02Z","event":"exit","code":0}
+```
+
+- `status` is one of `working`, `needs_you`, `ready` or `idle`, and `detail` is optional.
+- `code` is `null` when a signal ended the process, or when the tab was closed while the process
+  ran.
+- The app writes `start` and `exit`. Agents append `status` lines through hook mode.
+- Each line is a single append write.
+
+The tab's shell gets `LOOMFOX_SESSION` (the file), `LOOMFOX_COMPANY`, `LOOMFOX_PROJECT` and
+`LOOMFOX_FOX`.
+
+**Hook mode.** The app binary doubles as the hook command:
+
+```
+loomfox hook --session <file> --claude <HookEvent>    # Claude Code's hook JSON on stdin
+loomfox hook --session <file> --codex <payload-json>  # Codex's notify argument
+loomfox hook --session <file> --status needs_you [--detail <text>]
+```
+
+- **Claude Code** starts as `claude --settings '<json>'`. The JSON is inline and per session, and
+  registers one command hook per event. The user's `~/.claude` settings are not touched; Claude
+  Code merges these hooks with theirs. The events map to statuses like this:
+
+  | Claude Code event | Status |
+  |---|---|
+  | `SessionStart` | idle |
+  | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
+  | `Notification` | needs_you (Claude's `message` becomes the detail) |
+  | `Stop` | ready |
+
+  `PostToolUse` is not in the original mapping. It moves a tab off "needs you" once you answer a
+  permission prompt and the tool runs.
+- **Codex** starts as `codex -c 'notify=["<loomfox>","hook","--session","<file>","--codex"]'`.
+  Codex runs that program with one JSON argument. Its only event, `agent-turn-complete`, maps to
+  ready. Otherwise a running Codex tab shows working.
+
+**What a tab shows**: `SessionStatus::effective`.
+1. The process exit wins: exit 0 is ready, and any other exit needs you.
+2. While the process runs, the agent's latest reported status counts.
+3. Without a report, a shell is idle (dashed ring) and an agent is working.
+
+A worktree's dot and the footer's "Needs a look" use each worktree's most urgent tab. Tabs read
+their session file every 400ms, reading only complete new lines.
 
 Unit tests build a tempdir fixture of a small `~/loomfox`.
 
@@ -88,26 +156,46 @@ Integration tests run `/bin/sh` and check:
 - **Top bar**: a centered hyuskui `Tabs` switcher for Companies | Code | Market. Companies and
   Market show a placeholder page.
 - **Rail** (64px): one avatar per company read from the core, with a tooltip and a `+` button.
-  If `~/loomfox` has no companies, it shows samples (KS, CR, BD, DL).
-- **Sidebar** (260px): the company name and a "project · N worktrees" line. Below that, the
-  WORKTREES rows (fox avatar, branch, "fox · agent · status", status dot), "main · your shell",
-  "+ New worktree" and PROJECTS. Rows are clickable.
+  With no companies, the window says where it looked. At launch it selects the first company
+  that has a code project.
+- **Sidebar** (260px): the company name and a "N code projects · N worktrees" line. Below that,
+  each code project (a project with `repo/`) has a section:
+  - `main` with "your shell", then one row per worktree.
+  - Each row shows the fox avatar, the branch, a "fox · agent · status" line and a status dot.
+  - A small git line shows `↑ahead ↓behind · N changed` or `clean`. It says "not a git worktree"
+    or "folder missing" instead when that applies.
+
+  A company without code projects says "No code projects yet". Then come "+ New worktree" and
+  PROJECTS. Worktrees and git status are read again:
+  - off the UI thread every 5 seconds,
+  - when the window comes to the front,
+  - when a tab's process exits,
+  - after creating a worktree.
+- **New worktree** opens a hyuskui dialog with these fields:
+  - project and fox (from `foxes/`, or none);
+  - branch, prefilled with `{fox}/`, which follows the fox while it is just the prefix;
+  - base branch, which defaults to the repo's current branch.
+
+  The dialog previews the folder. Create (or Enter) validates the name and runs
+  `git worktree add` off the UI thread, then selects the new worktree and opens a shell tab in it.
+  If git fails, its message shows in the dialog.
 - **Main**: a header with the worktree name, the folder its tabs run in, and an `IDE ▾` button.
   Below it is the tab bar. Each tab is a **live terminal**:
   - **Tab contents**: a status icon, a shell or agent mark, the fox (on agent tabs), the title
     and ×. The title is the program's OSC title, else the program name.
-  - **Status** comes from the process. A running process is working (green ring), exit 0 is
-    done (check), and any other exit needs you (orange).
+  - **Status** comes from the session record and the process (see "Session records"). Working
+    is a green ring, idle a dashed grey ring, ready a blue check and needs you an orange dot. On
+    needs you, the header shows the agent's message.
   - **× kills the process** and closes the tab.
   - **`+`** opens a menu: Terminal (`$SHELL -l`), Claude Code (`claude`) or Codex (`codex`).
     Agents start through `$SHELL -lc`, so they are found on the user's PATH even when the app was
     opened from Finder. If one is missing, the tab prints a one-line message and exits with
-    code 127. Tabs in a worktree get `LOOMFOX_FOX` and `LOOMFOX_COMPANY`.
-  - **Every worktree has its own tabs.** Each worktree, and each company's "main · your shell",
-    starts with one shell tab at launch. Switching worktrees switches the tab set; the
-    processes keep running.
-  - **Missing folders**: a sample worktree whose folder doesn't exist runs in the company
-    folder, and the header says so.
+    code 127. Claude Code and Codex start with Loomfox's hooks.
+  - **Every worktree has its own tabs.** A worktree gets a shell tab the first time you open it.
+    Tab sets are keyed by folder, so they survive reloads. Switching worktrees switches the tab
+    set; the processes keep running.
+  - **Missing folders**: a worktree git lists whose folder is gone runs in the project folder,
+    and the header says so.
   - **Terminal behavior**: clicking focuses it and keys go to the process. Cmd+V pastes, and
     Cmd+C copies a selection (selection itself is not wired yet); other Cmd shortcuts stay with
     the app. The wheel scrolls the scrollback, the PTY resizes with the panel, and redraws are
@@ -118,7 +206,8 @@ Integration tests run `/bin/sh` and check:
     underline, with a hollow block when the tab is unfocused and no cursor after the process
     exits.
 - **Right panel** (300px): icon tabs for Files, Agents, Source control and Checks. Files shows the
-  real company folder tree; folders open and close on click, and `repo/` is not expanded. The
+  real company folder tree; folders open and close on click. `repo/` and the folders in
+  `worktrees/` are not expanded. The
   other tabs are placeholders.
 - **Footer** (32px): plan meters (Claude, Codex), weekly token use, "Needs a look" and an
   `All N foxes ▾` button.
@@ -143,6 +232,17 @@ LOOMFOX_SCREENSHOT=/tmp/loomfox.png LOOMFOX_SCREENSHOT_TYPE='ls\necho loomfox\n'
   cargo run -p loomfox --features screenshot
 ```
 
+The screenshot run also understands these variables:
+
+- `LOOMFOX_SCREENSHOT_OPEN_ALL=1` opens a shell in every worktree.
+- `LOOMFOX_SCREENSHOT_NEEDS=<branch text>` runs the real `loomfox hook --status needs_you` against
+  that worktree's first tab.
+- `LOOMFOX_SCREENSHOT_SELECT=<branch text>` selects a worktree.
+- `LOOMFOX_SCREENSHOT_DIALOG=1` opens New worktree. Adding `LOOMFOX_SCREENSHOT_CREATE=<branch>`
+  also creates that branch through the dialog.
+
+Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes session files.
+
 ### Build notes
 
 - `gpui_platform` is built with two features:
@@ -158,9 +258,16 @@ LOOMFOX_SCREENSHOT=/tmp/loomfox.png LOOMFOX_SCREENSHOT_TYPE='ls\necho loomfox\n'
 
 ## Stubbed and known gaps
 
-- **Agent state**: status comes from the process alone (running, exit 0, other exit). The app
-  doesn't tell an agent that is waiting on you from one that is working yet.
-  `sessions/*.jsonl` is not read or written.
+- **Agent state**:
+  - Claude Code doesn't report the moment you answer a permission prompt; the next
+    `PreToolUse`/`PostToolUse` does.
+  - Codex reports only turn completion, so "needs you" (approvals) is not visible for Codex.
+  - Other agents show working or exited.
+  - Sessions are not resumed or listed after a restart.
+  - Quitting the app does not write `exit` lines; closing a tab does.
+- **Worktrees**: there is no file watcher; reloads run on the timer, on focus, on exit and on
+  create. Removing a worktree is not in the UI. Tabs of a worktree that disappears keep running
+  but are hidden.
 - **Terminal**:
   - No mouse selection, so Cmd+C has nothing to copy.
   - No mouse reporting to programs, and the wheel scrolls the scrollback even in full-screen
@@ -172,11 +279,8 @@ LOOMFOX_SCREENSHOT=/tmp/loomfox.png LOOMFOX_SCREENSHOT_TYPE='ls\necho loomfox\n'
 - **Shortcuts**: Cmd+T and Cmd+W are not bound yet. They pass through untouched, so binding them
   later won't conflict with the terminal.
 - **Fox picker**: there isn't one. Agent tabs use the worktree's fox.
-- **Sample worktrees**: if the company has no `worktrees/` (true for today's `test_company`), the
-  sidebar shows three sample rows, and the subtitle says "(sample)". Their terminals run in the
-  company folder.
-- **Static UI**: the git status letters in Files, the footer's plan and token numbers, and the
-  "IDE", "New worktree" and "All foxes" buttons don't do anything yet.
+- **Static UI**: the footer's plan and token numbers, and the "IDE" and "All foxes" buttons,
+  don't do anything yet. Files has no git letters.
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
 - **Marks and avatars**: agent marks are text glyphs, not logos, and fox avatars are initials.
