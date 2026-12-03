@@ -1,4 +1,4 @@
-//! The "+" new-tab menu (search, quick actions, agents with a Run as / Open in submenu) and the
+//! The "+" new-tab menu (search, quick actions, agents with a Run as submenu) and the
 //! Agent settings dialog, with the agent list they share.
 
 use std::cell::Cell;
@@ -15,13 +15,10 @@ use loomfox_core::agents::{AgentEntry, AgentsFile, agent_id};
 
 use super::Shell;
 use crate::brand;
-use crate::icons::{
-    CHECK, CHEVRON_RIGHT, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, TERMINAL, TRASH, icon,
-};
+use crate::icons::{CHEVRON_RIGHT, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, TERMINAL, TRASH, icon};
 use crate::search::{self, Candidate, Group};
 use crate::terminal_view::Launch;
 use crate::theme::Theme;
-use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dialog::Dialog;
 use crate::ui::input::TextInput;
@@ -187,6 +184,11 @@ pub(super) fn agent_mark(id: &str, name: &str, size: f32) -> Div {
         .text_size(px(if letters.chars().count() > 1 { size * 0.5 } else { size * 0.6 }))
         .font_weight(FontWeight::SEMIBOLD)
         .child(letters)
+}
+
+/// A short muted note at the end of a row.
+fn hint_text(text: &'static str, theme: &Theme) -> Div {
+    div().flex_none().text_xs().text_color(theme.muted_foreground).child(text)
 }
 
 /// A shortcut hint such as ⌘⌥T.
@@ -364,7 +366,7 @@ impl Shell {
                 candidates.push(Candidate {
                     group: Group::Tabs,
                     label: view.read(cx).title(),
-                    detail: row.label.clone(),
+                    detail: self.row_name(row),
                     index: tabs.len(),
                 });
                 tabs.push((row.path.clone(), ix));
@@ -387,6 +389,12 @@ impl Shell {
             });
         }
         (candidates, tabs)
+    }
+
+    /// "booking · ren", or "booking · you" for your shell.
+    fn row_name(&self, row: &crate::data::WorktreeRow) -> String {
+        let project = self.current_company().and_then(|company| company.projects.get(row.project));
+        format!("{} · {}", project.map(|p| p.name.as_str()).unwrap_or(""), row.fox.as_deref().unwrap_or("you"))
     }
 
     fn agent(&self, id: &str) -> Option<AgentSpec> {
@@ -744,7 +752,7 @@ impl Shell {
                         .and_then(|set| set.tabs.get(*tab))
                         .map(|view| view.read(cx).title())
                         .unwrap_or_default();
-                    let worktree = self.rows().iter().find(|row| &row.path == path).map(|row| row.label.clone());
+                    let worktree = self.rows().iter().find(|row| &row.path == path).map(|row| self.row_name(row));
                     row.child(icon(TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
                         .child(div().flex_none().child(title))
                         .child(
@@ -787,68 +795,56 @@ impl Shell {
         div().py(px(LIST_PADDING)).flex().flex_col().children(rows).into_any_element()
     }
 
+    /// Run as: None (your shell) or a fox. Choosing one starts the agent right away, in the
+    /// fox's folder on this project (made first if the fox has none).
     fn submenu(&self, id: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let foxes = self.current_company().map(|company| company.foxes.clone()).unwrap_or_default();
-        let heading =
-            |text: &'static str| div().px_3().pt_2().pb_1().text_xs().text_color(theme.muted_foreground).child(text);
-        let check = |on: bool| {
-            div()
-                .flex_none()
-                .w(px(14.0))
-                .when(on, |this| this.child(icon(CHECK).size(px(14.0)).text_color(brand::fox_orange())))
-        };
+        let company = self.current_company();
+        let foxes = company.map(|company| company.foxes.clone()).unwrap_or_default();
+        let project = self.selected_row().map(|row| row.project);
+        let on_project: Vec<String> =
+            self.rows().iter().filter(|row| Some(row.project) == project).filter_map(|row| row.fox.clone()).collect();
         let mut choices: Vec<Option<String>> = vec![None];
         choices.extend(foxes.into_iter().map(Some));
-        let run_as = choices.into_iter().enumerate().map(|(ix, fox)| {
-            let selected = self.menu.run_as == fox;
-            let avatar = match &fox {
-                Some(fox) => Avatar::new(fox.chars().take(1).collect::<String>().to_uppercase())
-                    .size(px(18.0))
-                    .into_any_element(),
-                None => div().size(px(18.0)).flex_none().into_any_element(),
+        let rows = choices.into_iter().enumerate().map(|(ix, fox)| {
+            let highlighted = self.menu.run_as == fox;
+            let (face, label, hint) = match &fox {
+                Some(fox) => {
+                    let portrait = company.and_then(|c| c.profile(fox)).and_then(|p| p.portrait.clone());
+                    let hint = (!on_project.contains(fox)).then_some("new folder");
+                    (super::foxes::fox_avatar(fox, portrait.as_ref(), 18.0), fox.clone(), hint)
+                },
+                None => (
+                    div()
+                        .size(px(18.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(TERMINAL).size(px(13.0)).text_color(theme.muted_foreground))
+                        .into_any_element(),
+                    "None".to_string(),
+                    Some("your shell"),
+                ),
             };
-            let label = fox.clone().unwrap_or_else(|| "None".into());
-            self.row_base(("run-as", ix), false, theme)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.menu.run_as = fox.clone();
-                    cx.notify();
+            let spec_id = id.to_string();
+            self.row_base(("run-as", ix), highlighted, theme)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let (Some(spec), Some(project)) = (this.agent(&spec_id), project) else { return };
+                    this.close_menu(cx);
+                    this.run_as(project, fox.clone(), window, cx, move |this, folder, fox, window, cx| {
+                        this.start_agent(spec, fox, folder, window, cx)
+                    });
                 }))
-                .child(check(selected))
-                .child(avatar)
+                .child(face)
                 .child(div().flex_1().truncate().child(label))
+                .when_some(hint, |this, hint| this.child(hint_text(hint, theme)))
         });
-        let start_here = id.to_string();
-        let start_new = id.to_string();
         div()
             .py(px(LIST_PADDING))
             .flex()
             .flex_col()
-            .child(heading("Run as"))
-            .children(run_as)
-            .child(div().my_1().h(px(1.0)).bg(theme.border))
-            .child(heading("Open in"))
-            .child(
-                self.row_base("open-here", false, theme)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let (Some(spec), Some(path)) = (this.agent(&start_here), this.selected.clone()) else { return };
-                        let fox = this.menu.run_as.clone();
-                        this.start_agent(spec, fox, path, window, cx);
-                    }))
-                    .child(icon(TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
-                    .child("This worktree"),
-            )
-            .child(
-                self.row_base("open-new", false, theme)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let Some(spec) = this.agent(&start_new) else { return };
-                        let fox = this.menu.run_as.clone();
-                        this.close_menu(cx);
-                        this.pending_agent = Some(spec);
-                        this.open_new_worktree(Some(fox), window, cx);
-                    }))
-                    .child(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground))
-                    .child("New worktree…"),
-            )
+            .child(div().px_3().pt_2().pb_1().text_xs().text_color(theme.muted_foreground).child("Run as"))
+            .children(rows)
             .into_any_element()
     }
 }

@@ -13,10 +13,11 @@
 //!       worktrees/{fox}-{branch}/
 //! ```
 //!
-//! This crate only reads. Every listing tolerates missing pieces: a folder that is not there
+//! Listing only reads; [`fox::create_fox`] and the git helpers write. Every listing tolerates missing pieces: a folder that is not there
 //! is an empty list, and an unreadable or missing `*.toml` falls back to the folder name.
 
 pub mod agents;
+pub mod fox;
 mod fs;
 pub mod git;
 mod resolve;
@@ -92,7 +93,8 @@ impl Company {
             .into_iter()
             .map(|(name, path)| {
                 let role = read_toml_str(&path.join("fox.toml"), "role").filter(|role| !role.is_empty());
-                Fox { name, role, path }
+                let portrait = read_portrait(&path.join("fox.toml")).map(|file| path.join(file));
+                Fox { name, role, portrait, path }
             })
             .collect()
     }
@@ -118,6 +120,8 @@ impl Company {
 pub struct Fox {
     pub name: String,
     pub role: Option<String>,
+    /// `[portrait] file` from `fox.toml`, relative to the fox folder, when set.
+    pub portrait: Option<PathBuf>,
     pub path: PathBuf,
 }
 
@@ -193,6 +197,30 @@ impl Project {
             trees.push(CodeWorktree { kind: WorktreeKind::NotGit, fox, branch: None, head: None, exists: true, path });
         }
         Ok(trees)
+    }
+
+    /// The folder a fox works in on this project: `worktrees/{fox}/`, else (older layout) the
+    /// first `worktrees/{fox}-{branch}/`. `foxes` are the company's fox names, so a fox whose
+    /// name contains `-` is told apart from a shorter one.
+    pub fn fox_folder(&self, fox: &str, foxes: &[String]) -> Option<PathBuf> {
+        let own = self.path.join("worktrees").join(fox);
+        if own.is_dir() {
+            return Some(own);
+        }
+        subdirs(&self.path.join("worktrees"))
+            .into_iter()
+            // `worktrees/sly-fox` is the fox sly-fox's own folder, not sly's branch `fox`.
+            .filter(|(dir, _)| !foxes.contains(dir))
+            .find(|(dir, _)| split_worktree_dir(dir, foxes).0.as_deref() == Some(fox))
+            .map(|(_, path)| path)
+    }
+
+    /// The fox's folder on this project, created (with its branch `{fox}`) if it has none.
+    pub fn ensure_fox_folder(&self, fox: &str, foxes: &[String]) -> Result<PathBuf, String> {
+        match self.fox_folder(fox, foxes) {
+            Some(folder) => Ok(folder),
+            None => git::add_fox_worktree(&self.path, fox),
+        }
     }
 
     /// `sessions/*.jsonl`, oldest first (the file names are dates).
@@ -291,6 +319,14 @@ pub fn initials(name: &str) -> String {
 /// Subdirectories of `dir` as `(name, path)`, sorted by name, hidden ones skipped.
 fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
     list_dir(dir).into_iter().filter(|entry| entry.is_dir).map(|entry| (entry.name, entry.path)).collect()
+}
+
+/// `[portrait] file` of a `fox.toml`, if set and not empty.
+fn read_portrait(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let table: toml::Table = text.parse().ok()?;
+    let file = table.get("portrait")?.get("file")?.as_str()?;
+    (!file.is_empty()).then(|| file.to_string())
 }
 
 /// A top-level string value from a TOML file, if the file reads and parses and has it.
@@ -402,6 +438,67 @@ mod tests {
         let split: Vec<(Option<&str>, &str)> =
             worktrees.iter().map(|tree| (tree.fox.as_deref(), tree.branch.as_str())).collect();
         assert_eq!(split, [(Some("ren"), "fix-auth"), (Some("sly-fox"), "landing"), (Some("stranger"), "feature")]);
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn fox_folders_are_created_per_project_and_fox() {
+        let project_dir = crate::git::tests::project_with_repo();
+        let project =
+            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        let foxes = vec!["ren".to_string(), "sly-fox".to_string(), "sly".to_string()];
+        assert_eq!(project.fox_folder("ren", &foxes), None);
+
+        // New: branch `ren` from the current branch, in worktrees/ren.
+        let ren = project.ensure_fox_folder("ren", &foxes).unwrap();
+        assert_eq!(ren, project.path.join("worktrees/ren"));
+        assert_eq!(git_in(&ren, &["rev-parse", "--abbrev-ref", "HEAD"]), "ren");
+        // Again: the same folder, nothing new.
+        assert_eq!(project.ensure_fox_folder("ren", &foxes).unwrap(), ren);
+
+        // A `sly-fox` name with `-` gets its own folder, not `sly`'s.
+        let sly_fox = project.ensure_fox_folder("sly-fox", &foxes).unwrap();
+        assert_eq!(sly_fox, project.path.join("worktrees/sly-fox"));
+        assert_eq!(project.fox_folder("sly", &foxes), None);
+
+        // The branch exists but has no folder (deleted by hand): checked out again, as is.
+        std::fs::remove_dir_all(&ren).unwrap();
+        assert_eq!(project.ensure_fox_folder("ren", &foxes).unwrap(), ren);
+        assert_eq!(git_in(&ren, &["rev-parse", "--abbrev-ref", "HEAD"]), "ren");
+    }
+
+    #[test]
+    fn legacy_fox_folders_are_picked_up() {
+        let project_dir = crate::git::tests::project_with_repo();
+        let project =
+            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        let foxes = vec!["ren".to_string(), "sly-fox".to_string(), "sly".to_string()];
+        fixture::mkdir(&project.path, "worktrees/ren-zeta");
+        fixture::mkdir(&project.path, "worktrees/ren-alpha");
+        fixture::mkdir(&project.path, "worktrees/sly-fox-landing");
+        // First by name wins.
+        assert_eq!(project.fox_folder("ren", &foxes), Some(project.path.join("worktrees/ren-alpha")));
+        assert_eq!(project.fox_folder("sly-fox", &foxes), Some(project.path.join("worktrees/sly-fox-landing")));
+        assert_eq!(project.fox_folder("sly", &foxes), None);
+        // `worktrees/{fox}` beats the legacy shape.
+        fixture::mkdir(&project.path, "worktrees/ren");
+        assert_eq!(project.fox_folder("ren", &foxes), Some(project.path.join("worktrees/ren")));
+    }
+
+    #[test]
+    fn a_fox_slash_branch_blocks_the_fox_branch() {
+        let project_dir = crate::git::tests::project_with_repo();
+        let project =
+            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        git_in(&project.path.join("repo"), &["branch", "kit/booking-calendar"]);
+        let error = project.ensure_fox_folder("kit", &["kit".to_string()]).unwrap_err();
+        assert!(error.contains("kit"), "{error}");
+        assert!(!project.path.join("worktrees/kit").exists());
     }
 
     #[test]

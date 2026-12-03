@@ -6,6 +6,7 @@
 pub mod avatar;
 pub mod badge;
 pub mod button;
+pub mod checkbox;
 pub mod dialog;
 pub mod dropdown_menu;
 pub mod input;
@@ -17,4 +18,5 @@ pub mod scroll_area;
 pub mod separator;
 pub mod switch;
 pub mod tabs;
+pub mod textarea;
 pub mod tooltip;

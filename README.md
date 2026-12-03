@@ -12,17 +12,19 @@ Cargo.toml              workspace; pins GPUI to the Zed commit hyuskui is tested
 rust-toolchain.toml     Rust 1.100.0, the version that Zed commit builds with
 app/                    binary `loomfox`: the GPUI window
   src/main.rs           opens the window (1440x900, transparent titlebar)
-  src/shell.rs          the Code mode shell (see "The window" below)
+  src/shell.rs          the Code mode shell (see "The window" below); shell/menu.rs is the
+                        + menu and Agent settings, shell/foxes.rs the fox folders, New fox
+                        and the fox header
   src/terminal_view.rs  one tab's live terminal: input, scrolling, painting the grid
-  src/data.rs           what the shell shows: companies, code projects and worktrees, from
-                        loomfox-core and git
+  src/data.rs           what the shell shows: companies, code projects, foxes and their
+                        folders, from loomfox-core and git
   src/brand.rs          brandbook colors the theme has no slot for (apricot, success, ...)
   src/fonts.rs          bundled Inter and JetBrains Mono; IBM Plex Mono if installed
   src/theme.rs          hyuskui theme; the dark palette is edited toward the brandbook
   src/icons.rs          hyuskui's Lucide icons
   src/ui/               hyuskui components (button, badge, avatar, tabs, tooltip, kbd,
                         scroll_area, progress, separator, popover, dropdown_menu, dialog,
-                        input, label), copied in
+                        input, label, switch, checkbox, textarea), copied in
                         and yours to edit
   assets/fonts/         TTFs and their licenses (SIL OFL 1.1)
 crates/loomfox-core     no UI: the ~/loomfox folder as data
@@ -38,8 +40,26 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `Project::worktrees(&fox_names)`, plus `sessions()`, `channels()` and `repo()`.
 - Every listing tolerates missing pieces: a missing folder is an empty list, and a missing or
   broken `*.toml` falls back to the folder name. Hidden entries (`.DS_Store`, `.git`) are skipped.
-- `worktrees/{fox}-{branch}` is split against the company's fox names first (longest wins), so
-  names with `-` work. Otherwise it splits on the first `-`.
+- **Fox folders.** In the app a fox simply works on a project; the folder and branch are hidden.
+  Each fox gets one folder per code project, `worktrees/{fox}/`, a git worktree on the branch
+  `{fox}`:
+  - `Project::fox_folder(fox, &foxes)` returns `worktrees/{fox}/`. Failing that, it returns the
+    first older `worktrees/{fox}-{branch}/` folder, by name. That older shape is split against
+    the company's fox names, longest first, so names with `-` work. It is still read but no
+    longer created.
+  - `Project::ensure_fox_folder(fox, &foxes)` returns the folder, creating it on first use with
+    `git::add_fox_worktree`. That runs `git worktree prune`, then
+    `git worktree add -b {fox} worktrees/{fox} {current branch}`. If the branch `{fox}` already
+    exists, it checks that branch out without `-b`. Git's message is returned on failure. One
+    case where git refuses is a branch `{fox}/…`, which blocks a branch named `{fox}`.
+- `fox::create_fox(company, &NewFox)` writes `foxes/{name}/`:
+  - `fox.toml`, with the same fields and order Loomfox uses: name, role, reports_to (`GOD` or a
+    fox), model, connectors, and `[portrait] file`;
+  - `skills/`, with the chosen skills copied in (a skill folder whole, a loose `.md` as a file);
+  - `memories/MEMORY.md`, starting `# Memory`, followed by the first memory if one was given.
+
+  `fox::validate_name` allows lowercase letters, digits, `-` and `_`. The name must start with a
+  letter or a digit and must not already be used in the company.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
@@ -51,16 +71,14 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   - `list_worktrees` parses `git worktree list --porcelain`.
   - `status` parses `git status --porcelain=v1 -b` into ahead, behind and a changed-file count.
   - `check_branch_name` runs `git check-ref-format --branch`.
-  - `add_worktree` runs `git worktree add -b {branch} worktrees/{fox}-{slug} {base}` in `repo/`.
-    The slug is the branch with `/` turned into `-`, and a leading `{fox}-` is not repeated.
-    Failures return git's stderr.
+  - `add_fox_worktree`, as above. (`add_worktree`, for a named branch, is kept for scripts.)
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
 
 ### Session records (loomfox-agents)
 
-Every tab Loomfox opens in a project worktree writes
+Every tab Loomfox opens in a project (your shell or a fox's folder) writes
 `projects/{project}/sessions/{YYYY-MM-DD-HHMMSS}-{6 hex}.jsonl`. This includes plain shell tabs,
 whose `agent` is `"shell"`. Each file holds one JSON object per line, is append-only, and uses
 UTC times:
@@ -111,7 +129,7 @@ loomfox hook --session <file> --status needs_you [--detail <text>]
 2. While the process runs, the agent's latest reported status counts.
 3. Without a report, a shell is idle (dashed ring) and an agent is working.
 
-A worktree's dot and the footer's "Needs a look" use each worktree's most urgent tab. Tabs read
+A row's dot and the footer's "Needs a look" use the row's most urgent tab. Tabs read
 their session file every 400ms, reading only complete new lines.
 
 Unit tests build a tempdir fixture of a small `~/loomfox`.
@@ -158,31 +176,46 @@ Integration tests run `/bin/sh` and check:
 - **Rail** (64px): one avatar per company read from the core, with a tooltip and a `+` button.
   With no companies, the window says where it looked. At launch it selects the first company
   that has a code project.
-- **Sidebar** (260px): the company name and a "N code projects · N worktrees" line. Below that,
-  each code project (a project with `repo/`) has a section:
-  - `main` with "your shell", then one row per worktree.
-  - Each row shows the fox avatar, the branch, a "fox · agent · status" line and a status dot.
-  - A small git line shows `↑ahead ↓behind · N changed` or `clean`. It says "not a git worktree"
-    or "folder missing" instead when that applies.
+- **Sidebar** (260px): the company name and a "N code projects · N foxes" line. Each code project
+  (a project with `repo/`) has a section:
+  - **You**: "your shell · main", running in `repo/`.
+  - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
+    portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
+    line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row
+    shows that fox's tabs, which run in its folder.
+  - **+ Add fox to project** lists the company's foxes that have no folder there. Picking one
+    creates its folder (see loomfox-core) and opens a shell in it. If git refuses, its message
+    shows under the project.
 
-  A company without code projects says "No code projects yet". Then come "+ New worktree" and
-  PROJECTS. Worktrees and git status are read again:
+  Below the projects is **+ New fox**, then PROJECTS. A company without code projects says "No
+  code projects yet". Rows are read again:
   - off the UI thread every 5 seconds,
   - when the window comes to the front,
   - when a tab's process exits,
-  - after creating a worktree.
-- **New worktree** opens a hyuskui dialog with these fields:
-  - project and fox (from `foxes/`, or none);
-  - branch, prefilled with `{fox}/`, which follows the fox while it is just the prefix;
-  - base branch, which defaults to the repo's current branch.
+  - after a fox gets a folder.
+- **New fox** opens a dialog with these fields:
+  - name (checked as in loomfox-core), role, reports to (GOD or a fox), and model (optional);
+  - skills: a checklist of the company's and globe's skills, each marked with its level. The
+    company's skill wins when both levels have the same name. With none, it says "No skills yet
+    in your globe or company";
+  - first memory (optional, multi-line);
+  - "Add to {project}" (on by default, for the selected project).
 
-  The dialog previews the folder. Create (or Enter) validates the name and runs
-  `git worktree add` off the UI thread, then selects the new worktree and opens a shell tab in it.
-  If git fails, its message shows in the dialog.
-- **Main**: a header with the worktree name, the folder its tabs run in, and an `IDE ▾` button.
-  Below it is the tab bar. Each tab is a **live terminal**:
-  - **Tab contents**: a status icon, a shell or agent mark, the fox (on agent tabs), the title
-    and ×. The title is the program's OSC title, else the program name.
+  Create makes the project folder first, so a git failure leaves no fox behind. It then writes
+  the fox, reloads, and selects the fox in the project with a shell open. The footer's "All N
+  foxes" follows. Errors show in the dialog.
+- **Main**: the fox header, then the tab bar. The header shows:
+  - the fox's avatar and name (tooltip: "Fox profile — soon"), its role, `· project`, the hidden
+    branch in mono (hover for the folder), and the git line;
+  - a "N skills · M memories" chip, whose tooltip lists which come from the fox, the company or
+    the globe;
+  - the agent's message when a tab needs you, and `IDE ▾`.
+
+  For You it shows a placeholder avatar, "You · your shell", the project and `main`. No budget
+  meter is drawn: `fox.toml` has no budget field yet, and there is no per-fox usage data.
+  Each tab is a **live terminal**:
+  - **Tab contents**: a status icon, a shell or agent mark, the fox's avatar (when the tab runs
+    as a fox), the title and ×. The title is the program's OSC title, else the program name.
   - **Status** comes from the session record and the process (see "Session records"). Working
     is a green ring, idle a dashed grey ring, ready a blue check and needs you an orange dot. On
     needs you, the header shows the agent's message.
@@ -190,11 +223,9 @@ Integration tests run `/bin/sh` and check:
   - **`+`** opens the new-tab menu (see "The + menu" below). Agents start through `$SHELL -lc`,
     so they are found on the user's PATH even when the app was opened from Finder. If one is
     missing, the tab prints a one-line message and exits with code 127.
-  - **Every worktree has its own tabs.** A worktree gets a shell tab the first time you open it.
-    Tab sets are keyed by folder, so they survive reloads. Switching worktrees switches the tab
-    set; the processes keep running.
-  - **Missing folders**: a worktree git lists whose folder is gone runs in the project folder,
-    and the header says so.
+  - **Every row has its own tabs.** A row gets a shell tab the first time you open it. Tab sets
+    are keyed by folder, so they survive reloads. Switching rows switches the tab set; the
+    processes keep running.
   - **Terminal behavior**: clicking focuses it and keys go to the process. Cmd+V pastes, and
     Cmd+C copies a selection (selection itself is not wired yet); other Cmd shortcuts stay with
     the app. The wheel scrolls the scrollback, the PTY resizes with the panel, and redraws are
@@ -219,17 +250,18 @@ A popover under the tab bar's `+` (300px):
    the tab), Agents (starts it) and Files (the company folder, without `repo/`, `worktrees/`,
    `sessions/` and hidden entries, at most 2000). The last row is "Run `<text>` in a new
    terminal". Ranking: exact, then prefix, then word start, then substring, then letters in
-   order (labels only; a worktree or folder counts only as a substring, at a quarter). ↑/↓ move,
+   order (labels only; a tab's fox/branch or a file's folder counts only as a substring, at a
+   quarter). ↑/↓ move,
    Enter runs, Esc closes. Picking a file opens its folders in the Files panel and marks it; file
    tabs come later.
 2. **Quick row**: Terminal (⌘T), Browser and New file (disabled, "Soon"), and a gear for Agent
    settings.
 3. **Agents**: one row per agent that is switched on and found on the login shell's PATH, with
-   its mark and name. The default agent shows ⌘⌥T. Clicking the row starts it in this worktree
-   as the worktree's fox. `›` (or →) opens a submenu:
-   - **Run as**: None or any fox of the company. The worktree's fox is preselected.
-   - **Open in**: This worktree, or New worktree…, which opens the New worktree dialog with that
-     fox. After the worktree is created, the agent starts there as its only tab (no extra shell).
+   its mark and name. The default agent shows ⌘⌥T. Clicking the row starts it right away as the
+   selected row (that fox in its folder, or you in `repo/`). `›` (or →) opens **Run as**: None
+   (your shell, `repo/`) or any fox of the company. The selected fox is highlighted, and foxes
+   with no folder in this project are marked "new folder". Picking one starts the agent there,
+   creating the folder first if needed.
 4. **Agent settings…**.
 
 Built-in agents:
@@ -278,7 +310,7 @@ The format is defined in `crates/loomfox-core/src/agents.rs`.
 
 ### Keyboard
 
-- ⌘T: a new terminal in the selected worktree.
+- ⌘T: a new terminal for the selected row (you or a fox).
 - ⌘⌥T: start the default agent, which is the last one started from the menu (this run only), else
   Claude Code.
 - ⌘W: close the current tab.
@@ -308,12 +340,12 @@ LOOMFOX_SCREENSHOT=/tmp/loomfox.png LOOMFOX_SCREENSHOT_TYPE='ls\necho loomfox\n'
 
 The screenshot run also understands these variables:
 
-- `LOOMFOX_SCREENSHOT_OPEN_ALL=1` opens a shell in every worktree.
-- `LOOMFOX_SCREENSHOT_NEEDS=<branch text>` runs the real `loomfox hook --status needs_you` against
-  that worktree's first tab.
-- `LOOMFOX_SCREENSHOT_SELECT=<branch text>` selects a worktree.
-- `LOOMFOX_SCREENSHOT_DIALOG=1` opens New worktree. Adding `LOOMFOX_SCREENSHOT_CREATE=<branch>`
-  also creates that branch through the dialog.
+- `LOOMFOX_SCREENSHOT_OPEN_ALL=1` opens a shell in every row.
+- `LOOMFOX_SCREENSHOT_NEEDS=<fox or branch text>` runs the real `loomfox hook --status needs_you` against
+  that row's first tab.
+- `LOOMFOX_SCREENSHOT_SELECT=<fox or branch text>` selects a row.
+- `LOOMFOX_SCREENSHOT_ADD_FOX=<fox>` adds that fox to the selected project.
+- `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens New fox.
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
   prints the tab list.
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
@@ -348,9 +380,16 @@ Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes s
   - Other agents show working or exited.
   - Sessions are not resumed or listed after a restart.
   - Quitting the app does not write `exit` lines; closing a tab does.
-- **Worktrees**: there is no file watcher; reloads run on the timer, on focus, on exit and on
-  create. Removing a worktree is not in the UI. Tabs of a worktree that disappears keep running
-  but are hidden.
+- **Foxes on projects**:
+  - There is no file watcher. Reloads run on the timer, on focus, on exit and when a folder is
+    made.
+  - Taking a fox off a project is not in the UI. Tabs of a folder that disappears keep running
+    but are hidden.
+  - Git worktrees outside the fox folders (made by hand, or older ones of foxes that already
+    have a folder) are not shown.
+  - A fox with a `{fox}/…` branch can't get a `{fox}` branch. Git's message is shown, and no
+    other name is picked automatically.
+  - The fox profile, portraits from the app, and token budgets per fox are not built yet.
 - **Terminal**:
   - No mouse selection, so Cmd+C has nothing to copy.
   - No mouse reporting to programs, and the wheel scrolls the scrollback even in full-screen
@@ -367,7 +406,7 @@ Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes s
   don't do anything yet. Files has no git letters.
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
-- **Marks and avatars**: agent marks are letter tiles, not logos, and fox avatars are initials.
+- **Marks and avatars**: agent marks are letter tiles, not logos, and fox avatars are initials unless `fox.toml` names a portrait file.
 
 ## Build the macOS app
 

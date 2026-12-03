@@ -192,6 +192,29 @@ pub fn add_worktree(project: &Path, fox: Option<&str>, branch: &str, base: &str)
     Ok(dir)
 }
 
+/// Checks out the fox's own branch `{fox}` in `worktrees/{fox}/` of the project: from the
+/// repo's current branch when the branch is new, as is when it already exists. Returns the
+/// folder, or git's message (for example when a `{fox}/...` branch blocks a `{fox}` branch).
+pub fn add_fox_worktree(project: &Path, fox: &str) -> Result<PathBuf, String> {
+    let repo = project.join("repo");
+    check_branch_name(&repo, fox)?;
+    let dir = project.join("worktrees").join(fox);
+    if dir.exists() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    // A folder deleted by hand stays registered until pruned, and blocks `add`.
+    git(&repo, &["worktree", "prune"])?;
+    let dir_arg = dir.to_string_lossy().to_string();
+    let branch_ref = format!("refs/heads/{fox}");
+    if git(&repo, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_ok() {
+        git(&repo, &["worktree", "add", &dir_arg, fox])?;
+    } else {
+        let base = current_branch(&repo).unwrap_or_else(|| "HEAD".into());
+        git(&repo, &["worktree", "add", "-b", fox, &dir_arg, &base])?;
+    }
+    Ok(dir)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

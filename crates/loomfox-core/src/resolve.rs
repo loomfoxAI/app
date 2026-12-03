@@ -162,7 +162,7 @@ mod tests {
         let dir = fixture::loomfox();
         let globe = &Loomfox::open(dir.path()).unwrap().globes()[0];
         let bare = globe.companies().into_iter().find(|company| company.id == "bare").unwrap();
-        let fox = Fox { name: "ghost".into(), role: None, path: dir.path().join("nowhere") };
+        let fox = Fox { name: "ghost".into(), role: None, portrait: None, path: dir.path().join("nowhere") };
         let scope = Scope::new(globe, Some(&bare), Some(&fox));
         assert!(scope.skills().iter().all(|skill| skill.level == Level::Globe));
         assert_eq!(scope.memories().len(), 1);

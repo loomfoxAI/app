@@ -1,16 +1,20 @@
 //! The window: top bar with the mode switcher, then (in Code mode) the company rail, the
-//! worktree sidebar, the session tabs with their terminal, the right panel, and the footer.
+//! sidebar of projects and their foxes, the fox header and session tabs with their terminal,
+//! the right panel, and the footer.
 //!
-//! Worktrees come from git (see `data`), reloaded off the UI thread every few seconds, when
-//! the window comes to the front, when a tab's process exits and after "New worktree". Tab
-//! sets are keyed by the worktree's folder, so they survive reloads.
+//! Each row is You (the project's `repo/`) or a fox's own folder on the project (see `data`).
+//! They are reloaded off the UI thread every few seconds, when the window comes to the front,
+//! when a tab's process exits and after a fox gets a folder. Tab sets are keyed by folder, so
+//! they survive reloads. In code, a row is still called a worktree: that is what git calls it.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod foxes;
 mod menu;
 
+use foxes::NewFoxForm;
 use menu::{AgentSettings, Agents, Menu};
 
 use gpui::{
@@ -18,10 +22,9 @@ use gpui::{
     div, prelude::*, px,
 };
 use loomfox_agents::SessionStatus;
-use loomfox_agents::catalog::AgentSpec;
 use loomfox_agents::session::SessionFile;
 use loomfox_core::WorktreeKind;
-use loomfox_core::git::{self, GitStatus};
+use loomfox_core::git::GitStatus;
 
 use crate::brand;
 use crate::data::{self, CompanyView, ProjectView, WorktreeRow};
@@ -34,10 +37,8 @@ use crate::terminal_view::{Exited, Launch, Record, TerminalView};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::dialog::Dialog;
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::kbd::Kbd;
-use crate::ui::label::Label;
 use crate::ui::progress::Progress;
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::separator::Separator;
@@ -104,18 +105,6 @@ struct TabSet {
     active: usize,
 }
 
-/// The "New worktree" dialog.
-struct NewWorktree {
-    open: bool,
-    /// Index into the company's projects.
-    project: usize,
-    fox: Option<String>,
-    branch: Entity<TextInput>,
-    base: Entity<TextInput>,
-    error: Option<String>,
-    busy: bool,
-}
-
 pub struct Shell {
     root: Option<PathBuf>,
     companies: Vec<CompanyView>,
@@ -132,14 +121,14 @@ pub struct Shell {
     menu: Menu,
     agents: Agents,
     agent_settings: AgentSettings,
-    /// The agent to start in the worktree the New worktree dialog creates.
-    pending_agent: Option<AgentSpec>,
     /// A file picked in the + menu's search, marked in the Files panel.
     revealed: Option<PathBuf>,
-    new_worktree: NewWorktree,
+    new_fox: NewFoxForm,
+    /// Why the last "Add fox to project" (or Run as a fox) failed, by project index.
+    fox_error: Option<(usize, String)>,
+    /// The project whose "+ Add fox to project" menu is open.
+    add_fox_open: Option<usize>,
     refreshing: bool,
-    /// Enter was pressed in the dialog; handled at the next render, which has the window.
-    submit_new_worktree: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -161,16 +150,6 @@ impl Shell {
             }
         })
         .detach();
-        let branch = cx.new(|cx| TextInput::new(cx).placeholder("fox/what-it-does"));
-        let base = cx.new(|cx| TextInput::new(cx).placeholder("main"));
-        // The dialog shows the folder the branch will get; Enter creates it.
-        let input_events =
-            |this: &mut Self, _: Entity<TextInput>, event: &InputEvent, cx: &mut Context<Self>| match event {
-                InputEvent::Change(_) => cx.notify(),
-                InputEvent::Submit(_) => this.submit_new_worktree = true,
-            };
-        let branch_events = cx.subscribe(&branch, input_events);
-        let base_events = cx.subscribe(&base, input_events);
         let search = cx.new(|cx| TextInput::new(cx).placeholder("Search open tabs, files, agents…"));
         let search_events = cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
             if let InputEvent::Change(_) = event {
@@ -211,12 +190,12 @@ impl Shell {
                 editing: None,
                 error: None,
             },
-            pending_agent: None,
             revealed: None,
-            new_worktree: NewWorktree { open: false, project: 0, fox: None, branch, base, error: None, busy: false },
+            new_fox: NewFoxForm::new(cx),
+            fox_error: None,
+            add_fox_open: None,
             refreshing: false,
-            submit_new_worktree: false,
-            _subscriptions: vec![activation, branch_events, base_events, search_events],
+            _subscriptions: vec![activation, search_events],
         };
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
@@ -433,217 +412,6 @@ impl Shell {
     }
 }
 
-// New worktree.
-impl Shell {
-    /// Opens the New worktree dialog. `fox` overrides the selected worktree's fox (the + menu's
-    /// Run as).
-    fn open_new_worktree(&mut self, fox: Option<Option<String>>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(company) = self.current_company() else {
-            return;
-        };
-        let selected_project = self.selected_row().map(|row| row.project);
-        let project = selected_project
-            .filter(|ix| company.projects.get(*ix).is_some_and(|project| project.repo.is_some()))
-            .or_else(|| company.code_projects().next().map(|(ix, _)| ix));
-        let Some(project) = project else { return };
-        let fox = fox.unwrap_or_else(|| {
-            self.selected_row().and_then(|row| row.fox.clone()).or_else(|| company.foxes.first().cloned())
-        });
-        let base = company.projects[project].current_branch.clone().unwrap_or_else(|| "main".into());
-        let prefix = fox.as_ref().map(|fox| format!("{fox}/")).unwrap_or_default();
-        let state = &mut self.new_worktree;
-        state.open = true;
-        state.project = project;
-        state.fox = fox;
-        state.error = None;
-        state.busy = false;
-        state.branch.update(cx, |input, cx| input.set_text(prefix, window, cx));
-        state.base.update(cx, |input, cx| input.set_text(base, window, cx));
-        cx.notify();
-    }
-
-    fn set_new_worktree_project(&mut self, project: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let base = self.current_company().and_then(|company| company.projects.get(project)?.current_branch.clone());
-        self.new_worktree.project = project;
-        if let Some(base) = base {
-            self.new_worktree.base.update(cx, |input, cx| input.set_text(base, window, cx));
-        }
-        cx.notify();
-    }
-
-    /// Picks the fox. A branch that is still just the old fox's prefix follows the new fox.
-    fn set_new_worktree_fox(&mut self, fox: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let old_prefix = self.new_worktree.fox.as_ref().map(|fox| format!("{fox}/")).unwrap_or_default();
-        let new_prefix = fox.as_ref().map(|fox| format!("{fox}/")).unwrap_or_default();
-        let branch = self.new_worktree.branch.read(cx).text().to_string();
-        if branch.is_empty() || branch == old_prefix {
-            self.new_worktree.branch.update(cx, |input, cx| input.set_text(new_prefix, window, cx));
-        } else if let Some(rest) = branch.strip_prefix(&old_prefix).filter(|_| !old_prefix.is_empty()) {
-            let renamed = format!("{new_prefix}{rest}");
-            self.new_worktree.branch.update(cx, |input, cx| input.set_text(renamed, window, cx));
-        }
-        self.new_worktree.fox = fox;
-        cx.notify();
-    }
-
-    /// Runs `git worktree add` off the UI thread, then reloads, selects the new worktree and
-    /// opens a shell in it. Git's message shows in the dialog if it fails.
-    fn create_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.current_company().and_then(|company| company.projects.get(self.new_worktree.project))
-        else {
-            return;
-        };
-        let project_path = project.path.clone();
-        let fox = self.new_worktree.fox.clone();
-        let agent_fox = fox.clone();
-        let branch = self.new_worktree.branch.read(cx).text().trim().to_string();
-        let base = self.new_worktree.base.read(cx).text().trim().to_string();
-        let root = self.root.clone();
-        self.new_worktree.busy = true;
-        self.new_worktree.error = None;
-        cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let base = if base.is_empty() { "HEAD".to_string() } else { base };
-            let created = git::add_worktree(&project_path, fox.as_deref(), &branch, &base)?;
-            let companies = data::load(root);
-            let git = data::statuses(&companies);
-            Ok::<_, String>((created, companies, git))
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.new_worktree.busy = false;
-                match result {
-                    Ok((created, companies, git)) => {
-                        this.new_worktree.open = false;
-                        this.apply(companies, git, cx);
-                        let created = created.canonicalize().unwrap_or(created);
-                        let row = this
-                            .rows()
-                            .iter()
-                            .find(|row| row.path.canonicalize().is_ok_and(|path| path == created))
-                            .map(|row| row.path.clone());
-                        match (this.pending_agent.take(), row) {
-                            // Started from the + menu: the new worktree opens on the agent alone.
-                            (Some(spec), Some(path)) => this.start_agent(spec, agent_fox, path, window, cx),
-                            (_, row) => this.select_worktree(row, window, cx),
-                        }
-                    },
-                    Err(error) => {
-                        this.new_worktree.error = Some(error);
-                        cx.notify();
-                    },
-                }
-            });
-        })
-        .detach();
-    }
-
-    fn new_worktree_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let trigger = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .h(px(30.0))
-            .rounded(px(6.0))
-            .text_color(theme.muted_foreground)
-            .cursor_pointer()
-            .hover(|style| style.bg(brand::panel_raised()).text_color(brand::apricot()))
-            .child(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground))
-            .child("New worktree");
-        let state = &self.new_worktree;
-        let Some(company) = self.current_company() else {
-            return div().into_any_element();
-        };
-        let chip = |id: SharedString, label: String, selected: bool| {
-            Button::new(id, label)
-                .variant(if selected { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
-                .size(ButtonSize::Sm)
-        };
-        let projects = company.code_projects().map(|(ix, project)| {
-            chip(format!("nw-project-{ix}").into(), project.name.clone(), ix == state.project)
-                .on_click(cx.listener(move |this, _, window, cx| this.set_new_worktree_project(ix, window, cx)))
-        });
-        let mut foxes: Vec<Option<String>> = company.foxes.iter().cloned().map(Some).collect();
-        foxes.push(None);
-        let foxes = foxes.into_iter().enumerate().map(|(ix, fox)| {
-            let label = fox.clone().unwrap_or_else(|| "none".into());
-            let selected = state.fox == fox;
-            chip(format!("nw-fox-{ix}").into(), label, selected)
-                .on_click(cx.listener(move |this, _, window, cx| this.set_new_worktree_fox(fox.clone(), window, cx)))
-        });
-        let branch = state.branch.read(cx).text().to_string();
-        let target = company.projects.get(state.project).map(|project| {
-            let dir = git::worktree_dir(&project.path, state.fox.as_deref(), &branch);
-            format!(
-                "{}/worktrees/{}",
-                project.name,
-                dir.file_name().map(|name| name.to_string_lossy()).unwrap_or_default()
-            )
-        });
-        let field = |label: &'static str, input: AnyElement| {
-            div().flex().flex_col().gap_2().child(Label::new(label)).child(input)
-        };
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(field("Project", div().flex().flex_wrap().gap_1().children(projects).into_any_element()))
-            .child(field("Fox", div().flex().flex_wrap().gap_1().children(foxes).into_any_element()))
-            .child(field("Branch", state.branch.clone().into_any_element()))
-            .child(field("Base branch", state.base.clone().into_any_element()))
-            .when_some(target, |this, target| {
-                this.child(div().text_xs().text_color(theme.muted_foreground).child(format!("Creates {target}")))
-            })
-            .when_some(state.error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .p_2()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.destructive)
-                        .text_xs()
-                        .font_family(self.mono.clone())
-                        .text_color(theme.destructive)
-                        .child(error),
-                )
-            });
-        let footer = div()
-            .flex()
-            .gap_2()
-            .child(Button::new("nw-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.new_worktree.open = false;
-                    cx.notify();
-                },
-            )))
-            .child(
-                Button::new("nw-create", if state.busy { "Creating…" } else { "Create worktree" })
-                    .disabled(state.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.create_worktree(window, cx))),
-            );
-        Dialog::new("new-worktree", state.open)
-            .trigger(trigger)
-            .width(px(460.0))
-            .initial_focus(state.branch.read(cx).focus_handle(cx))
-            .title("New worktree")
-            .description("A new branch, checked out in its own folder under the project's worktrees/.")
-            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
-                if *open {
-                    this.open_new_worktree(None, window, cx);
-                } else {
-                    this.new_worktree.open = false;
-                    this.pending_agent = None;
-                    cx.notify();
-                }
-            }))
-            .child(body)
-            .footer(footer)
-            .into_any_element()
-    }
-}
-
 // Screenshot check hooks.
 #[cfg(feature = "screenshot")]
 impl Shell {
@@ -665,9 +433,12 @@ impl Shell {
         }
     }
 
-    /// The first worktree whose label contains `text`.
+    /// The first row whose fox or branch contains `text`.
     pub fn find_row(&self, text: &str) -> Option<PathBuf> {
-        self.rows().iter().find(|row| row.label.contains(text)).map(|row| row.path.clone())
+        self.rows()
+            .iter()
+            .find(|row| row.fox.as_deref().is_some_and(|fox| fox.contains(text)) || row.label.contains(text))
+            .map(|row| row.path.clone())
     }
 
     /// The session file of the first tab in the worktree at `path`.
@@ -679,8 +450,15 @@ impl Shell {
         self.select_worktree(Some(path), window, cx);
     }
 
-    pub fn show_new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_worktree(None, window, cx);
+    pub fn show_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_fox(window, cx);
+    }
+
+    /// Adds `fox` to the selected project, as "+ Add fox to project" does.
+    pub fn add_fox_here(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(project) = self.selected_row().map(|row| row.project) {
+            self.add_fox_to_project(project, fox.to_string(), window, cx);
+        }
     }
 
     /// Opens the + menu, typing `query` into its search when given.
@@ -711,20 +489,10 @@ impl Shell {
             })
             .unwrap_or_default()
     }
-
-    /// Fills in the branch and presses Create.
-    pub fn create_new_worktree(&mut self, branch: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let branch = branch.to_string();
-        self.new_worktree.branch.update(cx, |input, cx| input.set_text(branch, window, cx));
-        self.create_worktree(window, cx);
-    }
 }
 
 impl Render for Shell {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.submit_new_worktree) && self.new_worktree.open && !self.new_worktree.busy {
-            self.create_worktree(window, cx);
-        }
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let body = if self.mode != CODE_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
@@ -901,16 +669,15 @@ impl Shell {
             return div();
         };
         let code_projects = company.code_projects().count();
-        let linked = company.rows.iter().filter(|row| row.kind != WorktreeKind::Main).count();
+        let foxes = company.foxes.len();
         let subtitle = format!(
-            "{code_projects} code project{} · {linked} worktree{}",
+            "{code_projects} code project{} · {foxes} fox{}",
             if code_projects == 1 { "" } else { "s" },
-            if linked == 1 { "" } else { "s" }
+            if foxes == 1 { "" } else { "es" }
         );
 
         let mut worktrees: Vec<AnyElement> = Vec::new();
         if code_projects == 0 {
-            worktrees.push(section_label("Worktrees", theme).into_any_element());
             worktrees.push(
                 div()
                     .px_2()
@@ -923,24 +690,34 @@ impl Shell {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("A project with a repo/ folder shows its worktrees here."),
+                            .child("A project with a repo/ folder shows you and its foxes here."),
                     )
                     .into_any_element(),
             );
         }
         for (project_ix, project) in company.code_projects() {
             worktrees.push(section_label(&project.name, theme).into_any_element());
-            if let Some(error) = &project.error {
-                worktrees
-                    .push(div().px_2().text_xs().text_color(brand::apricot()).child(error.clone()).into_any_element());
-            }
             for (ix, row) in company.rows.iter().enumerate().filter(|(_, row)| row.project == project_ix) {
                 worktrees.push(self.worktree_row(ix, row, theme, cx).into_any_element());
             }
+            if let Some((_, error)) = self.fox_error.as_ref().filter(|(ix, _)| *ix == project_ix) {
+                worktrees.push(
+                    div()
+                        .mx_2()
+                        .p_2()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(theme.destructive)
+                        .text_xs()
+                        .text_color(theme.destructive)
+                        .child(error.clone())
+                        .into_any_element(),
+                );
+            }
+            worktrees.push(self.add_fox_menu(project_ix, theme, cx));
         }
-        if code_projects > 0 {
-            worktrees.push(self.new_worktree_dialog(theme, cx).into_any_element());
-        }
+        worktrees.push(div().h(px(4.0)).into_any_element());
+        worktrees.push(self.new_fox_dialog(theme, cx));
 
         let projects = company.projects.iter().map(|project| {
             div()
@@ -999,14 +776,15 @@ impl Shell {
         let status = self.worktree_status(&row.path, cx);
         let agent = self.worktree_agent(&row.path, cx);
         let main = row.kind == WorktreeKind::Main;
+        let profile = row.fox.as_deref().and_then(|fox| self.current_company()?.profile(fox));
         let line = if main {
-            format!("your shell · {}", status.label())
+            format!("your shell · {} · {}", row.label, status.label())
         } else {
-            format!("{} · {agent} · {}", row.fox.as_deref().unwrap_or("no fox"), status.label())
+            format!("{agent} · {}", status.label())
         };
         // The git line: ahead/behind and changes, or why there is none.
         let (git_line, git_color) = if row.kind == WorktreeKind::NotGit {
-            ("not a git worktree".to_string(), brand::apricot())
+            ("not a git folder".to_string(), brand::apricot())
         } else if !row.exists {
             ("folder missing".to_string(), brand::apricot())
         } else {
@@ -1015,22 +793,21 @@ impl Shell {
                 None => ("…".to_string(), theme.muted_foreground),
             }
         };
-        let avatar = if main {
-            div()
+        let avatar = match &row.fox {
+            None => div()
                 .flex_none()
                 .size(px(26.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded_full()
+                .rounded(px(6.0))
                 .bg(theme.secondary)
                 .child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
-                .into_any_element()
-        } else {
-            // The fox's portrait goes here once foxes have one.
-            let initial: String = row.fox.as_deref().unwrap_or("?").chars().take(1).collect::<String>().to_uppercase();
-            Avatar::new(initial).size(px(26.0)).into_any_element()
+                .into_any_element(),
+            Some(fox) => foxes::fox_avatar(fox, profile.and_then(|p| p.portrait.as_ref()), 26.0),
         };
+        let name = row.fox.clone().unwrap_or_else(|| "You".into());
+        let role = profile.and_then(|p| p.role.clone());
         let path = row.path.clone();
         div()
             .id(("worktree", ix))
@@ -1053,7 +830,17 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(row.label.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .min_w_0()
+                            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(name))
+                            .when_some(role, |this, role| {
+                                this.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(role))
+                            }),
+                    )
                     .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line))
                     .child(div().truncate().text_size(px(11.0)).text_color(git_color).child(git_line)),
             )
@@ -1087,53 +874,11 @@ impl Shell {
         let Some(row) = self.selected_row() else {
             return div().flex_1().min_w_0().h_full().flex().flex_col().child(empty_state(
                 "No code projects yet",
-                "Give a project a repo/ folder (a git repository) and its worktrees show up here.",
+                "Give a project a repo/ folder (a git repository) to work on it here.",
                 theme,
             ));
         };
-        let (cwd, note) = self.cwd(row);
-        let project = self.project_of(row).map(|project| project.name.clone()).unwrap_or_default();
-        let title = match row.kind {
-            WorktreeKind::Main => format!("{project} · {} · your shell", row.label),
-            _ => format!("{project} · {}", row.label),
-        };
-        // What the agent said with its last status, such as Claude's permission prompt.
-        let detail = self.active_view().and_then(|view| {
-            let view = view.read(cx);
-            (view.status() == SessionStatus::NeedsYou).then(|| view.status_detail().map(str::to_string)).flatten()
-        });
-        let note = note.map(str::to_string).or(detail);
-        let header = div()
-            .flex_none()
-            .h(px(48.0))
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_4()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(icon(GIT_BRANCH).text_color(brand::fox_orange()))
-            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(display_path(&cwd)),
-            )
-            .when_some(note, |this, note| {
-                this.child(
-                    div().flex_none().max_w(px(280.0)).truncate().text_xs().text_color(brand::apricot()).child(note),
-                )
-            })
-            .child(
-                Button::new("ide", "IDE")
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-                    .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.foreground)),
-            );
+        let header = self.fox_header(&row.clone(), theme, cx);
 
         div()
             .flex_1()
@@ -1170,7 +915,6 @@ impl Shell {
                     let view = view.read(cx);
                     (view.title(), view.status(), view.launch().clone(), view.fox().map(str::to_string))
                 };
-                let fox = matches!(launch, Launch::Agent(_)).then_some(fox).flatten();
                 div()
                     .id(("session-tab", ix))
                     .flex_none()
@@ -1198,13 +942,11 @@ impl Shell {
                     .child(status_icon(status))
                     .child(agent_mark(&launch, theme))
                     .when_some(fox, |this, fox| {
-                        this.child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if selected { theme.foreground } else { theme.muted_foreground })
-                                .child(fox),
-                        )
+                        let portrait = self
+                            .current_company()
+                            .and_then(|company| company.profile(&fox))
+                            .and_then(|profile| profile.portrait.clone());
+                        this.child(foxes::fox_avatar(&fox, portrait.as_ref(), 16.0))
                     })
                     .child(div().min_w_0().truncate().text_xs().child(title))
                     .child(
@@ -1444,9 +1186,9 @@ impl Shell {
             .rows
             .iter()
             .filter(|row| self.worktree_status(&row.path, cx) == SessionStatus::NeedsYou)
-            .map(|row| match row.kind {
-                WorktreeKind::Main => format!("{} · your shell", row.label),
-                _ => row.label.clone(),
+            .map(|row| {
+                let project = company.projects.get(row.project).map(|project| project.name.as_str()).unwrap_or("");
+                format!("{project} · {}", row.fox.as_deref().unwrap_or("you"))
             })
             .collect();
         let needs = if needs.is_empty() { "nothing".to_string() } else { needs.join(", ") };
