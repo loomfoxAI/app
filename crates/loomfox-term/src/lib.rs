@@ -22,7 +22,7 @@ use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::CursorShape as VteCursorShape;
+use alacritty_terminal::vte::ansi::{CursorShape as VteCursorShape, Processor};
 
 pub use color::{Palette, Rgb, TermColor, rgb};
 pub use keys::{KeyInput, key_to_bytes};
@@ -81,11 +81,37 @@ pub enum TermEvent {
     Exited(Option<i32>),
 }
 
+/// A PTY owned by another process (the session host): where input, resizes and kills go.
+/// The output comes back through the [`Feed`] [`Terminal::remote`] returns.
+pub trait Backend: Send + Sync {
+    fn input(&self, bytes: Vec<u8>);
+    fn resize(&self, size: GridSize);
+    fn kill(&self);
+}
+
+/// Where a terminal's input goes: its own PTY loop, or a [`Backend`].
+#[derive(Clone)]
+enum Io {
+    Local(EventLoopSender),
+    Remote(Arc<dyn Backend>),
+}
+
+impl Io {
+    fn input(&self, bytes: Vec<u8>) {
+        match self {
+            Io::Local(sender) => {
+                let _ = sender.send(Msg::Input(bytes.into()));
+            },
+            Io::Remote(backend) => backend.input(bytes),
+        }
+    }
+}
+
 /// Forwards alacritty's events to the UI's channel, and answers the PTY for it.
 #[derive(Clone)]
 struct Listener {
     events: async_channel::Sender<TermEvent>,
-    pty: Arc<FairMutex<Option<EventLoopSender>>>,
+    pty: Arc<FairMutex<Option<Io>>>,
 }
 
 impl EventListener for Listener {
@@ -98,8 +124,8 @@ impl EventListener for Listener {
             Event::ChildExit(status) => TermEvent::Exited(status.code()),
             // Replies to queries such as cursor position reports.
             Event::PtyWrite(text) => {
-                if let Some(sender) = self.pty.lock().as_ref() {
-                    let _ = sender.send(Msg::Input(text.into_bytes().into()));
+                if let Some(io) = self.pty.lock().as_ref() {
+                    io.input(text.into_bytes());
                 }
                 return;
             },
@@ -188,7 +214,7 @@ impl Snapshot {
 /// A program running in a PTY, and its screen.
 pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
-    pty: EventLoopSender,
+    pty: Io,
     events: async_channel::Receiver<TermEvent>,
     size: GridSize,
     pid: u32,
@@ -222,7 +248,7 @@ impl Terminal {
         let config = Config { scrolling_history: 10_000, ..Config::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size.term_size(), listener.clone())));
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
-        let channel = event_loop.channel();
+        let channel = Io::Local(event_loop.channel());
         *pty_slot.lock() = Some(channel.clone());
         event_loop.spawn();
 
@@ -231,6 +257,24 @@ impl Terminal {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or(spec.program.clone());
         Ok(Self { term, pty: channel, events, size, pid, program, spec_title: spec.title, title: None, exit: None })
+    }
+
+    /// A terminal for a program running in another process's PTY (`pid`, started as
+    /// `program`): its screen is kept here from the output given to the returned [`Feed`].
+    /// Dropping it leaves the program running; [`Terminal::kill`] stops it.
+    pub fn remote(backend: Arc<dyn Backend>, pid: u32, program: &str, size: GridSize) -> (Self, Feed) {
+        let (sender, events) = async_channel::unbounded();
+        let io = Io::Remote(backend);
+        let listener = Listener { events: sender.clone(), pty: Arc::new(FairMutex::new(Some(io.clone()))) };
+        let config = Config { scrolling_history: 10_000, ..Config::default() };
+        let term = Arc::new(FairMutex::new(Term::new(config, &size.term_size(), listener)));
+        let program = std::path::Path::new(program)
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or(program.to_string());
+        let feed = Feed { term: term.clone(), parser: Processor::new(), events: sender };
+        let terminal = Self { term, pty: io, events, size, pid, program, spec_title: None, title: None, exit: None };
+        (terminal, feed)
     }
 
     /// Events from the PTY thread. Await `recv()` to know when to redraw, then call
@@ -270,7 +314,7 @@ impl Terminal {
                 term.scroll_display(Scroll::Bottom);
             }
         }
-        let _ = self.pty.send(Msg::Input(bytes.into()));
+        self.pty.input(bytes);
     }
 
     /// Pastes `text`, wrapped in bracketed-paste markers when the program asked for them.
@@ -290,7 +334,12 @@ impl Terminal {
         }
         self.size = size;
         self.term.lock().resize(size.term_size());
-        let _ = self.pty.send(Msg::Resize(size.window_size()));
+        match &self.pty {
+            Io::Local(sender) => {
+                let _ = sender.send(Msg::Resize(size.window_size()));
+            },
+            Io::Remote(backend) => backend.resize(size),
+        }
     }
 
     pub fn size(&self) -> GridSize {
@@ -413,15 +462,118 @@ impl Terminal {
         self.exit
     }
 
+    /// The same terminal, for the program with `pid` (a [`Terminal::remote`] made before its
+    /// program's pid was known).
+    pub fn with_pid(mut self, pid: u32) -> Self {
+        self.pid = pid;
+        self
+    }
+
+    /// Whether the program runs in another process's PTY (see [`Terminal::remote`]).
+    pub fn is_remote(&self) -> bool {
+        matches!(self.pty, Io::Remote(_))
+    }
+
     /// Stops the program: the PTY loop shuts down and hangs up on it.
     pub fn kill(&self) {
-        let _ = self.pty.send(Msg::Shutdown);
+        match &self.pty {
+            Io::Local(sender) => {
+                let _ = sender.send(Msg::Shutdown);
+            },
+            Io::Remote(backend) => backend.kill(),
+        }
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        self.kill();
+        // A remote program outlives this view of it (that's what the session host is for).
+        if let Io::Local(sender) = &self.pty {
+            let _ = sender.send(Msg::Shutdown);
+        }
+    }
+}
+
+/// A program in a PTY with no screen: the session host's side of a [`Terminal::remote`]. It
+/// only moves bytes; the app parses them.
+pub struct HostPty {
+    pty: tty::Pty,
+    pid: u32,
+}
+
+impl HostPty {
+    /// Starts `spec.program` as [`Terminal::spawn`] would (same environment defaults).
+    pub fn spawn(spec: &SpawnSpec, size: GridSize) -> io::Result<Self> {
+        let mut env = spec.env.clone();
+        env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
+        env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
+        let options = tty::Options {
+            shell: Some(tty::Shell::new(spec.program.clone(), spec.args.clone())),
+            working_directory: Some(spec.cwd.clone()),
+            drain_on_exit: false,
+            env,
+            #[cfg(target_os = "windows")]
+            escape_args: true,
+        };
+        let pty = tty::new(&options, size.window_size(), 0)?;
+        let pid = pty.child().id();
+        // alacritty's own loop polls the PTY; the host reads it from a thread instead.
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let fd = pty.file().as_raw_fd();
+            // SAFETY: fcntl on a descriptor this PTY owns, only clearing O_NONBLOCK.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags >= 0 {
+                    libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
+                }
+            }
+        }
+        Ok(Self { pty, pid })
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// A handle on the PTY's master side, to read output from or write input to.
+    pub fn file(&self) -> io::Result<std::fs::File> {
+        self.pty.file().try_clone()
+    }
+
+    pub fn resize(&mut self, size: GridSize) {
+        use alacritty_terminal::event::OnResize;
+        self.pty.on_resize(size.window_size());
+    }
+
+    /// The PTY's foreground process group, to tell it to redraw (SIGWINCH).
+    #[cfg(unix)]
+    pub fn foreground_group(&self) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        // SAFETY: tcgetpgrp only reads from a descriptor this PTY owns.
+        let group = unsafe { libc::tcgetpgrp(self.pty.file().as_raw_fd()) };
+        (group > 0).then_some(group)
+    }
+}
+
+/// Output for a [`Terminal::remote`], from whichever thread reads it.
+pub struct Feed {
+    term: Arc<FairMutex<Term<Listener>>>,
+    parser: Processor,
+    events: async_channel::Sender<TermEvent>,
+}
+
+impl Feed {
+    /// Parses `bytes` into the screen.
+    pub fn output(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut *self.term.lock(), bytes);
+        let _ = self.events.try_send(TermEvent::Wakeup);
+    }
+
+    /// The program exited (`None`: killed by a signal).
+    pub fn exited(&self, code: Option<i32>) {
+        let _ = self.events.try_send(TermEvent::Exited(code));
     }
 }
 

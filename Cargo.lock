@@ -3240,6 +3240,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "loomfox-agents",
  "loomfox-core",
  "loomfox-term",
@@ -3275,6 +3276,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
+ "libc",
 ]
 
 [[package]]

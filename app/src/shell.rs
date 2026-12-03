@@ -227,6 +227,7 @@ impl Shell {
             eprintln!("loomfox: started pid {} build {}", std::process::id(), crate::update::BUILD_ID);
         }
         shell.watch_for_updates(cx);
+        shell.restore_tabs(cx);
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
             let first =
@@ -367,11 +368,86 @@ impl Shell {
             },
         };
         let mono = self.mono.clone();
-        let view = cx.new(|cx| TerminalView::new(launch, cwd, env, record, mono, cx));
+        // How a later app (after a quit or an update) puts the tab back: see `restore_tabs`.
+        let meta = serde_json::json!({ "worktree": path.to_string_lossy(), "fox": tab_fox });
+        let view = cx.new(|cx| TerminalView::new(launch, cwd, env, record, meta, mono, cx));
+        self.add_terminal_tab(path, view, tab_fox, cx);
+    }
+
+    fn add_terminal_tab(
+        &mut self,
+        path: &Path,
+        view: gpui::Entity<TerminalView>,
+        fox: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         // Titles and statuses change the tab bar and the sidebar.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, |this, _, _: &Exited, cx| this.refresh(cx)).detach();
-        self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox: tab_fox });
+        self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox });
+    }
+
+    /// Shows again the tabs whose programs the session host kept running (or that ended while
+    /// no app was open), each in its worktree and as its fox.
+    fn restore_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = crate::host::shared() else { return };
+        let sessions = match host.list() {
+            Ok(sessions) => sessions,
+            Err(error) => {
+                eprintln!("loomfox: no sessions from the session host: {error}");
+                return;
+            },
+        };
+        let log = std::env::var_os("LOOMFOX_LOG_UPDATE").is_some();
+        if log {
+            eprintln!("loomfox: session host pid {} has {} sessions", host.host_pid, sessions.len());
+        }
+        let mut restored = Vec::new();
+        for info in sessions {
+            let Some(path) = info.meta["worktree"].as_str().map(PathBuf::from) else { continue };
+            let fox = info.meta["fox"].as_str().map(str::to_string);
+            let launch = match info.meta["launch"].as_str() {
+                None | Some("shell") => Launch::Shell,
+                Some(id) => Launch::Agent(
+                    loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == id).unwrap_or_else(|| {
+                        // A custom agent: what the tab shows needs only its id and name.
+                        let name = info.meta["name"].as_str().unwrap_or(id);
+                        loomfox_agents::catalog::AgentSpec {
+                            id: id.into(),
+                            name: name.into(),
+                            command: String::new(),
+                            args: Vec::new(),
+                            env: Vec::new(),
+                            hooks: loomfox_agents::catalog::Hooks::None,
+                            builtin: false,
+                            enabled: true,
+                            install: None,
+                        }
+                    }),
+                ),
+            };
+            let mono = self.mono.clone();
+            let view = cx.new(|cx| TerminalView::restore(&host, &info, launch, mono, cx));
+            restored.push(view.clone());
+            self.add_terminal_tab(&path, view, fox, cx);
+        }
+        if log && !restored.is_empty() {
+            // What each restored tab shows once its output has been replayed.
+            cx.spawn(async move |_, cx| {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                for view in restored {
+                    let Some((pid, text)) = view.read_with(cx, |view, _| view.describe()) else { continue };
+                    let lines: Vec<&str> = text.lines().map(str::trim_end).filter(|line| !line.is_empty()).collect();
+                    eprintln!(
+                        "loomfox: restored pid {pid}: {} lines, first {:?}, last {:?}",
+                        lines.len(),
+                        lines.first().unwrap_or(&""),
+                        lines.last().unwrap_or(&"")
+                    );
+                }
+            })
+            .detach();
+        }
     }
 
     fn push_tab(&mut self, path: &Path, tab: OpenTab) {
@@ -467,8 +543,10 @@ impl Shell {
         if let Some(set) = self.active_set_mut()
             && ix < set.tabs.len()
         {
-            // Dropping the view drops its Terminal, which hangs up on the process.
-            set.tabs.remove(ix);
+            let tab = set.tabs.remove(ix);
+            if let Some(view) = tab.terminal() {
+                view.update(cx, |view, _| view.close());
+            }
             if set.active >= set.tabs.len() {
                 set.active = set.tabs.len().saturating_sub(1);
             }

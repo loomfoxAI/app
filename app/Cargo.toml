@@ -19,6 +19,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 wry = "0.58.2"
 serde_json = "1"
+libc = "0.2"
 url = "2"
 
 [features]

@@ -14,6 +14,7 @@ mod simulator;
 mod tabs;
 mod terminal_view;
 mod theme;
+mod host;
 mod update;
 mod viewer;
 // Copied in from the hyuskui registry; kept as the registry has it.
@@ -34,6 +35,18 @@ fn main() {
     if args.first().map(String::as_str) == Some("hook") {
         if let Err(error) = loomfox_agents::hook::run(&args[1..], std::io::stdin()) {
             eprintln!("loomfox hook: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // `loomfox session-host`: the background process that keeps tabs' programs (see host.rs).
+    if args.first().map(String::as_str) == Some("session-host") {
+        let Some(dir) = host::dir() else {
+            eprintln!("loomfox session-host: no HOME");
+            std::process::exit(1);
+        };
+        if let Err(error) = host::server::run(&dir) {
+            eprintln!("loomfox session-host: {error}");
             std::process::exit(1);
         }
         return;

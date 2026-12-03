@@ -14,8 +14,8 @@ use crate::tabs::Tab;
 use crate::theme::Theme;
 use crate::update::{self, Available, Stage, Status};
 
-/// Until the session host keeps PTYs alive across a relaunch, Update restarts every tab.
-const RESTART_NOTE: &str = "Open tabs will restart.";
+/// The session host keeps the tabs' programs running while the app restarts.
+const RESTART_NOTE: &str = "Sessions won't be interrupted.";
 const TOAST: Duration = Duration::from_secs(4);
 /// The progress file is cheap to read; poll it often so the bar moves.
 const STATUS_POLL: Duration = Duration::from_millis(700);

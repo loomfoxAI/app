@@ -125,6 +125,7 @@ impl TerminalView {
         cwd: PathBuf,
         env: HashMap<String, String>,
         record: Option<Record>,
+        meta: serde_json::Value,
         mono: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -178,9 +179,61 @@ impl TerminalView {
             Session { tail: Tail::new(&record.file.path), path: record.file.path, reported: None, detail: None }
         });
         let spec = SpawnSpec { program: shell, args, cwd, env, title: None };
-        let (terminal, error) = match Terminal::spawn(spec, GridSize::default()) {
+        // The session host keeps the program running past this app (quit, update); without
+        // one, the tab runs it itself.
+        let mut meta = meta;
+        meta["launch"] = launch.agent_name().into();
+        meta["name"] = name.clone().into();
+        if let Some(session) = &session {
+            meta["session"] = session.path.to_string_lossy().to_string().into();
+        }
+        let hosted = crate::host::shared().and_then(|host| match host.spawn(&spec, GridSize::default(), meta) {
+            Ok((terminal, _)) => Some(terminal),
+            Err(error) => {
+                eprintln!("loomfox: the session host couldn't start {name} ({error}); running it here");
+                None
+            },
+        });
+        let terminal = match hosted {
+            Some(terminal) => Ok(terminal),
+            None => {
+                Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}"))
+            },
+        };
+        Self::with_terminal(terminal, launch, session, name, mono, cx)
+    }
+
+    /// A tab for a session the host kept from an earlier app: its output so far, then what
+    /// follows. Its session file already has its start.
+    pub fn restore(
+        host: &std::sync::Arc<crate::host::client::Host>,
+        info: &crate::host::Info,
+        launch: Launch,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let name = info.meta["name"].as_str().unwrap_or(&info.program).to_string();
+        let session = info.meta["session"].as_str().map(PathBuf::from).map(|path| Session {
+            tail: Tail::new(&path),
+            path,
+            reported: None,
+            detail: None,
+        });
+        let terminal = host.attach(info).map_err(|error| format!("Could not show {name}: {error}"));
+        Self::with_terminal(terminal, launch, session, name, mono, cx)
+    }
+
+    fn with_terminal(
+        terminal: Result<Terminal, String>,
+        launch: Launch,
+        session: Option<Session>,
+        name: String,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (terminal, error) = match terminal {
             Ok(terminal) => (Some(terminal), None),
-            Err(error) => (None, Some(format!("Could not start {name}: {error}"))),
+            Err(error) => (None, Some(error)),
         };
         if let Some(terminal) = &terminal {
             let events = terminal.events();
@@ -240,9 +293,14 @@ impl TerminalView {
     }
 
     fn record_exit(&mut self, code: Option<i32>) {
+        let hosted = self.terminal.as_ref().is_some_and(Terminal::is_remote);
         if let Some(session) = &mut self.session {
             // Statuses appended before the exit still count for the detail line.
             session.tail.poll();
+            // The session host writes the exit line of the programs it runs.
+            if hosted {
+                return;
+            }
             if let Err(error) = session::append(&session.path, SessionEvent::Exit { code }) {
                 eprintln!("loomfox: could not write {}: {error}", session.path.display());
             }
@@ -433,12 +491,27 @@ fn term_button(button: MouseButton) -> Option<loomfox_term::MouseButton> {
 
 impl TerminalView {
     /// The tab is going away (closed, or the app quits) while its process runs: the process is
-    /// hung up on, so its session file gets an exit line. Only once.
+    /// hung up on, so its session file gets an exit line. Only once. A program in the session
+    /// host keeps running when the app quits, and the host writes its exit line.
     pub fn record_hangup(&mut self) {
-        let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none());
+        let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none() && !terminal.is_remote());
         if running && let Some(session) = self.session.take() {
             let _ = session::append(&session.path, SessionEvent::Exit { code: None });
         }
+    }
+}
+
+impl TerminalView {
+    /// The tab was closed: end its program (in the session host too).
+    pub fn close(&mut self) {
+        if let Some(terminal) = &self.terminal {
+            terminal.kill();
+        }
+    }
+
+    /// The program's pid and the screen's text, for logs.
+    pub fn describe(&self) -> Option<(u32, String)> {
+        self.terminal.as_ref().map(|terminal| (terminal.pid(), terminal.snapshot().text()))
     }
 }
 

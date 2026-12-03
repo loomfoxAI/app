@@ -8,3 +8,4 @@ publish.workspace = true
 [dependencies]
 alacritty_terminal = "0.26"
 async-channel = "2"
+libc = "0.2"

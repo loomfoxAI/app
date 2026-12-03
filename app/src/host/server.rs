@@ -1,0 +1,396 @@
+//! `loomfox session-host`: owns the PTYs (see [`super`]).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use loomfox_agents::session::{self, SessionEvent};
+use loomfox_term::{HostPty, SpawnSpec};
+use serde_json::{Value, json};
+
+use super::{Frame, Info, RING, VERSION, kind, size_from};
+
+/// How long the host stays with no program running and no app connected.
+const IDLE: Duration = Duration::from_secs(600);
+/// After a hang-up, how long a program gets before it is killed.
+const KILL_GRACE: Duration = Duration::from_secs(2);
+
+struct Session {
+    info: Info,
+    ring: VecDeque<u8>,
+    /// Gone once the program has exited.
+    pty: Option<HostPty>,
+    input: Option<File>,
+    /// Clients that see this session's output.
+    watchers: Vec<(u64, Sender<Frame>)>,
+    /// Closed by the app: forget it once the program is gone.
+    killed: bool,
+}
+
+#[derive(Default)]
+struct State {
+    sessions: BTreeMap<u64, Session>,
+    next_id: u64,
+    next_client: u64,
+    clients: HashMap<u64, Sender<Frame>>,
+    /// When the last app left (or the host started).
+    alone_since: Option<Instant>,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn lock(state: &Shared) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The host's files in `dir`.
+pub struct Paths {
+    pub socket: PathBuf,
+    pub pid: PathBuf,
+    pub lock: PathBuf,
+    pub log: PathBuf,
+}
+
+impl Paths {
+    pub fn new(dir: &Path) -> Self {
+        Self {
+            socket: dir.join("host.sock"),
+            pid: dir.join("host.pid"),
+            lock: dir.join("host.lock"),
+            log: dir.join("host.log"),
+        }
+    }
+}
+
+/// Makes `dir` (0700) if needed and refuses one that isn't a real folder of ours.
+pub fn prepare_dir(dir: &Path) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if !meta.is_dir() || meta.uid() != uid {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not our folder", dir.display())));
+    }
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+}
+
+/// Runs the host in `dir` until it has been idle for [`IDLE`] (`LOOMFOX_HOST_IDLE_SECS`).
+/// Returns at once if another host holds the lock.
+pub fn run(dir: &Path) -> io::Result<()> {
+    prepare_dir(dir)?;
+    let paths = Paths::new(dir);
+    let lock_file = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&paths.lock)?;
+    // SAFETY: flock on a descriptor we own; it is released when the process exits.
+    if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Ok(());
+    }
+    let _ = fs::remove_file(&paths.socket);
+    let listener = UnixListener::bind(&paths.socket)?;
+    fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
+    fs::write(&paths.pid, format!("{}\n", std::process::id()))?;
+    let idle = std::env::var("LOOMFOX_HOST_IDLE_SECS")
+        .ok()
+        .and_then(|secs| secs.parse().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(IDLE);
+    let state: Shared = Arc::new(Mutex::new(State { alone_since: Some(Instant::now()), ..State::default() }));
+    listener.set_nonblocking(true)?;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if !same_user(&stream) {
+                    continue;
+                }
+                let _ = stream.set_nonblocking(false);
+                let state = state.clone();
+                std::thread::spawn(move || serve(stream, state));
+            },
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(100));
+            },
+            Err(error) => eprintln!("loomfox host: accept: {error}"),
+        }
+        let state = lock(&state);
+        let running = state.sessions.values().any(|session| session.info.exited.is_none());
+        if !running && state.alone_since.is_some_and(|since| since.elapsed() >= idle) {
+            break;
+        }
+    }
+    let _ = fs::remove_file(&paths.socket);
+    let _ = fs::remove_file(&paths.pid);
+    Ok(())
+}
+
+/// Whether the peer runs as this user.
+fn same_user(stream: &UnixStream) -> bool {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid writes two ids for a connected socket we own.
+    let ok = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0;
+    // SAFETY: geteuid has no preconditions.
+    ok && uid == unsafe { libc::geteuid() }
+}
+
+/// One app: frames in on this thread, frames out on a writer thread.
+fn serve(stream: UnixStream, state: Shared) {
+    let Ok(mut out) = stream.try_clone() else { return };
+    let (sender, frames) = mpsc::channel::<Frame>();
+    let writer = std::thread::spawn(move || {
+        for frame in frames {
+            if frame.write(&mut out).is_err() {
+                break;
+            }
+        }
+        let _ = out.shutdown(std::net::Shutdown::Both);
+    });
+    let client = {
+        let mut state = lock(&state);
+        state.next_client += 1;
+        let client = state.next_client;
+        state.clients.insert(client, sender.clone());
+        state.alone_since = None;
+        client
+    };
+    let mut input = stream;
+    while let Ok(Some(frame)) = Frame::read(&mut input) {
+        handle(&state, client, &sender, frame);
+    }
+    {
+        let mut state = lock(&state);
+        state.clients.remove(&client);
+        for session in state.sessions.values_mut() {
+            session.watchers.retain(|(watcher, _)| *watcher != client);
+        }
+        if state.clients.is_empty() {
+            state.alone_since = Some(Instant::now());
+        }
+    }
+    drop(sender);
+    let _ = writer.join();
+}
+
+fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
+    match frame.kind {
+        kind::HELLO => {
+            let welcome = json!({ "version": VERSION, "pid": std::process::id() });
+            let _ = sender.send(Frame::json(kind::WELCOME, 0, &welcome));
+        },
+        kind::LIST => {
+            let list: Vec<Value> = lock(state).sessions.values().map(|session| session.info.to_json()).collect();
+            let _ = sender.send(Frame::json(kind::SESSIONS, 0, &Value::Array(list)));
+        },
+        kind::SPAWN => spawn(state, client, sender, frame.id, &frame.value()),
+        kind::ATTACH => attach(state, client, sender, frame.id),
+        kind::INPUT => {
+            let input =
+                lock(state).sessions.get(&frame.id).and_then(|session| session.input.as_ref()?.try_clone().ok());
+            if let Some(mut input) = input {
+                let _ = input.write_all(&frame.body);
+            }
+        },
+        kind::RESIZE => {
+            if let Some(size) = size_from(&frame.value()) {
+                let mut state = lock(state);
+                if let Some(session) = state.sessions.get_mut(&frame.id) {
+                    session.info.size = size;
+                    if let Some(pty) = session.pty.as_mut() {
+                        pty.resize(size);
+                    }
+                }
+            }
+        },
+        kind::KILL => kill(state, frame.id),
+        _ => {},
+    }
+}
+
+/// Starts a program; `token` names the request in the `Spawned` reply, which comes before any
+/// of its output. The asking app watches it from the start.
+fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, request: &Value) {
+    let reply = |value: Value| {
+        let _ = sender.send(Frame::json(kind::SPAWNED, token, &value));
+    };
+    let Some(spec) = spec_from(request) else {
+        return reply(json!({ "error": "bad spawn request" }));
+    };
+    let size = size_from(&request["size"]).unwrap_or_default();
+    let pty = match HostPty::spawn(&spec, size) {
+        Ok(pty) => pty,
+        Err(error) => return reply(json!({ "error": error.to_string() })),
+    };
+    let (Ok(output), Ok(input)) = (pty.file(), pty.file()) else {
+        return reply(json!({ "error": "could not open the terminal" }));
+    };
+    let pid = pty.pid();
+    let mut guard = lock(state);
+    guard.next_id += 1;
+    let id = guard.next_id;
+    let info = Info { id, pid, program: spec.program.clone(), size, exited: None, meta: request["meta"].clone() };
+    reply(json!({ "info": info.to_json() }));
+    guard.sessions.insert(
+        id,
+        Session {
+            info,
+            ring: VecDeque::new(),
+            pty: Some(pty),
+            input: Some(input),
+            watchers: vec![(client, sender.clone())],
+            killed: false,
+        },
+    );
+    drop(guard);
+    let reader = {
+        let state = state.clone();
+        std::thread::spawn(move || pump(&state, id, output))
+    };
+    let state = state.clone();
+    std::thread::spawn(move || wait(&state, id, pid, reader));
+}
+
+fn spec_from(request: &Value) -> Option<SpawnSpec> {
+    let strings = |value: &Value| -> Option<Vec<String>> {
+        value.as_array()?.iter().map(|item| item.as_str().map(str::to_string)).collect()
+    };
+    let env = request["env"]
+        .as_object()?
+        .iter()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+        .collect();
+    Some(SpawnSpec {
+        program: request["program"].as_str()?.to_string(),
+        args: strings(&request["args"])?,
+        cwd: PathBuf::from(request["cwd"].as_str()?),
+        env,
+        title: None,
+    })
+}
+
+/// Copies the program's output into the ring and to the watching apps.
+fn pump(state: &Shared, id: u64, mut output: File) {
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let n = match output.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            // EIO once the program and everything it started have closed the terminal.
+            Err(_) => break,
+        };
+        let bytes = &buffer[..n];
+        let mut state = lock(state);
+        let Some(session) = state.sessions.get_mut(&id) else { break };
+        session.ring.extend(bytes);
+        let over = session.ring.len().saturating_sub(RING);
+        session.ring.drain(..over);
+        session.watchers.retain(|(_, watcher)| watcher.send(Frame::new(kind::OUTPUT, id, bytes.to_vec())).is_ok());
+    }
+}
+
+/// Waits for the program to exit, then records it: in the session, to the watching apps, and
+/// as the exit line of the tab's session file.
+fn wait(state: &Shared, id: u64, pid: u32, reader: std::thread::JoinHandle<()>) {
+    let mut status = 0;
+    let code = loop {
+        // SAFETY: waitpid on our own child, writing its status into a local.
+        let waited = unsafe { libc::waitpid(pid as i32, &mut status, 0) };
+        if waited == pid as i32 {
+            break if libc::WIFEXITED(status) { Some(libc::WEXITSTATUS(status)) } else { None };
+        }
+        if waited < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            break None;
+        }
+    };
+    // Let the last output arrive first (it can't once nothing holds the terminal open, but a
+    // background job may keep it open: don't wait for that).
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while !reader.is_finished() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (pty, session_file) = {
+        let mut state = lock(state);
+        let Some(session) = state.sessions.get_mut(&id) else { return };
+        session.info.exited = Some(code);
+        session.input = None;
+        let exited = json!({ "code": code });
+        session.watchers.retain(|(_, watcher)| watcher.send(Frame::json(kind::EXITED, id, &exited)).is_ok());
+        let file = session.info.meta["session"].as_str().map(PathBuf::from);
+        let pty = session.pty.take();
+        if session.killed {
+            state.sessions.remove(&id);
+        }
+        (pty, file)
+    };
+    // Dropping the PTY closes it (the program is already reaped).
+    drop(pty);
+    if let Some(path) = session_file
+        && let Err(error) = session::append(&path, SessionEvent::Exit { code })
+    {
+        eprintln!("loomfox host: could not write {}: {error}", path.display());
+    }
+}
+
+/// Ends a session: hangs up on a running program (then kills it if it stays), or forgets an
+/// exited one.
+fn kill(state: &Shared, id: u64) {
+    let pid = {
+        let mut state = lock(state);
+        let Some(session) = state.sessions.get_mut(&id) else { return };
+        if session.info.exited.is_some() {
+            state.sessions.remove(&id);
+            return;
+        }
+        session.killed = true;
+        session.info.pid
+    };
+    signal_group(pid, libc::SIGHUP);
+    let state = state.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(KILL_GRACE);
+        if lock(&state).sessions.get(&id).is_some_and(|session| session.info.exited.is_none()) {
+            signal_group(pid, libc::SIGKILL);
+        }
+    });
+}
+
+/// Signals the program's process group (it leads its own session).
+fn signal_group(pid: u32, signal: i32) {
+    // SAFETY: kill only sends a signal.
+    unsafe {
+        if libc::kill(-(pid as i32), signal) != 0 {
+            libc::kill(pid as i32, signal);
+        }
+    }
+}
+
+/// Replays the session's output to `client`, then streams it; the program is told to redraw
+/// (SIGWINCH), since a screen rebuilt from the last 2 MB may be partial.
+fn attach(state: &Shared, client: u64, sender: &Sender<Frame>, id: u64) {
+    let group = {
+        let mut state = lock(state);
+        let Some(session) = state.sessions.get_mut(&id) else {
+            let _ = sender.send(Frame::json(kind::EXITED, id, &json!({ "code": null, "gone": true })));
+            return;
+        };
+        session.watchers.retain(|(watcher, _)| *watcher != client);
+        let (front, back) = session.ring.as_slices();
+        let _ = sender.send(Frame::new(kind::REPLAY, id, [front, back].concat()));
+        if let Some(code) = session.info.exited {
+            let _ = sender.send(Frame::json(kind::EXITED, id, &json!({ "code": code })));
+            None
+        } else {
+            session.watchers.push((client, sender.clone()));
+            session.pty.as_ref().and_then(HostPty::foreground_group)
+        }
+    };
+    if let Some(group) = group {
+        // SAFETY: kill only sends a signal.
+        unsafe { libc::kill(-group, libc::SIGWINCH) };
+    }
+}

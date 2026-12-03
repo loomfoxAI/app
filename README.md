@@ -524,10 +524,24 @@ While Loomfox runs from `/Applications`, run `scripts/bundle-macos.sh --install`
   running, the card says *Update Available*, with **Release notes** (the commits between the two
   builds, or `RELEASE_NOTES.md` in the bundle) and **Update**.
 - **Update** shows *Restarting*, quits, and a small helper waits for the old process to exit and
-  opens the bundle again; the new app shows *Updated to Loomfox …* for a few seconds. Open tabs
-  restart. If Loomfox can't quit (a dialog is open), the card says so.
+  opens the bundle again; the new app shows *Updated to Loomfox …* for a few seconds. Tabs keep
+  running through it (see *Sessions survive quitting and updates*). If Loomfox can't quit (a
+  dialog is open), the card says so.
 - **×** hides the card for that build. While it is still building, a small *Updating 57%* chip in
   the footer opens it again.
+
+### Sessions survive quitting and updates
+
+Tabs' programs run in a background process, `loomfox session-host`, which the app starts the
+first time it opens a tab: one per user, listening on
+`~/Library/Application Support/Loomfox/host.sock` (folder 0700, socket 0600; clients running as
+another user are refused). It keeps the last 2 MB of each tab's output. When Loomfox starts, it
+asks the host for its sessions and opens each again in its worktree, as its fox, replays the
+saved output and tells the program to redraw. Closing a tab ends its program; quitting Loomfox
+doesn't. The host writes the exit line of each session file when the program ends, and leaves
+once nothing runs and no app has been connected for 10 minutes (`LOOMFOX_HOST_IDLE_SECS`).
+`LOOMFOX_HOST_DIR` moves its folder; `LOOMFOX_NO_HOST=1` runs tabs inside the app as before.
+To stop it: `kill $(cat ~/Library/Application\ Support/Loomfox/host.pid)` (this ends every tab).
 
 For testing, `LOOMFOX_BUNDLE_OUT`, `LOOMFOX_INSTALL_DIR` and `LOOMFOX_UPDATE_STATUS` move the bundle,
 the install folder and the progress file; `LOOMFOX_UPDATE_POLL_SECS` sets how often the app looks
