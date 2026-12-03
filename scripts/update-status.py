@@ -55,6 +55,13 @@ def write(path, stage, done, total, message, build_id, bundle, units=None):
         raise
 
 
+def package_name(package_id):
+    """The crate in a cargo package id: `registry+https://...#serde@1.0.219` or `path+file:///.../app#loomfox@0.1.0`."""
+    fragment = package_id.rpartition("#")[2]
+    name = fragment.partition("@")[0] if "@" in fragment else package_id.rpartition("/")[2].partition("#")[0]
+    return name if name and all(ch.isalnum() or ch in "_-" for ch in name) else ""
+
+
 def cargo(path, log, build_id, bundle):
     """Counts compiler artifacts on stdin against the last build's count."""
     total = previous(path)
@@ -70,9 +77,9 @@ def cargo(path, log, build_id, bundle):
             reason = message.get("reason")
             if reason == "compiler-artifact":
                 done += 1
-                name = message.get("target", {}).get("name", "")
+                name = package_name(message.get("package_id", ""))
                 now = time.monotonic()
-                if now - last > 0.25:
+                if name and not message.get("fresh") and now - last > 0.25:
                     last = now
                     shown_total = max(total, done) if total else 0
                     write(path, "building", done, shown_total, f"Compiling {name}", build_id, bundle)

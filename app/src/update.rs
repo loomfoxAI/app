@@ -169,6 +169,8 @@ exec /usr/bin/open -n "$@" "$app""#,
     {
         command.args(["--stdout", &log, "--stderr", &log]);
     }
+    // `open` hands its own environment to the app it opens, so drop what must not carry over.
+    command.env_remove("LOOMFOX_UPDATE_AUTO").env_remove("LOOMFOX_UPDATED_FROM");
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map(|_| ())
 }
 
