@@ -274,10 +274,8 @@ impl Terminal {
     /// Pastes `text`, wrapped in bracketed-paste markers when the program asked for them.
     pub fn paste(&self, text: &str) {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-        let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        let text = sanitize_paste(text);
         if bracketed {
-            // Pasted text must not be able to end the bracket early.
-            let text = text.replace("\x1b[201~", "");
             self.write(format!("\x1b[200~{text}\x1b[201~"));
         } else {
             self.write(text);
@@ -492,5 +490,38 @@ mod tests {
             assert!(wait_for(&mut terminal, |t| t.exit().is_some()));
             assert_ne!(terminal.exit(), Some(Some(0)));
         }
+    }
+}
+
+/// Makes clipboard text safe to send: line breaks become `\r`, and every other control
+/// character (ESC included) except tab is dropped. Without ESC, pasted text can't close a
+/// bracketed paste early or inject escape sequences, however the markers are nested.
+pub fn sanitize_paste(text: &str) -> String {
+    text.replace("\r\n", "\r")
+        .chars()
+        .filter_map(|c| match c {
+            '\n' | '\r' => Some('\r'),
+            '\t' => Some('\t'),
+            c if c.is_control() => None,
+            c => Some(c),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::sanitize_paste;
+
+    #[test]
+    fn sanitize_paste_strips_nested_end_markers() {
+        let evil = "a\x1b[20\x1b[201~1~\nrm -rf ~\n";
+        let out = sanitize_paste(evil);
+        assert!(!out.contains('\x1b'));
+        assert_eq!(out, "a[20[201~1~\rrm -rf ~\r");
+    }
+
+    #[test]
+    fn sanitize_paste_keeps_text_tabs_and_line_breaks() {
+        assert_eq!(sanitize_paste("x\ty\r\nz\u{7}\u{9b}31m"), "x\ty\rz31m");
     }
 }
