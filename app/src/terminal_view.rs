@@ -431,13 +431,20 @@ fn term_button(button: MouseButton) -> Option<loomfox_term::MouseButton> {
     }
 }
 
-impl Drop for TerminalView {
-    /// A tab closed while its process ran: the process is hung up on, so record that.
-    fn drop(&mut self) {
+impl TerminalView {
+    /// The tab is going away (closed, or the app quits) while its process runs: the process is
+    /// hung up on, so its session file gets an exit line. Only once.
+    pub fn record_hangup(&mut self) {
         let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none());
-        if running && let Some(session) = &self.session {
+        if running && let Some(session) = self.session.take() {
             let _ = session::append(&session.path, SessionEvent::Exit { code: None });
         }
+    }
+}
+
+impl Drop for TerminalView {
+    fn drop(&mut self) {
+        self.record_hangup();
     }
 }
 

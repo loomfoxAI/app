@@ -347,6 +347,8 @@ pub struct MarkdownView {
     mono: SharedString,
     /// The company folder, which relative links may not leave.
     root: Option<PathBuf>,
+    /// Generated text with no file behind it (Release notes): Preview only, nothing to save.
+    read_only: bool,
     _change: Subscription,
 }
 
@@ -387,6 +389,40 @@ impl MarkdownView {
             focus: cx.focus_handle(),
             mono,
             root,
+            read_only: false,
+            _change: change,
+        }
+    }
+
+    /// A read-only page of generated Markdown, titled `title`, not backed by a file.
+    pub fn read_only(
+        title: &str,
+        text: String,
+        mono: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::from_text(PathBuf::from(title), text, mono, window, cx);
+        view.read_only = true;
+        view.preview = true;
+        view
+    }
+
+    fn from_text(path: PathBuf, text: String, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let source = cx.new(|cx| Textarea::new(cx).multi_line(12));
+        source.update(cx, |input, cx| input.set_text(text.clone(), window, cx));
+        let change = cx.subscribe(&source, |_, _, _: &InputEvent, _| {});
+        Self {
+            path,
+            blocks: parse(&text),
+            saved: text,
+            source,
+            preview: true,
+            error: None,
+            focus: cx.focus_handle(),
+            mono,
+            root: None,
+            read_only: false,
             _change: change,
         }
     }
@@ -400,7 +436,7 @@ impl MarkdownView {
     }
 
     pub fn dirty(&self, cx: &App) -> bool {
-        self.text(cx) != self.saved
+        !self.read_only && self.text(cx) != self.saved
     }
 
     pub fn title(&self, cx: &App) -> String {
@@ -409,6 +445,9 @@ impl MarkdownView {
     }
 
     fn save(&mut self, _: &Save, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only {
+            return;
+        }
         let text = self.text(cx);
         // Atomic, and a symlink at the path is replaced rather than written through.
         match loomfox_core::write_atomic(&self.path, text.as_bytes()) {
@@ -641,37 +680,42 @@ impl Render for MarkdownView {
                 .on_click(cx.listener(move |this, _, window, cx| this.set_preview(preview, window, cx)))
         };
         let dirty = self.dirty(cx);
-        let toolbar = div()
-            .flex_none()
-            .h(px(36.0))
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(toggle("md-preview", "Preview", self.preview, true, cx))
-            .child(toggle("md-source", "Source", !self.preview, false, cx))
-            .child(
-                div()
-                    .ml_2()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(crate::shell::display_path(&self.path)),
-            )
-            .when_some(self.error.clone(), |this, error| {
-                this.child(div().text_xs().text_color(theme.destructive).child(error))
-            })
-            .child(
-                Button::new("md-save", if dirty { "Save ⌘S" } else { "Saved" })
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .disabled(!dirty)
-                    .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
-            );
+        let toolbar =
+            div()
+                .flex_none()
+                .h(px(36.0))
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_1()
+                .border_b_1()
+                .border_color(theme.border)
+                .when(!self.read_only, |this| {
+                    this.child(toggle("md-preview", "Preview", self.preview, true, cx)).child(toggle(
+                        "md-source",
+                        "Source",
+                        !self.preview,
+                        false,
+                        cx,
+                    ))
+                })
+                .child(
+                    div().ml_2().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(
+                        if self.read_only { "Read-only".into() } else { crate::shell::display_path(&self.path) },
+                    ),
+                )
+                .when_some(self.error.clone(), |this, error| {
+                    this.child(div().text_xs().text_color(theme.destructive).child(error))
+                })
+                .when(!self.read_only, |this| {
+                    this.child(
+                        Button::new("md-save", if dirty { "Save ⌘S" } else { "Saved" })
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .disabled(!dirty)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+                    )
+                });
         let body = if self.preview {
             let blocks = render_blocks(&self.blocks, "md", &colors, &self.mono);
             div().id("md-preview-body").flex_1().min_h_0().overflow_y_scroll().child(

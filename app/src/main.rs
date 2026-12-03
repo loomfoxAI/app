@@ -14,6 +14,7 @@ mod simulator;
 mod tabs;
 mod terminal_view;
 mod theme;
+mod update;
 mod viewer;
 // Copied in from the hyuskui registry; kept as the registry has it.
 #[allow(
@@ -53,12 +54,17 @@ fn main() {
                         traffic_light_position: Some(point(px(14.0), px(14.0))),
                     }),
                     window_min_size: Some(size(px(1000.0), px(600.0))),
+                    // The screenshot check draws offscreen; its window never shows on screen.
+                    show: !screenshot_run(),
+                    focus: !screenshot_run(),
                     ..Default::default()
                 },
                 |window, cx| cx.new(|cx| shell::Shell::new(data::root(), mono, window, cx)),
             )
             .expect("failed to open the Loomfox window");
-        cx.activate(true);
+        if !screenshot_run() {
+            cx.activate(true);
+        }
         // Dev: `LOOMFOX_OPEN_URL=https://example.com` opens a Browser tab on start; with
         // `LOOMFOX_LOG_PAGES=1` the page's address and title are printed as they change.
         if let Some(url) = std::env::var("LOOMFOX_OPEN_URL").ok().and_then(|url| browser::normalize_url(&url)) {
@@ -67,6 +73,11 @@ fn main() {
         #[cfg(feature = "screenshot")]
         screenshot::schedule(window, cx);
     });
+}
+
+/// A `screenshot` build asked to draw offscreen and quit.
+fn screenshot_run() -> bool {
+    cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_SCREENSHOT").is_some()
 }
 
 #[cfg(feature = "screenshot")]
@@ -83,6 +94,18 @@ mod screenshot {
     /// `name+x:y` from its top left), `@x:y` in window points, `wait:ms`, `state`, `list:prefix`
     /// to print recorded names, or `expect:text`. The shell's state is printed after each click.
     /// Returns false if an element was missing or an `expect:` didn't match.
+    /// Draws the hidden window's next frame.
+    fn redraw(window: WindowHandle<Shell>, cx: &mut AsyncApp) {
+        // Hidden windows get no animation frames, so re-render the shell (not a cached frame).
+        let _ = window.update(cx, |_, _, cx| cx.notify());
+        // Not `window.update`: drawing renders the Shell, which that would hold.
+        let any: gpui::AnyWindowHandle = window.into();
+        let _ = gpui::AppContext::update_window(cx, any, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
     async fn clicks(window: WindowHandle<Shell>, steps: &str, cx: &mut AsyncApp) -> bool {
         use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
         let any: gpui::AnyWindowHandle = window.into();
@@ -111,6 +134,9 @@ mod screenshot {
                 eprintln!("loomfox: elements {:?}", crate::probe::names(prefix));
                 continue;
             }
+            // The window is hidden, so nothing draws on its own: draw now, so the element
+            // positions are current.
+            redraw(window, cx);
             let position = match step.strip_prefix('@').and_then(|xy| xy.split_once(':')) {
                 Some((x, y)) => x.parse::<f32>().ok().zip(y.parse::<f32>().ok()).map(|(x, y)| point(px(x), px(y))),
                 None => match (step.strip_suffix('>'), step.split_once('+')) {
@@ -179,6 +205,12 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind, as the + menu does.
     /// - `LOOMFOX_SCREENSHOT_DEVICE=text` picks the first simulator whose name contains `text` in
     ///   the Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
+    /// - `LOOMFOX_SCREENSHOT_UPDATE=build-id` shows the Update Available card for that build id,
+    ///   as if it had been installed over the app (Update stays disabled: there is no bundle).
+    /// - `LOOMFOX_SCREENSHOT_UPDATE_STAGE=building:63:100:Compiling loomfox-term` shows build progress
+    ///   (`bundling`, `installing` and `failed` too), as the footer chip with
+    ///   `LOOMFOX_SCREENSHOT_UPDATE_HIDDEN=1`; `LOOMFOX_SCREENSHOT_UPDATE_RESTARTING=1` the restarting
+    ///   card and `LOOMFOX_SCREENSHOT_UPDATED=0.1.0` the toast.
     /// - `LOOMFOX_SCREENSHOT_CLICKS=steps` clicks with real mouse events last (see [`clicks`]).
     pub fn schedule(window: WindowHandle<Shell>, cx: &mut App) {
         let Some(out) = std::env::var_os("LOOMFOX_SCREENSHOT") else {
@@ -192,6 +224,40 @@ mod screenshot {
             }
             // Let the login shells print their prompts.
             cx.background_executor().timer(Duration::from_millis(4000)).await;
+            if let Some(id) = env("LOOMFOX_SCREENSHOT_UPDATE") {
+                let version = crate::update::version(&id).to_string();
+                // A bundle that doesn't exist, so the button draws enabled but can't relaunch anything.
+                let bundle = Some(std::env::temp_dir().join("loomfox-screenshot/Loomfox.app"));
+                let available = crate::update::Available { id, version, bundle, source: None };
+                let _ = window.update(cx, |shell, _, cx| shell.offer_update(Some(available), cx));
+            }
+            if let Some(stage) = env("LOOMFOX_SCREENSHOT_UPDATE_STAGE") {
+                let mut parts = stage.splitn(4, ':');
+                let stage = match parts.next() {
+                    Some("bundling") => crate::update::Stage::Bundling,
+                    Some("installing") => crate::update::Stage::Installing,
+                    Some("failed") => crate::update::Stage::Failed,
+                    _ => crate::update::Stage::Building,
+                };
+                let done = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                let total = parts.next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                let message = parts.next().unwrap_or_default().to_string();
+                let build_id = "0.1.0+f607022".to_string();
+                let hidden = env("LOOMFOX_SCREENSHOT_UPDATE_HIDDEN").is_some().then(|| build_id.clone());
+                let status = crate::update::Status { stage, done, total, message, build_id };
+                let _ = window.update(cx, |shell, _, cx| {
+                    shell.show_progress(Some(status), cx);
+                    if let Some(hidden) = hidden {
+                        shell.hide_update_card(hidden, cx);
+                    }
+                });
+            }
+            if env("LOOMFOX_SCREENSHOT_UPDATE_RESTARTING").is_some() {
+                let _ = window.update(cx, |shell, _, cx| shell.show_restarting(cx));
+            }
+            if let Some(version) = env("LOOMFOX_SCREENSHOT_UPDATED") {
+                let _ = window.update(cx, |shell, _, cx| shell.show_updated_toast(version, cx));
+            }
             if let Some(needle) = env("LOOMFOX_SCREENSHOT_NEEDS") {
                 let session = window
                     .update(cx, |shell, _, cx| shell.find_row(&needle).and_then(|path| shell.session_of(&path, cx)))
@@ -295,6 +361,10 @@ mod screenshot {
             }
             // Session polling and typed output need a moment.
             cx.background_executor().timer(Duration::from_millis(2000)).await;
+            // Twice, so animations started by the first frame have finished in the second.
+            redraw(window, cx);
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            redraw(window, cx);
             match window.update(cx, |_, window, _| window.render_to_image()) {
                 Ok(Ok(image)) => match image.save(&out) {
                     Ok(()) => eprintln!("loomfox: saved {}", out.to_string_lossy()),

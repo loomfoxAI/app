@@ -508,3 +508,27 @@ scripts/bundle-macos.sh --install  # also copies it to /Applications
 ```
 
 The bundle holds the release binary, `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; sharing it with others needs a Developer ID signature and notarization. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
+
+### Updating a running app
+
+While Loomfox runs from `/Applications`, run `scripts/bundle-macos.sh --install` to update it:
+
+- **Progress.** The script writes its progress to `~/Library/Application Support/Loomfox/update.json`
+  (0600, replaced atomically), and the build log to `update.log` next to it. The app reads the
+  file and shows a card at the bottom left: *Building update* with a bar, then *Packaging*, then
+  *Installing*. The bar runs 0–90 % for compiling (counted against the last build's number of
+  crates; the first build shows a sliding bar), 90–95 % for packaging and 95–100 % for installing.
+  If the build fails, the card shows the first error line and **Show log**.
+- **Ready.** Every build has an id, `version+commit[.dirty]`, compiled into the binary and written to
+  `Info.plist` as `CFBundleVersion`. When the bundle on disk holds a different build than the one
+  running, the card says *Update Available*, with **Release notes** (the commits between the two
+  builds, or `RELEASE_NOTES.md` in the bundle) and **Update**.
+- **Update** shows *Restarting*, quits, and a small helper waits for the old process to exit and
+  opens the bundle again; the new app shows *Updated to Loomfox …* for a few seconds. Open tabs
+  restart. If Loomfox can't quit (a dialog is open), the card says so.
+- **×** hides the card for that build. While it is still building, a small *Updating 57%* chip in
+  the footer opens it again.
+
+For testing, `LOOMFOX_BUNDLE_OUT`, `LOOMFOX_INSTALL_DIR` and `LOOMFOX_UPDATE_STATUS` move the bundle,
+the install folder and the progress file; `LOOMFOX_UPDATE_POLL_SECS` sets how often the app looks
+at its bundle (30 s by default).

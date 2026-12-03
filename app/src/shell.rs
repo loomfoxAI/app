@@ -14,6 +14,7 @@ use std::time::Duration;
 mod foxes;
 mod menu;
 mod portraits;
+mod update_card;
 
 use foxes::NewFoxForm;
 use menu::{AgentSettings, Agents, Menu};
@@ -131,6 +132,7 @@ pub struct Shell {
     revealed: Option<PathBuf>,
     new_fox: NewFoxForm,
     choose_portrait: portraits::ChoosePortrait,
+    updates: update_card::UpdateState,
     /// Why the last "Add fox to project" (or Run as a fox) failed, by project index.
     fox_error: Option<(usize, String)>,
     /// The project whose "+ Add fox to project" menu is open.
@@ -200,6 +202,7 @@ impl Shell {
             },
             revealed: None,
             new_fox: NewFoxForm::new(cx),
+            updates: update_card::UpdateState::new(),
             choose_portrait: portraits::ChoosePortrait {
                 open: false,
                 fox: String::new(),
@@ -211,6 +214,19 @@ impl Shell {
             refreshing: false,
             _subscriptions: vec![activation, search_events],
         };
+        // Quitting hangs up on every tab's process: record it in their session files.
+        let quit = cx.on_app_quit(|this, cx| {
+            let views: Vec<_> = this.tab_sets.values().flat_map(|set| set.tabs.iter()).filter_map(|tab| tab.terminal().cloned()).collect();
+            for view in views {
+                view.update(cx, |view, _| view.record_hangup());
+            }
+            async {}
+        });
+        shell._subscriptions.push(quit);
+        if std::env::var_os("LOOMFOX_LOG_UPDATE").is_some() {
+            eprintln!("loomfox: started pid {} build {}", std::process::id(), crate::update::BUILD_ID);
+        }
+        shell.watch_for_updates(cx);
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
             let first =
@@ -714,9 +730,15 @@ impl Render for Shell {
             .text_sm()
             .bg(theme.background)
             .text_color(theme.foreground)
+            .relative()
             .child(self.top_bar(&theme, cx))
             .child(body)
-            .when(code, |this| this.child(self.footer(&theme, cx)).child(self.agent_settings_dialog(&theme, cx)))
+            .when(code, |this| {
+                let chip = self.update_chip(&theme, cx);
+                this.child(self.footer(&theme, cx).when_some(chip, |footer, chip| footer.child(chip)))
+                    .child(self.agent_settings_dialog(&theme, cx))
+            })
+            .when_some(self.update_card(&theme, cx), |this, card| this.child(card))
     }
 }
 

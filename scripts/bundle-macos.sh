@@ -1,18 +1,52 @@
 #!/usr/bin/env bash
 # Builds Loomfox in release mode and assembles target/release/Loomfox.app.
 # Usage: scripts/bundle-macos.sh [--install]   (--install copies it to /Applications)
+#
+# The build id `version+sha[.dirty]` goes into the binary (LOOMFOX_BUILD_ID, see app/build.rs)
+# and into Info.plist as CFBundleVersion. Installing over a running Loomfox is fine: the running
+# app notices the new build id within 30 s and shows "Update Available"; Update relaunches it.
+#
+# Progress goes to ~/Library/Application Support/Loomfox/update.json (LOOMFOX_UPDATE_STATUS to
+# move it; the cargo log is update.log next to it), which a running Loomfox shows in its card:
+# building (with a bar), bundling, installing, then ready, or failed.
+# LOOMFOX_BUNDLE_OUT=dir builds the bundle there instead of target/release;
+# LOOMFOX_INSTALL_DIR=dir installs there instead of /Applications (for testing).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
 
-VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="loomfox"))')
-cargo build --release -p loomfox
+STATUS="${LOOMFOX_UPDATE_STATUS:-$HOME/Library/Application Support/Loomfox/update.json}"
+LOG="$(dirname "$STATUS")/update.log"
+mkdir -p "$(dirname "$STATUS")"
+chmod 700 "$(dirname "$STATUS")"
+OUT="${LOOMFOX_BUNDLE_OUT:-target/release}"
+mkdir -p "$OUT"
+APP="$(cd "$OUT" && pwd)/Loomfox.app"
+INSTALL=$([[ "${1:-}" == "--install" ]] && echo yes || true)
+DEST="${LOOMFOX_INSTALL_DIR:-/Applications}/Loomfox.app"
+TARGET=$([[ -n "$INSTALL" ]] && echo "$DEST" || echo "$APP")
+status() { python3 scripts/update-status.py write "$STATUS" "$1" "$2" "$3" "$4" "${LOOMFOX_BUILD_ID:-}" "$TARGET"; }
+# The card shows only the crate being compiled or, on failure, the first error line.
+first_error() { grep -m1 -E '^error' "$LOG" 2>/dev/null || echo "The build failed."; }
+trap 'status failed 0 0 "$(first_error)"' ERR
 
-APP=target/release/Loomfox.app
+VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="loomfox"))')
+SHA=$(git rev-parse --short=7 HEAD)
+DIRTY=$([[ -n "$(git status --porcelain --untracked-files=no)" ]] && echo .dirty || true)
+export LOOMFOX_BUILD_ID="${VERSION}+${SHA}${DIRTY}"
+BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+: > "$LOG" && chmod 600 "$LOG"
+status building 0 0 ""
+cargo build --release -p loomfox --message-format=json-render-diagnostics 2>>"$LOG" \
+  | python3 scripts/update-status.py cargo "$STATUS" "$LOG" "$LOOMFOX_BUILD_ID" "$TARGET"
+
+status bundling 0 0 ""
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp target/release/loomfox "$APP/Contents/MacOS/loomfox"
 cp app/assets/icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# Release notes for when the repo isn't around: the last 20 commit subjects.
+{ echo "## Recent changes"; echo; git log -20 --format='- %h %s'; } > "$APP/Contents/Resources/RELEASE_NOTES.md"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -25,7 +59,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${LOOMFOX_BUILD_ID}</string>
+  <key>LoomfoxBuildTime</key><string>${BUILD_TIME}</string>
+  <key>LoomfoxSourceDir</key><string>$(pwd)</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -37,10 +73,17 @@ PLIST
 # Ad-hoc signature so it runs locally on Apple Silicon. Distribution needs a
 # Developer ID signature and notarization instead.
 codesign --force --sign - "$APP"
-echo "Built $APP ($VERSION)"
+echo "Built $APP ($LOOMFOX_BUILD_ID)"
 
-if [[ "${1:-}" == "--install" ]]; then
-  rm -rf /Applications/Loomfox.app
-  cp -R "$APP" /Applications/Loomfox.app
-  echo "Installed /Applications/Loomfox.app"
+if [[ -n "$INSTALL" ]]; then
+  # Over a running Loomfox too: it keeps running from the old files and offers to relaunch.
+  # Copied next to it first, so the old bundle is swapped out in one step.
+  status installing 0 0 ""
+  rm -rf "$DEST.new"
+  cp -R "$APP" "$DEST.new"
+  rm -rf "$DEST"
+  mv "$DEST.new" "$DEST"
+  echo "Installed $DEST"
 fi
+status ready 1 1 ""
+
