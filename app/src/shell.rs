@@ -13,6 +13,7 @@ use std::time::Duration;
 
 mod foxes;
 mod menu;
+mod portraits;
 
 use foxes::NewFoxForm;
 use menu::{AgentSettings, Agents, Menu};
@@ -129,6 +130,7 @@ pub struct Shell {
     /// A file picked in the + menu's search, marked in the Files panel.
     revealed: Option<PathBuf>,
     new_fox: NewFoxForm,
+    choose_portrait: portraits::ChoosePortrait,
     /// Why the last "Add fox to project" (or Run as a fox) failed, by project index.
     fox_error: Option<(usize, String)>,
     /// The project whose "+ Add fox to project" menu is open.
@@ -198,6 +200,12 @@ impl Shell {
             },
             revealed: None,
             new_fox: NewFoxForm::new(cx),
+            choose_portrait: portraits::ChoosePortrait {
+                open: false,
+                fox: String::new(),
+                picker: portraits::Picker::new(None, None),
+                busy: false,
+            },
             fox_error: None,
             add_fox_open: None,
             refreshing: false,
@@ -1124,7 +1132,7 @@ impl Shell {
                             .current_company()
                             .and_then(|company| company.profile(&fox))
                             .and_then(|profile| profile.portrait.clone());
-                        this.child(foxes::fox_avatar(&fox, portrait.as_ref(), 16.0))
+                        this.child(foxes::fox_badge(&fox, portrait.as_ref(), 16.0))
                     })
                     .child(div().min_w_0().truncate().text_xs().child(title))
                     .child(
@@ -1383,6 +1391,15 @@ impl Shell {
             .collect();
         let needs = if needs.is_empty() { "nothing".to_string() } else { needs.join(", ") };
         let foxes = company.foxes.len();
+        // Up to four faces, overlapping, in front of "All N foxes".
+        let faces = div().flex().children(company.profiles.iter().take(4).enumerate().map(|(ix, profile)| {
+            div()
+                .when(ix > 0, |this| this.ml(px(-4.0)))
+                .rounded_full()
+                .border_1()
+                .border_color(brand::panel())
+                .child(foxes::fox_badge(&profile.name, profile.portrait.as_ref(), 16.0))
+        }));
         let meter = |id: &'static str, value: f32| div().w(px(44.0)).child(Progress::new(value).id(id));
         let label = |text: &str| div().flex_none().text_color(theme.muted_foreground).child(text.to_string());
         div()
@@ -1417,6 +1434,7 @@ impl Shell {
             )
             .child(
                 Button::new("all-foxes", format!("All {foxes} fox{}", if foxes == 1 { "" } else { "es" }))
+                    .leading(faces)
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Xs)
                     .trailing(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.foreground)),

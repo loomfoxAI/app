@@ -462,7 +462,15 @@ address and title).
     have a folder) are not shown.
   - A fox with a `{fox}/…` branch can't get a `{fox}` branch. Git's message is shown, and no
     other name is picked automatically.
-  - The fox profile, portraits from the app, and token budgets per fox are not built yet.
+  - **Portraits**: New fox starts with a Portrait row: a large preview, seven sample foxes
+    (bundled from `app/assets/portraits/`, the brand's own art), **Upload…** (PNG, JPEG or
+    WebP, checked by content and decoded, up to 5 MB) and Shuffle. A random sample is
+    preselected, preferring one no other fox in the company wears. The image is saved as
+    `foxes/{fox}/portrait.{ext}` and `fox.toml` gets `[portrait] file = "portrait.{ext}"`
+    (relative to the fox folder; the rest of the file is kept). Clicking a fox's avatar in the
+    header opens the same picker as "Portrait for {fox}". Portraits show in sidebar rows, the
+    header, tab badges (circular), the Run as submenu and the footer's "All N foxes".
+  - The fox profile and token budgets per fox are not built yet.
 - **Terminal**:
   - No mouse selection, so Cmd+C has nothing to copy.
   - Programs that don't track the mouse (vim and less by default) get no wheel; the wheel
@@ -490,7 +498,7 @@ address and title).
   don't do anything yet. Files has no git letters.
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
-- **Marks and avatars**: Crush and custom agents have letter tiles; fox avatars are initials unless `fox.toml` names a portrait file.
+- **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Build the macOS app
 

@@ -34,6 +34,93 @@ pub struct NewFox {
     pub skills: Vec<SkillEntry>,
     /// The first memory, written under `# Memory` in `memories/MEMORY.md`. May be empty.
     pub memory: String,
+    /// Saved as `portrait.{ext}` and named in `fox.toml`.
+    pub portrait: Option<Portrait>,
+}
+
+/// Largest portrait file accepted.
+pub const MAX_PORTRAIT_BYTES: usize = 5 * 1024 * 1024;
+
+/// A portrait image: its bytes and file extension (`png`, `jpg` or `webp`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Portrait {
+    pub ext: String,
+    pub bytes: Vec<u8>,
+}
+
+impl Portrait {
+    /// Checks `bytes` are a PNG, JPEG or WebP image of at most [`MAX_PORTRAIT_BYTES`], going by
+    /// their first bytes rather than a file name.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.len() > MAX_PORTRAIT_BYTES {
+            return Err("That image is over 5 MB.".into());
+        }
+        let ext = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            "jpg"
+        } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            "webp"
+        } else {
+            return Err("Pick a PNG, JPEG or WebP image.".into());
+        };
+        Ok(Self { ext: ext.into(), bytes })
+    }
+
+    /// Reads and checks an image file (size first, so a huge file isn't read).
+    pub fn from_file(path: &Path) -> Result<Self, String> {
+        let size = std::fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?.len();
+        if size > MAX_PORTRAIT_BYTES as u64 {
+            return Err("That image is over 5 MB.".into());
+        }
+        Self::from_bytes(std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?)
+    }
+}
+
+/// Saves `portrait` as `portrait.{ext}` in the fox folder `dir`, removes any other
+/// `portrait.*`, and sets `[portrait] file` in its `fox.toml` (the rest of the file is kept).
+/// Returns the image's path.
+pub fn set_portrait(dir: &Path, portrait: &Portrait) -> Result<PathBuf, String> {
+    let name = format!("portrait.{}", portrait.ext);
+    let target = dir.join(&name);
+    let io = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
+    std::fs::write(&target, &portrait.bytes).map_err(|error| io(&target, error))?;
+    for ext in ["png", "jpg", "webp"] {
+        let other = dir.join(format!("portrait.{ext}"));
+        if ext != portrait.ext && other.is_file() {
+            let _ = std::fs::remove_file(other);
+        }
+    }
+    let toml_path = dir.join("fox.toml");
+    let text = std::fs::read_to_string(&toml_path).unwrap_or_default();
+    std::fs::write(&toml_path, with_portrait(&text, &name)).map_err(|error| io(&toml_path, error))?;
+    Ok(target)
+}
+
+/// `fox.toml` text with `[portrait] file = "{file}"`: the `file` line in an existing
+/// `[portrait]` table is replaced (or added), else the table is appended.
+fn with_portrait(text: &str, file: &str) -> String {
+    let line = format!("file = {}", toml::Value::String(file.to_string()));
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let Some(header) = lines.iter().position(|l| l.trim() == "[portrait]") else {
+        let mut out = text.trim_end().to_string();
+        out.push_str(&format!("\n\n[portrait]\n{line}\n"));
+        return out;
+    };
+    let end = lines[header + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with('['))
+        .map_or(lines.len(), |i| header + 1 + i);
+    match lines[header + 1..end].iter().position(|l| {
+        let key = l.split('=').next().unwrap_or("").trim();
+        key == "file"
+    }) {
+        Some(i) => lines[header + 1 + i] = line,
+        None => lines.insert(header + 1, line),
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 /// Checks a new fox name: lowercase letters, digits, `-` and `_`, starting with a letter or a
@@ -85,6 +172,9 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
     let memory = fox.memory.trim();
     let memory = if memory.is_empty() { "# Memory\n".to_string() } else { format!("# Memory\n\n{memory}\n") };
     write(dir.join("memories").join("MEMORY.md"), memory)?;
+    if let Some(portrait) = &fox.portrait {
+        set_portrait(&dir, portrait)?;
+    }
     for skill in &fox.skills {
         // `skills/{name}/SKILL.md` copies its whole folder; a loose `skills/{name}.md` the file.
         let source = if skill.path.file_name().is_some_and(|name| name == "SKILL.md") {
@@ -118,6 +208,52 @@ mod tests {
     use crate::{Loomfox, Scope};
 
     #[test]
+    fn portraits_are_checked_copied_and_named_in_fox_toml() {
+        let png = b"\x89PNG\r\n\x1a\nrest".to_vec();
+        let portrait = Portrait::from_bytes(png.clone()).unwrap();
+        assert_eq!(portrait.ext, "png");
+        assert_eq!(Portrait::from_bytes(vec![0xFF, 0xD8, 0xFF, 0xE0]).unwrap().ext, "jpg");
+        assert_eq!(Portrait::from_bytes(b"RIFF\0\0\0\0WEBPVP8 ".to_vec()).unwrap().ext, "webp");
+        assert!(Portrait::from_bytes(b"<svg></svg>".to_vec()).is_err());
+        assert!(Portrait::from_bytes(b"GIF89a".to_vec()).is_err());
+        let mut huge = png.clone();
+        huge.resize(MAX_PORTRAIT_BYTES + 1, 0);
+        assert!(Portrait::from_bytes(huge).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.png");
+        std::fs::write(&big, vec![0u8; MAX_PORTRAIT_BYTES + 1]).unwrap();
+        assert!(Portrait::from_file(&big).unwrap_err().contains("5 MB"));
+
+        // A new fox with a portrait.
+        let company = dir.path().join("company");
+        let fox = NewFox { name: "kit".into(), portrait: Some(portrait), ..NewFox::default() };
+        let created = create_fox(&company, &fox).unwrap();
+        assert_eq!(std::fs::read(created.join("portrait.png")).unwrap(), png);
+        let text = std::fs::read_to_string(created.join("fox.toml")).unwrap();
+        let table: toml::Table = text.parse().unwrap();
+        assert_eq!(table["portrait"]["file"].as_str(), Some("portrait.png"));
+        assert!(text.contains("# Connectors"), "comments kept");
+        assert_eq!(crate::read_portrait(&created.join("fox.toml")).as_deref(), Some("portrait.png"));
+
+        // Changing it replaces the old file and the name.
+        let jpg = Portrait::from_bytes(vec![0xFF, 0xD8, 0xFF, 0x01]).unwrap();
+        set_portrait(&created, &jpg).unwrap();
+        assert!(!created.join("portrait.png").exists());
+        let table: toml::Table = std::fs::read_to_string(created.join("fox.toml")).unwrap().parse().unwrap();
+        assert_eq!(table["portrait"]["file"].as_str(), Some("portrait.jpg"));
+
+        // A fox.toml without the table gets one.
+        assert_eq!(
+            with_portrait("name = \"x\"\n", "portrait.png"),
+            "name = \"x\"\n\n[portrait]\nfile = \"portrait.png\"\n"
+        );
+        assert_eq!(
+            with_portrait("[portrait]\nother = 1\n[next]\na = 2\n", "p.png"),
+            "[portrait]\nfile = \"p.png\"\nother = 1\n[next]\na = 2\n"
+        );
+    }
+
+    #[test]
     fn names() {
         let taken = vec!["ren".to_string()];
         assert!(validate_name("kit", &taken).is_ok());
@@ -149,6 +285,7 @@ mod tests {
             model: String::new(),
             skills,
             memory: "Likes small diffs.".into(),
+            portrait: None,
         };
         let created = create_fox(&company.path, &fox).unwrap();
 

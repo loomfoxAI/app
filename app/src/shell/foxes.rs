@@ -41,6 +41,7 @@ pub(super) struct NewFoxForm {
     pub offer: Option<usize>,
     pub error: Option<String>,
     pub busy: bool,
+    pub portrait: super::portraits::Picker,
 }
 
 impl NewFoxForm {
@@ -58,6 +59,7 @@ impl NewFoxForm {
             offer: None,
             error: None,
             busy: false,
+            portrait: super::portraits::Picker::new(None, None),
         }
     }
 }
@@ -65,7 +67,15 @@ impl NewFoxForm {
 /// A fox's face: the portrait from `fox.toml` when there is one, else its initial in a rounded
 /// square.
 pub(super) fn fox_avatar(name: &str, portrait: Option<&PathBuf>, size: f32) -> AnyElement {
-    let radius = px((size / 4.0).max(3.0));
+    face(name, portrait, size, px((size / 4.0).max(3.0)))
+}
+
+/// A fox's face cropped to a circle, for small badges.
+pub(super) fn fox_badge(name: &str, portrait: Option<&PathBuf>, size: f32) -> AnyElement {
+    face(name, portrait, size, px(size / 2.0))
+}
+
+fn face(name: &str, portrait: Option<&PathBuf>, size: f32, radius: gpui::Pixels) -> AnyElement {
     if let Some(portrait) = portrait {
         return img(portrait.clone()).flex_none().size(px(size)).rounded(radius).into_any_element();
     }
@@ -224,6 +234,8 @@ impl Shell {
         form.skills.clear();
         form.add_to = project;
         form.offer = project;
+        self.new_fox.portrait = super::portraits::Picker::new(self.current_company(), None);
+        let form = &mut self.new_fox;
         for input in [&form.name, &form.role, &form.model, &form.memory] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
@@ -246,6 +258,7 @@ impl Shell {
             model: form.model.read(cx).text().trim().to_string(),
             skills: company.skills.iter().filter(|skill| form.skills.contains(&skill.name)).cloned().collect(),
             memory: form.memory.read(cx).text().to_string(),
+            portrait: Some(form.portrait.portrait()),
         };
         let company_path = company.path.clone();
         let project = form.add_to.and_then(|ix| company.projects.get(ix).map(|project| (ix, project.path.clone())));
@@ -404,6 +417,10 @@ impl Shell {
             .flex_col()
             .gap_4()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-section-", &bounds))
+            .child(field(
+                "Portrait",
+                self.portrait_picker(&form.portrait, |this| &mut this.new_fox.portrait, theme, cx),
+            ))
             .child(
                 div()
                     .flex()
@@ -562,16 +579,25 @@ impl Shell {
             ),
             (None, _) => (you_avatar(28.0, theme), "You".to_string(), Some("your shell".to_string())),
         };
-        let who = Tooltip::new("fox-profile-tip", "Fox profile — soon").trigger(
-            div()
-                .id("fox-profile")
+        let who = match &row.fox {
+            Some(fox) => {
+                let avatar = Tooltip::new("fox-portrait-tip", "Choose portrait…")
+                    .trigger(div().id("fox-portrait").flex_none().cursor_pointer().child(face));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("fox-who-", &bounds))
+                    .child(self.choose_portrait_dialog(fox, avatar.into_any_element(), theme, cx))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
+            },
+            None => div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .cursor_pointer()
                 .child(face)
                 .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name)),
-        );
+        };
         let path_tip = Tooltip::new("fox-path-tip", super::display_path(&cwd)).trigger(
             div()
                 .id("fox-branch")
