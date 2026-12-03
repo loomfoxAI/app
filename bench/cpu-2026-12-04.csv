@@ -1,0 +1,13 @@
+app,run,launch_cpu_s,idle_cpu_pct,top_idle_process
+loomfox,0,0.56,.55,loomfox
+orca,0,8.31,2.41,Orca
+loomfox,1,0.57,.56,loomfox
+orca,1,8.48,2.96,Orca
+loomfox,2,0.50,.35,loomfox
+orca,2,8.21,2.76,Orca
+loomfox,3,0.62,.58,loomfox
+orca,3,8.78,2.90,Orca
+loomfox,4,0.73,.55,loomfox
+orca,4,8.04,2.81,Orca
+loomfox,5,0.68,.40,loomfox
+orca,5,8.36,3.36,Orca
