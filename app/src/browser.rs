@@ -268,7 +268,12 @@ impl BrowserView {
             })
             .build_as_child(window);
         match built {
-            Ok(webview) => *slot.borrow_mut() = Some(webview),
+            Ok(webview) => {
+                if std::env::var_os("LOOMFOX_LOG_PAGES").is_some() {
+                    eprintln!("loomfox: web view embedded at {bounds:?}, frame {:?}", webview.bounds().ok());
+                }
+                *slot.borrow_mut() = Some(webview);
+            },
             Err(failure) => {
                 let message = format!("Couldn't embed a web view: {failure}");
                 if std::env::var_os("LOOMFOX_LOG_PAGES").is_some() {

@@ -241,9 +241,42 @@ Integration tests run `/bin/sh` and check:
     underline, with a hollow block when the tab is unfocused and no cursor after the process
     exits.
 - **Right panel** (300px): icon tabs for Files, Agents, Source control and Checks. Files shows the
-  real company folder tree; folders open and close on click. `repo/` and the folders in
-  `worktrees/` are not expanded. The
-  other tabs are placeholders.
+  real company folder tree; folders open and close on click, and clicking a file opens it in a
+  tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
+  are placeholders.
+
+## Tab kinds
+
+Each row's tab bar can hold five kinds of tab. Only terminals run a process, show a status and
+write session records.
+
+- **Terminal**: a shell or an agent (see loomfox-term).
+- **Markdown**: opened from Files (`.md`, `.markdown`, `.mdx`) or with the quick row's Markdown
+  button, which creates `untitled.md` (or `untitled-2.md`, ...; never overwrites) in the selected
+  fox's folder (`repo/` for You) and opens it in Source. Preview draws headings, paragraphs,
+  bold/italic/strikethrough, inline code, links, lists (with task boxes), quotes, code blocks,
+  rules and tables with GPUI elements (pulldown-cmark). Source is an editable text area; ⌘S or
+  the Save button writes the file, and the tab title shows `•` while unsaved.
+  Links: http, https and mailto open in the default browser or mail app. A relative link opens
+  in a Loomfox tab only if it resolves to a file inside the company folder (`..` and symlinks
+  that leave it are refused). Every other scheme (`file:`, `javascript:`, `vscode:`, ...) does
+  nothing. Hovering shows the destination, or "Link type not allowed".
+- **File viewer**: any other file from Files, read-only. Text in mono with line numbers (the
+  first 2 MB), images drawn, other binary files described (NUL byte in the first 8 KB).
+- **Browser**: a WKWebView (wry) placed as a native child view over the tab's area. URL bar with
+  back, forward and reload; Enter navigates. A bare port (`3000`) becomes
+  `http://localhost:3000`, `localhost:…` and `127.0.0.1…` get `http://`, something with a dot
+  gets `https://`, anything else is a Google search. A new tab shows the URLs opened this run
+  (memory only). The page is hidden when its tab isn't showing, in other modes, and while the
+  + menu, Agent settings, New fox or Add fox is open (GPUI can't draw over a native view). The
+  web view only loads http, https, about, data and blob URLs, so pages can't hand links to
+  other apps.
+- **Mobile**: the iOS Simulator through `xcrun simctl`. The tab lists the available devices
+  (booted first, then newest runtime). Picking one that is off boots it (`simctl bootstatus -b`)
+  and shuts it down again when the tab closes; a device that was already booted is left
+  running. The screen is a live picture: `simctl io <udid> screenshot` into a temp file about
+  4 times a second, drawn in a rounded frame. Buttons: Open in Simulator, Light, Dark,
+  Screenshot (to the Desktop) and Devices.
 - **Footer** (32px): plan meters (Claude, Codex), weekly token use, "Needs a look" and an
   `All N foxes ▾` button.
 
@@ -257,17 +290,18 @@ A popover under the tab bar's `+` (300px):
    terminal". Ranking: exact, then prefix, then word start, then substring, then letters in
    order (labels only; a tab's fox/branch or a file's folder counts only as a substring, at a
    quarter). ↑/↓ move,
-   Enter runs, Esc closes. Picking a file opens its folders in the Files panel and marks it; file
-   tabs come later.
-2. **Quick row**: Terminal (⌘T), Browser and New file (disabled, "Soon"), and a gear for Agent
-   settings.
+   Enter runs, Esc closes. Picking a file marks it in the Files panel and opens it in a tab.
+2. **Quick row**: Terminal (⌘T), Browser, Markdown file and Mobile (see Tab kinds), and a gear
+   for Agent settings.
 3. **Agents**: one row per agent that is switched on and found on the login shell's PATH, with
    its mark and name. The default agent shows ⌘⌥T. Clicking the row starts it right away as the
    selected row (that fox in its folder, or you in `repo/`). `›` (or →) opens **Run as**: None
    (your shell, `repo/`) or any fox of the company. The selected fox is highlighted, and foxes
    with no folder in this project are marked "new folder". Picking one starts the agent there,
    creating the folder first if needed.
-4. **Agent settings…**.
+4. **Not installed**: agents that are switched on but not on the PATH, dimmed and marked "Not
+   installed". Hovering shows the install command from the agent's docs; clicking copies it.
+5. **Agent settings…**.
 
 Built-in agents:
 
@@ -277,6 +311,11 @@ Built-in agents:
 | Claude Agent Teams | `claude` with `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` | Loomfox's hooks |
 | Codex | `codex` | `notify` |
 | Gemini CLI, Cursor Agent, Grok, OpenCode, Amp, Aider | `gemini`, `cursor-agent`, `grok`, `opencode`, `amp`, `aider` | the process (running or exited) |
+| Factory Droid, Qwen Code, Goose, GitHub Copilot CLI, Crush, Kiro CLI | `droid`, `qwen`, `goose`, `copilot`, `crush`, `kiro-cli` | the process (running or exited) |
+
+Commands and install lines come from each agent's README or docs (checked 2026-12-03). Cursor's
+installer now links `agent` and keeps `cursor-agent` as the older name; Loomfox looks for
+`cursor-agent`.
 
 The agent-teams variable is from Claude Code's docs
 (https://code.claude.com/docs/en/agent-teams).
@@ -358,6 +397,10 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
   `LOOMFOX_SCREENSHOT_SUBMENU=<agent id>` also opens that agent's submenu.
 - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
+- `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
+- `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
+- `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
+  Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
 - `LOOMFOX_SCREENSHOT_CLICKS=<steps>` clicks with real mouse events, run through the window's
   normal event dispatch (hit testing, occlusion, click-outside), after the other variables.
   Steps are separated by `;`:
@@ -378,6 +421,11 @@ detection. Agent tabs also put it at the front of their PATH, so stub agents sta
 real ones.
 
 Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes session files.
+
+The screenshot build has no real window, so a Browser tab there shows "Couldn't embed a web
+view". To check pages, run the normal build with `LOOMFOX_OPEN_URL=<url>` (opens a Browser tab
+on start) and `LOOMFOX_LOG_PAGES=1` (prints where the web view was placed and each page's
+address and title).
 
 ### Build notes
 
@@ -419,8 +467,17 @@ Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes s
   - No cursor blink.
   - Bold is not drawn as a bright color.
   - The programs' own OSC 4 color changes are ignored.
-- **+ menu**: Browser and New file are placeholders. Picking a file reveals it in Files instead
-  of opening it. Custom agents get no status hooks. The last-used agent is not saved across
+- **Tabs**:
+  - Browser: ⌘W, ⌘T and other app keys may not fire while the web page has keyboard focus
+    (click the tab bar first). No downloads, no find, no zoom. Recent URLs aren't saved.
+  - Mobile: the screen is a picture, so taps and typing need the Simulator app (Open in
+    Simulator). simctl has no tap command; adding one would need another tool (such as idb).
+    Frames are about 4 a second, not video.
+  - Markdown: no syntax colors in code blocks; images show their alt text. The Source editor is
+    the plain text area (no line numbers).
+  - File viewer: read-only, no syntax colors.
+  - Tabs aren't restored after a restart.
+- **+ menu**: Custom agents get no status hooks. The last-used agent is not saved across
   restarts. The submenu has no keyboard navigation of its own (→ opens it, ← and Esc close it,
   then use the mouse).
 - **Static UI**: the footer's plan and token numbers, and the "IDE" and "All foxes" buttons,
