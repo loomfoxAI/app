@@ -28,9 +28,14 @@ pub(super) struct UpdateState {
     pub ready: Option<Available>,
     /// The bundle script's progress for the next build.
     pub progress: Option<Status>,
-    /// The build id whose card was closed with ×: a ready or failed build stays hidden; a build
-    /// in progress shows as a chip in the footer instead.
+    /// The build whose Update Available card was closed with ×; it stays hidden.
     pub dismissed: Option<String>,
+    /// The build whose progress card was closed with ×: it shows as a chip in the footer
+    /// instead (and, if it fails, not at all). Its Update Available card still shows.
+    pub hidden_progress: Option<String>,
+    /// The bundle this app runs from and its executable at startup, to look for a new build as
+    /// soon as the bundle script finishes.
+    pub watched: Option<(std::path::PathBuf, Option<update::ExeId>)>,
     pub restarting: bool,
     pub error: Option<String>,
     /// "Updated to Loomfox {version}", for a few seconds after a relaunch.
@@ -46,6 +51,8 @@ impl UpdateState {
             ready: None,
             progress: None,
             dismissed: None,
+            hidden_progress: None,
+            watched: None,
             restarting: false,
             error: None,
             toast: None,
@@ -67,7 +74,28 @@ impl UpdateState {
 
     /// Whether the card for the build in progress was closed (its chip shows in the footer).
     fn progress_hidden(&self) -> bool {
-        self.progress.as_ref().is_some_and(|status| self.dismissed.as_deref() == Some(status.build_id.as_str()))
+        self.progress.as_ref().is_some_and(|status| self.hidden_progress.as_deref() == Some(status.build_id.as_str()))
+    }
+
+    /// Takes `found` as the build to offer, unless its card was closed. Whether that changed.
+    fn offer(&mut self, found: Option<Available>) -> bool {
+        let found = found.filter(|found| self.dismissed.as_deref() != Some(found.id.as_str()));
+        if found == self.ready {
+            return false;
+        }
+        self.ready = found;
+        true
+    }
+
+    /// ×: an Update Available card stays closed for its build; a progress card becomes the
+    /// footer chip.
+    fn hide(&mut self, build_id: String) {
+        if self.ready.as_ref().is_some_and(|ready| ready.id == build_id) {
+            self.ready = None;
+            self.dismissed = Some(build_id);
+        } else {
+            self.hidden_progress = Some(build_id);
+        }
     }
 }
 
@@ -80,6 +108,7 @@ impl Shell {
         }
         let Some(bundle) = update::bundle() else { return };
         let started = update::ExeId::of(&update::bundle_exe(&bundle));
+        self.updates.watched = Some((bundle.clone(), started));
         let interval = update::poll_interval();
         let plist_bundle = bundle.clone();
         cx.spawn(async move |this, cx| {
@@ -112,17 +141,14 @@ impl Shell {
 
     /// Shows the ready card for `found`, unless it is the build the card was closed for.
     pub fn offer_update(&mut self, found: Option<Available>, cx: &mut Context<Self>) {
-        let state = &mut self.updates;
-        let found = found.filter(|found| state.dismissed.as_deref() != Some(found.id.as_str()));
-        if found == state.ready {
+        if !self.updates.offer(found) {
             return;
         }
-        if let Some(found) = &found
+        if let Some(found) = &self.updates.ready
             && std::env::var_os("LOOMFOX_LOG_UPDATE").is_some()
         {
             eprintln!("loomfox: update available {} (running {})", found.id, update::BUILD_ID);
         }
-        state.ready = found;
         cx.notify();
         // Dev: `LOOMFOX_UPDATE_AUTO=1` presses Update as soon as the card shows, for checking the
         // relaunch without a mouse.
@@ -135,11 +161,14 @@ impl Shell {
     pub fn show_progress(&mut self, status: Option<Status>, cx: &mut Context<Self>) {
         let state = &mut self.updates;
         let status = status.filter(|status| {
-            status.stage != Stage::Failed || state.dismissed.as_deref() != Some(status.build_id.as_str())
+            status.stage != Stage::Failed || state.hidden_progress.as_deref() != Some(status.build_id.as_str())
         });
         if status == state.progress {
             return;
         }
+        // The script is done (the file says ready, which reads as nothing): look at the bundle
+        // now rather than at the next poll.
+        let finished = status.is_none() && state.progress.as_ref().is_some_and(|status| status.stage != Stage::Failed);
         let same_build = status.as_ref().map(|s| &s.build_id) == state.progress.as_ref().map(|s| &s.build_id);
         let target = status.as_ref().and_then(UpdateState::overall);
         match target {
@@ -153,6 +182,18 @@ impl Shell {
         }
         state.progress = status;
         cx.notify();
+        if finished {
+            self.check_bundle_now(cx);
+        }
+    }
+
+    fn check_bundle_now(&mut self, cx: &mut Context<Self>) {
+        let Some((bundle, started)) = self.updates.watched.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let found = cx.background_executor().spawn(async move { update::check(&bundle, started) }).await;
+            let _ = this.update(cx, |this, cx| this.offer_update(found, cx));
+        })
+        .detach();
     }
 
     /// For the screenshot check: the card as it is between Update and quitting.
@@ -164,9 +205,7 @@ impl Shell {
 
     /// ×: hides the card for `build_id` until a different build comes along.
     pub fn hide_update_card(&mut self, build_id: String, cx: &mut Context<Self>) {
-        let state = &mut self.updates;
-        state.ready = state.ready.take().filter(|ready| ready.id != build_id);
-        state.dismissed = Some(build_id);
+        self.updates.hide(build_id);
         cx.notify();
     }
 
@@ -366,7 +405,7 @@ impl Shell {
                 .child(div().text_color(theme.foreground).child(label))
                 .child(div().w(px(40.0)).child(track(known.then_some(state.bar), 4.0, theme)))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.updates.dismissed = None;
+                    this.updates.hidden_progress = None;
                     cx.notify();
                 }))
                 .into_any_element(),
@@ -512,6 +551,22 @@ mod tests {
         assert_eq!(UpdateState::overall(&status(Stage::Bundling, 0, 0)), Some(0.9));
         assert_eq!(UpdateState::overall(&status(Stage::Installing, 0, 0)), Some(0.95));
         assert_eq!(UpdateState::overall(&status(Stage::Failed, 0, 0)), None);
+    }
+
+    #[test]
+    fn closing_the_progress_card_keeps_the_update_offer() {
+        let mut state = UpdateState::new();
+        state.progress = Some(status(Stage::Building, 10, 100));
+        state.hide("0.1.0+f607022".into());
+        assert!(state.progress_hidden());
+        let available = Available { id: "0.1.0+f607022".into(), version: "0.1.0".into(), bundle: None, source: None };
+        assert!(state.offer(Some(available.clone())));
+        assert!(state.ready.is_some());
+        // Closing Update Available hides that build for good.
+        state.hide("0.1.0+f607022".into());
+        assert!(state.ready.is_none());
+        assert!(!state.offer(Some(available)));
+        assert!(state.ready.is_none());
     }
 
     #[test]
