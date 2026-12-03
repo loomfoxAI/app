@@ -300,7 +300,7 @@ A popover under the tab bar's `+` (300px):
    with no folder in this project are marked "new folder". Picking one starts the agent there,
    creating the folder first if needed.
 4. **Not installed**: agents that are switched on but not on the PATH, dimmed and marked "Not
-   installed". Hovering shows the install command from the agent's docs; clicking copies it.
+   installed". Hovering shows the install command from the agent's docs; clicking copies it. Agents switched off in Agent settings are hidden.
 5. **Agent settings…**.
 
 Built-in agents:
@@ -473,6 +473,8 @@ address and title).
   - Mobile: the screen is a picture, so taps and typing need the Simulator app (Open in
     Simulator). simctl has no tap command; adding one would need another tool (such as idb).
     Frames are about 4 a second, not video.
+    No Home or rotate buttons: simctl has no command for either (they would need the Simulator
+    app's menu through AppleScript/Accessibility, or idb). Light and Dark are there instead.
   - Markdown: no syntax colors in code blocks; images show their alt text. The Source editor is
     the plain text area (no line numbers).
   - File viewer: read-only, no syntax colors.

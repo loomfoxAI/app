@@ -235,6 +235,19 @@ mod screenshot {
                     cx.background_executor().timer(Duration::from_millis(2500)).await;
                 }
             }
+            if let Some(path) = env("LOOMFOX_SCREENSHOT_OPEN") {
+                let _ = window.update(cx, |shell, window, cx| shell.open_file_tab(path.into(), window, cx));
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            if let Some(kind) = env("LOOMFOX_SCREENSHOT_NEW_TAB") {
+                let kind = match kind.as_str() {
+                    "browser" => crate::shell::NewTabKind::Browser,
+                    "markdown" => crate::shell::NewTabKind::Markdown,
+                    _ => crate::shell::NewTabKind::Mobile,
+                };
+                let _ = window.update(cx, |shell, window, cx| shell.open_kind(kind, window, cx));
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
             if let Some(keys) = env("LOOMFOX_SCREENSHOT_KEYS") {
                 for key in keys.split(',').map(|key| key.trim().to_string()).collect::<Vec<_>>() {
                     let parsed = gpui::Keystroke::parse(key.clone().leak()).map_err(|error| error.to_string());
@@ -257,19 +270,6 @@ mod screenshot {
                 if let Some(id) = env("LOOMFOX_SCREENSHOT_SUBMENU") {
                     let _ = window.update(cx, |shell, _, cx| shell.show_submenu(&id, cx));
                 }
-            }
-            if let Some(path) = env("LOOMFOX_SCREENSHOT_OPEN") {
-                let _ = window.update(cx, |shell, window, cx| shell.open_file_tab(path.into(), window, cx));
-                cx.background_executor().timer(Duration::from_millis(500)).await;
-            }
-            if let Some(kind) = env("LOOMFOX_SCREENSHOT_NEW_TAB") {
-                let kind = match kind.as_str() {
-                    "browser" => crate::shell::NewTabKind::Browser,
-                    "markdown" => crate::shell::NewTabKind::Markdown,
-                    _ => crate::shell::NewTabKind::Mobile,
-                };
-                let _ = window.update(cx, |shell, window, cx| shell.open_kind(kind, window, cx));
-                cx.background_executor().timer(Duration::from_millis(500)).await;
             }
             if let Some(needle) = env("LOOMFOX_SCREENSHOT_DEVICE") {
                 let mut chosen = None;

@@ -74,6 +74,7 @@ gpui::actions!(
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui::KeyBinding::new("cmd-t", NewTerminal, None),
+        gpui::KeyBinding::new("cmd-s", crate::markdown::Save, Some("Markdown")),
         gpui::KeyBinding::new("cmd-alt-t", StartLastAgent, None),
         gpui::KeyBinding::new("cmd-w", CloseTab, None),
         gpui::KeyBinding::new("cmd-1", ActivateTab1, None),
