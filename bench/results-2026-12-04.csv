@@ -1,0 +1,13 @@
+app,run,first_window_ms,footprint_mb,processes
+loomfox,0,607,102.1,2
+orca,0,1967,755.7,7
+loomfox,1,572,100.0,2
+orca,1,1597,767.6,7
+loomfox,2,560,101.1,2
+orca,2,2052,762.6,7
+loomfox,3,573,101.1,2
+orca,3,1762,737.5,7
+loomfox,4,580,81.1,2
+orca,4,1821,745.5,7
+loomfox,5,557,101.0,2
+orca,5,1716,779.6,7
