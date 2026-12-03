@@ -284,3 +284,12 @@ Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes s
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
 - **Marks and avatars**: agent marks are text glyphs, not logos, and fox avatars are initials.
+
+## Build the macOS app
+
+```sh
+scripts/bundle-macos.sh            # builds target/release/Loomfox.app
+scripts/bundle-macos.sh --install  # also copies it to /Applications
+```
+
+The bundle holds the release binary, `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; sharing it with others needs a Developer ID signature and notarization. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
