@@ -1,0 +1,664 @@
+//! Markdown tabs: a file rendered with GPUI elements (Preview) or edited as text (Source),
+//! saved with ⌘S. Parsing is pulldown-cmark's; [`parse`] turns its events into a few block
+//! kinds this view knows how to draw.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, InteractiveText,
+    SharedString, StrikethroughStyle, StyledText, Subscription, TextRun, UnderlineStyle, Window, actions, div,
+    prelude::*, px,
+};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+use crate::brand;
+use crate::theme::ActiveTheme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::input::{InputEvent, TextInput};
+use crate::ui::textarea::Textarea;
+
+actions!(markdown, [Save]);
+
+/// A run of inline text with one style.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub text: String,
+    pub bold: bool,
+    pub italic: bool,
+    pub code: bool,
+    pub strike: bool,
+    pub link: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Block {
+    Heading(u8, Vec<Span>),
+    Paragraph(Vec<Span>),
+    Code { lang: String, text: String },
+    Quote(Vec<Block>),
+    List { start: Option<u64>, items: Vec<Vec<Block>> },
+    Rule,
+    Table { head: Vec<Vec<Span>>, rows: Vec<Vec<Vec<Span>>> },
+}
+
+/// One open container while parsing.
+enum Frame {
+    Blocks(Vec<Block>),
+    Quote(Vec<Block>),
+    List {
+        start: Option<u64>,
+        items: Vec<Vec<Block>>,
+    },
+    Item(Vec<Block>),
+    /// `implicit`: text straight inside a list item (a tight list), with no paragraph tag.
+    Inline {
+        heading: Option<u8>,
+        spans: Vec<Span>,
+        implicit: bool,
+    },
+    Code {
+        lang: String,
+        text: String,
+    },
+    Table {
+        head: Vec<Vec<Span>>,
+        rows: Vec<Vec<Vec<Span>>>,
+        row: Vec<Vec<Span>>,
+        cell: Vec<Span>,
+        in_head: bool,
+    },
+}
+
+#[derive(Default)]
+struct Style {
+    bold: usize,
+    italic: usize,
+    strike: usize,
+    links: Vec<String>,
+}
+
+/// Markdown text as blocks. Images become their alt text; raw HTML is shown as text.
+pub fn parse(text: &str) -> Vec<Block> {
+    let mut stack = vec![Frame::Blocks(Vec::new())];
+    let mut style = Style::default();
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+
+    fn push_block(stack: &mut [Frame], block: Block) {
+        match stack.last_mut() {
+            Some(Frame::Blocks(blocks) | Frame::Quote(blocks) | Frame::Item(blocks)) => blocks.push(block),
+            Some(Frame::List { items, .. }) => items.push(vec![block]),
+            _ => {},
+        }
+    }
+    fn close_implicit(stack: &mut Vec<Frame>) {
+        if matches!(stack.last(), Some(Frame::Inline { implicit: true, .. }))
+            && let Some(Frame::Inline { spans, .. }) = stack.pop()
+        {
+            push_block(stack, Block::Paragraph(spans));
+        }
+    }
+    fn push_span(stack: &mut Vec<Frame>, span: Span) {
+        match stack.last_mut() {
+            Some(Frame::Inline { spans, .. }) => spans.push(span),
+            Some(Frame::Table { cell, .. }) => cell.push(span),
+            Some(Frame::Code { text, .. }) => text.push_str(&span.text),
+            _ => stack.push(Frame::Inline { heading: None, spans: vec![span], implicit: true }),
+        }
+    }
+    let span = |text: String, style: &Style, code: bool| Span {
+        text,
+        bold: style.bold > 0,
+        italic: style.italic > 0,
+        code,
+        strike: style.strike > 0,
+        link: style.links.last().cloned(),
+    };
+
+    for event in Parser::new_ext(text, options) {
+        match event {
+            Event::Start(tag) => {
+                let block_level = matches!(
+                    tag,
+                    Tag::Paragraph
+                        | Tag::Heading { .. }
+                        | Tag::BlockQuote(_)
+                        | Tag::CodeBlock(_)
+                        | Tag::List(_)
+                        | Tag::Table(_)
+                        | Tag::HtmlBlock
+                );
+                if block_level {
+                    close_implicit(&mut stack);
+                }
+                match tag {
+                    Tag::Paragraph => stack.push(Frame::Inline { heading: None, spans: Vec::new(), implicit: false }),
+                    Tag::Heading { level, .. } => {
+                        stack.push(Frame::Inline { heading: Some(level as u8), spans: Vec::new(), implicit: false })
+                    },
+                    Tag::BlockQuote(_) => stack.push(Frame::Quote(Vec::new())),
+                    Tag::CodeBlock(kind) => {
+                        let lang = match kind {
+                            pulldown_cmark::CodeBlockKind::Fenced(lang) => lang.to_string(),
+                            pulldown_cmark::CodeBlockKind::Indented => String::new(),
+                        };
+                        stack.push(Frame::Code { lang, text: String::new() })
+                    },
+                    Tag::List(start) => stack.push(Frame::List { start, items: Vec::new() }),
+                    Tag::Item => stack.push(Frame::Item(Vec::new())),
+                    Tag::Table(_) => stack.push(Frame::Table {
+                        head: Vec::new(),
+                        rows: Vec::new(),
+                        row: Vec::new(),
+                        cell: Vec::new(),
+                        in_head: false,
+                    }),
+                    Tag::TableHead => {
+                        if let Some(Frame::Table { in_head, .. }) = stack.last_mut() {
+                            *in_head = true;
+                        }
+                    },
+                    Tag::Strong => style.bold += 1,
+                    Tag::Emphasis => style.italic += 1,
+                    Tag::Strikethrough => style.strike += 1,
+                    Tag::Link { dest_url, .. } => style.links.push(dest_url.to_string()),
+                    _ => {},
+                }
+            },
+            Event::End(end) => match end {
+                TagEnd::Paragraph | TagEnd::Heading(_) => {
+                    if let Some(Frame::Inline { heading, spans, .. }) = stack.pop() {
+                        let block = match heading {
+                            Some(level) => Block::Heading(level, spans),
+                            None => Block::Paragraph(spans),
+                        };
+                        push_block(&mut stack, block);
+                    }
+                },
+                TagEnd::BlockQuote(_) => {
+                    close_implicit(&mut stack);
+                    if let Some(Frame::Quote(blocks)) = stack.pop() {
+                        push_block(&mut stack, Block::Quote(blocks));
+                    }
+                },
+                TagEnd::CodeBlock => {
+                    if let Some(Frame::Code { lang, text }) = stack.pop() {
+                        push_block(&mut stack, Block::Code { lang, text: text.trim_end_matches('\n').to_string() });
+                    }
+                },
+                TagEnd::Item => {
+                    close_implicit(&mut stack);
+                    if let Some(Frame::Item(blocks)) = stack.pop()
+                        && let Some(Frame::List { items, .. }) = stack.last_mut()
+                    {
+                        items.push(blocks);
+                    }
+                },
+                TagEnd::List(_) => {
+                    close_implicit(&mut stack);
+                    if let Some(Frame::List { start, items }) = stack.pop() {
+                        push_block(&mut stack, Block::List { start, items });
+                    }
+                },
+                TagEnd::TableCell => {
+                    if let Some(Frame::Table { row, cell, .. }) = stack.last_mut() {
+                        row.push(std::mem::take(cell));
+                    }
+                },
+                TagEnd::TableHead => {
+                    if let Some(Frame::Table { head, row, in_head, .. }) = stack.last_mut() {
+                        *head = std::mem::take(row);
+                        *in_head = false;
+                    }
+                },
+                TagEnd::TableRow => {
+                    if let Some(Frame::Table { rows, row, .. }) = stack.last_mut() {
+                        rows.push(std::mem::take(row));
+                    }
+                },
+                TagEnd::Table => {
+                    if let Some(Frame::Table { head, rows, .. }) = stack.pop() {
+                        push_block(&mut stack, Block::Table { head, rows });
+                    }
+                },
+                TagEnd::Strong => style.bold = style.bold.saturating_sub(1),
+                TagEnd::Emphasis => style.italic = style.italic.saturating_sub(1),
+                TagEnd::Strikethrough => style.strike = style.strike.saturating_sub(1),
+                TagEnd::Link => {
+                    style.links.pop();
+                },
+                _ => {},
+            },
+            Event::Text(text) => push_span(&mut stack, span(text.to_string(), &style, false)),
+            Event::Code(text) => push_span(&mut stack, span(text.to_string(), &style, true)),
+            Event::Html(text) | Event::InlineHtml(text) => {
+                push_span(&mut stack, span(text.trim_end().to_string(), &style, false))
+            },
+            Event::SoftBreak => push_span(&mut stack, span(" ".into(), &style, false)),
+            Event::HardBreak => push_span(&mut stack, span("\n".into(), &style, false)),
+            Event::Rule => {
+                close_implicit(&mut stack);
+                push_block(&mut stack, Block::Rule);
+            },
+            Event::TaskListMarker(done) => {
+                push_span(&mut stack, span(if done { "☑ " } else { "☐ " }.into(), &style, false))
+            },
+            _ => {},
+        }
+    }
+    close_implicit(&mut stack);
+    match stack.into_iter().next() {
+        Some(Frame::Blocks(blocks)) => blocks,
+        _ => Vec::new(),
+    }
+}
+
+/// `untitled.md` in `dir`, or `untitled-2.md`, `untitled-3.md`, ... if taken.
+pub fn untitled_path(dir: &Path) -> PathBuf {
+    let first = dir.join("untitled.md");
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| dir.join(format!("untitled-{n}.md"))).find(|path| !path.exists()).unwrap_or(first)
+}
+
+pub struct MarkdownView {
+    path: PathBuf,
+    /// The text as last read or saved.
+    saved: String,
+    source: Entity<TextInput>,
+    blocks: Vec<Block>,
+    preview: bool,
+    error: Option<String>,
+    focus: FocusHandle,
+    mono: SharedString,
+    _change: Subscription,
+}
+
+impl MarkdownView {
+    /// Opens `path` in Preview, or in Source when it is empty or doesn't exist yet (⌘S creates it).
+    pub fn new(path: PathBuf, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (text, error, preview) = match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let preview = !text.trim().is_empty();
+                (text, None, preview)
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), None, false),
+            Err(error) => (String::new(), Some(format!("Couldn't read the file: {error}")), true),
+        };
+        let source = cx.new(|cx| Textarea::new(cx).multi_line(12).placeholder("# Title"));
+        source.update(cx, |input, cx| input.set_text(text.clone(), window, cx));
+        let change = cx.subscribe(&source, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::Change(text) = event {
+                this.blocks = parse(text);
+                cx.notify();
+            }
+        });
+        Self {
+            path,
+            blocks: parse(&text),
+            saved: text,
+            source,
+            preview,
+            error,
+            focus: cx.focus_handle(),
+            mono,
+            _change: change,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn text(&self, cx: &App) -> String {
+        self.source.read(cx).text().to_string()
+    }
+
+    pub fn dirty(&self, cx: &App) -> bool {
+        self.text(cx) != self.saved
+    }
+
+    pub fn title(&self, cx: &App) -> String {
+        let name = self.path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        if self.dirty(cx) { format!("{name} •") } else { name }
+    }
+
+    fn save(&mut self, _: &Save, _window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.text(cx);
+        match std::fs::write(&self.path, &text) {
+            Ok(()) => {
+                self.saved = text;
+                self.error = None;
+            },
+            Err(error) => self.error = Some(format!("Couldn't save: {error}")),
+        }
+        cx.notify();
+    }
+
+    fn set_preview(&mut self, preview: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview = preview;
+        if preview {
+            window.focus(&self.focus, cx);
+        } else {
+            let handle = self.source.read(cx).focus_handle(cx);
+            window.focus(&handle, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.preview { self.focus.clone() } else { self.source.read(cx).focus_handle(cx) }
+    }
+}
+
+impl Focusable for MarkdownView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// Inline spans as one text element with a run per span; links are clickable.
+fn spans_element(
+    id: impl Into<gpui::ElementId>,
+    spans: &[Span],
+    base: Hsla,
+    link_color: Hsla,
+    code_bg: Hsla,
+    mono: &SharedString,
+) -> AnyElement {
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    let mut links: Vec<(Range<usize>, String)> = Vec::new();
+    for span in spans {
+        if span.text.is_empty() {
+            continue;
+        }
+        let start = text.len();
+        text.push_str(&span.text);
+        let mut font = gpui::font(if span.code { mono.clone() } else { crate::fonts::SANS.into() });
+        if span.bold {
+            font.weight = FontWeight::SEMIBOLD;
+        }
+        if span.italic {
+            font.style = FontStyle::Italic;
+        }
+        let link = span.link.is_some();
+        runs.push(TextRun {
+            len: span.text.len(),
+            font,
+            color: if link { link_color } else { base },
+            background_color: span.code.then_some(code_bg),
+            underline: link.then(|| UnderlineStyle { thickness: px(1.0), color: Some(link_color), wavy: false }),
+            strikethrough: span.strike.then(|| StrikethroughStyle { thickness: px(1.0), color: Some(base) }),
+        });
+        if let Some(url) = &span.link {
+            links.push((start..text.len(), url.clone()));
+        }
+    }
+    let styled = StyledText::new(text).with_runs(runs);
+    if links.is_empty() {
+        return styled.into_any_element();
+    }
+    let (ranges, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+    InteractiveText::new(id, styled)
+        .on_click(ranges, move |ix, _, cx| {
+            if let Some(url) = urls.get(ix) {
+                cx.open_url(url);
+            }
+        })
+        .into_any_element()
+}
+
+struct Colors {
+    fg: Hsla,
+    muted: Hsla,
+    border: Hsla,
+    link: Hsla,
+    code_bg: Hsla,
+}
+
+fn render_blocks(blocks: &[Block], prefix: &str, colors: &Colors, mono: &SharedString) -> Vec<AnyElement> {
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(ix, block)| {
+            let id = SharedString::from(format!("{prefix}-{ix}"));
+            let inline =
+                |spans: &[Span]| spans_element(id.clone(), spans, colors.fg, colors.link, colors.code_bg, mono);
+            match block {
+                Block::Heading(level, spans) => {
+                    let size = match level {
+                        1 => 26.0,
+                        2 => 21.0,
+                        3 => 17.0,
+                        _ => 15.0,
+                    };
+                    div()
+                        .pt(px(if *level <= 2 { 10.0 } else { 6.0 }))
+                        .text_size(px(size))
+                        .line_height(px(size * 1.3))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(*level <= 2, |this| this.pb_1().border_b_1().border_color(colors.border))
+                        .child(inline(spans))
+                        .into_any_element()
+                },
+                Block::Paragraph(spans) => div().line_height(px(22.0)).child(inline(spans)).into_any_element(),
+                Block::Code { lang, text } => div()
+                    .relative()
+                    .p_3()
+                    .rounded(px(6.0))
+                    .bg(colors.code_bg)
+                    .font_family(mono.clone())
+                    .text_size(px(12.5))
+                    .line_height(px(18.0))
+                    .child(text.clone())
+                    .when(!lang.is_empty(), |this| {
+                        this.child(
+                            div().absolute().top_1().right_2().text_xs().text_color(colors.muted).child(lang.clone()),
+                        )
+                    })
+                    .into_any_element(),
+                Block::Quote(inner) => div()
+                    .pl_3()
+                    .border_l_2()
+                    .border_color(colors.border)
+                    .text_color(colors.muted)
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(render_blocks(inner, &id, colors, mono))
+                    .into_any_element(),
+                Block::List { start, items } => div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .children(items.iter().enumerate().map(|(n, item)| {
+                        let marker = match start {
+                            Some(first) => format!("{}.", first + n as u64),
+                            None => "•".to_string(),
+                        };
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(div().flex_none().min_w(px(18.0)).text_color(colors.muted).child(marker))
+                            .child(div().flex_1().min_w_0().flex().flex_col().gap_1().children(render_blocks(
+                                item,
+                                &format!("{id}-{n}"),
+                                colors,
+                                mono,
+                            )))
+                    }))
+                    .into_any_element(),
+                Block::Rule => div().my_2().h(px(1.0)).bg(colors.border).into_any_element(),
+                Block::Table { head, rows } => {
+                    let cell = |spans: &[Span], key: String, bold: bool| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .when(bold, |this| this.font_weight(FontWeight::SEMIBOLD))
+                            .child(spans_element(key, spans, colors.fg, colors.link, colors.code_bg, mono))
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .border_1()
+                        .border_color(colors.border)
+                        .rounded(px(6.0))
+                        .child(div().flex().bg(colors.code_bg).children(
+                            head.iter().enumerate().map(|(c, spans)| cell(spans, format!("{id}-h{c}"), true)),
+                        ))
+                        .children(rows.iter().enumerate().map(|(r, row)| {
+                            div().flex().border_t_1().border_color(colors.border).children(
+                                row.iter().enumerate().map(|(c, spans)| cell(spans, format!("{id}-{r}-{c}"), false)),
+                            )
+                        }))
+                        .into_any_element()
+                },
+            }
+        })
+        .collect()
+}
+
+impl Render for MarkdownView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let colors = Colors {
+            fg: theme.foreground,
+            muted: theme.muted_foreground,
+            border: theme.border,
+            link: brand::apricot(),
+            code_bg: brand::panel_raised(),
+        };
+        let toggle = |id: &'static str, label: &'static str, on: bool, preview: bool, cx: &mut Context<Self>| {
+            Button::new(id, label)
+                .variant(if on { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_preview(preview, window, cx)))
+        };
+        let dirty = self.dirty(cx);
+        let toolbar = div()
+            .flex_none()
+            .h(px(36.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(toggle("md-preview", "Preview", self.preview, true, cx))
+            .child(toggle("md-source", "Source", !self.preview, false, cx))
+            .child(
+                div()
+                    .ml_2()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(crate::shell::display_path(&self.path)),
+            )
+            .when_some(self.error.clone(), |this, error| {
+                this.child(div().text_xs().text_color(theme.destructive).child(error))
+            })
+            .child(
+                Button::new("md-save", if dirty { "Save ⌘S" } else { "Saved" })
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .disabled(!dirty)
+                    .on_click(cx.listener(|this, _, window, cx| this.save(&Save, window, cx))),
+            );
+        let body = if self.preview {
+            let blocks = render_blocks(&self.blocks, "md", &colors, &self.mono);
+            div().id("md-preview-body").flex_1().min_h_0().overflow_y_scroll().child(
+                div()
+                    .max_w(px(760.0))
+                    .px_8()
+                    .py_6()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .when(self.blocks.is_empty(), |this| {
+                        this.child(
+                            div().text_color(theme.muted_foreground).child("Empty file. Switch to Source to write."),
+                        )
+                    })
+                    .children(blocks),
+            )
+        } else {
+            div()
+                .id("md-source-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p_4()
+                .font_family(self.mono.clone())
+                .child(self.source.clone())
+        };
+        div()
+            .key_context("Markdown")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::save))
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .child(toolbar)
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(text: &str) -> Span {
+        Span { text: text.into(), ..Span::default() }
+    }
+
+    #[test]
+    fn parses_headings_lists_code_quotes_and_tables() {
+        let blocks = parse(
+            "# Title\n\nSome **bold** and `code` with [a link](https://x.dev).\n\n- one\n- two\n\n\
+             1. first\n\n```rust\nfn main() {}\n```\n\n> quoted\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n",
+        );
+        assert_eq!(blocks[0], Block::Heading(1, vec![plain("Title")]));
+        let Block::Paragraph(spans) = &blocks[1] else { panic!("{:?}", blocks[1]) };
+        assert!(spans.iter().any(|span| span.bold && span.text == "bold"));
+        assert!(spans.iter().any(|span| span.code && span.text == "code"));
+        assert!(spans.iter().any(|span| span.link.as_deref() == Some("https://x.dev")));
+        assert_eq!(
+            blocks[2],
+            Block::List {
+                start: None,
+                items: vec![vec![Block::Paragraph(vec![plain("one")])], vec![Block::Paragraph(vec![plain("two")])]]
+            }
+        );
+        assert!(matches!(&blocks[3], Block::List { start: Some(1), .. }));
+        assert_eq!(blocks[4], Block::Code { lang: "rust".into(), text: "fn main() {}".into() });
+        assert_eq!(blocks[5], Block::Quote(vec![Block::Paragraph(vec![plain("quoted")])]));
+        assert_eq!(blocks[6], Block::Rule);
+        assert_eq!(
+            blocks[7],
+            Block::Table {
+                head: vec![vec![plain("a")], vec![plain("b")]],
+                rows: vec![vec![vec![plain("1")], vec![plain("2")]]]
+            }
+        );
+    }
+
+    #[test]
+    fn untitled_names_do_not_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(untitled_path(dir.path()), dir.path().join("untitled.md"));
+        std::fs::write(dir.path().join("untitled.md"), "x").unwrap();
+        std::fs::write(dir.path().join("untitled-2.md"), "x").unwrap();
+        assert_eq!(untitled_path(dir.path()), dir.path().join("untitled-3.md"));
+    }
+}

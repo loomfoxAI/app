@@ -13,6 +13,7 @@ use super::Shell;
 use crate::brand;
 use crate::data::{self, FoxView, WorktreeRow};
 use crate::icons::{CHEVRON_DOWN, PLUS, USER, USER_PLUS, icon};
+use crate::tabs::OpenTab;
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
@@ -545,7 +546,7 @@ impl Shell {
             }
         };
         // What the agent said with its last status, such as Claude's permission prompt.
-        let detail = self.active_view().and_then(|view| {
+        let detail = self.active_tab().and_then(OpenTab::terminal).and_then(|view| {
             let view = view.read(cx);
             (view.status() == SessionStatus::NeedsYou).then(|| view.status_detail().map(str::to_string)).flatten()
         });

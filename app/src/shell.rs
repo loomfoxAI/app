@@ -18,8 +18,7 @@ use foxes::NewFoxForm;
 use menu::{AgentSettings, Agents, Menu};
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Stateful, Subscription, Window,
-    div, prelude::*, px,
+    AnyElement, App, Context, Div, FontWeight, Hsla, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
 use loomfox_agents::SessionStatus;
 use loomfox_agents::session::SessionFile;
@@ -27,12 +26,16 @@ use loomfox_core::WorktreeKind;
 use loomfox_core::git::GitStatus;
 
 use crate::brand;
+use crate::browser::BrowserView;
 use crate::data::{self, CompanyView, ProjectView, WorktreeRow};
 use crate::fonts;
 use crate::icons::{
-    CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FOLDER, FOLDER_OPEN, GIT_BRANCH, PLUS, SQUARE_TERMINAL,
-    USERS, X, icon,
+    CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FILE_CODE, FILE_TEXT, FOLDER, FOLDER_OPEN, GIT_BRANCH,
+    GLOBE, PLUS, SMARTPHONE, SQUARE_TERMINAL, USERS, X, icon,
 };
+use crate::markdown::MarkdownView;
+use crate::simulator::SimulatorView;
+use crate::tabs::{Mark, OpenTab, Tab};
 use crate::terminal_view::{Exited, Launch, Record, TerminalView};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::avatar::Avatar;
@@ -44,6 +47,7 @@ use crate::ui::scroll_area::ScrollArea;
 use crate::ui::separator::Separator;
 use crate::ui::tabs::Tabs;
 use crate::ui::tooltip::Tooltip;
+use crate::viewer::FileViewer;
 
 gpui::actions!(
     loomfox,
@@ -101,7 +105,7 @@ const RIGHT_TABS: [(&[u8], &str); 4] =
 /// A worktree's session tabs. Every worktree keeps its own, and switching worktrees only
 /// switches which set shows: the processes keep running.
 struct TabSet {
-    tabs: Vec<Entity<TerminalView>>,
+    tabs: Vec<OpenTab>,
     active: usize,
 }
 
@@ -180,6 +184,7 @@ impl Shell {
                 run_as: None,
                 files: Vec::new(),
                 trigger: Default::default(),
+                copied: None,
             },
             agents: Agents::new(),
             agent_settings: AgentSettings {
@@ -326,6 +331,7 @@ impl Shell {
         if let Some(fox) = &fox {
             env.insert("LOOMFOX_FOX".to_string(), fox.clone());
         }
+        let tab_fox = fox.clone();
         let record = match SessionFile::new(&project.path.join("sessions")) {
             Ok(file) => {
                 Some(Record { file, fox, company: Some(company.name.clone()), project: Some(project.name.clone()) })
@@ -340,9 +346,88 @@ impl Shell {
         // Titles and statuses change the tab bar and the sidebar.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, |this, _, _: &Exited, cx| this.refresh(cx)).detach();
+        self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox: tab_fox });
+    }
+
+    fn push_tab(&mut self, path: &Path, tab: OpenTab) {
         let set = self.tab_sets.entry(path.to_path_buf()).or_insert_with(|| TabSet { tabs: Vec::new(), active: 0 });
-        set.tabs.push(view);
+        set.tabs.push(tab);
         set.active = set.tabs.len() - 1;
+    }
+
+    /// Opens a tab that isn't a terminal in the selected row, as its fox.
+    pub(crate) fn open_view_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected.clone() else { return };
+        // Titles (a page's, an unsaved file's) show in the tab bar.
+        match &tab {
+            Tab::Terminal(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
+            Tab::Markdown(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
+            Tab::Viewer(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
+            Tab::Simulator(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
+            Tab::Browser(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
+        }
+        let fox = self.selected_row().and_then(|row| row.fox.clone());
+        self.push_tab(&path, OpenTab { tab, fox });
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// The folder new files go in: the selected fox's folder, or the project's repo for You.
+    fn new_file_dir(&self) -> Option<PathBuf> {
+        let row = self.selected_row()?;
+        let (cwd, note) = self.cwd(row);
+        note.is_none().then_some(cwd)
+    }
+
+    pub(crate) fn open_new_tab_kind(&mut self, kind: NewTabKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(cx);
+        let mono = self.mono.clone();
+        let tab = match kind {
+            NewTabKind::Browser => Tab::Browser(cx.new(|cx| BrowserView::new(None, window, cx))),
+            NewTabKind::Markdown => {
+                let Some(dir) = self.new_file_dir() else { return };
+                let path = crate::markdown::untitled_path(&dir);
+                // create_new: never truncate a file that appeared since the name was picked.
+                if let Err(error) = std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                    eprintln!("loomfox: couldn't create {}: {error}", path.display());
+                }
+                Tab::Markdown(cx.new(|cx| MarkdownView::new(path, mono, window, cx)))
+            },
+            NewTabKind::Mobile => Tab::Simulator(cx.new(SimulatorView::new)),
+        };
+        self.open_view_tab(tab, window, cx);
+    }
+
+    /// Opens a Browser tab at `url` in the selected row (`LOOMFOX_OPEN_URL`, for checking pages).
+    pub fn open_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = Tab::Browser(cx.new(|cx| BrowserView::new(Some(url), window, cx)));
+        self.open_view_tab(tab, window, cx);
+    }
+
+    /// Opens a file from the Files panel: Markdown as a Markdown tab, anything else read-only.
+    /// A file already open in the selected row switches to its tab.
+    fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.revealed = Some(path.clone());
+        if let Some(set) = self.active_set_mut() {
+            let existing = set.tabs.iter().position(|tab| match &tab.tab {
+                Tab::Markdown(view) => view.read(cx).path() == path,
+                Tab::Viewer(view) => view.read(cx).path() == path,
+                _ => false,
+            });
+            if let Some(ix) = existing {
+                set.active = ix;
+                self.focus_active(window, cx);
+                cx.notify();
+                return;
+            }
+        }
+        let mono = self.mono.clone();
+        let tab = if crate::viewer::is_markdown(&path) {
+            Tab::Markdown(cx.new(|cx| MarkdownView::new(path, mono, window, cx)))
+        } else {
+            Tab::Viewer(cx.new(|cx| FileViewer::new(path, mono, cx)))
+        };
+        self.open_view_tab(tab, window, cx);
     }
 
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,6 +444,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// Web pages are native views over the window, so GPUI can't draw over them: every page but
+    /// the showing one is hidden, and that one too while a menu or dialog is open.
+    fn place_browsers(&self, cx: &App) {
+        let showing = self.active_tab().and_then(OpenTab::browser).map(|view| view.entity_id());
+        let overlay = self.menu.open || self.agent_settings.open || self.new_fox.open || self.add_fox_open.is_some();
+        let code = self.mode == CODE_MODE;
+        for view in self.tab_sets.values().flat_map(|set| set.tabs.iter()).filter_map(OpenTab::browser) {
+            let browser = view.read(cx);
+            if code && Some(view.entity_id()) == showing {
+                browser.set_suppressed(overlay);
+            } else {
+                browser.set_suppressed(true);
+            }
+        }
+    }
+
     fn active_set(&self) -> Option<&TabSet> {
         self.tab_sets.get(self.selected.as_ref()?)
     }
@@ -368,14 +469,14 @@ impl Shell {
         self.tab_sets.get_mut(&path)
     }
 
-    fn active_view(&self) -> Option<&Entity<TerminalView>> {
+    fn active_tab(&self) -> Option<&OpenTab> {
         let set = self.active_set()?;
         set.tabs.get(set.active)
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.active_view() {
-            let handle = view.read(cx).focus_handle(cx);
+        if let Some(tab) = self.active_tab() {
+            let handle = tab.focus_handle(cx);
             window.focus(&handle, cx);
         }
     }
@@ -394,7 +495,7 @@ impl Shell {
 
     fn worktree_status(&self, path: &Path, cx: &App) -> SessionStatus {
         let statuses =
-            self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs.iter().map(|tab| tab.read(cx).status()));
+            self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs.iter().filter_map(|tab| tab.status(cx)));
         SessionStatus::most_urgent(statuses)
     }
 
@@ -404,6 +505,7 @@ impl Shell {
             .get(path)
             .into_iter()
             .flat_map(|set| set.tabs.iter())
+            .filter_map(OpenTab::terminal)
             .find_map(|tab| match tab.read(cx).launch() {
                 Launch::Agent(agent) => Some(agent.name.clone()),
                 Launch::Shell => None,
@@ -417,7 +519,7 @@ impl Shell {
 impl Shell {
     /// Types `text` into the active tab.
     pub fn type_into_active(&self, text: &str, cx: &App) {
-        if let Some(view) = self.active_view() {
+        if let Some(view) = self.active_tab().and_then(OpenTab::terminal) {
             view.read(cx).type_text(text);
         }
     }
@@ -443,7 +545,23 @@ impl Shell {
 
     /// The session file of the first tab in the worktree at `path`.
     pub fn session_of(&self, path: &Path, cx: &App) -> Option<PathBuf> {
-        self.tab_sets.get(path)?.tabs.first()?.read(cx).session_path().map(Path::to_path_buf)
+        self.tab_sets.get(path)?.tabs.iter().find_map(OpenTab::terminal)?.read(cx).session_path().map(Path::to_path_buf)
+    }
+
+    /// Opens `path` as the Files panel does.
+    pub fn open_file_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file(path, window, cx);
+    }
+
+    pub fn open_kind(&mut self, kind: NewTabKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_tab_kind(kind, window, cx);
+    }
+
+    /// In the active Mobile tab, picks the first device whose name contains `needle`.
+    /// Returns the device's name, or None while the list is still loading or nothing matches.
+    pub fn choose_device(&mut self, needle: &str, cx: &mut Context<Self>) -> Option<String> {
+        let Some(Tab::Simulator(view)) = self.active_tab().map(|tab| tab.tab.clone()) else { return None };
+        view.update(cx, |view, cx| view.choose_named(needle, cx))
     }
 
     pub fn select_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -523,9 +641,7 @@ impl Shell {
 
     pub fn tab_summary(&self, cx: &App) -> Vec<(String, Option<String>)> {
         self.active_set()
-            .map(|set| {
-                set.tabs.iter().map(|view| (view.read(cx).title(), view.read(cx).fox().map(str::to_string))).collect()
-            })
+            .map(|set| set.tabs.iter().map(|tab| (tab.title(cx), tab.fox.clone())).collect())
             .unwrap_or_default()
     }
 }
@@ -533,6 +649,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.place_browsers(cx);
         let body = if self.mode != CODE_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
         } else if self.companies.is_empty() {
@@ -956,10 +1073,7 @@ impl Shell {
             .enumerate()
             .map(|(ix, view)| {
                 let selected = ix == active;
-                let (title, status, launch, fox) = {
-                    let view = view.read(cx);
-                    (view.title(), view.status(), view.launch().clone(), view.fox().map(str::to_string))
-                };
+                let (title, status, mark, fox) = (view.title(cx), view.status(cx), view.mark(cx), view.fox.clone());
                 div()
                     .on_children_prepainted(move |bounds, _, _| {
                         crate::probe::record_all(&format!("tab-{ix}-"), &bounds)
@@ -987,8 +1101,8 @@ impl Shell {
                         this.focus_active(window, cx);
                         cx.notify();
                     }))
-                    .child(status_icon(status))
-                    .child(agent_mark(&launch, theme))
+                    .when_some(status, |this, status| this.child(status_icon(status)))
+                    .child(tab_mark(&mark, theme))
                     .when_some(fox, |this, fox| {
                         let portrait = self
                             .current_company()
@@ -1028,8 +1142,8 @@ impl Shell {
     }
 
     fn terminal(&self, theme: &Theme) -> AnyElement {
-        match self.active_view() {
-            Some(view) => div().flex_1().min_h_0().flex().child(view.clone()).into_any_element(),
+        match self.active_tab() {
+            Some(tab) => div().flex_1().min_h_0().min_w_0().flex().child(tab.view()).into_any_element(),
             None => div()
                 .flex_1()
                 .min_h_0()
@@ -1056,17 +1170,28 @@ fn status_icon(status: SessionStatus) -> AnyElement {
     }
 }
 
-/// The tab's mark: a terminal icon for shells, the agent's letter tile for agents.
-fn agent_mark(launch: &Launch, theme: &Theme) -> Div {
-    match launch {
-        Launch::Shell => {
-            div().flex_none().child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
-        },
-        Launch::Agent(agent) => menu::agent_mark(&agent.id, &agent.name, 16.0),
-    }
+/// The tab's mark: an icon for its kind, the agent's letter tile for agents.
+fn tab_mark(mark: &Mark, theme: &Theme) -> Div {
+    let glyph = match mark {
+        Mark::Agent { id, name } => return menu::agent_mark(id, name, 16.0),
+        Mark::Shell => SQUARE_TERMINAL,
+        Mark::Markdown => FILE_TEXT,
+        Mark::File => FILE_CODE,
+        Mark::Mobile => SMARTPHONE,
+        Mark::Browser => GLOBE,
+    };
+    div().flex_none().child(icon(glyph).size(px(14.0)).text_color(theme.muted_foreground))
 }
 
-fn display_path(path: &Path) -> String {
+/// What the + menu's quick row opens besides a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewTabKind {
+    Browser,
+    Markdown,
+    Mobile,
+}
+
+pub(crate) fn display_path(path: &Path) -> String {
     let text = path.display().to_string();
     match std::env::var("HOME") {
         Ok(home) if text.starts_with(&home) => format!("~{}", &text[home.len()..]),
@@ -1181,6 +1306,7 @@ impl Shell {
             let open = entry.is_dir && self.expanded.contains(&entry.path);
             let indent = px(12.0 + depth as f32 * 14.0);
             let path = entry.path.clone();
+            let is_dir = entry.is_dir;
             let (chevron, glyph): (Option<&'static [u8]>, &'static [u8]) = if entry.is_dir {
                 (Some(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }), if open { FOLDER_OPEN } else { FOLDER })
             } else {
@@ -1209,14 +1335,14 @@ impl Shell {
                 .child(
                     div().flex_1().min_w_0().truncate().ml_1().text_color(theme.foreground).child(entry.name.clone()),
                 )
-                .when(entry.is_dir, |this| {
-                    this.on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.expanded.remove(&path) {
-                            this.expanded.insert(path.clone());
-                        }
-                        cx.notify();
-                    }))
-                });
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !is_dir {
+                        this.open_file(path.clone(), window, cx);
+                    } else if !this.expanded.remove(&path) {
+                        this.expanded.insert(path.clone());
+                    }
+                    cx.notify();
+                }));
             rows.push(row.into_any_element());
             // A code project's repo and worktrees can be huge; they open in the IDE, not here.
             let checkout = entry.name == "repo" || dir.file_name().is_some_and(|name| name == "worktrees");

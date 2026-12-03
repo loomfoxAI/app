@@ -32,11 +32,14 @@ pub struct AgentSpec {
     pub hooks: Hooks,
     pub builtin: bool,
     pub enabled: bool,
+    /// The install command from the agent's docs, shown when it isn't on the PATH.
+    pub install: Option<String>,
 }
 
 impl AgentSpec {
-    fn builtin(id: &str, name: &str, command: &str, hooks: Hooks) -> Self {
+    fn builtin(id: &str, name: &str, command: &str, hooks: Hooks, install: &str) -> Self {
         Self {
+            install: Some(install.into()),
             id: id.into(),
             name: name.into(),
             command: command.into(),
@@ -49,22 +52,50 @@ impl AgentSpec {
     }
 }
 
-/// The built-in agents, in menu order.
+/// The built-in agents, in menu order. Commands and install lines are from each agent's own
+/// README or docs (checked 2026-12-03).
 pub fn builtins() -> Vec<AgentSpec> {
-    let mut teams = AgentSpec::builtin("claude-teams", "Claude Agent Teams", "claude", Hooks::Claude);
+    const CLAUDE_INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+    let mut teams = AgentSpec::builtin("claude-teams", "Claude Agent Teams", "claude", Hooks::Claude, CLAUDE_INSTALL);
     // https://code.claude.com/docs/en/agent-teams: "setting the
     // `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` environment variable to `1`".
     teams.env.push(("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".into(), "1".into()));
+    let builtin = AgentSpec::builtin;
     vec![
-        AgentSpec::builtin("claude", "Claude Code", "claude", Hooks::Claude),
+        builtin("claude", "Claude Code", "claude", Hooks::Claude, CLAUDE_INSTALL),
         teams,
-        AgentSpec::builtin("codex", "Codex", "codex", Hooks::Codex),
-        AgentSpec::builtin("gemini", "Gemini CLI", "gemini", Hooks::None),
-        AgentSpec::builtin("cursor-agent", "Cursor Agent", "cursor-agent", Hooks::None),
-        AgentSpec::builtin("grok", "Grok", "grok", Hooks::None),
-        AgentSpec::builtin("opencode", "OpenCode", "opencode", Hooks::None),
-        AgentSpec::builtin("amp", "Amp", "amp", Hooks::None),
-        AgentSpec::builtin("aider", "Aider", "aider", Hooks::None),
+        builtin("codex", "Codex", "codex", Hooks::Codex, "curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
+        builtin("gemini", "Gemini CLI", "gemini", Hooks::None, "npm install -g @google/gemini-cli"),
+        // Cursor's installer links `agent` and keeps `cursor-agent` as the older name.
+        builtin(
+            "cursor-agent",
+            "Cursor Agent",
+            "cursor-agent",
+            Hooks::None,
+            "curl https://cursor.com/install -fsS | bash",
+        ),
+        builtin("grok", "Grok", "grok", Hooks::None, "curl -fsSL https://x.ai/cli/unified/install.sh | bash"),
+        builtin("opencode", "OpenCode", "opencode", Hooks::None, "curl -fsSL https://opencode.ai/v2/install | bash"),
+        builtin("amp", "Amp", "amp", Hooks::None, "curl -fsSL https://ampcode.com/install.sh | bash"),
+        builtin("aider", "Aider", "aider", Hooks::None, "python -m pip install aider-install && aider-install"),
+        builtin("droid", "Factory Droid", "droid", Hooks::None, "curl -fsSL https://app.factory.ai/cli | sh"),
+        builtin("qwen", "Qwen Code", "qwen", Hooks::None, "npm install -g @qwen-code/qwen-code@latest"),
+        builtin(
+            "goose",
+            "Goose",
+            "goose",
+            Hooks::None,
+            "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+        ),
+        builtin(
+            "copilot",
+            "GitHub Copilot CLI",
+            "copilot",
+            Hooks::None,
+            "curl -fsSL https://gh.io/copilot-install | bash",
+        ),
+        builtin("crush", "Crush", "crush", Hooks::None, "brew install charmbracelet/tap/crush"),
+        builtin("kiro", "Kiro CLI", "kiro-cli", Hooks::None, "curl -fsSL https://cli.kiro.dev/install | bash"),
     ]
 }
 
@@ -88,6 +119,7 @@ pub fn agents(file: &AgentsFile) -> Vec<AgentSpec> {
             hooks: Hooks::None,
             builtin: false,
             enabled: entry.enabled,
+            install: None,
         });
     }
     agents
@@ -166,6 +198,20 @@ mod tests {
         assert_eq!(found["amp"], None);
         // Claude Code and Claude Agent Teams share one lookup.
         assert_eq!(found.len(), builtins().len() - 1);
+    }
+
+    #[test]
+    fn every_builtin_has_an_install_line_and_a_unique_id() {
+        let specs = builtins();
+        let mut ids: Vec<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), specs.len());
+        for id in ["droid", "qwen", "goose", "copilot", "crush", "kiro"] {
+            assert!(specs.iter().any(|spec| spec.id == id), "{id}");
+        }
+        assert_eq!(specs.iter().find(|spec| spec.id == "kiro").map(|spec| spec.command.as_str()), Some("kiro-cli"));
+        assert!(specs.iter().all(|spec| spec.install.as_deref().is_some_and(|line| !line.trim().is_empty())));
     }
 
     #[test]

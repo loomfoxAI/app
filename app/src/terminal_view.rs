@@ -81,7 +81,6 @@ pub struct TerminalView {
     /// Why the process could not start.
     error: Option<String>,
     launch: Launch,
-    fox: Option<String>,
     session: Option<Session>,
     /// Shown as the title until the program sets one.
     name: String,
@@ -159,7 +158,6 @@ impl TerminalView {
         if let Launch::Agent(agent) = &launch {
             env.extend(agent.env.iter().cloned());
         }
-        let fox = env.get("LOOMFOX_FOX").cloned();
         if let Some(path) = &session_path {
             env.insert("LOOMFOX_SESSION".into(), path.to_string_lossy().to_string());
         }
@@ -229,7 +227,6 @@ impl TerminalView {
             terminal,
             error,
             launch,
-            fox,
             session,
             name,
             focus: cx.focus_handle(),
@@ -301,11 +298,6 @@ impl TerminalView {
     #[cfg(feature = "screenshot")]
     pub fn session_path(&self) -> Option<&Path> {
         self.session.as_ref().map(|session| session.path.as_path())
-    }
-
-    /// The fox the tab runs as, if any.
-    pub fn fox(&self) -> Option<&str> {
-        self.fox.as_deref()
     }
 
     /// Types `text` into the program, as if typed.

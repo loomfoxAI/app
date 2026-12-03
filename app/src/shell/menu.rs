@@ -13,9 +13,11 @@ use gpui::{
 use loomfox_agents::catalog::{self, AgentSpec};
 use loomfox_core::agents::{AgentEntry, AgentsFile, agent_id};
 
-use super::Shell;
+use super::{NewTabKind, Shell};
 use crate::brand;
-use crate::icons::{CHEVRON_RIGHT, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, TERMINAL, TRASH, icon};
+use crate::icons::{
+    CHEVRON_RIGHT, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, SMARTPHONE, TERMINAL, TRASH, icon,
+};
 use crate::search::{self, Candidate, Group};
 use crate::terminal_view::Launch;
 use crate::theme::Theme;
@@ -76,6 +78,14 @@ impl Agents {
         self.specs.iter().filter(|spec| spec.enabled && self.location(spec).is_some()).cloned().collect()
     }
 
+    /// Agents switched on in settings whose command isn't on the PATH.
+    pub fn missing(&self) -> Vec<AgentSpec> {
+        if !self.detected {
+            return Vec::new();
+        }
+        self.specs.iter().filter(|spec| spec.enabled && self.location(spec).is_none()).cloned().collect()
+    }
+
     /// The last agent started, else Claude Code, else the first available.
     pub fn default_agent(&self) -> Option<AgentSpec> {
         let available = self.available();
@@ -101,6 +111,8 @@ pub(super) struct Menu {
     pub files: Vec<FileEntry>,
     /// The `+` button's bounds, so clicking it toggles instead of closing and reopening.
     pub trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// The not-installed agent whose install line was just copied.
+    pub copied: Option<String>,
 }
 
 pub(super) struct AgentSettings {
@@ -278,7 +290,7 @@ impl Shell {
     fn run_command(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(cx);
         self.new_tab(Launch::Shell, window, cx);
-        if let Some(view) = self.active_view() {
+        if let Some(view) = self.active_tab().and_then(crate::tabs::OpenTab::terminal) {
             view.read(cx).type_text(&format!("{text}\r"));
         }
     }
@@ -315,6 +327,7 @@ impl Shell {
         self.menu.open = true;
         self.menu.highlight = 0;
         self.menu.submenu = None;
+        self.menu.copied = None;
         self.menu.files = self.current_company().map(|company| index_files(&company.path)).unwrap_or_default();
         self.menu.search.update(cx, |input, cx| input.set_text("", window, cx));
         let handle = self.menu.search.read(cx).focus_handle(cx);
@@ -362,10 +375,10 @@ impl Shell {
         let mut tabs = Vec::new();
         for row in self.rows() {
             let Some(set) = self.tab_sets.get(&row.path) else { continue };
-            for (ix, view) in set.tabs.iter().enumerate() {
+            for (ix, tab) in set.tabs.iter().enumerate() {
                 candidates.push(Candidate {
                     group: Group::Tabs,
-                    label: view.read(cx).title(),
+                    label: tab.title(cx),
                     detail: self.row_name(row),
                     index: tabs.len(),
                 });
@@ -418,7 +431,11 @@ impl Shell {
             },
             Item::File(ix) => {
                 if let Some(path) = self.menu.files.get(ix).map(|file| file.path.clone()) {
-                    self.reveal(path, cx);
+                    self.reveal(path.clone(), cx);
+                    if path.is_file() {
+                        self.close_menu(cx);
+                        self.open_file(path, window, cx);
+                    }
                 }
             },
             Item::Run(text) => self.run_command(text, window, cx),
@@ -538,20 +555,17 @@ impl Shell {
             .child(icon(SEARCH).size(px(14.0)).text_color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().child(self.menu.search.clone()));
 
-        let quick = |id: &'static str, glyph: &'static [u8], tip: &'static str, enabled: bool| {
-            Tooltip::new(SharedString::from(format!("{id}-tip")), tip).trigger(
-                Button::new(id, "")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon_only()
-                    .disabled(!enabled)
-                    .leading(icon(glyph).size(px(15.0)).text_color(if enabled {
-                        theme.foreground
-                    } else {
-                        theme.muted_foreground.opacity(0.5)
-                    })),
-            )
-        };
+        let quick =
+            |id: &'static str, glyph: &'static [u8], tip: &'static str, kind: NewTabKind, cx: &mut Context<Shell>| {
+                Tooltip::new(SharedString::from(format!("{id}-tip")), tip).trigger(
+                    Button::new(id, "")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .icon_only()
+                        .leading(icon(glyph).size(px(15.0)).text_color(theme.foreground))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_new_tab_kind(kind, window, cx))),
+                )
+            };
         let quick_row = div()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("menu-quick-", &bounds))
             .h(px(QUICK_HEIGHT))
@@ -580,8 +594,9 @@ impl Shell {
                     .child("Terminal")
                     .child(hint("⌘T", theme)),
             )
-            .child(quick("menu-browser", GLOBE, "Browser · Soon", false))
-            .child(quick("menu-new-file", FILE_TEXT, "New file · Soon", false))
+            .child(quick("menu-browser", GLOBE, "Browser", NewTabKind::Browser, cx))
+            .child(quick("menu-new-file", FILE_TEXT, "Markdown file…", NewTabKind::Markdown, cx))
+            .child(quick("menu-mobile", SMARTPHONE, "Mobile (iOS Simulator)", NewTabKind::Mobile, cx))
             .child(div().flex_1())
             .child(
                 Tooltip::new("menu-settings-tip", "Agent settings").trigger(
@@ -703,6 +718,7 @@ impl Shell {
                     );
                 },
                 Item::Settings => {
+                    rows.extend(self.missing_rows(theme, cx));
                     rows.push(div().my_1().h(px(1.0)).bg(theme.border).into_any_element());
                     rows.push(
                         self.row_base("agent-settings-row", highlighted, theme)
@@ -722,6 +738,69 @@ impl Shell {
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("menu-row-", &bounds))
             .children(rows)
             .into_any_element()
+    }
+
+    /// Agents that aren't installed, dimmed. Hovering shows the install line; clicking copies it.
+    fn missing_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let missing = self.agents.missing();
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let mut rows = vec![
+            div()
+                .mt_1()
+                .px_3()
+                .h(px(22.0))
+                .flex()
+                .items_center()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Not installed · hover for the install command, click to copy")
+                .into_any_element(),
+        ];
+        for spec in missing {
+            let install = spec.install.clone().unwrap_or_else(|| format!("Put `{}` on your PATH", spec.command));
+            let copy = install.clone();
+            let copied = self.menu.copied.as_deref() == Some(spec.id.as_str());
+            let id = spec.id.clone();
+            rows.push(
+                Tooltip::new(SharedString::from(format!("missing-tip-{}", spec.id)), install)
+                    .trigger(
+                        div()
+                            .id(SharedString::from(format!("agent-missing-{}", spec.id)))
+                            .h(px(26.0))
+                            .mx_1()
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.accent))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                                this.menu.copied = Some(id.clone());
+                                cx.notify();
+                            }))
+                            .child(div().opacity(0.4).child(agent_mark(&spec.id, &spec.name, 16.0)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(theme.muted_foreground.opacity(0.7))
+                                    .child(spec.name.clone()),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground.opacity(0.7)).child(if copied {
+                                "Copied"
+                            } else {
+                                "Not installed"
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     fn results(&self, items: &[Item], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -762,7 +841,7 @@ impl Shell {
                         .tab_sets
                         .get(path)
                         .and_then(|set| set.tabs.get(*tab))
-                        .map(|view| view.read(cx).title())
+                        .map(|tab| tab.title(cx))
                         .unwrap_or_default();
                     let worktree = self.rows().iter().find(|row| &row.path == path).map(|row| self.row_name(row));
                     row.child(icon(TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))

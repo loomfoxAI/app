@@ -1,14 +1,19 @@
 //! Loomfox: one desktop app with three modes. This is the Code mode shell.
 
 mod brand;
+mod browser;
 mod data;
 mod fonts;
 mod icons;
+mod markdown;
 mod probe;
 mod search;
 mod shell;
+mod simulator;
+mod tabs;
 mod terminal_view;
 mod theme;
+mod viewer;
 // Copied in from the hyuskui registry; kept as the registry has it.
 #[allow(
     clippy::collapsible_if,
@@ -53,10 +58,13 @@ fn main() {
             )
             .expect("failed to open the Loomfox window");
         cx.activate(true);
+        // Dev: `LOOMFOX_OPEN_URL=https://example.com` opens a Browser tab on start; with
+        // `LOOMFOX_LOG_PAGES=1` the page's address and title are printed as they change.
+        if let Some(url) = std::env::var("LOOMFOX_OPEN_URL").ok().and_then(|url| browser::normalize_url(&url)) {
+            let _ = window.update(cx, |shell, window, cx| shell.open_url(url, window, cx));
+        }
         #[cfg(feature = "screenshot")]
         screenshot::schedule(window, cx);
-        #[cfg(not(feature = "screenshot"))]
-        let _ = window;
     });
 }
 
@@ -166,6 +174,10 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
     /// - `LOOMFOX_SCREENSHOT_SUBMENU=claude` opens that agent's submenu in the menu.
     /// - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
+    /// - `LOOMFOX_SCREENSHOT_OPEN=path` opens a file as the Files panel does.
+    /// - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind, as the + menu does.
+    /// - `LOOMFOX_SCREENSHOT_DEVICE=text` picks the first simulator whose name contains `text` in
+    ///   the Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
     /// - `LOOMFOX_SCREENSHOT_CLICKS=steps` clicks with real mouse events last (see [`clicks`]).
     pub fn schedule(window: WindowHandle<Shell>, cx: &mut App) {
         let Some(out) = std::env::var_os("LOOMFOX_SCREENSHOT") else {
@@ -245,6 +257,33 @@ mod screenshot {
                 if let Some(id) = env("LOOMFOX_SCREENSHOT_SUBMENU") {
                     let _ = window.update(cx, |shell, _, cx| shell.show_submenu(&id, cx));
                 }
+            }
+            if let Some(path) = env("LOOMFOX_SCREENSHOT_OPEN") {
+                let _ = window.update(cx, |shell, window, cx| shell.open_file_tab(path.into(), window, cx));
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            if let Some(kind) = env("LOOMFOX_SCREENSHOT_NEW_TAB") {
+                let kind = match kind.as_str() {
+                    "browser" => crate::shell::NewTabKind::Browser,
+                    "markdown" => crate::shell::NewTabKind::Markdown,
+                    _ => crate::shell::NewTabKind::Mobile,
+                };
+                let _ = window.update(cx, |shell, window, cx| shell.open_kind(kind, window, cx));
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            if let Some(needle) = env("LOOMFOX_SCREENSHOT_DEVICE") {
+                let mut chosen = None;
+                for _ in 0..40 {
+                    chosen = window.update(cx, |shell, _, cx| shell.choose_device(&needle, cx)).ok().flatten();
+                    if chosen.is_some() {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                }
+                eprintln!("loomfox: device {chosen:?}");
+                // Booting takes a while; then a few frames.
+                let wait: u64 = env("LOOMFOX_SCREENSHOT_DEVICE_WAIT").and_then(|ms| ms.parse().ok()).unwrap_or(30_000);
+                cx.background_executor().timer(Duration::from_millis(wait)).await;
             }
             if env("LOOMFOX_SCREENSHOT_AGENTS").is_some() {
                 let _ = window.update(cx, |shell, _, cx| shell.show_agent_settings(cx));

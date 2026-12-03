@@ -14,10 +14,17 @@ gpui_platform.workspace = true
 loomfox-core.workspace = true
 loomfox-agents.workspace = true
 loomfox-term.workspace = true
+# PNG decoding for simulator frames, and encoding for the screenshot check.
+image = { version = "0.25", default-features = false, features = ["png"] }
+pulldown-cmark = { version = "0.13.6", default-features = false }
+wry = "0.58.2"
+serde_json = "1"
+
+[features]
 # Dev only, for checking the layout without Screen Recording permission:
 # `LOOMFOX_SCREENSHOT=out.png cargo run -p loomfox --features screenshot` draws the window
 # offscreen through GPUI's test-support `render_to_image`, saves the PNG and quits.
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+screenshot = ["gpui/test-support", "gpui_platform/test-support"]
 
-[features]
-screenshot = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
+[dev-dependencies]
+tempfile = "3"
