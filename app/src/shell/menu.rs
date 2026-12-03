@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    Anchor, AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight, Hsla, KeyDownEvent, MouseDownEvent,
-    Pixels, SharedString, Window, anchored, deferred, div, point, prelude::*, px,
+    Anchor, AnyElement, Bounds, Context, Div, Entity, Focusable, FontWeight, KeyDownEvent, MouseDownEvent, Pixels,
+    SharedString, Window, anchored, deferred, div, point, prelude::*, px,
 };
 use loomfox_agents::catalog::{self, AgentSpec};
 use loomfox_core::agents::{AgentEntry, AgentsFile, agent_id};
@@ -164,38 +164,7 @@ pub(super) fn index_files(root: &Path) -> Vec<FileEntry> {
 
 /// A stand-in agent mark: one or two letters on a tile in the agent's hue. Not a logo.
 pub(super) fn agent_mark(id: &str, name: &str, size: f32) -> Div {
-    let (letters, hue): (String, u32) = match id {
-        "claude" => ("C".into(), 0xe8834a),
-        "claude-teams" => ("CT".into(), 0xe8834a),
-        "codex" => ("Cx".into(), 0x2bb3a3),
-        "gemini" => ("G".into(), 0x4c8df6),
-        "cursor-agent" => ("Cu".into(), 0xa3a3aa),
-        "grok" => ("Gk".into(), 0x9b7bf2),
-        "opencode" => ("OC".into(), 0x4fbf73),
-        "amp" => ("A".into(), 0xe5577a),
-        "aider" => ("Ai".into(), 0xd9b341),
-        _ => {
-            const HUES: [u32; 5] = [0x7aa7ff, 0xc792ea, 0x5fd3c4, 0xf2a65a, 0xb4be82];
-            let letters: String = name.split_whitespace().filter_map(|word| word.chars().next()).take(2).collect();
-            let hash = id.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as usize));
-            (letters.to_uppercase(), HUES[hash % HUES.len()])
-        },
-    };
-    let hue: Hsla = gpui::rgb(hue).into();
-    div()
-        .flex_none()
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(size / 4.0))
-        .bg(hue.opacity(0.18))
-        .border_1()
-        .border_color(hue.opacity(0.35))
-        .text_color(hue)
-        .text_size(px(if letters.chars().count() > 1 { size * 0.5 } else { size * 0.6 }))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(letters)
+    crate::logos::agent_mark(id, name, size)
 }
 
 /// A short muted note at the end of a row.

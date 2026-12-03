@@ -509,17 +509,13 @@ impl Shell {
     }
 
     /// The agent shown in a worktree's sidebar line: its first agent tab's, else the shell.
-    fn worktree_agent(&self, path: &Path, cx: &App) -> String {
-        self.tab_sets
-            .get(path)
-            .into_iter()
-            .flat_map(|set| set.tabs.iter())
-            .filter_map(OpenTab::terminal)
-            .find_map(|tab| match tab.read(cx).launch() {
-                Launch::Agent(agent) => Some(agent.name.clone()),
+    fn worktree_agent(&self, path: &Path, cx: &App) -> Option<(String, String)> {
+        self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs.iter()).filter_map(OpenTab::terminal).find_map(
+            |tab| match tab.read(cx).launch() {
+                Launch::Agent(agent) => Some((agent.id.clone(), agent.name.clone())),
                 Launch::Shell => None,
-            })
-            .unwrap_or_else(|| "shell".into())
+            },
+        )
     }
 }
 
@@ -945,7 +941,8 @@ impl Shell {
         let line = if main {
             format!("your shell · {} · {}", row.label, status.label())
         } else {
-            format!("{agent} · {}", status.label())
+            let name = agent.as_ref().map(|(_, name)| name.as_str()).unwrap_or("shell");
+            format!("{name} · {}", status.label())
         };
         // The git line: ahead/behind and changes, or why there is none.
         let (git_line, git_color) = if row.kind == WorktreeKind::NotGit {
@@ -1012,7 +1009,17 @@ impl Shell {
                                 this.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(role))
                             }),
                     )
-                    .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .when_some(agent.filter(|_| !main), |this, (id, name)| {
+                                this.child(menu::agent_mark(&id, &name, 13.0))
+                            })
+                            .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line)),
+                    )
                     .child(div().truncate().text_size(px(11.0)).text_color(git_color).child(git_line)),
             )
             .child(div().flex_none().size(px(8.0)).rounded_full().bg(status_color(status)))

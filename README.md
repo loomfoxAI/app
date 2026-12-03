@@ -320,8 +320,12 @@ installer now links `agent` and keeps `cursor-agent` as the older name; Loomfox 
 The agent-teams variable is from Claude Code's docs
 (https://code.claude.com/docs/en/agent-teams).
 
-Agent marks are stand-ins, not logos: a rounded tile with one or two letters in a hue per agent.
-Tabs use the same mark.
+Agent marks are each tool's own logo, used only to show which tool it is (files and sources in
+`app/assets/agents/SOURCES.md`; each logo is a trademark of its owner). One-colour marks from
+Simple Icons are tinted with the brand colour on a neutral tile (black brand colours are drawn
+light); full-colour app icons from the vendor are drawn as they are. Claude Agent Teams is the
+Claude mark with a small team badge. Crush (no official mark found) and custom agents get a
+letter tile. The + menu, Agent settings, tabs and the sidebar line all use the same mark.
 
 The login shell's PATH is read once in the background (`$SHELL -lc`, between markers, so startup
 output such as conda's `(base)` doesn't matter). Each agent's command is looked up on it. The
@@ -486,7 +490,7 @@ address and title).
   don't do anything yet. Files has no git letters.
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
-- **Marks and avatars**: agent marks are letter tiles, not logos, and fox avatars are initials unless `fox.toml` names a portrait file.
+- **Marks and avatars**: Crush and custom agents have letter tiles; fox avatars are initials unless `fox.toml` names a portrait file.
 
 ## Build the macOS app
 

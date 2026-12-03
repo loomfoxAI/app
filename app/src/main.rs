@@ -5,6 +5,7 @@ mod browser;
 mod data;
 mod fonts;
 mod icons;
+mod logos;
 mod markdown;
 mod probe;
 mod search;
