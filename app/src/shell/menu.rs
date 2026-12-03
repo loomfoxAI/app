@@ -755,7 +755,7 @@ impl Shell {
                 .items_center()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Not installed · hover for the install command, click to copy")
+                .child("Not installed · click to copy the install line")
                 .into_any_element(),
         ];
         for spec in missing {
