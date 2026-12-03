@@ -1,14 +1,15 @@
 //! Fox portraits: seven sample foxes to pick from (the brand's own hand-inked foxes, bundled), or
-//! an uploaded PNG, JPEG or WebP of up to 5 MB. Used by the New fox dialog and by "Choose
-//! portrait…" on a fox's avatar in the header.
+//! an uploaded PNG, JPEG or WebP of up to 5 MB. Used by the New fox dialog and by the Edit
+//! profile dialog (name, role, portrait), opened from a fox's avatar or name in the sidebar and
+//! from its avatar in the header.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Image, ImageFormat, ImageSource, ObjectFit, PathPromptOptions, Window, div, img, prelude::*,
-    px,
+    AnyElement, Context, Entity, Focusable, Image, ImageFormat, ImageSource, ObjectFit, PathPromptOptions, Window, div,
+    img, prelude::*, px,
 };
 use loomfox_core::fox::{self, Portrait};
 
@@ -19,6 +20,8 @@ use crate::icons::{ARROW_UP_FROM_LINE, ROTATE_CW, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dialog::Dialog;
+use crate::ui::input::TextInput;
+use crate::ui::label::Label;
 use crate::ui::tooltip::Tooltip;
 
 macro_rules! sample {
@@ -61,8 +64,16 @@ fn format_of(ext: &str) -> ImageFormat {
 }
 
 pub(super) enum Choice {
+    /// The fox's portrait as it is (Edit profile): its file, or none.
+    Current {
+        name: String,
+        portrait: Option<PathBuf>,
+    },
     Sample(usize),
-    Upload { portrait: Portrait, image: Arc<Image> },
+    Upload {
+        portrait: Portrait,
+        image: Arc<Image>,
+    },
 }
 
 /// The portrait being picked, and why the last upload was refused.
@@ -82,11 +93,19 @@ impl Picker {
         picker
     }
 
+    /// The fox's current portrait, kept unless another is picked.
+    pub fn current(company: Option<&data::CompanyView>, fox: &str) -> Self {
+        let taken = company.map(|company| worn_samples(company, Some(fox))).unwrap_or_default();
+        let portrait = company.and_then(|company| company.profile(fox)).and_then(|profile| profile.portrait.clone());
+        let name = company.map(|company| company.fox_name(fox)).unwrap_or_else(|| fox.to_string());
+        Self { choice: Choice::Current { name, portrait }, taken, error: None }
+    }
+
     /// Another random sample (not the current one), preferring unworn ones.
     pub fn shuffle(&mut self) {
         let current = match self.choice {
             Choice::Sample(ix) => Some(ix),
-            Choice::Upload { .. } => None,
+            Choice::Upload { .. } | Choice::Current { .. } => None,
         };
         let free: Vec<usize> =
             (0..SAMPLES.len()).filter(|ix| !self.taken.contains(ix) && Some(*ix) != current).collect();
@@ -96,17 +115,24 @@ impl Picker {
         self.error = None;
     }
 
-    pub fn portrait(&self) -> Portrait {
+    /// The picked portrait; None when the current one is kept.
+    pub fn portrait(&self) -> Option<Portrait> {
         match &self.choice {
-            Choice::Sample(ix) => Portrait { ext: "png".into(), bytes: SAMPLES[*ix].to_vec() },
-            Choice::Upload { portrait, .. } => portrait.clone(),
+            Choice::Current { .. } => None,
+            Choice::Sample(ix) => Some(Portrait { ext: "png".into(), bytes: SAMPLES[*ix].to_vec() }),
+            Choice::Upload { portrait, .. } => Some(portrait.clone()),
         }
     }
 
-    fn preview(&self) -> Arc<Image> {
+    fn preview(&self, size: f32) -> AnyElement {
+        let image = |source: ImageSource| {
+            img(source).size_full().rounded(px(18.0)).object_fit(ObjectFit::Cover).into_any_element()
+        };
         match &self.choice {
-            Choice::Sample(ix) => sample_image(*ix),
-            Choice::Upload { image, .. } => image.clone(),
+            Choice::Current { portrait: Some(path), .. } => image(path.clone().into()),
+            Choice::Current { name, portrait: None } => super::foxes::fox_avatar(name, None, size),
+            Choice::Sample(ix) => image(sample_image(*ix).into()),
+            Choice::Upload { image: upload, .. } => image(upload.clone().into()),
         }
     }
 }
@@ -117,7 +143,7 @@ fn worn_samples(company: &data::CompanyView, except: Option<&str>) -> Vec<usize>
     company
         .profiles
         .iter()
-        .filter(|profile| Some(profile.name.as_str()) != except)
+        .filter(|profile| Some(profile.id.as_str()) != except)
         .filter_map(|profile| profile.portrait.as_ref())
         .filter_map(|path| std::fs::read(path).ok())
         .filter_map(|bytes| SAMPLES.iter().position(|sample| *sample == bytes.as_slice()))
@@ -135,12 +161,30 @@ fn random() -> usize {
 /// The picker a listener works on: the New fox form's or the Choose portrait dialog's.
 pub(super) type PickerOf = fn(&mut Shell) -> &mut Picker;
 
-/// "Choose portrait…" for an existing fox.
-pub(super) struct ChoosePortrait {
+/// The Edit profile dialog for an existing fox: its name, role and portrait.
+pub(super) struct ProfileForm {
     pub open: bool,
+    /// The id of the fox being edited.
     pub fox: String,
+    pub name: Entity<TextInput>,
+    pub role: Entity<TextInput>,
     pub picker: Picker,
     pub busy: bool,
+    pub error: Option<String>,
+}
+
+impl ProfileForm {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        Self {
+            open: false,
+            fox: String::new(),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Bram")),
+            role: cx.new(|cx| TextInput::new(cx).placeholder("backend engineer")),
+            picker: Picker::new(None, None),
+            busy: false,
+            error: None,
+        }
+    }
 }
 
 impl Shell {
@@ -182,7 +226,7 @@ impl Shell {
     ) -> AnyElement {
         let selected = match picker.choice {
             Choice::Sample(ix) => Some(ix),
-            Choice::Upload { .. } => None,
+            Choice::Upload { .. } | Choice::Current { .. } => None,
         };
         let thumbs = (0..SAMPLES.len()).map(|ix| {
             let on = selected == Some(ix);
@@ -216,7 +260,7 @@ impl Shell {
                     .overflow_hidden()
                     .border_1()
                     .border_color(theme.border)
-                    .child(img(picker.preview()).size_full().rounded(px(18.0)).object_fit(ObjectFit::Cover)),
+                    .child(picker.preview(88.0)),
             )
             .child(
                 div()
@@ -279,38 +323,77 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn open_choose_portrait(&mut self, fox: String, cx: &mut Context<Self>) {
-        let picker = Picker::new(self.current_company(), Some(&fox));
-        self.choose_portrait = ChoosePortrait { open: true, fox, picker, busy: false };
+    /// Opens Edit profile for fox `fox` (its id), filled with its name, role and portrait.
+    pub(super) fn open_profile(&mut self, fox: String, window: &mut Window, cx: &mut Context<Self>) {
+        let role =
+            self.current_company().and_then(|c| c.profile(&fox)).and_then(|p| p.role.clone()).unwrap_or_default();
+        let name = self.current_company().map(|c| c.fox_name(&fox)).unwrap_or_else(|| fox.clone());
+        let picker = Picker::current(self.current_company(), &fox);
+        let form = &mut self.profile;
+        form.name.update(cx, |input, cx| input.set_text(name, window, cx));
+        form.role.update(cx, |input, cx| input.set_text(role, window, cx));
+        form.picker = picker;
+        form.fox = fox;
+        form.busy = false;
+        form.error = None;
+        form.open = true;
         cx.notify();
     }
 
-    fn save_portrait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Saves the display name, role and portrait. The fox keeps its id, so its folder, branch
+    /// and running sessions are untouched, and every view shows the new name once reloaded.
+    fn save_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
+        let form = &self.profile;
+        let id = form.fox.clone();
+        let others: Vec<String> =
+            company.profiles.iter().filter(|profile| profile.id != id).map(|profile| profile.name.clone()).collect();
+        let name = match fox::validate_display_name(&form.name.read(cx).text(), &others) {
+            Ok(name) => name,
+            Err(error) => {
+                self.profile.error = Some(error);
+                cx.notify();
+                return;
+            },
+        };
+        let name_changed = name != company.fox_name(&id);
+        let role = form.role.read(cx).text().trim().to_string();
+        let role_changed = role != company.profile(&id).and_then(|p| p.role.clone()).unwrap_or_default();
+        let portrait = form.picker.portrait();
         let company_path = company.path.clone();
-        let fox_name = self.choose_portrait.fox.clone();
-        let portrait = self.choose_portrait.picker.portrait();
         let root = self.root.clone();
-        self.choose_portrait.busy = true;
+        self.profile.busy = true;
+        self.profile.error = None;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            let path = fox::set_portrait(&company_path, &fox_name, &portrait)?;
+            let written = match &portrait {
+                Some(portrait) => Some(fox::set_portrait(&company_path, &id, portrait)?),
+                None => None,
+            };
+            if role_changed {
+                fox::set_role(&company_path, &id, &role)?;
+            }
+            if name_changed {
+                fox::set_name(&company_path, &id, &name)?;
+            }
             let companies = data::load(root);
             let git = data::statuses(&companies);
-            Ok::<_, String>((path, companies, git))
+            Ok::<_, String>((written, companies, git))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
-                this.choose_portrait.busy = false;
+                this.profile.busy = false;
                 match result {
-                    Ok((path, companies, git)) => {
+                    Ok((written, companies, git)) => {
                         // The same file name may now hold another image.
-                        ImageSource::from(path).remove_asset(cx);
-                        this.choose_portrait.open = false;
+                        if let Some(path) = written {
+                            ImageSource::from(path).remove_asset(cx);
+                        }
+                        this.profile.open = false;
                         this.apply(companies, git, cx);
                     },
-                    Err(error) => this.choose_portrait.picker.error = Some(error),
+                    Err(error) => this.profile.error = Some(error),
                 }
                 cx.notify();
             });
@@ -318,47 +401,82 @@ impl Shell {
         .detach();
     }
 
-    /// The header avatar, which opens "Choose portrait" for the fox.
-    pub(super) fn choose_portrait_dialog(
-        &self,
-        fox: &str,
-        trigger: AnyElement,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let state = &self.choose_portrait;
-        let open = state.open && state.fox == fox;
-        let fox_name = fox.to_string();
+    /// The Edit profile dialog. It has no trigger of its own: the sidebar rows and the header
+    /// open it with [`Shell::open_profile`].
+    pub(super) fn profile_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let form = &self.profile;
+        let field = |label: &'static str, input: AnyElement| {
+            div().flex().flex_col().gap_2().child(Label::new(label)).child(input)
+        };
+        let id = form.fox.clone();
+        let body = if form.open {
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().child(field("Name", form.name.clone().into_any_element())))
+                        .child(div().flex_1().min_w_0().child(field("Role", form.role.clone().into_any_element()))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Only the display name changes; the fox's folder, branch and sessions stay the same.")
+                        .child(div().font_family(self.mono.clone()).child(format!("id: {id}"))),
+                )
+                .child(field(
+                    "Portrait",
+                    self.portrait_picker(&form.picker, |this| &mut this.profile.picker, theme, cx),
+                ))
+                .when_some(form.error.clone(), |this, error| {
+                    this.child(
+                        div()
+                            .p_2()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(theme.destructive)
+                            .text_xs()
+                            .text_color(theme.destructive)
+                            .child(error),
+                    )
+                })
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
         let footer = div()
             .flex()
             .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("cp-footer-", &bounds))
-            .child(Button::new("cp-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("pf-footer-", &bounds))
+            .child(Button::new("pf-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.choose_portrait.open = false;
+                    this.profile.open = false;
                     cx.notify();
                 },
             )))
             .child(
-                Button::new("cp-save", if state.busy { "Saving…" } else { "Use portrait" })
-                    .disabled(state.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.save_portrait(window, cx))),
+                Button::new("pf-save", if form.busy { "Saving…" } else { "Save" })
+                    .disabled(form.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_profile(window, cx))),
             );
-        let body: AnyElement = if open {
-            self.portrait_picker(&state.picker, |this| &mut this.choose_portrait.picker, theme, cx)
-        } else {
-            div().into_any_element()
-        };
-        Dialog::new("choose-portrait", open)
-            .trigger(trigger)
-            .width(px(480.0))
-            .title(format!("Portrait for {fox}"))
-            .description("Saved in the fox's folder as portrait.png, .jpg or .webp.")
-            .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
-                if *open {
-                    this.open_choose_portrait(fox_name.clone(), cx);
-                } else {
-                    this.choose_portrait.open = false;
+        Dialog::new("fox-profile", form.open)
+            .width(px(520.0))
+            .initial_focus(form.name.read(cx).focus_handle(cx))
+            .title("Edit profile")
+            .description(format!(
+                "{}'s name, role and portrait.",
+                self.current_company().map(|c| c.fox_name(&form.fox)).unwrap_or_else(|| form.fox.clone())
+            ))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.profile.open = false;
                     cx.notify();
                 }
             }))

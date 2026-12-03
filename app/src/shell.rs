@@ -131,7 +131,7 @@ pub struct Shell {
     /// A file picked in the + menu's search, marked in the Files panel.
     revealed: Option<PathBuf>,
     new_fox: NewFoxForm,
-    choose_portrait: portraits::ChoosePortrait,
+    profile: portraits::ProfileForm,
     updates: update_card::UpdateState,
     /// Why the last "Add fox to project" (or Run as a fox) failed, by project index.
     fox_error: Option<(usize, String)>,
@@ -203,12 +203,7 @@ impl Shell {
             revealed: None,
             new_fox: NewFoxForm::new(cx),
             updates: update_card::UpdateState::new(),
-            choose_portrait: portraits::ChoosePortrait {
-                open: false,
-                fox: String::new(),
-                picker: portraits::Picker::new(None, None),
-                busy: false,
-            },
+            profile: portraits::ProfileForm::new(cx),
             fox_error: None,
             add_fox_open: None,
             refreshing: false,
@@ -216,7 +211,12 @@ impl Shell {
         };
         // Quitting hangs up on every tab's process: record it in their session files.
         let quit = cx.on_app_quit(|this, cx| {
-            let views: Vec<_> = this.tab_sets.values().flat_map(|set| set.tabs.iter()).filter_map(|tab| tab.terminal().cloned()).collect();
+            let views: Vec<_> = this
+                .tab_sets
+                .values()
+                .flat_map(|set| set.tabs.iter())
+                .filter_map(|tab| tab.terminal().cloned())
+                .collect();
             for view in views {
                 view.update(cx, |view, _| view.record_hangup());
             }
@@ -559,7 +559,11 @@ impl Shell {
     /// the showing one is hidden, and that one too while a menu or dialog is open.
     fn place_browsers(&self, cx: &App) {
         let showing = self.active_tab().and_then(OpenTab::browser).map(|view| view.entity_id());
-        let overlay = self.menu.open || self.agent_settings.open || self.new_fox.open || self.add_fox_open.is_some();
+        let overlay = self.menu.open
+            || self.agent_settings.open
+            || self.new_fox.open
+            || self.profile.open
+            || self.add_fox_open.is_some();
         let code = self.mode == CODE_MODE;
         for view in self.tab_sets.values().flat_map(|set| set.tabs.iter()).filter_map(OpenTab::browser) {
             let browser = view.read(cx);
@@ -642,11 +646,18 @@ impl Shell {
         }
     }
 
-    /// The first row whose fox or branch contains `text`.
+    /// The first row whose fox (by id or display name) or branch contains `text`.
     pub fn find_row(&self, text: &str) -> Option<PathBuf> {
+        let company = self.current_company();
+        let lower = text.to_lowercase();
         self.rows()
             .iter()
-            .find(|row| row.fox.as_deref().is_some_and(|fox| fox.contains(text)) || row.label.contains(text))
+            .find(|row| {
+                row.fox.as_deref().is_some_and(|fox| {
+                    fox.contains(text)
+                        || company.is_some_and(|company| company.fox_name(fox).to_lowercase().contains(&lower))
+                }) || row.label.contains(text)
+            })
             .map(|row| row.path.clone())
     }
 
@@ -675,6 +686,19 @@ impl Shell {
         self.select_worktree(Some(path), window, cx);
     }
 
+    /// Opens Edit profile for the first fox whose id or display name contains `needle`.
+    pub fn show_profile(&mut self, needle: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let fox = self.current_company().and_then(|company| {
+            company.profiles.iter().find(|p| p.id.contains(needle) || p.name.contains(needle)).map(|p| p.id.clone())
+        });
+        if let Some(fox) = fox {
+            self.open_profile(fox, window, cx);
+            // The dialog focuses it when first drawn; typed keys may come sooner.
+            let handle = gpui::Focusable::focus_handle(self.profile.name.read(cx), cx);
+            window.focus(&handle, cx);
+        }
+    }
+
     /// Opens New fox's Reports to menu (the dialog must be on screen already).
     pub fn show_reports_menu(&mut self, cx: &mut Context<Self>) {
         self.new_fox.reports_open = true;
@@ -685,6 +709,8 @@ impl Shell {
     /// presses Create.
     pub fn show_new_fox(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_new_fox(window, cx);
+        let handle = gpui::Focusable::focus_handle(self.new_fox.name.read(cx), cx);
+        window.focus(&handle, cx);
         if let Some(name) = name {
             let name = name.to_string();
             self.new_fox.name.update(cx, |input, cx| input.set_text(name, window, cx));
@@ -987,6 +1013,7 @@ impl Shell {
         }
         worktrees.push(div().h(px(4.0)).into_any_element());
         worktrees.push(self.new_fox_dialog(theme, cx));
+        worktrees.push(self.profile_dialog(theme, cx));
 
         let projects = company.projects.iter().map(|project| {
             div()
@@ -1074,9 +1101,11 @@ impl Shell {
                 .bg(theme.secondary)
                 .child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
                 .into_any_element(),
-            Some(fox) => foxes::fox_avatar(fox, profile.and_then(|p| p.portrait.as_ref()), 26.0),
+            Some(fox) => {
+                foxes::fox_avatar(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 26.0)
+            },
         };
-        let name = row.fox.clone().unwrap_or_else(|| "You".into());
+        let name = row.fox.as_deref().map(|fox| foxes::display(profile, fox)).unwrap_or_else(|| "You".into());
         let role = profile.and_then(|p| p.role.clone());
         let path = row.path.clone();
         let probe = format!("row-{}", row.fox.as_deref().unwrap_or("you"));
@@ -1099,7 +1128,7 @@ impl Shell {
             .when(!selected, |this| this.border_color(gpui::transparent_black()))
             .hover(|style| style.bg(brand::panel_raised()))
             .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
-            .child(avatar)
+            .child(profile_target(("row-avatar", ix), row.fox.clone(), avatar, cx))
             .child(
                 div()
                     .flex_1()
@@ -1112,7 +1141,19 @@ impl Shell {
                             .items_baseline()
                             .gap_2()
                             .min_w_0()
-                            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(name))
+                            .child(profile_target(
+                                ("row-name", ix),
+                                row.fox.clone(),
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .when(row.fox.is_some(), |this| {
+                                        this.hover(|style| style.text_color(brand::apricot()))
+                                    })
+                                    .child(name)
+                                    .into_any_element(),
+                                cx,
+                            ))
                             .when_some(role, |this, role| {
                                 this.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(role))
                             }),
@@ -1132,6 +1173,27 @@ impl Shell {
             )
             .child(div().flex_none().size(px(8.0)).rounded_full().bg(status_color(status)))
     }
+}
+
+/// A part of a sidebar row (the avatar or the name) that opens Edit profile for the row's fox
+/// instead of selecting the row. Your own row has no profile, so its parts stay plain.
+fn profile_target(
+    id: impl Into<gpui::ElementId>,
+    fox: Option<String>,
+    child: AnyElement,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let Some(fox) = fox else { return child };
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .child(child)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.open_profile(fox.clone(), window, cx);
+        }))
+        .into_any_element()
 }
 
 fn section_label(label: &str, theme: &Theme) -> Div {
@@ -1228,11 +1290,9 @@ impl Shell {
                     .when_some(status, |this, status| this.child(status_icon(status)))
                     .child(tab_mark(&mark, theme))
                     .when_some(fox, |this, fox| {
-                        let portrait = self
-                            .current_company()
-                            .and_then(|company| company.profile(&fox))
-                            .and_then(|profile| profile.portrait.clone());
-                        this.child(foxes::fox_badge(&fox, portrait.as_ref(), 16.0))
+                        let profile = self.current_company().and_then(|company| company.profile(&fox));
+                        let portrait = profile.and_then(|profile| profile.portrait.clone());
+                        this.child(foxes::fox_badge(&foxes::display(profile, &fox), portrait.as_ref(), 16.0))
                     })
                     .child(div().min_w_0().truncate().text_xs().child(title))
                     .child(
@@ -1486,7 +1546,10 @@ impl Shell {
             .filter(|row| self.worktree_status(&row.path, cx) == SessionStatus::NeedsYou)
             .map(|row| {
                 let project = company.projects.get(row.project).map(|project| project.name.as_str()).unwrap_or("");
-                format!("{project} · {}", row.fox.as_deref().unwrap_or("you"))
+                format!(
+                    "{project} · {}",
+                    row.fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "you".into())
+                )
             })
             .collect();
         let needs = if needs.is_empty() { "nothing".to_string() } else { needs.join(", ") };

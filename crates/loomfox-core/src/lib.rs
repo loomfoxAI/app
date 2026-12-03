@@ -91,10 +91,15 @@ impl Company {
     pub fn foxes(&self) -> Vec<Fox> {
         subdirs(&self.path.join("foxes"))
             .into_iter()
-            .map(|(name, path)| {
-                let role = read_toml_str(&path.join("fox.toml"), "role").filter(|role| !role.is_empty());
-                let portrait = read_portrait(&path.join("fox.toml")).map(|file| path.join(file));
-                Fox { name, role, portrait, path }
+            .map(|(id, path)| {
+                let toml = path.join("fox.toml");
+                let role = read_toml_str(&toml, "role").filter(|role| !role.is_empty());
+                let portrait = read_portrait(&toml).map(|file| path.join(file));
+                let display = read_toml_str(&toml, "name")
+                    .map(|name| name.trim().to_string())
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| id.clone());
+                Fox { id, name: display, role, portrait, path }
             })
             .collect()
     }
@@ -118,6 +123,9 @@ impl Company {
 /// `foxes/{fox}/`: an agent's profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Fox {
+    /// The folder name: what worktrees, branches, sessions and `reports_to` use. Never changes.
+    pub id: String,
+    /// The display name from `fox.toml`, else the id.
     pub name: String,
     pub role: Option<String>,
     /// `[portrait] file` from `fox.toml`, relative to the fox folder, when set.
@@ -317,7 +325,7 @@ pub fn initials(name: &str) -> String {
 }
 
 /// Subdirectories of `dir` as `(name, path)`, sorted by name, hidden ones skipped.
-fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
+pub(crate) fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
     list_dir(dir).into_iter().filter(|entry| entry.is_dir).map(|entry| (entry.name, entry.path)).collect()
 }
 
@@ -333,7 +341,7 @@ fn read_portrait(path: &Path) -> Option<String> {
 }
 
 /// A top-level string value from a TOML file, if the file reads and parses and has it.
-fn read_toml_str(path: &Path, key: &str) -> Option<String> {
+pub(crate) fn read_toml_str(path: &Path, key: &str) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let table: toml::Table = text.parse().ok()?;
     table.get(key)?.as_str().map(str::to_string)
@@ -424,7 +432,7 @@ mod tests {
         assert!(companies[0].foxes().is_empty());
 
         let ks = &companies[1];
-        let foxes: Vec<String> = ks.foxes().into_iter().map(|fox| fox.name).collect();
+        let foxes: Vec<String> = ks.foxes().into_iter().map(|fox| fox.id).collect();
         assert_eq!(foxes, ["ren", "sly-fox"]);
         assert_eq!(ks.foxes()[0].role.as_deref(), Some("backend"));
         assert_eq!(ks.foxes()[1].role, None);

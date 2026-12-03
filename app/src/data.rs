@@ -34,6 +34,9 @@ pub struct CompanyView {
 
 #[derive(Clone)]
 pub struct FoxView {
+    /// The folder name, used everywhere a fox is referred to; never changes.
+    pub id: String,
+    /// The display name, shown wherever people read it.
     pub name: String,
     pub role: Option<String>,
     pub portrait: Option<PathBuf>,
@@ -64,7 +67,17 @@ pub struct WorktreeRow {
 
 impl CompanyView {
     pub fn profile(&self, fox: &str) -> Option<&FoxView> {
-        self.profiles.iter().find(|profile| profile.name == fox)
+        self.profiles.iter().find(|profile| profile.id == fox)
+    }
+
+    /// The id a new fox called `name` would get: its slug, made unique in the company.
+    pub fn new_fox_id(&self, name: &str) -> String {
+        loomfox_core::fox::unique_id(&loomfox_core::fox::slug(name), &self.foxes)
+    }
+
+    /// What to call fox `id`: its display name, else the id itself.
+    pub fn fox_name(&self, id: &str) -> String {
+        self.profile(id).map(|profile| profile.name.clone()).unwrap_or_else(|| id.to_string())
     }
 
     pub fn code_projects(&self) -> impl Iterator<Item = (usize, &ProjectView)> {
@@ -94,13 +107,14 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             FoxView {
                 skills: scope.skills().into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
+                id: fox.id,
                 name: fox.name,
                 role: fox.role,
                 portrait: fox.portrait.filter(|path| path.is_file()),
             }
         })
         .collect();
-    let foxes: Vec<String> = profiles.iter().map(|fox| fox.name.clone()).collect();
+    let foxes: Vec<String> = profiles.iter().map(|fox| fox.id.clone()).collect();
     let skills = Scope::new(globe, Some(&company), None).skills();
     let mut projects = Vec::new();
     let mut rows = Vec::new();
@@ -151,4 +165,90 @@ pub fn statuses(companies: &[CompanyView]) -> HashMap<PathBuf, GitStatus> {
         .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
         .filter_map(|row| Some((row.path.clone(), git::status(&row.path).ok()?)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    use loomfox_core::fox::{self, NewFox};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// Renaming a fox with a session running in its folder changes only `name` in its
+    /// `fox.toml`: the folder, worktree, branch and process stay, and every view reads the new
+    /// name through the unchanged id.
+    #[test]
+    fn renaming_a_busy_fox_changes_only_its_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let repo = company.join("projects/booking/repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        let new = |id: &str, name: &str, reports_to: &str| NewFox {
+            id: id.into(),
+            name: name.into(),
+            role: "backend engineer".into(),
+            reports_to: reports_to.into(),
+            ..NewFox::default()
+        };
+        fox::create_fox(&company, &new("test_fox", "test_fox", fox::GOD)).unwrap();
+        fox::create_fox(&company, &new("", "Kit", "test_fox")).unwrap();
+        let project =
+            loomfox_core::Project { name: "booking".into(), kind: None, path: company.join("projects/booking") };
+        let folder = project.ensure_fox_folder("test_fox", &["test_fox".into(), "kit".into()]).unwrap();
+        // A session running in the fox's folder.
+        let mut session = Command::new("sleep").arg("30").current_dir(&folder).spawn().unwrap();
+        let toml = company.join("foxes/test_fox/fox.toml");
+        let before = std::fs::read_to_string(&toml).unwrap();
+        let kit_before = std::fs::read_to_string(company.join("foxes/kit/fox.toml")).unwrap();
+
+        fox::set_name(&company, "test_fox", "Bram Stoker").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&toml).unwrap(),
+            before.replace("name = \"test_fox\"", "name = \"Bram Stoker\"")
+        );
+        assert_eq!(std::fs::read_to_string(company.join("foxes/kit/fox.toml")).unwrap(), kit_before);
+        assert!(folder.is_dir());
+        assert_eq!(git(&folder, &["branch", "--show-current"]), "test_fox");
+        assert!(session.try_wait().unwrap().is_none(), "the session keeps running");
+        session.kill().unwrap();
+        let _ = session.wait();
+
+        let companies = super::load(Some(root));
+        let view = &companies[0];
+        assert_eq!(view.foxes, vec!["kit".to_string(), "test_fox".to_string()]);
+        assert_eq!(view.fox_name("test_fox"), "Bram Stoker");
+        let row = view.rows.iter().find(|row| row.fox.as_deref() == Some("test_fox")).unwrap();
+        assert_eq!(row.path.canonicalize().unwrap(), folder.canonicalize().unwrap());
+        assert_eq!(row.label, "test_fox");
+        // Kit still reports to the same fox, which now reads as its new name.
+        assert!(kit_before.contains("reports_to = \"test_fox\""));
+        assert_eq!(view.fox_name("test_fox"), "Bram Stoker");
+        // The next fox called Bram gets its own id; "bram stoker" is taken, ignoring case.
+        assert_eq!(view.new_fox_id("Bram"), "bram");
+        assert!(fox::create_fox(&company, &new("", "bram stoker", fox::GOD)).is_err());
+    }
+
+    /// A `fox.toml` without a name shows the id.
+    #[test]
+    fn a_fox_without_a_name_shows_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let fox = dir.path().join("globes/demo/companies/kitsune_studio/foxes/sora");
+        std::fs::create_dir_all(&fox).unwrap();
+        std::fs::write(fox.join("fox.toml"), "role = \"designer\"\n").unwrap();
+        let companies = super::load(Some(dir.path().to_path_buf()));
+        assert_eq!(companies[0].fox_name("sora"), "sora");
+        assert_eq!(companies[0].profiles[0].id, "sora");
+    }
 }

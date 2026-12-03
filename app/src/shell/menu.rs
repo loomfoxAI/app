@@ -376,7 +376,13 @@ impl Shell {
     /// "booking · ren", or "booking · you" for your shell.
     fn row_name(&self, row: &crate::data::WorktreeRow) -> String {
         let project = self.current_company().and_then(|company| company.projects.get(row.project));
-        format!("{} · {}", project.map(|p| p.name.as_str()).unwrap_or(""), row.fox.as_deref().unwrap_or("you"))
+        let company = self.current_company();
+        let who = match (&row.fox, company) {
+            (Some(fox), Some(company)) => company.fox_name(fox),
+            (Some(fox), None) => fox.clone(),
+            (None, _) => "you".into(),
+        };
+        format!("{} · {who}", project.map(|p| p.name.as_str()).unwrap_or(""))
     }
 
     fn agent(&self, id: &str) -> Option<AgentSpec> {
@@ -869,9 +875,11 @@ impl Shell {
             let highlighted = self.menu.run_as == fox;
             let (face, label, hint) = match &fox {
                 Some(fox) => {
-                    let portrait = company.and_then(|c| c.profile(fox)).and_then(|p| p.portrait.clone());
+                    let profile = company.and_then(|c| c.profile(fox));
+                    let portrait = profile.and_then(|p| p.portrait.clone());
                     let hint = (!on_project.contains(fox)).then_some("new folder");
-                    (super::foxes::fox_avatar(fox, portrait.as_ref(), 18.0), fox.clone(), hint)
+                    let name = super::foxes::display(profile, fox);
+                    (super::foxes::fox_avatar(&name, portrait.as_ref(), 18.0), name, hint)
                 },
                 None => (
                     div()

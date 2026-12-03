@@ -48,7 +48,7 @@ impl NewFoxForm {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         Self {
             open: false,
-            name: cx.new(|cx| TextInput::new(cx).placeholder("lowercase-name")),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Bram")),
             role: cx.new(|cx| TextInput::new(cx).placeholder("backend engineer")),
             model: cx.new(|cx| TextInput::new(cx).placeholder("default")),
             memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this fox should always remember.")),
@@ -245,25 +245,30 @@ impl Shell {
     pub(super) fn create_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let form = &self.new_fox;
-        let name = form.name.read(cx).text().trim().to_string();
-        if let Err(error) = fox::validate_name(&name, &company.foxes) {
-            self.new_fox.error = Some(error);
-            cx.notify();
-            return;
-        }
+        let names: Vec<String> = company.profiles.iter().map(|profile| profile.name.clone()).collect();
+        let name = match fox::validate_display_name(&form.name.read(cx).text(), &names) {
+            Ok(name) => name,
+            Err(error) => {
+                self.new_fox.error = Some(error);
+                cx.notify();
+                return;
+            },
+        };
+        let id = company.new_fox_id(&name);
         let new = NewFox {
-            name: name.clone(),
+            id: id.clone(),
+            name,
             role: form.role.read(cx).text().trim().to_string(),
             reports_to: form.reports_to.clone(),
             model: form.model.read(cx).text().trim().to_string(),
             skills: company.skills.iter().filter(|skill| form.skills.contains(&skill.name)).cloned().collect(),
             memory: form.memory.read(cx).text().to_string(),
-            portrait: Some(form.portrait.portrait()),
+            portrait: form.portrait.portrait(),
         };
         let company_path = company.path.clone();
         let project = form.add_to.and_then(|ix| company.projects.get(ix).map(|project| (ix, project.path.clone())));
         let mut foxes = company.foxes.clone();
-        foxes.push(name.clone());
+        foxes.push(id);
         let root = self.root.clone();
         self.new_fox.busy = true;
         self.new_fox.error = None;
@@ -273,7 +278,7 @@ impl Shell {
             let folder = match &project {
                 Some((_, path)) => {
                     let project = loomfox_core::Project { name: String::new(), kind: None, path: path.clone() };
-                    Some(project.ensure_fox_folder(&new.name, &foxes).map_err(|e| folder_error(&new.name, &e))?)
+                    Some(project.ensure_fox_folder(&new.id, &foxes).map_err(|e| folder_error(&new.name, &e))?)
                 },
                 None => None,
             };
@@ -328,9 +333,10 @@ impl Shell {
         }
         for fox in missing {
             let role = company.profile(&fox).and_then(|profile| profile.role.clone());
+            let name = company.fox_name(&fox);
             let label = match role {
-                Some(role) => format!("{fox} · {role}"),
-                None => fox.clone(),
+                Some(role) => format!("{name} · {role}"),
+                None => name,
             };
             menu = menu.item(MenuItem::new(label).on_select(cx.listener(move |this, _, window, cx| {
                 this.add_fox_open = None;
@@ -352,9 +358,12 @@ impl Shell {
             .align(Align::Start)
             .width(px(200.0))
             .trigger(
-                Button::new("nf-reports-trigger", form.reports_to.clone())
-                    .variant(ButtonVariant::Outline)
-                    .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
+                Button::new(
+                    "nf-reports-trigger",
+                    if form.reports_to == GOD { GOD.to_string() } else { company.fox_name(&form.reports_to) },
+                )
+                .variant(ButtonVariant::Outline)
+                .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
             )
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.new_fox.reports_open = *open;
@@ -363,7 +372,7 @@ impl Shell {
         let mut bosses = vec![GOD.to_string()];
         bosses.extend(company.foxes.iter().cloned());
         for boss in bosses {
-            let label = if boss == GOD { "GOD (you)".to_string() } else { boss.clone() };
+            let label = if boss == GOD { "GOD (you)".to_string() } else { company.fox_name(&boss) };
             reports = reports.item(MenuItem::new(label).checked(form.reports_to == boss).on_select(cx.listener(
                 move |this, _, _, cx| {
                     this.new_fox.reports_to = boss.clone();
@@ -427,6 +436,20 @@ impl Shell {
                     .gap_3()
                     .child(field("Name", form.name.clone().into_any_element()))
                     .child(field("Role", form.role.clone().into_any_element())),
+            )
+            .child(
+                // The id is derived from the name and can't be edited; shown so people know what
+                // the folder and branch will be called. Kept tight under the Name field.
+                div()
+                    .id("nf-id")
+                    .mt(px(-10.0))
+                    .font_family(self.mono.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "id: {} · used for its folder and branch",
+                        company.new_fox_id(&form.name.read(cx).text())
+                    )),
             )
             .child(
                 div()
@@ -548,6 +571,11 @@ fn sidebar_action(
         .child(label)
 }
 
+/// The display name of fox `id`, from its profile when loaded.
+pub(super) fn display(profile: Option<&FoxView>, id: &str) -> String {
+    profile.map(|profile| profile.name.clone()).unwrap_or_else(|| id.to_string())
+}
+
 // The fox header above the tabs.
 impl Shell {
     pub(super) fn fox_header(&self, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -573,22 +601,27 @@ impl Shell {
 
         let (face, name, role) = match (&row.fox, profile) {
             (Some(fox), profile) => (
-                fox_avatar(fox, profile.and_then(|p| p.portrait.as_ref()), 28.0),
-                fox.clone(),
+                fox_avatar(&display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 28.0),
+                display(profile, fox),
                 profile.and_then(|p| p.role.clone()),
             ),
             (None, _) => (you_avatar(28.0, theme), "You".to_string(), Some("your shell".to_string())),
         };
         let who = match &row.fox {
             Some(fox) => {
-                let avatar = Tooltip::new("fox-portrait-tip", "Choose portrait…")
-                    .trigger(div().id("fox-portrait").flex_none().cursor_pointer().child(face));
+                let fox = fox.clone();
+                let avatar =
+                    Tooltip::new("fox-portrait-tip", "Edit profile…").trigger(
+                        div().id("fox-portrait").flex_none().cursor_pointer().child(face).on_click(
+                            cx.listener(move |this, _, window, cx| this.open_profile(fox.clone(), window, cx)),
+                        ),
+                    );
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .on_children_prepainted(|bounds, _, _| crate::probe::record_all("fox-who-", &bounds))
-                    .child(self.choose_portrait_dialog(fox, avatar.into_any_element(), theme, cx))
+                    .child(avatar)
                     .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
             },
             None => div()

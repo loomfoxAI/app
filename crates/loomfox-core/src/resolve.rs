@@ -120,7 +120,7 @@ mod tests {
         let dir = fixture::loomfox();
         let globe = &Loomfox::open(dir.path()).unwrap().globes()[0];
         let company = globe.companies().into_iter().find(|company| company.id == "kitsune_studio").unwrap();
-        let ren = company.foxes().into_iter().find(|fox| fox.name == "ren").unwrap();
+        let ren = company.foxes().into_iter().find(|fox| fox.id == "ren").unwrap();
 
         let skills = Scope::new(globe, Some(&company), Some(&ren)).skills();
         let summary: Vec<(&str, Level)> = skills.iter().map(|skill| (skill.name.as_str(), skill.level)).collect();
@@ -143,7 +143,7 @@ mod tests {
         let dir = fixture::loomfox();
         let globe = &Loomfox::open(dir.path()).unwrap().globes()[0];
         let company = globe.companies().into_iter().find(|company| company.id == "kitsune_studio").unwrap();
-        let ren = company.foxes().into_iter().find(|fox| fox.name == "ren").unwrap();
+        let ren = company.foxes().into_iter().find(|fox| fox.id == "ren").unwrap();
 
         let memories = Scope::new(globe, Some(&company), Some(&ren)).memories();
         let contents: Vec<(Level, String)> = memories.iter().map(|memory| (memory.level, read(&memory.path))).collect();
@@ -162,7 +162,13 @@ mod tests {
         let dir = fixture::loomfox();
         let globe = &Loomfox::open(dir.path()).unwrap().globes()[0];
         let bare = globe.companies().into_iter().find(|company| company.id == "bare").unwrap();
-        let fox = Fox { name: "ghost".into(), role: None, portrait: None, path: dir.path().join("nowhere") };
+        let fox = Fox {
+            id: "ghost".into(),
+            name: "ghost".into(),
+            role: None,
+            portrait: None,
+            path: dir.path().join("nowhere"),
+        };
         let scope = Scope::new(globe, Some(&bare), Some(&fox));
         assert!(scope.skills().iter().all(|skill| skill.level == Level::Globe));
         assert_eq!(scope.memories().len(), 1);

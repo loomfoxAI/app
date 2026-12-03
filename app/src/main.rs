@@ -205,6 +205,8 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_NEEDS=text` runs `loomfox hook --status needs_you` for the first tab
     ///   of the row whose fox or branch contains `text`, as an agent's hook would.
     /// - `LOOMFOX_SCREENSHOT_SELECT=text` selects the first row whose fox or branch contains `text`.
+    /// - `LOOMFOX_SCREENSHOT_PROFILE=text` opens Edit profile for the first fox whose id or name
+    ///   contains `text`.
     /// - `LOOMFOX_SCREENSHOT_TYPE=text` types `text` into the active tab (`\n` is Enter).
     /// - `LOOMFOX_SCREENSHOT_ADD_FOX=kit` adds that fox to the selected project.
     /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens the New fox dialog (with `LOOMFOX_SCREENSHOT_REPORTS=1`,
@@ -294,6 +296,9 @@ mod screenshot {
                         shell.select_path(path, window, cx);
                     }
                 });
+            }
+            if let Some(needle) = env("LOOMFOX_SCREENSHOT_PROFILE") {
+                let _ = window.update(cx, |shell, window, cx| shell.show_profile(&needle, window, cx));
             }
             if let Some(text) = typed {
                 let _ = window.update(cx, |shell, _, cx| shell.type_into_active(&text, cx));

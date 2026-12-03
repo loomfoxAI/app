@@ -1,5 +1,11 @@
-//! Creating a fox: `companies/{company}/foxes/{fox}/` with `fox.toml`, `skills/` and
+//! Creating a fox: `companies/{company}/foxes/{id}/` with `fox.toml`, `skills/` and
 //! `memories/MEMORY.md`.
+//!
+//! A fox has two names. Its **id** is its folder name: set once when it is made, from its
+//! display name ([`slug`], [`unique_id`]), and never changed, because its worktree folders,
+//! git branches, session records, hooks and `reports_to` all point at it. Its **name** in
+//! `fox.toml` is only what people see: free text, changed in place by [`set_name`]. A
+//! `fox.toml` without a name shows the id.
 //!
 //! `fox.toml` has the same fields, in the same order, as the ones Loomfox already writes:
 //!
@@ -25,9 +31,12 @@ pub const GOD: &str = "GOD";
 /// What the New fox dialog collects.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewFox {
+    /// The folder name. Empty: derived from `name` ([`slug`], then [`unique_id`]).
+    pub id: String,
+    /// The display name.
     pub name: String,
     pub role: String,
-    /// [`GOD`] or another fox's name.
+    /// [`GOD`] or another fox's id.
     pub reports_to: String,
     pub model: String,
     /// Copied into the fox's `skills/`.
@@ -152,8 +161,36 @@ fn with_portrait(text: &str, file: &str) -> String {
     out
 }
 
-/// Checks a new fox name: lowercase letters, digits, `-` and `_`, starting with a letter or a
-/// digit (it becomes a git branch and a folder name), and not taken in the company.
+/// Sets `role` in the `fox.toml` of `fox` (see [`fox_dir`]); the rest of the file is kept.
+pub fn set_role(company: &Path, fox: &str, role: &str) -> Result<(), String> {
+    set_top_level(&fox_dir(company, fox)?.join("fox.toml"), "role", role)
+}
+
+/// Writes the top-level `key = "value"` into a TOML file through a temporary file (see
+/// [`with_top_level`]).
+fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    let text = crate::read_regular(path).unwrap_or_default();
+    crate::write_atomic(path, with_top_level(&text, key, value).as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// `text` with the top-level `key = "value"`: the line setting `key` before the first table is
+/// replaced, else one is added at the top. Comments and the other lines are kept.
+fn with_top_level(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {}", toml::Value::String(value.to_string()));
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let end = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+    match lines[..end].iter().position(|l| l.contains('=') && l.split('=').next().unwrap_or("").trim() == key) {
+        Some(i) => lines[i] = line,
+        None => lines.insert(0, line),
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// Checks a fox id: lowercase letters, digits, `-` and `_`, starting with a letter or a digit
+/// (it is a folder name and a git branch), and not taken in the company.
 pub fn validate_name(name: &str, existing: &[String]) -> Result<(), String> {
     let Some(first) = name.chars().next() else {
         return Err("Enter a name.".into());
@@ -168,6 +205,62 @@ pub fn validate_name(name: &str, existing: &[String]) -> Result<(), String> {
         return Err(format!("There is already a fox called {name}."));
     }
     Ok(())
+}
+
+/// Longest display name, in characters.
+pub const MAX_NAME: usize = 40;
+
+/// Checks a display name and returns it trimmed: 1 to [`MAX_NAME`] characters, any letters
+/// (spaces, capitals and other scripts too), no control characters, and not another fox's
+/// name ignoring case (`others`: the other foxes' display names), so people can tell foxes
+/// apart. Nothing depends on it being unique.
+pub fn validate_display_name(name: &str, others: &[String]) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Enter a name.".into());
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(format!("Keep the name to {MAX_NAME} characters."));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("The name can't have line breaks or control characters.".into());
+    }
+    let lower = name.to_lowercase();
+    if others.iter().any(|other| other.trim().to_lowercase() == lower) {
+        return Err(format!("There is already a fox called {name}."));
+    }
+    Ok(name.to_string())
+}
+
+/// The id a display name suggests: lowercase ASCII letters and digits, with `-` for anything
+/// else (runs collapsed, none at the ends); `_` and `-` are kept. `fox` when nothing is left
+/// (an empty or non-Latin name).
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for ch in name.trim().chars() {
+        let ch = ch.to_ascii_lowercase();
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_' {
+            out.push(ch);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches(|ch| ch == '-' || ch == '_');
+    if out.is_empty() { "fox".to_string() } else { out.to_string() }
+}
+
+/// `base`, or `base-2`, `base-3`, … whichever is not in `existing`.
+pub fn unique_id(base: &str, existing: &[String]) -> String {
+    if !existing.iter().any(|id| id == base) {
+        return base.to_string();
+    }
+    (2..).map(|n| format!("{base}-{n}")).find(|id| !existing.contains(id)).unwrap_or_default()
+}
+
+/// Sets the display name in the `fox.toml` of fox `id`; nothing else changes (not its folder,
+/// branches or sessions, which use the id), so it is safe while its sessions run.
+pub fn set_name(company: &Path, id: &str, name: &str) -> Result<(), String> {
+    set_top_level(&fox_dir(company, id)?.join("fox.toml"), "name", name)
 }
 
 /// The `fox.toml` text for `fox`.
@@ -189,15 +282,22 @@ pub fn fox_toml(fox: &NewFox) -> String {
 pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
     let foxes = company.join("foxes");
     let existing: Vec<String> = crate::list_dir(&foxes).into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
-    validate_name(&fox.name, &existing)?;
+    let names: Vec<String> = existing
+        .iter()
+        .map(|id| crate::read_toml_str(&foxes.join(id).join("fox.toml"), "name").unwrap_or_else(|| id.clone()))
+        .collect();
+    let name = validate_display_name(&fox.name, &names)?;
+    let id = if fox.id.is_empty() { unique_id(&slug(&name), &existing) } else { fox.id.clone() };
+    validate_name(&id, &existing)?;
+    let fox = &NewFox { id: id.clone(), name, ..fox.clone() };
     let write = |path: PathBuf, text: String| {
         crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
     };
     // `create_dir` (not `_all`) fails on anything already there, a symlink included.
     let mkdir = |path: &Path| std::fs::create_dir(path).map_err(|error| format!("{}: {error}", path.display()));
     std::fs::create_dir_all(&foxes).map_err(|error| format!("{}: {error}", foxes.display()))?;
-    mkdir(&foxes.join(&fox.name))?;
-    let dir = fox_dir(company, &fox.name)?;
+    mkdir(&foxes.join(&fox.id))?;
+    let dir = fox_dir(company, &fox.id)?;
     mkdir(&dir.join("skills"))?;
     mkdir(&dir.join("memories"))?;
     write(dir.join("fox.toml"), fox_toml(fox))?;
@@ -283,7 +383,7 @@ mod tests {
         assert!(!outside.join("fox.toml").exists());
         // So is creating a fox where a symlink already sits.
         symlink(&outside, company.join("foxes/sly")).unwrap();
-        assert!(create_fox(&company, &NewFox { name: "sly".into(), ..NewFox::default() }).is_err());
+        assert!(create_fox(&company, &NewFox { id: "sly".into(), name: "Sly".into(), ..NewFox::default() }).is_err());
         assert!(!outside.join("skills").exists());
     }
 
@@ -355,6 +455,98 @@ mod tests {
     }
 
     #[test]
+    fn ids_come_from_display_names() {
+        assert_eq!(slug("Bram"), "bram");
+        assert_eq!(slug("  Sly Fox  "), "sly-fox");
+        assert_eq!(slug("Dr. Ren O'Neil!"), "dr-ren-o-neil");
+        assert_eq!(slug("kit_2"), "kit_2");
+        assert_eq!(slug("Zoë"), "zo");
+        assert_eq!(slug("きつね"), "fox");
+        assert_eq!(slug(""), "fox");
+        assert_eq!(slug("--"), "fox");
+        let taken = vec!["bram".to_string(), "bram-2".to_string(), "fox".to_string()];
+        assert_eq!(unique_id("bram", &taken), "bram-3");
+        assert_eq!(unique_id("kit", &taken), "kit");
+        assert_eq!(unique_id("fox", &taken), "fox-2");
+        // Every derived id is a valid one.
+        for name in ["Bram", "Sly Fox", "きつね", "Dr. Ren O'Neil!", "7 seas"] {
+            assert!(validate_name(&unique_id(&slug(name), &taken), &taken).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn display_names_are_free_text() {
+        let others = vec!["Ren".to_string()];
+        assert_eq!(validate_display_name("  Bram Stoker ", &others).unwrap(), "Bram Stoker");
+        assert_eq!(validate_display_name("Zoë きつね", &others).unwrap(), "Zoë きつね");
+        assert!(validate_display_name("REN", &others).is_err());
+        assert!(validate_display_name("   ", &others).is_err());
+        assert!(validate_display_name("a\nb", &others).is_err());
+        assert!(validate_display_name(&"x".repeat(41), &others).is_err());
+        assert!(validate_display_name(&"é".repeat(40), &others).is_ok());
+    }
+
+    #[test]
+    fn new_foxes_get_an_id_from_their_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("company");
+        let bram = create_fox(&company, &NewFox { name: "Bram".into(), ..NewFox::default() }).unwrap();
+        assert!(bram.ends_with("foxes/bram"));
+        let table: toml::Table = std::fs::read_to_string(bram.join("fox.toml")).unwrap().parse().unwrap();
+        assert_eq!(table["name"].as_str(), Some("Bram"));
+        // Another "bram" is a different fox only if it reads differently.
+        assert!(create_fox(&company, &NewFox { name: "bram".into(), ..NewFox::default() }).is_err());
+        let second = create_fox(&company, &NewFox { name: "Bram 2".into(), ..NewFox::default() }).unwrap();
+        assert!(second.ends_with("foxes/bram-2"));
+        let other = create_fox(&company, &NewFox { name: "Bram!".into(), ..NewFox::default() }).unwrap();
+        assert!(other.ends_with("foxes/bram-3"));
+    }
+
+    #[test]
+    fn renaming_changes_only_the_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("company");
+        create_fox(
+            &company,
+            &NewFox { id: "test_fox".into(), name: "test_fox".into(), role: "eng".into(), ..NewFox::default() },
+        )
+        .unwrap();
+        create_fox(&company, &NewFox { name: "kit".into(), reports_to: "test_fox".into(), ..NewFox::default() })
+            .unwrap();
+        let toml = company.join("foxes/test_fox/fox.toml");
+        let before = std::fs::read_to_string(&toml).unwrap();
+        set_name(&company, "test_fox", "Bram Stoker").unwrap();
+        assert!(company.join("foxes/test_fox").is_dir());
+        assert!(!company.join("foxes/bram-stoker").exists());
+        let after = std::fs::read_to_string(&toml).unwrap();
+        assert_eq!(after, before.replace("name = \"test_fox\"", "name = \"Bram Stoker\""));
+        // reports_to still names the id.
+        let kit: toml::Table = std::fs::read_to_string(company.join("foxes/kit/fox.toml")).unwrap().parse().unwrap();
+        assert_eq!(kit["reports_to"].as_str(), Some("test_fox"));
+        assert!(set_name(&company, "../kit", "x").is_err());
+    }
+
+    #[test]
+    fn top_level_keys_are_replaced_or_added() {
+        let text = "name = \"ren\"\n# note\nrole = \"eng\"\n\n[portrait]\nrole = \"not this\"\n";
+        assert_eq!(
+            with_top_level(text, "role", "lead"),
+            "name = \"ren\"\n# note\nrole = \"lead\"\n\n[portrait]\nrole = \"not this\"\n"
+        );
+        assert_eq!(
+            with_top_level("[portrait]\nfile = \"\"\n", "name", "rex"),
+            "name = \"rex\"\n[portrait]\nfile = \"\"\n"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("company");
+        create_fox(&company, &NewFox { name: "kit".into(), role: "eng".into(), ..NewFox::default() }).unwrap();
+        set_role(&company, "kit", "designer").unwrap();
+        let table: toml::Table = std::fs::read_to_string(company.join("foxes/kit/fox.toml")).unwrap().parse().unwrap();
+        assert_eq!(table["role"].as_str(), Some("designer"));
+        assert!(std::fs::read_to_string(company.join("foxes/kit/fox.toml")).unwrap().contains("# Connectors"));
+    }
+
+    #[test]
     fn names() {
         let taken = vec!["ren".to_string()];
         assert!(validate_name("kit", &taken).is_ok());
@@ -380,6 +572,7 @@ mod tests {
             .filter(|skill| skill.name != "deploy")
             .collect();
         let fox = NewFox {
+            id: String::new(),
             name: "kit".into(),
             role: "designer \"lead\"".into(),
             reports_to: "ren".into(),
@@ -405,7 +598,7 @@ mod tests {
             "# Memory\n\nLikes small diffs.\n"
         );
         // Now listed, and the name is taken.
-        assert!(company.foxes().iter().any(|fox| fox.name == "kit"));
+        assert!(company.foxes().iter().any(|fox| fox.id == "kit"));
         assert!(create_fox(&company.path, &fox).is_err());
 
         let bare = NewFox { name: "plain".into(), ..NewFox::default() };
