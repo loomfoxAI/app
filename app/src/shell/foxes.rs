@@ -36,6 +36,8 @@ pub(super) struct NewFoxForm {
     pub skills: HashSet<String>,
     /// Also give the fox a folder in this project (index into the company's projects).
     pub add_to: Option<usize>,
+    /// The project "Add to …" offers; stays while the box is unticked.
+    pub offer: Option<usize>,
     pub error: Option<String>,
     pub busy: bool,
 }
@@ -52,6 +54,7 @@ impl NewFoxForm {
             reports_open: false,
             skills: HashSet::new(),
             add_to: None,
+            offer: None,
             error: None,
             busy: false,
         }
@@ -219,6 +222,7 @@ impl Shell {
         form.reports_to = GOD.into();
         form.skills.clear();
         form.add_to = project;
+        form.offer = project;
         for input in [&form.name, &form.role, &form.model, &form.memory] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
@@ -393,11 +397,12 @@ impl Shell {
                 .collect()
         };
 
-        let add_to = form.add_to.and_then(|ix| company.projects.get(ix).map(|project| (ix, project.name.clone())));
+        let add_to = form.offer.and_then(|ix| company.projects.get(ix).map(|project| (ix, project.name.clone())));
         let body = div()
             .flex()
             .flex_col()
             .gap_4()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-section-", &bounds))
             .child(
                 div()
                     .flex()
@@ -409,10 +414,20 @@ impl Shell {
                 div()
                     .flex()
                     .gap_3()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-pair2-", &bounds))
                     .child(field("Reports to", reports.into_any_element()))
                     .child(field("Model (optional)", form.model.clone().into_any_element())),
             )
-            .child(field("Skills", div().flex().flex_col().gap_2().children(skills).into_any_element()))
+            .child(field(
+                "Skills",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-skill-", &bounds))
+                    .children(skills)
+                    .into_any_element(),
+            ))
             .child(field("First memory (optional)", form.memory.clone().into_any_element()))
             .when_some(add_to, |this, (ix, name)| {
                 this.child(
@@ -446,6 +461,7 @@ impl Shell {
         let footer = div()
             .flex()
             .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-footer-", &bounds))
             .child(Button::new("nf-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.new_fox.open = false;
@@ -495,6 +511,11 @@ fn sidebar_action(
     theme: &Theme,
 ) -> gpui::Stateful<Div> {
     div()
+        .on_children_prepainted(move |bounds, _, _| {
+            if let Some(bounds) = bounds.last() {
+                crate::probe::record(format!("action-{label}"), *bounds);
+            }
+        })
         .id(id)
         .flex()
         .items_center()

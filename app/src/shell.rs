@@ -500,6 +500,27 @@ impl Shell {
     }
 
     /// Tabs in the selected worktree: (title, fox).
+    /// One line of what is open, for the click checks.
+    pub fn ui_state(&self, cx: &App) -> String {
+        let selected = self.rows().iter().find(|row| Some(&row.path) == self.selected.as_ref());
+        format!(
+            "menu={} submenu={:?} settings={} new_fox={} reports={} add_fox={:?} reports_to={} skills={:?} \
+             add_to={:?} row={} active={} tabs={:?}",
+            self.menu.open,
+            self.menu.submenu,
+            self.agent_settings.open,
+            self.new_fox.open,
+            self.new_fox.reports_open,
+            self.add_fox_open,
+            self.new_fox.reports_to,
+            self.new_fox.skills.iter().collect::<std::collections::BTreeSet<_>>(),
+            self.new_fox.add_to,
+            selected.map(|row| row.fox.clone().unwrap_or_else(|| "you".into())).unwrap_or_default(),
+            self.active_set().map(|set| set.active).unwrap_or_default(),
+            self.tab_summary(cx),
+        )
+    }
+
     pub fn tab_summary(&self, cx: &App) -> Vec<(String, Option<String>)> {
         self.active_set()
             .map(|set| {
@@ -827,7 +848,13 @@ impl Shell {
         let name = row.fox.clone().unwrap_or_else(|| "You".into());
         let role = profile.and_then(|p| p.role.clone());
         let path = row.path.clone();
+        let probe = format!("row-{}", row.fox.as_deref().unwrap_or("you"));
         div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
             .id(("worktree", ix))
             .flex()
             .items_center()
@@ -934,6 +961,9 @@ impl Shell {
                     (view.title(), view.status(), view.launch().clone(), view.fox().map(str::to_string))
                 };
                 div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        crate::probe::record_all(&format!("tab-{ix}-"), &bounds)
+                    })
                     .id(("session-tab", ix))
                     .flex_none()
                     .max_w(px(240.0))

@@ -230,6 +230,11 @@ Integration tests run `/bin/sh` and check:
     Cmd+C copies a selection (selection itself is not wired yet); other Cmd shortcuts stay with
     the app. The wheel scrolls the scrollback, the PTY resizes with the panel, and redraws are
     throttled to about 120 a second.
+  - **Mouse in programs**: when a program turns on xterm mouse tracking (DECSET 1000, 1002 or
+    1003, as Claude Code does), clicks, releases, drags and the wheel are sent to it as SGR
+    (1006) or legacy reports instead. That is what makes Claude Code's choices clickable.
+    Shift-click and shift-wheel stay with Loomfox. The encoder is
+    `loomfox-term/src/mouse.rs`.
   - **Drawing**: cell backgrounds are quads. Text is painted in shaped runs per style, and each
     run starts at its own column. Characters outside ASCII (wide CJK, emoji, box drawing) are
     painted one at a time, so they can't push a row out of line. Cursors are a block, beam or
@@ -353,6 +358,20 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
   `LOOMFOX_SCREENSHOT_SUBMENU=<agent id>` also opens that agent's submenu.
 - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
+- `LOOMFOX_SCREENSHOT_CLICKS=<steps>` clicks with real mouse events, run through the window's
+  normal event dispatch (hit testing, occlusion, click-outside), after the other variables.
+  Steps are separated by `;`:
+  - an element name, clicked at its center (`name>` clicks its right end, `name+x:y` an offset
+    from its top left);
+  - `@x:y` for a window position;
+  - `wait:ms`;
+  - `list:prefix` prints the element names;
+  - `state` prints what is open;
+  - `expect:text` fails the run (exit code 2) unless the state contains `text`.
+
+  Names come from `src/probe.rs`. They include `plus`, `menu-row-N`, `menu-quick-N`,
+  `submenu-row-N`, `settings-{agent}-N`, `dropdown-item-N`, `row-{fox|you}`, `tab-N-M`,
+  `action-{label}`, and `nf-section-N`, `nf-pair2-N`, `nf-skill-N` and `nf-footer-N` in New fox.
 
 `LOOMFOX_AGENT_PATH=<dirs>`, for tests and screenshots, replaces the login shell's PATH for agent
 detection. Agent tabs also put it at the front of their PATH, so stub agents start instead of the
@@ -394,8 +413,8 @@ Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes s
   - The fox profile, portraits from the app, and token budgets per fox are not built yet.
 - **Terminal**:
   - No mouse selection, so Cmd+C has nothing to copy.
-  - No mouse reporting to programs, and the wheel scrolls the scrollback even in full-screen
-    programs such as vim or less.
+  - Programs that don't track the mouse (vim and less by default) get no wheel; the wheel
+    scrolls the scrollback there.
   - No IME composition.
   - No cursor blink.
   - Bold is not drawn as a bright color.

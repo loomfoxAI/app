@@ -4,6 +4,7 @@ mod brand;
 mod data;
 mod fonts;
 mod icons;
+mod probe;
 mod search;
 mod shell;
 mod terminal_view;
@@ -63,9 +64,93 @@ fn main() {
 mod screenshot {
     use std::time::Duration;
 
-    use gpui::{App, WindowHandle};
+    use gpui::{App, AsyncApp, WindowHandle, px};
 
     use crate::shell::Shell;
+
+    /// Clicks with real mouse events, through the same `dispatch_event` path AppKit's events
+    /// take, so hit testing, occlusion and click-outside handlers all run. Steps are separated by
+    /// `;`: an element name from [`crate::probe`] (its center; `name>` for its right end,
+    /// `name+x:y` from its top left), `@x:y` in window points, `wait:ms`, `state`, `list:prefix`
+    /// to print recorded names, or `expect:text`. The shell's state is printed after each click.
+    /// Returns false if an element was missing or an `expect:` didn't match.
+    async fn clicks(window: WindowHandle<Shell>, steps: &str, cx: &mut AsyncApp) -> bool {
+        use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
+        let any: gpui::AnyWindowHandle = window.into();
+        let mut failed = false;
+        for step in steps.split(';').map(str::trim).filter(|step| !step.is_empty()) {
+            if let Some(ms) = step.strip_prefix("wait:") {
+                cx.background_executor().timer(Duration::from_millis(ms.parse().unwrap_or(500))).await;
+                continue;
+            }
+            if let Some(wanted) = step.strip_prefix("expect:") {
+                let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
+                if state.contains(wanted) {
+                    eprintln!("loomfox: ok {wanted}");
+                } else {
+                    eprintln!("loomfox: FAIL expected {wanted} in: {state}");
+                    failed = true;
+                }
+                continue;
+            }
+            if step == "state" {
+                let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
+                eprintln!("loomfox: state: {state}");
+                continue;
+            }
+            if let Some(prefix) = step.strip_prefix("list:") {
+                eprintln!("loomfox: elements {:?}", crate::probe::names(prefix));
+                continue;
+            }
+            let position = match step.strip_prefix('@').and_then(|xy| xy.split_once(':')) {
+                Some((x, y)) => x.parse::<f32>().ok().zip(y.parse::<f32>().ok()).map(|(x, y)| point(px(x), px(y))),
+                None => match (step.strip_suffix('>'), step.split_once('+')) {
+                    (Some(name), _) => {
+                        crate::probe::get(name).map(|bounds| point(bounds.right() - px(14.0), bounds.center().y))
+                    },
+                    (None, Some((name, offset))) => {
+                        crate::probe::get(name).zip(offset.split_once(':')).and_then(|(bounds, (x, y))| {
+                            let (x, y) = (x.parse::<f32>().ok()?, y.parse::<f32>().ok()?);
+                            Some(point(bounds.origin.x + px(x), bounds.origin.y + px(y)))
+                        })
+                    },
+                    (None, None) => crate::probe::get(step).map(|bounds| bounds.center()),
+                },
+            };
+            let Some(position) = position else {
+                eprintln!("loomfox: click {step}: no such element");
+                failed = true;
+                continue;
+            };
+            let modifiers = Modifiers::default();
+            let send = |event: PlatformInput, cx: &mut AsyncApp| {
+                let _ = any.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+            };
+            send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
+            cx.background_executor().timer(Duration::from_millis(120)).await;
+            let button = MouseButton::Left;
+            send(
+                PlatformInput::MouseDown(MouseDownEvent {
+                    button,
+                    position,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                }),
+                cx,
+            );
+            cx.background_executor().timer(Duration::from_millis(60)).await;
+            send(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+            cx.background_executor().timer(Duration::from_millis(600)).await;
+            let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
+            eprintln!(
+                "loomfox: clicked {step} at ({:.0}, {:.0}): {state}",
+                f32::from(position.x),
+                f32::from(position.y)
+            );
+        }
+        !failed
+    }
 
     /// With `LOOMFOX_SCREENSHOT=path`, saves the window as drawn and quits. Optional:
     /// - `LOOMFOX_SCREENSHOT_OPEN_ALL=1` opens a shell tab in every row first.
@@ -81,6 +166,7 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
     /// - `LOOMFOX_SCREENSHOT_SUBMENU=claude` opens that agent's submenu in the menu.
     /// - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
+    /// - `LOOMFOX_SCREENSHOT_CLICKS=steps` clicks with real mouse events last (see [`clicks`]).
     pub fn schedule(window: WindowHandle<Shell>, cx: &mut App) {
         let Some(out) = std::env::var_os("LOOMFOX_SCREENSHOT") else {
             return;
@@ -163,6 +249,10 @@ mod screenshot {
             if env("LOOMFOX_SCREENSHOT_AGENTS").is_some() {
                 let _ = window.update(cx, |shell, _, cx| shell.show_agent_settings(cx));
             }
+            let mut failed = false;
+            if let Some(steps) = env("LOOMFOX_SCREENSHOT_CLICKS") {
+                failed = !clicks(window, &steps, cx).await;
+            }
             // Session polling and typed output need a moment.
             cx.background_executor().timer(Duration::from_millis(2000)).await;
             match window.update(cx, |_, window, _| window.render_to_image()) {
@@ -172,6 +262,10 @@ mod screenshot {
                 },
                 Ok(Err(error)) => eprintln!("loomfox: failed to render screenshot: {error:#}"),
                 Err(error) => eprintln!("loomfox: window gone: {error:#}"),
+            }
+            if failed {
+                eprintln!("loomfox: some expectations failed");
+                std::process::exit(2);
             }
             cx.update(|cx| cx.quit());
         })

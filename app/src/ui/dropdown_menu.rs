@@ -809,7 +809,12 @@ fn entry_list(
         .collect();
     *submenus.nav.borrow_mut() = nav;
 
-    div().flex().flex_col().p_1().children(rows)
+    div()
+        .flex()
+        .flex_col()
+        .p_1()
+        .on_children_prepainted(|bounds, _, _| crate::probe::record_all("dropdown-item-", &bounds))
+        .children(rows)
 }
 
 /// What a key press in an open menu asks its host to do beyond the menu itself.

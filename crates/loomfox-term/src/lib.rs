@@ -7,6 +7,7 @@
 
 mod color;
 mod keys;
+mod mouse;
 
 use std::collections::HashMap;
 use std::io;
@@ -25,6 +26,7 @@ use alacritty_terminal::vte::ansi::CursorShape as VteCursorShape;
 
 pub use color::{Palette, Rgb, TermColor, rgb};
 pub use keys::{KeyInput, key_to_bytes};
+pub use mouse::{MouseButton, MouseMode, MouseModifiers, MouseReport, MouseTracking, encode_mouse};
 
 /// What to run, and where.
 #[derive(Clone, Debug, Default)]
@@ -305,6 +307,22 @@ impl Terminal {
     /// Whether the program switched arrows to application mode (DECCKM), for [`key_to_bytes`].
     pub fn app_cursor(&self) -> bool {
         self.term.lock().mode().contains(TermMode::APP_CURSOR)
+    }
+
+    /// The mouse events the program asked for, if any.
+    pub fn mouse_mode(&self) -> MouseMode {
+        let term = self.term.lock();
+        let mode = term.mode();
+        let tracking = if mode.contains(TermMode::MOUSE_MOTION) {
+            MouseTracking::Motion
+        } else if mode.contains(TermMode::MOUSE_DRAG) {
+            MouseTracking::Drag
+        } else if mode.contains(TermMode::MOUSE_REPORT_CLICK) {
+            MouseTracking::Click
+        } else {
+            MouseTracking::Off
+        };
+        MouseMode { tracking, sgr: mode.contains(TermMode::SGR_MOUSE) }
     }
 
     /// The visible screen, read under the terminal's lock.

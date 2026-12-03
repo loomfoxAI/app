@@ -486,7 +486,12 @@ impl Shell {
             .flex_none()
             .px_1()
             .relative()
-            .on_children_prepainted(move |bounds, _, _| trigger.set(bounds.first().copied()))
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record("plus", *bounds);
+                }
+                trigger.set(bounds.first().copied())
+            })
             .child(button)
             .when(self.menu.open, |this| {
                 this.child(
@@ -548,6 +553,7 @@ impl Shell {
             )
         };
         let quick_row = div()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("menu-quick-", &bounds))
             .h(px(QUICK_HEIGHT))
             .flex()
             .items_center()
@@ -709,7 +715,13 @@ impl Shell {
                 _ => {},
             }
         }
-        div().py(px(LIST_PADDING)).flex().flex_col().children(rows).into_any_element()
+        div()
+            .py(px(LIST_PADDING))
+            .flex()
+            .flex_col()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("menu-row-", &bounds))
+            .children(rows)
+            .into_any_element()
     }
 
     fn results(&self, items: &[Item], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -844,7 +856,13 @@ impl Shell {
             .flex()
             .flex_col()
             .child(div().px_3().pt_2().pb_1().text_xs().text_color(theme.muted_foreground).child("Run as"))
-            .children(rows)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("submenu-row-", &bounds))
+                    .children(rows),
+            )
             .into_any_element()
     }
 }
@@ -939,10 +957,12 @@ impl Shell {
             let toggle_this = this.clone();
             let edit_id = spec.id.clone();
             let remove_id = spec.id.clone();
+            let probe = format!("settings-{}-", spec.id);
             div()
                 .flex()
                 .items_center()
                 .gap_3()
+                .on_children_prepainted(move |bounds, _, _| crate::probe::record_all(&probe, &bounds))
                 .py_2()
                 .border_b_1()
                 .border_color(theme.border)

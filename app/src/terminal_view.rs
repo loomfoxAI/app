@@ -4,22 +4,25 @@
 //! Each run starts at its column, and characters outside ASCII are painted one by one at their
 //! own column, so a fallback font with other advances can't push the rest of the row out of line.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, StrikethroughStyle, TextAlign,
-    TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, size,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollEvent,
+    SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point,
+    prelude::*, px, size,
 };
 use loomfox_agents::SessionStatus;
 use loomfox_agents::catalog::{AgentSpec, Hooks};
 use loomfox_agents::hook;
 use loomfox_agents::session::{self, SessionEvent, SessionFile, Tail};
 use loomfox_term::{
-    CellSnapshot, CursorShape, GridSize, KeyInput, Palette, Rgb, Snapshot, SpawnSpec, TermColor, TermEvent, Terminal,
-    key_to_bytes,
+    CellSnapshot, CursorShape, GridSize, KeyInput, MouseModifiers, MouseReport, Palette, Rgb, Snapshot, SpawnSpec,
+    TermColor, TermEvent, Terminal, encode_mouse, key_to_bytes,
 };
 
 const FONT_SIZE: f32 = 13.0;
@@ -70,6 +73,9 @@ struct Session {
 /// The tab's process ended; the shell refreshes git status then.
 pub struct Exited;
 
+/// The grid's first cell and a cell's width, as last painted.
+type GridPlace = (Point<Pixels>, Pixels);
+
 pub struct TerminalView {
     terminal: Option<Terminal>,
     /// Why the process could not start.
@@ -84,6 +90,13 @@ pub struct TerminalView {
     palette: Palette,
     /// Scroll distance smaller than a line, kept for the next wheel event.
     scroll_remainder: f32,
+    /// Where the grid was last painted (its first cell) and a cell's width, to turn mouse
+    /// positions into cells.
+    grid: Rc<Cell<Option<GridPlace>>>,
+    /// The button held down, as last reported to the program.
+    held: Option<loomfox_term::MouseButton>,
+    /// The cell of the last reported move, so a move within a cell isn't sent again.
+    last_cell: Option<(u16, u16)>,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
@@ -223,6 +236,9 @@ impl TerminalView {
             mono,
             palette: Palette::loomfox(),
             scroll_remainder: 0.0,
+            grid: Rc::default(),
+            held: None,
+            last_cell: None,
         }
     }
 
@@ -347,10 +363,79 @@ impl TerminalView {
         let lines = self.scroll_remainder.trunc();
         if lines != 0.0 {
             self.scroll_remainder -= lines;
+            // A program tracking the mouse gets the wheel instead of the scrollback.
+            let wheel = if lines > 0.0 { MouseReport::WheelUp } else { MouseReport::WheelDown };
+            if !event.modifiers.shift && terminal.mouse_mode().wants(wheel) {
+                for _ in 0..(lines.abs() as usize).min(10) {
+                    self.report(wheel, event.position, event.modifiers);
+                }
+                return;
+            }
             // Scrolling up (positive delta) goes back into history.
             terminal.scroll(lines as i32);
             cx.notify();
         }
+    }
+}
+
+impl TerminalView {
+    /// The zero-based cell under `position`, clamped to the grid.
+    fn cell_at(&self, position: Point<Pixels>) -> Option<(u16, u16)> {
+        let (origin, cell_width) = self.grid.get()?;
+        let size = self.terminal.as_ref()?.size();
+        let col = (f32::from(position.x - origin.x) / f32::from(cell_width)).floor().max(0.0) as u16;
+        let row = (f32::from(position.y - origin.y) / LINE_HEIGHT).floor().max(0.0) as u16;
+        Some((col.min(size.cols.saturating_sub(1)), row.min(size.rows.saturating_sub(1))))
+    }
+
+    /// Sends `report` to the program if it tracks the mouse. Shift keeps the mouse local, as
+    /// in other terminals. Returns whether it was sent.
+    fn report(&mut self, report: MouseReport, position: Point<Pixels>, modifiers: Modifiers) -> bool {
+        let Some(terminal) = &self.terminal else { return false };
+        let mode = terminal.mouse_mode();
+        if modifiers.shift || !mode.wants(report) {
+            return false;
+        }
+        let Some((col, row)) = self.cell_at(position) else { return false };
+        if matches!(report, MouseReport::Move(_)) && self.last_cell == Some((col, row)) {
+            return true;
+        }
+        self.last_cell = Some((col, row));
+        let mods = MouseModifiers { shift: false, alt: modifiers.alt, ctrl: modifiers.control };
+        if let Some(bytes) = encode_mouse(report, col, row, mods, mode.sgr) {
+            terminal.write(bytes);
+        }
+        true
+    }
+
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(button) = term_button(event.button) else { return };
+        if self.report(MouseReport::Press(button), event.position, event.modifiers) {
+            self.held = Some(button);
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(button) = term_button(event.button) else { return };
+        if self.held.take().is_some() && self.report(MouseReport::Release(button), event.position, event.modifiers) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_mouse_move(&mut self, event: &MouseMoveEvent, _window: &mut Window, _cx: &mut Context<Self>) {
+        let held = self.held.filter(|_| event.pressed_button.is_some());
+        self.report(MouseReport::Move(held), event.position, event.modifiers);
+    }
+}
+
+fn term_button(button: MouseButton) -> Option<loomfox_term::MouseButton> {
+    match button {
+        MouseButton::Left => Some(loomfox_term::MouseButton::Left),
+        MouseButton::Middle => Some(loomfox_term::MouseButton::Middle),
+        MouseButton::Right => Some(loomfox_term::MouseButton::Right),
+        _ => None,
     }
 }
 
@@ -383,12 +468,13 @@ impl Render for TerminalView {
             .size_full()
             .bg(background)
             .cursor_text()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll));
 
@@ -408,6 +494,7 @@ impl Render for TerminalView {
         let exit = self.terminal.as_ref().and_then(|terminal| terminal.exit());
         let mono = self.mono.clone();
         let palette = self.palette.clone();
+        let grid = self.grid.clone();
         let exit_line = exit.map(|code| match code {
             Some(code) => {
                 format!("Process exited with code {code}. Close the tab, or open a new one with +.")
@@ -421,6 +508,7 @@ impl Render for TerminalView {
                     move |bounds, window, cx| prepaint(&view, &mono, bounds, window, cx),
                     // No cursor once the program is gone.
                     move |bounds, frame, window, cx| {
+                        grid.set(Some((bounds.origin + point(px(PADDING), px(PADDING)), frame.cell_width)));
                         paint(frame, &palette, focused, exit.is_some(), bounds, window, cx)
                     },
                 )
