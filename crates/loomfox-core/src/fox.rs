@@ -77,23 +77,52 @@ impl Portrait {
     }
 }
 
-/// Saves `portrait` as `portrait.{ext}` in the fox folder `dir`, removes any other
-/// `portrait.*`, and sets `[portrait] file` in its `fox.toml` (the rest of the file is kept).
-/// Returns the image's path.
-pub fn set_portrait(dir: &Path, portrait: &Portrait) -> Result<PathBuf, String> {
+/// `companies/{company}/foxes/{fox}/`, checked: the fox folder must be a real folder (not a
+/// symlink) whose canonical path is directly inside the company's canonical `foxes/`. Fox folders
+/// can come from shared or cloned company folders, so they are not trusted to point where they
+/// say.
+pub fn fox_dir(company: &Path, fox: &str) -> Result<PathBuf, String> {
+    let refuse = || format!("The folder for {fox} isn't a plain folder inside the company's foxes folder.");
+    if fox.is_empty() || fox.contains(['/', '\\']) || fox == "." || fox == ".." {
+        return Err(refuse());
+    }
+    let foxes = company.join("foxes");
+    let dir = foxes.join(fox);
+    let meta = std::fs::symlink_metadata(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    if !meta.file_type().is_dir() {
+        return Err(refuse());
+    }
+    let foxes = foxes.canonicalize().map_err(|error| format!("{}: {error}", foxes.display()))?;
+    let canonical = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
+    if canonical.parent() != Some(foxes.as_path()) {
+        return Err(refuse());
+    }
+    Ok(canonical)
+}
+
+/// Saves `portrait` as `portrait.{ext}` in the folder of `fox` (see [`fox_dir`]), removes any
+/// other `portrait.*` that is a regular file, and sets `[portrait] file` in its `fox.toml` (the
+/// rest of the file is kept). Files are written to a temporary file and renamed into place, so a
+/// symlink planted at `portrait.png` or `fox.toml` is replaced, never written through. Returns
+/// the image's path.
+pub fn set_portrait(company: &Path, fox: &str, portrait: &Portrait) -> Result<PathBuf, String> {
+    write_portrait(&fox_dir(company, fox)?, portrait)
+}
+
+fn write_portrait(dir: &Path, portrait: &Portrait) -> Result<PathBuf, String> {
     let name = format!("portrait.{}", portrait.ext);
     let target = dir.join(&name);
     let io = |path: &Path, error: std::io::Error| format!("{}: {error}", path.display());
-    std::fs::write(&target, &portrait.bytes).map_err(|error| io(&target, error))?;
+    crate::write_atomic(&target, &portrait.bytes).map_err(|error| io(&target, error))?;
     for ext in ["png", "jpg", "webp"] {
         let other = dir.join(format!("portrait.{ext}"));
-        if ext != portrait.ext && other.is_file() {
+        if ext != portrait.ext && crate::is_regular_file(&other) {
             let _ = std::fs::remove_file(other);
         }
     }
     let toml_path = dir.join("fox.toml");
-    let text = std::fs::read_to_string(&toml_path).unwrap_or_default();
-    std::fs::write(&toml_path, with_portrait(&text, &name)).map_err(|error| io(&toml_path, error))?;
+    let text = crate::read_regular(&toml_path).unwrap_or_default();
+    crate::write_atomic(&toml_path, with_portrait(&text, &name).as_bytes()).map_err(|error| io(&toml_path, error))?;
     Ok(target)
 }
 
@@ -161,11 +190,14 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
     let foxes = company.join("foxes");
     let existing: Vec<String> = crate::list_dir(&foxes).into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
     validate_name(&fox.name, &existing)?;
-    let dir = foxes.join(&fox.name);
     let write = |path: PathBuf, text: String| {
-        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))
+        crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
     };
-    let mkdir = |path: &Path| std::fs::create_dir_all(path).map_err(|error| format!("{}: {error}", path.display()));
+    // `create_dir` (not `_all`) fails on anything already there, a symlink included.
+    let mkdir = |path: &Path| std::fs::create_dir(path).map_err(|error| format!("{}: {error}", path.display()));
+    std::fs::create_dir_all(&foxes).map_err(|error| format!("{}: {error}", foxes.display()))?;
+    mkdir(&foxes.join(&fox.name))?;
+    let dir = fox_dir(company, &fox.name)?;
     mkdir(&dir.join("skills"))?;
     mkdir(&dir.join("memories"))?;
     write(dir.join("fox.toml"), fox_toml(fox))?;
@@ -173,7 +205,7 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
     let memory = if memory.is_empty() { "# Memory\n".to_string() } else { format!("# Memory\n\n{memory}\n") };
     write(dir.join("memories").join("MEMORY.md"), memory)?;
     if let Some(portrait) = &fox.portrait {
-        set_portrait(&dir, portrait)?;
+        write_portrait(&dir, portrait)?;
     }
     for skill in &fox.skills {
         // `skills/{name}/SKILL.md` copies its whole folder; a loose `skills/{name}.md` the file.
@@ -188,17 +220,23 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Copies a skill file or folder into the new fox's `skills/`. Symlinks in the source are skipped,
+/// so a link can't pull in files from outside the skills folder, and every target is created
+/// fresh (`create_dir`, `create_new`), so nothing is written through a link at the target.
 fn copy(source: &Path, target: &Path) -> std::io::Result<()> {
-    if source.is_dir() {
-        std::fs::create_dir_all(target)?;
+    let kind = std::fs::symlink_metadata(source)?.file_type();
+    if kind.is_dir() {
+        std::fs::create_dir(target)?;
         for entry in std::fs::read_dir(source)? {
             let entry = entry?;
             copy(&entry.path(), &target.join(entry.file_name()))?;
         }
-        Ok(())
-    } else {
-        std::fs::copy(source, target).map(|_| ())
+    } else if kind.is_file() {
+        let mut from = std::fs::File::open(source)?;
+        let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+        std::io::copy(&mut from, &mut to)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -206,6 +244,69 @@ mod tests {
     use super::*;
     use crate::fixture;
     use crate::{Loomfox, Scope};
+
+    #[cfg(unix)]
+    #[test]
+    fn planted_symlinks_are_replaced_not_followed() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let secret_png = outside.join("secret.png");
+        let secret_toml = outside.join("secret.toml");
+        std::fs::write(&secret_png, "keep png").unwrap();
+        std::fs::write(&secret_toml, "keep = true\n").unwrap();
+        let company = dir.path().join("company");
+        create_fox(&company, &NewFox { name: "kit".into(), ..NewFox::default() }).unwrap();
+        let kit = company.join("foxes/kit");
+        std::fs::remove_file(kit.join("fox.toml")).unwrap();
+        symlink(&secret_png, kit.join("portrait.png")).unwrap();
+        symlink(&secret_toml, kit.join("fox.toml")).unwrap();
+        symlink(&secret_png, kit.join("portrait.jpg")).unwrap();
+
+        let png = Portrait::from_bytes(b"\x89PNG\r\n\x1a\nnew".to_vec()).unwrap();
+        set_portrait(&company, "kit", &png).unwrap();
+        assert_eq!(std::fs::read_to_string(&secret_png).unwrap(), "keep png");
+        assert_eq!(std::fs::read_to_string(&secret_toml).unwrap(), "keep = true\n");
+        assert!(std::fs::symlink_metadata(kit.join("portrait.png")).unwrap().file_type().is_file());
+        assert!(std::fs::symlink_metadata(kit.join("fox.toml")).unwrap().file_type().is_file());
+        // The linked toml was not read either: only the portrait table is there.
+        assert_eq!(std::fs::read_to_string(kit.join("fox.toml")).unwrap(), "\n\n[portrait]\nfile = \"portrait.png\"\n");
+        // The other-extension symlink is left alone, and so is its target.
+        assert!(std::fs::symlink_metadata(kit.join("portrait.jpg")).unwrap().file_type().is_symlink());
+
+        // A fox folder that is a symlink, or `..`, is refused.
+        symlink(&outside, company.join("foxes/evil")).unwrap();
+        assert!(set_portrait(&company, "evil", &png).is_err());
+        assert!(set_portrait(&company, "..", &png).is_err());
+        assert!(!outside.join("portrait.png").exists());
+        assert!(!outside.join("fox.toml").exists());
+        // So is creating a fox where a symlink already sits.
+        symlink(&outside, company.join("foxes/sly")).unwrap();
+        assert!(create_fox(&company, &NewFox { name: "sly".into(), ..NewFox::default() }).is_err());
+        assert!(!outside.join("skills").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skill_copies_skip_symlinks() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "private").unwrap();
+        let skill = dir.path().join("skills/review");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "review").unwrap();
+        symlink(&secret, skill.join("leak.txt")).unwrap();
+        symlink(dir.path(), skill.join("up")).unwrap();
+        let entry = SkillEntry { name: "review".into(), path: skill.join("SKILL.md"), level: crate::Level::Company };
+        let company = dir.path().join("company");
+        let created =
+            create_fox(&company, &NewFox { name: "kit".into(), skills: vec![entry], ..NewFox::default() }).unwrap();
+        assert_eq!(std::fs::read_to_string(created.join("skills/review/SKILL.md")).unwrap(), "review");
+        assert!(!created.join("skills/review/leak.txt").exists());
+        assert!(!created.join("skills/review/up").exists());
+    }
 
     #[test]
     fn portraits_are_checked_copied_and_named_in_fox_toml() {
@@ -237,7 +338,7 @@ mod tests {
 
         // Changing it replaces the old file and the name.
         let jpg = Portrait::from_bytes(vec![0xFF, 0xD8, 0xFF, 0x01]).unwrap();
-        set_portrait(&created, &jpg).unwrap();
+        set_portrait(&company, "kit", &jpg).unwrap();
         assert!(!created.join("portrait.png").exists());
         let table: toml::Table = std::fs::read_to_string(created.join("fox.toml")).unwrap().parse().unwrap();
         assert_eq!(table["portrait"]["file"].as_str(), Some("portrait.jpg"));

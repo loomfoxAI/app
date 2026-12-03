@@ -25,7 +25,7 @@ mod resolve;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub use fs::{DirEntry, list_dir};
+pub use fs::{DirEntry, is_regular_file, list_dir, read_regular, write_atomic};
 pub use resolve::{Level, MemoryEntry, Scope, SkillEntry};
 
 /// The root of a Loomfox data folder, usually `~/loomfox`.
@@ -321,12 +321,15 @@ fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
     list_dir(dir).into_iter().filter(|entry| entry.is_dir).map(|entry| (entry.name, entry.path)).collect()
 }
 
-/// `[portrait] file` of a `fox.toml`, if set and not empty.
+/// `[portrait] file` of a `fox.toml`, if set to a plain file name.
 fn read_portrait(path: &Path) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let table: toml::Table = text.parse().ok()?;
     let file = table.get("portrait")?.get("file")?.as_str()?;
-    (!file.is_empty()).then(|| file.to_string())
+    // A plain file name in the fox folder: no `..`, no absolute paths, no subfolders.
+    let plain =
+        matches!(Path::new(file).components().collect::<Vec<_>>().as_slice(), [std::path::Component::Normal(_)]);
+    plain.then(|| file.to_string())
 }
 
 /// A top-level string value from a TOML file, if the file reads and parses and has it.

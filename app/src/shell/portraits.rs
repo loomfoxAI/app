@@ -287,13 +287,14 @@ impl Shell {
 
     fn save_portrait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
-        let dir = company.path.join("foxes").join(&self.choose_portrait.fox);
+        let company_path = company.path.clone();
+        let fox_name = self.choose_portrait.fox.clone();
         let portrait = self.choose_portrait.picker.portrait();
         let root = self.root.clone();
         self.choose_portrait.busy = true;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            let path = fox::set_portrait(&dir, &portrait)?;
+            let path = fox::set_portrait(&company_path, &fox_name, &portrait)?;
             let companies = data::load(root);
             let git = data::statuses(&companies);
             Ok::<_, String>((path, companies, git))

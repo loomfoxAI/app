@@ -410,7 +410,8 @@ impl MarkdownView {
 
     fn save(&mut self, _: &Save, _window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
-        match std::fs::write(&self.path, &text) {
+        // Atomic, and a symlink at the path is replaced rather than written through.
+        match loomfox_core::write_atomic(&self.path, text.as_bytes()) {
             Ok(()) => {
                 self.saved = text;
                 self.error = None;
