@@ -79,10 +79,12 @@ def cargo(path, log, build_id, bundle):
                 done += 1
                 name = package_name(message.get("package_id", ""))
                 now = time.monotonic()
-                if name and not message.get("fresh") and now - last > 0.25:
+                if now - last > 0.25:
                     last = now
                     shown_total = max(total, done) if total else 0
-                    write(path, "building", done, shown_total, f"Compiling {name}", build_id, bundle)
+                    # Up-to-date crates count towards the bar but aren't "compiling".
+                    compiling = f"Compiling {name}" if name and not message.get("fresh") else ""
+                    write(path, "building", done, shown_total, compiling, build_id, bundle)
             elif reason == "compiler-message":
                 rendered = message.get("message", {}).get("rendered")
                 if rendered:
