@@ -2766,6 +2766,7 @@ dependencies = [
 name = "loomfox-agents"
 version = "0.1.0"
 dependencies = [
+ "loomfox-core",
  "serde",
  "serde_json",
  "tempfile",
@@ -2775,6 +2776,7 @@ dependencies = [
 name = "loomfox-core"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "tempfile",
  "toml 0.8.23",
 ]

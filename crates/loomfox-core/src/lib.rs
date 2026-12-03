@@ -16,6 +16,7 @@
 //! This crate only reads. Every listing tolerates missing pieces: a folder that is not there
 //! is an empty list, and an unreadable or missing `*.toml` falls back to the folder name.
 
+pub mod agents;
 mod fs;
 pub mod git;
 mod resolve;

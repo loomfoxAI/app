@@ -15,5 +15,6 @@ pub mod popover;
 pub mod progress;
 pub mod scroll_area;
 pub mod separator;
+pub mod switch;
 pub mod tabs;
 pub mod tooltip;

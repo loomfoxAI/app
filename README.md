@@ -187,10 +187,9 @@ Integration tests run `/bin/sh` and check:
     is a green ring, idle a dashed grey ring, ready a blue check and needs you an orange dot. On
     needs you, the header shows the agent's message.
   - **× kills the process** and closes the tab.
-  - **`+`** opens a menu: Terminal (`$SHELL -l`), Claude Code (`claude`) or Codex (`codex`).
-    Agents start through `$SHELL -lc`, so they are found on the user's PATH even when the app was
-    opened from Finder. If one is missing, the tab prints a one-line message and exits with
-    code 127. Claude Code and Codex start with Loomfox's hooks.
+  - **`+`** opens the new-tab menu (see "The + menu" below). Agents start through `$SHELL -lc`,
+    so they are found on the user's PATH even when the app was opened from Finder. If one is
+    missing, the tab prints a one-line message and exits with code 127.
   - **Every worktree has its own tabs.** A worktree gets a shell tab the first time you open it.
     Tab sets are keyed by folder, so they survive reloads. Switching worktrees switches the tab
     set; the processes keep running.
@@ -211,6 +210,81 @@ Integration tests run `/bin/sh` and check:
   other tabs are placeholders.
 - **Footer** (32px): plan meters (Claude, Codex), weekly token use, "Needs a look" and an
   `All N foxes ▾` button.
+
+## The + menu
+
+A popover under the tab bar's `+` (300px):
+
+1. **Search**, focused on open. Typing filters one result list grouped as Open tabs (jumps to
+   the tab), Agents (starts it) and Files (the company folder, without `repo/`, `worktrees/`,
+   `sessions/` and hidden entries, at most 2000). The last row is "Run `<text>` in a new
+   terminal". Ranking: exact, then prefix, then word start, then substring, then letters in
+   order (labels only; a worktree or folder counts only as a substring, at a quarter). ↑/↓ move,
+   Enter runs, Esc closes. Picking a file opens its folders in the Files panel and marks it; file
+   tabs come later.
+2. **Quick row**: Terminal (⌘T), Browser and New file (disabled, "Soon"), and a gear for Agent
+   settings.
+3. **Agents**: one row per agent that is switched on and found on the login shell's PATH, with
+   its mark and name. The default agent shows ⌘⌥T. Clicking the row starts it in this worktree
+   as the worktree's fox. `›` (or →) opens a submenu:
+   - **Run as**: None or any fox of the company. The worktree's fox is preselected.
+   - **Open in**: This worktree, or New worktree…, which opens the New worktree dialog with that
+     fox. After the worktree is created, the agent starts there as its only tab (no extra shell).
+4. **Agent settings…**.
+
+Built-in agents:
+
+| Agent | Command | Status from |
+|---|---|---|
+| Claude Code | `claude` | Loomfox's hooks |
+| Claude Agent Teams | `claude` with `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` | Loomfox's hooks |
+| Codex | `codex` | `notify` |
+| Gemini CLI, Cursor Agent, Grok, OpenCode, Amp, Aider | `gemini`, `cursor-agent`, `grok`, `opencode`, `amp`, `aider` | the process (running or exited) |
+
+The agent-teams variable is from Claude Code's docs
+(https://code.claude.com/docs/en/agent-teams).
+
+Agent marks are stand-ins, not logos: a rounded tile with one or two letters in a hue per agent.
+Tabs use the same mark.
+
+The login shell's PATH is read once in the background (`$SHELL -lc`, between markers, so startup
+output such as conda's `(base)` doesn't matter). Each agent's command is looked up on it. The
+lookup runs again when Agent settings opens or changes.
+
+### Agent settings and `agents.toml`
+
+The dialog lists every agent with its mark, command, "Found at /path" or "Not installed", and an
+on/off switch. Agents that are off are left out of the menu. Custom agents can be edited or
+removed. "Add agent" takes a name, a command and optional args (split on spaces).
+
+Changes are saved to `{LOOMFOX_ROOT or ~/loomfox}/globes/{account}/agents.toml`, the globe of the
+selected company. The file is written only by these actions. A missing file means "built-ins,
+all on". If the file can't be parsed, the dialog shows the error and the built-ins are used.
+
+```toml
+[[agent]]
+id = "gemini"        # a built-in's id: only switches it
+enabled = false
+
+[[agent]]
+id = "my-agent"      # anything else: a custom agent
+name = "My agent"
+command = "my-agent"
+args = ["--fast"]
+enabled = true       # optional, defaults to true
+```
+
+The format is defined in `crates/loomfox-core/src/agents.rs`.
+
+### Keyboard
+
+- ⌘T: a new terminal in the selected worktree.
+- ⌘⌥T: start the default agent, which is the last one started from the menu (this run only), else
+  Claude Code.
+- ⌘W: close the current tab.
+- ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
+
+These work with a terminal focused: the terminal passes ⌘-keys it doesn't use on to the app.
 
 ## Run
 
@@ -240,6 +314,15 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SELECT=<branch text>` selects a worktree.
 - `LOOMFOX_SCREENSHOT_DIALOG=1` opens New worktree. Adding `LOOMFOX_SCREENSHOT_CREATE=<branch>`
   also creates that branch through the dialog.
+- `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
+  prints the tab list.
+- `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
+  `LOOMFOX_SCREENSHOT_SUBMENU=<agent id>` also opens that agent's submenu.
+- `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
+
+`LOOMFOX_AGENT_PATH=<dirs>`, for tests and screenshots, replaces the login shell's PATH for agent
+detection. Agent tabs also put it at the front of their PATH, so stub agents start instead of the
+real ones.
 
 Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes session files.
 
@@ -276,14 +359,15 @@ Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes s
   - No cursor blink.
   - Bold is not drawn as a bright color.
   - The programs' own OSC 4 color changes are ignored.
-- **Shortcuts**: Cmd+T and Cmd+W are not bound yet. They pass through untouched, so binding them
-  later won't conflict with the terminal.
-- **Fox picker**: there isn't one. Agent tabs use the worktree's fox.
+- **+ menu**: Browser and New file are placeholders. Picking a file reveals it in Files instead
+  of opening it. Custom agents get no status hooks. The last-used agent is not saved across
+  restarts. The submenu has no keyboard navigation of its own (→ opens it, ← and Esc close it,
+  then use the mouse).
 - **Static UI**: the footer's plan and token numbers, and the "IDE" and "All foxes" buttons,
   don't do anything yet. Files has no git letters.
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
-- **Marks and avatars**: agent marks are text glyphs, not logos, and fox avatars are initials.
+- **Marks and avatars**: agent marks are letter tiles, not logos, and fox avatars are initials.
 
 ## Build the macOS app
 

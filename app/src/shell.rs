@@ -9,12 +9,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod menu;
+
+use menu::{AgentSettings, Agents, Menu};
+
 use gpui::{
     AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Stateful, Subscription, Window,
     div, prelude::*, px,
 };
+use loomfox_agents::SessionStatus;
+use loomfox_agents::catalog::AgentSpec;
 use loomfox_agents::session::SessionFile;
-use loomfox_agents::{AgentKind, SessionStatus};
 use loomfox_core::WorktreeKind;
 use loomfox_core::git::{self, GitStatus};
 
@@ -22,24 +27,61 @@ use crate::brand;
 use crate::data::{self, CompanyView, ProjectView, WorktreeRow};
 use crate::fonts;
 use crate::icons::{
-    BOT, CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FOLDER, FOLDER_OPEN, GIT_BRANCH, PLUS, SPARKLES,
-    SQUARE_TERMINAL, USERS, X, icon,
+    CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FOLDER, FOLDER_OPEN, GIT_BRANCH, PLUS, SQUARE_TERMINAL,
+    USERS, X, icon,
 };
 use crate::terminal_view::{Exited, Launch, Record, TerminalView};
 use crate::theme::{ActiveTheme, Theme};
 use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dialog::Dialog;
-use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::kbd::Kbd;
 use crate::ui::label::Label;
-use crate::ui::popover::{Align, Side};
 use crate::ui::progress::Progress;
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::separator::Separator;
 use crate::ui::tabs::Tabs;
 use crate::ui::tooltip::Tooltip;
+
+gpui::actions!(
+    loomfox,
+    [
+        /// ⌘T: a terminal in the selected worktree.
+        NewTerminal,
+        /// ⌘⌥T: the agent last started from the + menu (Claude Code at first).
+        StartLastAgent,
+        /// ⌘W: close the current tab.
+        CloseTab,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9,
+    ]
+);
+
+/// The app's shortcuts. The terminal passes ⌘-keys it doesn't use on, so these reach the shell.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("cmd-t", NewTerminal, None),
+        gpui::KeyBinding::new("cmd-alt-t", StartLastAgent, None),
+        gpui::KeyBinding::new("cmd-w", CloseTab, None),
+        gpui::KeyBinding::new("cmd-1", ActivateTab1, None),
+        gpui::KeyBinding::new("cmd-2", ActivateTab2, None),
+        gpui::KeyBinding::new("cmd-3", ActivateTab3, None),
+        gpui::KeyBinding::new("cmd-4", ActivateTab4, None),
+        gpui::KeyBinding::new("cmd-5", ActivateTab5, None),
+        gpui::KeyBinding::new("cmd-6", ActivateTab6, None),
+        gpui::KeyBinding::new("cmd-7", ActivateTab7, None),
+        gpui::KeyBinding::new("cmd-8", ActivateTab8, None),
+        gpui::KeyBinding::new("cmd-9", ActivateTab9, None),
+    ]);
+}
 
 const MODES: [&str; 3] = ["Companies", "Code", "Market"];
 const CODE_MODE: usize = 1;
@@ -87,7 +129,13 @@ pub struct Shell {
     /// Folders open in the Files tree.
     expanded: HashSet<PathBuf>,
     tab_sets: HashMap<PathBuf, TabSet>,
-    new_tab_menu_open: bool,
+    menu: Menu,
+    agents: Agents,
+    agent_settings: AgentSettings,
+    /// The agent to start in the worktree the New worktree dialog creates.
+    pending_agent: Option<AgentSpec>,
+    /// A file picked in the + menu's search, marked in the Files panel.
+    revealed: Option<PathBuf>,
     new_worktree: NewWorktree,
     refreshing: bool,
     /// Enter was pressed in the dialog; handled at the next render, which has the window.
@@ -123,6 +171,17 @@ impl Shell {
             };
         let branch_events = cx.subscribe(&branch, input_events);
         let base_events = cx.subscribe(&base, input_events);
+        let search = cx.new(|cx| TextInput::new(cx).placeholder("Search open tabs, files, agents…"));
+        let search_events = cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
+            if let InputEvent::Change(_) = event {
+                this.menu.highlight = 0;
+                this.menu.submenu = None;
+                cx.notify();
+            }
+        });
+        let agent_name = cx.new(|cx| TextInput::new(cx).placeholder("My agent"));
+        let agent_command = cx.new(|cx| TextInput::new(cx).placeholder("my-agent"));
+        let agent_args = cx.new(|cx| TextInput::new(cx).placeholder("--flag"));
         let mut shell = Self {
             root,
             companies,
@@ -134,11 +193,30 @@ impl Shell {
             right_tab: 0,
             expanded: HashSet::new(),
             tab_sets: HashMap::new(),
-            new_tab_menu_open: false,
+            menu: Menu {
+                open: false,
+                search,
+                highlight: 0,
+                submenu: None,
+                run_as: None,
+                files: Vec::new(),
+                trigger: Default::default(),
+            },
+            agents: Agents::new(),
+            agent_settings: AgentSettings {
+                open: false,
+                name: agent_name,
+                command: agent_command,
+                args: agent_args,
+                editing: None,
+                error: None,
+            },
+            pending_agent: None,
+            revealed: None,
             new_worktree: NewWorktree { open: false, project: 0, fox: None, branch, base, error: None, busy: false },
             refreshing: false,
             submit_new_worktree: false,
-            _subscriptions: vec![activation, branch_events, base_events],
+            _subscriptions: vec![activation, branch_events, base_events, search_events],
         };
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
@@ -180,6 +258,7 @@ impl Shell {
             .and_then(|path| self.companies.iter().position(|company| company.path == path))
             .unwrap_or(0)
             .min(self.companies.len().saturating_sub(1));
+        self.sync_agents(cx);
         let still_there = self.selected.as_ref().is_some_and(|path| self.rows().iter().any(|row| &row.path == path));
         if !still_there {
             self.selected = self.rows().first().map(|row| row.path.clone());
@@ -190,6 +269,8 @@ impl Shell {
 
     fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.company = ix;
+        self.revealed = None;
+        self.sync_agents(cx);
         self.expanded.clear();
         self.expanded.insert(self.companies[ix].path.join("projects"));
         let first = self.rows().first().map(|row| row.path.clone());
@@ -208,7 +289,8 @@ impl Shell {
         if let Some(path) = self.selected.clone()
             && !self.tab_sets.contains_key(&path)
         {
-            self.open_tab(&path, Launch::Shell, cx);
+            let fox = self.rows().iter().find(|row| row.path == path).and_then(|row| row.fox.clone());
+            self.open_tab(&path, Launch::Shell, fox, cx);
         }
     }
 
@@ -246,7 +328,9 @@ impl Shell {
     }
 
     /// Opens a tab in the worktree at `path`, recorded in its project's `sessions/`.
-    fn open_tab(&mut self, path: &Path, launch: Launch, cx: &mut Context<Self>) {
+    /// Opens a tab in the worktree at `path`, running as `fox` (`LOOMFOX_FOX` and the session
+    /// record).
+    fn open_tab(&mut self, path: &Path, launch: Launch, fox: Option<String>, cx: &mut Context<Self>) {
         let Some(row) = self.rows().iter().find(|row| row.path == path).cloned() else {
             return;
         };
@@ -260,16 +344,13 @@ impl Shell {
         let mut env = HashMap::new();
         env.insert("LOOMFOX_COMPANY".to_string(), company.name.clone());
         env.insert("LOOMFOX_PROJECT".to_string(), project.name.clone());
-        if let Some(fox) = &row.fox {
+        if let Some(fox) = &fox {
             env.insert("LOOMFOX_FOX".to_string(), fox.clone());
         }
         let record = match SessionFile::new(&project.path.join("sessions")) {
-            Ok(file) => Some(Record {
-                file,
-                fox: row.fox.clone(),
-                company: Some(company.name.clone()),
-                project: Some(project.name.clone()),
-            }),
+            Ok(file) => {
+                Some(Record { file, fox, company: Some(company.name.clone()), project: Some(project.name.clone()) })
+            },
             Err(error) => {
                 eprintln!("loomfox: no session record for {}: {error}", project.path.display());
                 None
@@ -321,6 +402,17 @@ impl Shell {
     }
 
     /// The status a worktree shows: its most urgent tab's.
+    /// Switches to tab `ix` of the selected worktree; past the end means the last tab.
+    fn activate_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(set) = self.active_set_mut()
+            && !set.tabs.is_empty()
+        {
+            set.active = ix.min(set.tabs.len() - 1);
+            self.focus_active(window, cx);
+            cx.notify();
+        }
+    }
+
     fn worktree_status(&self, path: &Path, cx: &App) -> SessionStatus {
         let statuses =
             self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs.iter().map(|tab| tab.read(cx).status()));
@@ -334,7 +426,7 @@ impl Shell {
             .into_iter()
             .flat_map(|set| set.tabs.iter())
             .find_map(|tab| match tab.read(cx).launch() {
-                Launch::Agent(agent) => Some(agent.label().to_string()),
+                Launch::Agent(agent) => Some(agent.name.clone()),
                 Launch::Shell => None,
             })
             .unwrap_or_else(|| "shell".into())
@@ -343,7 +435,9 @@ impl Shell {
 
 // New worktree.
 impl Shell {
-    fn open_new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens the New worktree dialog. `fox` overrides the selected worktree's fox (the + menu's
+    /// Run as).
+    fn open_new_worktree(&mut self, fox: Option<Option<String>>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else {
             return;
         };
@@ -352,7 +446,9 @@ impl Shell {
             .filter(|ix| company.projects.get(*ix).is_some_and(|project| project.repo.is_some()))
             .or_else(|| company.code_projects().next().map(|(ix, _)| ix));
         let Some(project) = project else { return };
-        let fox = self.selected_row().and_then(|row| row.fox.clone()).or_else(|| company.foxes.first().cloned());
+        let fox = fox.unwrap_or_else(|| {
+            self.selected_row().and_then(|row| row.fox.clone()).or_else(|| company.foxes.first().cloned())
+        });
         let base = company.projects[project].current_branch.clone().unwrap_or_else(|| "main".into());
         let prefix = fox.as_ref().map(|fox| format!("{fox}/")).unwrap_or_default();
         let state = &mut self.new_worktree;
@@ -399,6 +495,7 @@ impl Shell {
         };
         let project_path = project.path.clone();
         let fox = self.new_worktree.fox.clone();
+        let agent_fox = fox.clone();
         let branch = self.new_worktree.branch.read(cx).text().trim().to_string();
         let base = self.new_worktree.base.read(cx).text().trim().to_string();
         let root = self.root.clone();
@@ -426,7 +523,11 @@ impl Shell {
                             .iter()
                             .find(|row| row.path.canonicalize().is_ok_and(|path| path == created))
                             .map(|row| row.path.clone());
-                        this.select_worktree(row, window, cx);
+                        match (this.pending_agent.take(), row) {
+                            // Started from the + menu: the new worktree opens on the agent alone.
+                            (Some(spec), Some(path)) => this.start_agent(spec, agent_fox, path, window, cx),
+                            (_, row) => this.select_worktree(row, window, cx),
+                        }
                     },
                     Err(error) => {
                         this.new_worktree.error = Some(error);
@@ -530,9 +631,10 @@ impl Shell {
             .description("A new branch, checked out in its own folder under the project's worktrees/.")
             .on_open_change(cx.listener(|this, open: &bool, window, cx| {
                 if *open {
-                    this.open_new_worktree(window, cx);
+                    this.open_new_worktree(None, window, cx);
                 } else {
                     this.new_worktree.open = false;
+                    this.pending_agent = None;
                     cx.notify();
                 }
             }))
@@ -557,7 +659,8 @@ impl Shell {
         let paths: Vec<PathBuf> = self.rows().iter().map(|row| row.path.clone()).collect();
         for path in paths {
             if !self.tab_sets.contains_key(&path) {
-                self.open_tab(&path, Launch::Shell, cx);
+                let fox = self.rows().iter().find(|row| row.path == path).and_then(|row| row.fox.clone());
+                self.open_tab(&path, Launch::Shell, fox, cx);
             }
         }
     }
@@ -577,7 +680,36 @@ impl Shell {
     }
 
     pub fn show_new_worktree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_worktree(window, cx);
+        self.open_new_worktree(None, window, cx);
+    }
+
+    /// Opens the + menu, typing `query` into its search when given.
+    pub fn show_menu(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_menu(window, cx);
+        if let Some(query) = query {
+            let query = query.to_string();
+            self.menu.search.update(cx, |input, cx| input.set_text(query, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Opens the submenu of the agent `id`.
+    pub fn show_submenu(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.menu.submenu = None;
+        self.open_submenu_for(id, cx);
+    }
+
+    pub fn show_agent_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_agent_settings(cx);
+    }
+
+    /// Tabs in the selected worktree: (title, fox).
+    pub fn tab_summary(&self, cx: &App) -> Vec<(String, Option<String>)> {
+        self.active_set()
+            .map(|set| {
+                set.tabs.iter().map(|view| (view.read(cx).title(), view.read(cx).fox().map(str::to_string))).collect()
+            })
+            .unwrap_or_default()
     }
 
     /// Fills in the branch and presses Create.
@@ -615,17 +747,39 @@ impl Render for Shell {
                 .child(self.right_panel(&theme, cx))
                 .into_any_element()
         };
+        let code = self.mode == CODE_MODE && !self.companies.is_empty();
         div()
             .size_full()
             .flex()
             .flex_col()
+            .when(code, |this| {
+                this.on_action(cx.listener(|this, _: &NewTerminal, window, cx| this.new_tab(Launch::Shell, window, cx)))
+                    .on_action(cx.listener(|this, _: &StartLastAgent, window, cx| this.start_last_agent(window, cx)))
+                    .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                        if let Some(active) = this.active_set().map(|set| set.active) {
+                            this.close_tab(active, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(|this, _: &ActivateTab1, window, cx| this.activate_tab(0, window, cx)))
+                    .on_action(cx.listener(|this, _: &ActivateTab2, window, cx| this.activate_tab(1, window, cx)))
+                    .on_action(cx.listener(|this, _: &ActivateTab3, window, cx| this.activate_tab(2, window, cx)))
+                    .on_action(cx.listener(|this, _: &ActivateTab4, window, cx| this.activate_tab(3, window, cx)))
+                    .on_action(cx.listener(|this, _: &ActivateTab5, window, cx| this.activate_tab(4, window, cx)))
+                    .on_action(cx.listener(|this, _: &ActivateTab6, window, cx| this.activate_tab(5, window, cx)))
+                    .on_action(cx.listener(|this, _: &ActivateTab7, window, cx| this.activate_tab(6, window, cx)))
+                    .on_action(cx.listener(|this, _: &ActivateTab8, window, cx| this.activate_tab(7, window, cx)))
+                    // ⌘9 is the last tab, as in browsers.
+                    .on_action(
+                        cx.listener(|this, _: &ActivateTab9, window, cx| this.activate_tab(usize::MAX, window, cx)),
+                    )
+            })
             .font_family(fonts::SANS)
             .text_sm()
             .bg(theme.background)
             .text_color(theme.foreground)
             .child(self.top_bar(&theme, cx))
             .child(body)
-            .when(self.mode == CODE_MODE && !self.companies.is_empty(), |this| this.child(self.footer(&theme, cx)))
+            .when(code, |this| this.child(self.footer(&theme, cx)).child(self.agent_settings_dialog(&theme, cx)))
     }
 }
 
@@ -993,16 +1147,16 @@ impl Shell {
     }
 
     fn new_tab(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_tab_menu_open = false;
+        self.close_menu(cx);
         if let Some(path) = self.selected.clone() {
-            self.open_tab(&path, launch, cx);
+            let fox = self.selected_row().and_then(|row| row.fox.clone());
+            self.open_tab(&path, launch, fox, cx);
         }
         self.focus_active(window, cx);
         cx.notify();
     }
 
     fn tab_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let fox = self.selected_row().and_then(|row| row.fox.clone());
         let (views, active) = match self.active_set() {
             Some(set) => (set.tabs.clone(), set.active),
             None => (Vec::new(), 0),
@@ -1012,11 +1166,11 @@ impl Shell {
             .enumerate()
             .map(|(ix, view)| {
                 let selected = ix == active;
-                let (title, status, launch) = {
+                let (title, status, launch, fox) = {
                     let view = view.read(cx);
-                    (view.title(), view.status(), view.launch().clone())
+                    (view.title(), view.status(), view.launch().clone(), view.fox().map(str::to_string))
                 };
-                let fox = matches!(launch, Launch::Agent(_)).then(|| fox.clone()).flatten();
+                let fox = matches!(launch, Launch::Agent(_)).then_some(fox).flatten();
                 div()
                     .id(("session-tab", ix))
                     .flex_none()
@@ -1071,33 +1225,6 @@ impl Shell {
                     )
             })
             .collect();
-        let menu_icon = |glyph: &'static [u8]| icon(glyph).size(px(14.0)).text_color(theme.muted_foreground);
-        let new_tab_menu = DropdownMenu::new("new-tab-menu", self.new_tab_menu_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(200.0))
-            .trigger(
-                Button::new("new-session", "")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon_only()
-                    .leading(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground)),
-            )
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.new_tab_menu_open = *open;
-                cx.notify();
-            }))
-            .item(
-                MenuItem::new("Terminal")
-                    .icon(menu_icon(SQUARE_TERMINAL))
-                    .on_select(cx.listener(|this, _, window, cx| this.new_tab(Launch::Shell, window, cx))),
-            )
-            .item(MenuItem::new("Claude Code").icon(menu_icon(SPARKLES)).on_select(
-                cx.listener(|this, _, window, cx| this.new_tab(Launch::Agent(AgentKind::Claude), window, cx)),
-            ))
-            .item(MenuItem::new("Codex").icon(menu_icon(BOT)).on_select(
-                cx.listener(|this, _, window, cx| this.new_tab(Launch::Agent(AgentKind::Codex), window, cx)),
-            ));
         div()
             .flex_none()
             .h(px(38.0))
@@ -1107,7 +1234,7 @@ impl Shell {
             .border_b_1()
             .border_color(theme.border)
             .child(div().flex_shrink(1.0).min_w_0().h_full().flex().overflow_hidden().children(tabs))
-            .child(div().flex_none().px_1().child(new_tab_menu))
+            .child(self.new_tab_button(theme, cx))
     }
 
     fn terminal(&self, theme: &Theme) -> AnyElement {
@@ -1139,34 +1266,14 @@ fn status_icon(status: SessionStatus) -> AnyElement {
     }
 }
 
-/// A small mark for the agent CLI: a tinted letter tile until real logos are added.
+/// The tab's mark: a terminal icon for shells, the agent's letter tile for agents.
 fn agent_mark(launch: &Launch, theme: &Theme) -> Div {
-    let agent = match launch {
+    match launch {
         Launch::Shell => {
-            return div().flex_none().child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground));
+            div().flex_none().child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
         },
-        Launch::Agent(agent) => agent,
-    };
-    let (glyph, fg, bg) = match agent {
-        AgentKind::Claude => ("✳".to_string(), gpui::rgb(0xd97757).into(), gpui::rgb(0x2a1d18).into()),
-        AgentKind::Codex => ("◎".to_string(), theme.foreground, theme.secondary),
-        AgentKind::Other(name) => {
-            (name.chars().take(1).collect::<String>().to_uppercase(), theme.muted_foreground, theme.secondary)
-        },
-    };
-    let (fg, bg): (Hsla, Hsla) = (fg, bg);
-    div()
-        .flex_none()
-        .size(px(16.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(4.0))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(10.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(glyph)
+        Launch::Agent(agent) => menu::agent_mark(&agent.id, &agent.name, 16.0),
+    }
 }
 
 fn display_path(path: &Path) -> String {
@@ -1298,6 +1405,7 @@ impl Shell {
                 .pl(indent)
                 .pr_3()
                 .cursor_pointer()
+                .when(self.revealed.as_ref() == Some(&entry.path), |this| this.bg(theme.accent))
                 .hover(|style| style.bg(brand::panel_raised()))
                 .child(match chevron {
                     Some(chevron) => icon(chevron).size(px(12.0)).text_color(theme.muted_foreground).into_any_element(),

@@ -18,6 +18,8 @@ pub struct CompanyView {
     pub name: String,
     pub initials: String,
     pub path: PathBuf,
+    /// The globe folder (`globes/{account}/`) the company is in, where `agents.toml` lives.
+    pub globe: PathBuf,
     pub foxes: Vec<String>,
     pub projects: Vec<ProjectView>,
     /// Every code project's worktrees, project by project, each project's main checkout first.
@@ -88,7 +90,9 @@ fn company(company: loomfox_core::Company) -> CompanyView {
             error,
         });
     }
-    CompanyView { initials: company.initials(), name: company.name, path: company.path, foxes, projects, rows }
+    // `globes/{account}/companies/{company}`
+    let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
+    CompanyView { initials: company.initials(), name: company.name, path: company.path, globe, foxes, projects, rows }
 }
 
 /// `git status` for every existing worktree.

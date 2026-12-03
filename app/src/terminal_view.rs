@@ -13,9 +13,10 @@ use gpui::{
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, StrikethroughStyle, TextAlign,
     TextRun, UnderlineStyle, Window, canvas, div, fill, outline, point, prelude::*, px, size,
 };
+use loomfox_agents::SessionStatus;
+use loomfox_agents::catalog::{AgentSpec, Hooks};
 use loomfox_agents::hook;
 use loomfox_agents::session::{self, SessionEvent, SessionFile, Tail};
-use loomfox_agents::{AgentKind, SessionStatus};
 use loomfox_term::{
     CellSnapshot, CursorShape, GridSize, KeyInput, Palette, Rgb, Snapshot, SpawnSpec, TermColor, TermEvent, Terminal,
     key_to_bytes,
@@ -37,7 +38,7 @@ pub enum Launch {
     Shell,
     /// An agent CLI, started through the login shell so it is found on the user's PATH even
     /// when the app was opened from Finder.
-    Agent(AgentKind),
+    Agent(AgentSpec),
 }
 
 impl Launch {
@@ -45,7 +46,7 @@ impl Launch {
     pub fn agent_name(&self) -> String {
         match self {
             Launch::Shell => "shell".into(),
-            Launch::Agent(agent) => agent.command().to_string(),
+            Launch::Agent(agent) => agent.id.clone(),
         }
     }
 }
@@ -74,6 +75,7 @@ pub struct TerminalView {
     /// Why the process could not start.
     error: Option<String>,
     launch: Launch,
+    fox: Option<String>,
     session: Option<Session>,
     /// Shown as the title until the program sets one.
     name: String,
@@ -87,17 +89,21 @@ pub struct TerminalView {
 impl EventEmitter<Exited> for TerminalView {}
 
 /// The command an agent tab runs, with Loomfox's hooks pointed at the session file.
-fn agent_command(agent: &AgentKind, session: Option<&Path>) -> String {
-    let command = agent.command().to_string();
+fn agent_command(agent: &AgentSpec, session: Option<&Path>) -> String {
+    let mut command = hook::sh_quote(&agent.command);
+    for arg in &agent.args {
+        command.push(' ');
+        command.push_str(&hook::sh_quote(arg));
+    }
     let (Some(session), Ok(exe)) = (session, std::env::current_exe()) else {
         return command;
     };
-    match agent {
-        AgentKind::Claude => {
+    match agent.hooks {
+        Hooks::Claude => {
             format!("{command} --settings {}", hook::sh_quote(&hook::claude_settings(&exe, session).to_string()))
         },
-        AgentKind::Codex => format!("{command} -c {}", hook::sh_quote(&hook::codex_notify_override(&exe, session))),
-        AgentKind::Other(_) => command,
+        Hooks::Codex => format!("{command} -c {}", hook::sh_quote(&hook::codex_notify_override(&exe, session))),
+        Hooks::None => command,
     }
 }
 
@@ -119,16 +125,28 @@ impl TerminalView {
         let (args, name, cmd) = match &launch {
             Launch::Shell => (vec!["-l".to_string()], shell_name.clone(), format!("{shell} -l")),
             Launch::Agent(agent) => {
-                let bare = agent.command();
+                let bare = hook::sh_quote(&agent.command);
+                let shown = agent.command.replace('\'', "");
                 let command = agent_command(agent, session_path.as_deref());
                 let script = format!(
-                    "command -v {bare} >/dev/null 2>&1 || {{ printf '\\033[33mloomfox: `{bare}` is not on your PATH \
+                    "command -v {bare} >/dev/null 2>&1 || {{ printf '\\033[33mloomfox: `{shown}` is not on your PATH \
                      (looked up with {shell_name} -l). Install it, then open a new tab.\\033[0m\\n'; exit 127; }}; exec {command}"
                 );
-                (vec!["-lc".to_string(), script], agent.label().to_string(), command)
+                // Tests and screenshots point detection at stub agents; start those, not the real ones.
+                let script = match std::env::var("LOOMFOX_AGENT_PATH") {
+                    Ok(path) if !path.is_empty() => {
+                        format!("export PATH={}:\"$PATH\"; {script}", hook::sh_quote(&path))
+                    },
+                    _ => script,
+                };
+                (vec!["-lc".to_string(), script], agent.name.clone(), command)
             },
         };
         let mut env = env;
+        if let Launch::Agent(agent) = &launch {
+            env.extend(agent.env.iter().cloned());
+        }
+        let fox = env.get("LOOMFOX_FOX").cloned();
         if let Some(path) = &session_path {
             env.insert("LOOMFOX_SESSION".into(), path.to_string_lossy().to_string());
         }
@@ -198,6 +216,7 @@ impl TerminalView {
             terminal,
             error,
             launch,
+            fox,
             session,
             name,
             focus: cx.focus_handle(),
@@ -268,8 +287,12 @@ impl TerminalView {
         self.session.as_ref().map(|session| session.path.as_path())
     }
 
-    /// Types `text` into the program, for the screenshot check.
-    #[cfg(feature = "screenshot")]
+    /// The fox the tab runs as, if any.
+    pub fn fox(&self) -> Option<&str> {
+        self.fox.as_deref()
+    }
+
+    /// Types `text` into the program, as if typed.
     pub fn type_text(&self, text: &str) {
         if let Some(terminal) = &self.terminal {
             terminal.write(text.as_bytes().to_vec());

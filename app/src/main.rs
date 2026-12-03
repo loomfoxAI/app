@@ -4,6 +4,7 @@ mod brand;
 mod data;
 mod fonts;
 mod icons;
+mod search;
 mod shell;
 mod terminal_view;
 mod theme;
@@ -26,6 +27,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         theme::init(cx);
         fonts::load(cx);
+        shell::bind_keys(cx);
         let mono = fonts::mono(cx);
         let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
         let window = cx
@@ -67,6 +69,11 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_TYPE=text` types `text` into the active tab (`\n` is Enter).
     /// - `LOOMFOX_SCREENSHOT_DIALOG=1` opens the New worktree dialog, and with
     ///   `LOOMFOX_SCREENSHOT_CREATE=branch` creates that branch through it.
+    /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
+    ///   and prints the tabs after.
+    /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
+    /// - `LOOMFOX_SCREENSHOT_SUBMENU=claude` opens that agent's submenu in the menu.
+    /// - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
     pub fn schedule(window: WindowHandle<Shell>, cx: &mut App) {
         let Some(out) = std::env::var_os("LOOMFOX_SCREENSHOT") else {
             return;
@@ -111,6 +118,32 @@ mod screenshot {
                 if let Some(branch) = env("LOOMFOX_SCREENSHOT_CREATE") {
                     let _ = window.update(cx, |shell, window, cx| shell.create_new_worktree(&branch, window, cx));
                 }
+            }
+            if let Some(keys) = env("LOOMFOX_SCREENSHOT_KEYS") {
+                for key in keys.split(',').map(|key| key.trim().to_string()).collect::<Vec<_>>() {
+                    let parsed = gpui::Keystroke::parse(key.clone().leak()).map_err(|error| error.to_string());
+                    // Through the plain window handle: the key's action updates the Shell itself.
+                    let any: gpui::AnyWindowHandle = window.into();
+                    let _ = any.update(cx, |_, window, cx| match parsed {
+                        Ok(keystroke) => {
+                            let handled = window.dispatch_keystroke(keystroke, cx);
+                            eprintln!("loomfox: pressed {key}: handled={handled}");
+                        },
+                        Err(error) => eprintln!("loomfox: bad key {key}: {error}"),
+                    });
+                    cx.background_executor().timer(Duration::from_millis(300)).await;
+                }
+                let _ = window.update(cx, |shell, _, cx| eprintln!("loomfox: tabs {:?}", shell.tab_summary(cx)));
+            }
+            if let Some(menu) = env("LOOMFOX_SCREENSHOT_MENU") {
+                let query = (menu != "1").then_some(menu);
+                let _ = window.update(cx, |shell, window, cx| shell.show_menu(query.as_deref(), window, cx));
+                if let Some(id) = env("LOOMFOX_SCREENSHOT_SUBMENU") {
+                    let _ = window.update(cx, |shell, _, cx| shell.show_submenu(&id, cx));
+                }
+            }
+            if env("LOOMFOX_SCREENSHOT_AGENTS").is_some() {
+                let _ = window.update(cx, |shell, _, cx| shell.show_agent_settings(cx));
             }
             // Session polling and typed output need a moment.
             cx.background_executor().timer(Duration::from_millis(2000)).await;
