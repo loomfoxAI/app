@@ -1,10 +1,12 @@
-//! Filtering and ranking for the "+" menu's search: open tabs, agents and files.
+//! Filtering and ranking for the "+" menu's search: open tabs, agents, menu commands and files.
 
 /// What a result is, in the order groups are shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
     Tabs,
     Agents,
+    /// Menu bar commands that apply now.
+    Commands,
     Files,
 }
 
@@ -13,6 +15,7 @@ impl Group {
         match self {
             Group::Tabs => "Open tabs",
             Group::Agents => "Agents",
+            Group::Commands => "Commands",
             Group::Files => "Files",
         }
     }
@@ -22,6 +25,7 @@ impl Group {
         match self {
             Group::Tabs => 5,
             Group::Agents => 6,
+            Group::Commands => 6,
             Group::Files => 8,
         }
     }

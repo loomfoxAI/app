@@ -1,6 +1,7 @@
 //! Loomfox: one desktop app with three modes. This is the Code mode shell.
 
 mod activity;
+mod app_menu;
 mod brand;
 mod browser;
 mod commands;
@@ -60,30 +61,20 @@ fn main() {
         }
         return;
     }
-    gpui_platform::application().run(|cx: &mut App| {
+    let app = gpui_platform::application();
+    // Window › Close Window leaves no window; clicking the Dock icon brings one back.
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            open_main_window(cx);
+            cx.activate(true);
+        }
+    });
+    app.run(|cx: &mut App| {
         theme::init(cx);
         fonts::load(cx);
         shell::bind_keys(cx);
-        let mono = fonts::mono(cx);
-        let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
-        let window = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Loomfox".into()),
-                        appears_transparent: true,
-                        traffic_light_position: Some(point(px(14.0), px(14.0))),
-                    }),
-                    window_min_size: Some(size(px(1000.0), px(600.0))),
-                    // The screenshot check draws offscreen; its window never shows on screen.
-                    show: !screenshot_run(),
-                    focus: !screenshot_run(),
-                    ..Default::default()
-                },
-                |window, cx| cx.new(|cx| shell::Shell::new(data::root(), mono, window, cx)),
-            )
-            .expect("failed to open the Loomfox window");
+        app_menu::bind_keys(cx);
+        let window = open_main_window(cx);
         if !screenshot_run() {
             cx.activate(true);
         }
@@ -95,6 +86,29 @@ fn main() {
         #[cfg(feature = "screenshot")]
         screenshot::schedule(window, cx);
     });
+}
+
+/// The Loomfox window.
+fn open_main_window(cx: &mut App) -> gpui::WindowHandle<shell::Shell> {
+    let mono = fonts::mono(cx);
+    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Loomfox".into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(14.0), px(14.0))),
+            }),
+            window_min_size: Some(size(px(1000.0), px(600.0))),
+            // The screenshot check draws offscreen; its window never shows on screen.
+            show: !screenshot_run(),
+            focus: !screenshot_run(),
+            ..Default::default()
+        },
+        |window, cx| cx.new(|cx| shell::Shell::new(data::root(), mono, window, cx)),
+    )
+    .expect("failed to open the Loomfox window")
 }
 
 /// A `screenshot` build asked to draw offscreen and quit.
@@ -195,6 +209,44 @@ mod screenshot {
                         if step == "state" {
                 let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
                 eprintln!("loomfox: state: {state}");
+                continue;
+            }
+            // `menus` prints every menu bar item and whether it applies now (has a handler on the
+            // focused element's path); `menu:File › New Task…` runs one, as choosing it would.
+            if step == "menus" || step.starts_with("menu:") {
+                redraw(window, cx);
+                let wanted = step.strip_prefix("menu:");
+                let _ = any.update(cx, |_, window, cx| {
+                    let menus = window
+                        .root::<Shell>()
+                        .flatten()
+                        .map(|shell| shell.read(cx).menu_bar_items())
+                        .unwrap_or_default();
+                    let mut found = false;
+                    for (path, action) in menus {
+                        let on = window.is_action_available(action.as_ref(), cx);
+                        match wanted {
+                            None => eprintln!("loomfox: menu {path} {}", if on { "on" } else { "off" }),
+                            Some(wanted) if wanted == path => {
+                                found = true;
+                                if on {
+                                    window.dispatch_action(action, cx);
+                                    eprintln!("loomfox: chose {path}");
+                                } else {
+                                    eprintln!("loomfox: FAIL {path} is greyed out");
+                                    failed = true;
+                                }
+                            },
+                            _ => {},
+                        }
+                    }
+                    if wanted.is_some() && !found {
+                        eprintln!("loomfox: FAIL no menu item {}", wanted.unwrap_or_default());
+                        failed = true;
+                    }
+                });
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                redraw(window, cx);
                 continue;
             }
             if let Some(prefix) = step.strip_prefix("list:") {

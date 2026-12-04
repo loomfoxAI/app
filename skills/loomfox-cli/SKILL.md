@@ -29,9 +29,9 @@ command for machine-readable output. Errors exit 1 with a message on stderr.
 ## The usual flow
 
 ```sh
-loomfox task create --project booking --title "Add SMS reminders" \
-  --body "Text guests an hour before their booking." --worker ren --agent claude
-loomfox agent launch --project booking --task 5        # prints the session number
+loomfox task create --project website --title "Add a newsletter signup" \
+  --body "A signup form in the footer that adds people to the list." --worker ren --agent claude
+loomfox agent launch --project website --task 5        # prints the session number
 loomfox agent wait 3 --until idle --timeout 900        # exit 2 on timeout
 loomfox agent read 3 --lines 40                        # the screen, as text
 loomfox agent send 3 "Also cover cancellations." --enter

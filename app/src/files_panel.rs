@@ -487,6 +487,14 @@ impl FilesPanel {
     }
 
     /// Opens the folders above `path` and selects it, scrolled into view.
+    /// Edit › Find (file names) and Find in Files (contents): switches and focuses the search.
+    pub fn search(&mut self, contents: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.contents = contents;
+        let input = if contents { &self.query } else { &self.filter };
+        input.update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
+        cx.notify();
+    }
+
     pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
         let Some(root) = self.root().filter(|root| path.starts_with(root) && path != root) else { return };
         for folder in path.ancestors().skip(1) {

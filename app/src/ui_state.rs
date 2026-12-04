@@ -61,6 +61,51 @@ pub struct UiState {
     /// shows (or, for someone who used Loomfox before setup existed, the Finish setup card).
     #[serde(default)]
     pub setup: Option<SetupRecord>,
+    /// View menu choices and File › Open Recent.
+    #[serde(default)]
+    pub view: AppView,
+}
+
+/// What the View menu sets, and the recent projects File › Open Recent lists.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppView {
+    pub sidebar: bool,
+    pub files_panel: bool,
+    pub status_bar: bool,
+    /// UI zoom: 1.0 is actual size.
+    pub zoom: f32,
+    /// Project folders, newest first.
+    pub recent: Vec<String>,
+}
+
+impl Default for AppView {
+    fn default() -> Self {
+        Self { sidebar: true, files_panel: true, status_bar: true, zoom: 1.0, recent: Vec::new() }
+    }
+}
+
+/// Zoom steps: View › Zoom In / Zoom Out move along these. Zoom scales text and rem-sized
+/// spacing; much of the layout is in points, so past 120% text no longer fits its rows.
+pub const ZOOMS: [f32; 4] = [0.9, 1.0, 1.1, 1.2];
+
+impl AppView {
+    /// The next zoom step up (`by` = 1) or down (`by` = -1).
+    pub fn zoom_step(&self, by: i32) -> f32 {
+        let at = ZOOMS.iter().position(|zoom| (zoom - self.zoom).abs() < 0.01).unwrap_or(1) as i32;
+        ZOOMS[(at + by).clamp(0, ZOOMS.len() as i32 - 1) as usize]
+    }
+
+    /// Puts `folder` first in the recent list (ten kept).
+    pub fn note_recent(&mut self, folder: String) -> bool {
+        if self.recent.first() == Some(&folder) {
+            return false;
+        }
+        self.recent.retain(|path| path != &folder);
+        self.recent.insert(0, folder);
+        self.recent.truncate(10);
+        true
+    }
 }
 
 impl UiState {

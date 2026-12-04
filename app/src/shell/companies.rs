@@ -145,7 +145,7 @@ pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
 }
 
 /// "Ren, Kit and Mika".
-fn and_list(names: &[String]) -> String {
+pub(super) fn and_list(names: &[String]) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
@@ -343,7 +343,7 @@ impl Shell {
             .min_h_0()
             .flex()
             .child(self.rail(theme, cx))
-            .child(self.companies_sidebar(company, theme, cx))
+            .when(self.projects.state.view.sidebar, |this| this.child(self.companies_sidebar(company, theme, cx)))
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(page))
             .child(self.stop_dialog(theme, cx))
             .child(self.changes_dialog(theme, cx))

@@ -18,6 +18,7 @@ mod companies_pages;
 mod foxes;
 mod live;
 mod menu;
+mod menu_bar;
 mod onboarding;
 mod pane_view;
 mod portraits;
@@ -133,6 +134,8 @@ pub struct Shell {
     company: usize,
     /// Companies mode: its page and what its dialogs hold.
     co: companies::CompaniesUi,
+    /// The menu bar's state and dialogs.
+    bar: menu_bar::MenuBarUi,
     /// The selected worktree's folder.
     selected: Option<PathBuf>,
     right_tab: usize,
@@ -165,6 +168,9 @@ pub struct Shell {
     /// Watches the Loomfox folder for changes made outside the app (the CLI, an agent).
     _watcher: Option<notify::RecommendedWatcher>,
     _subscriptions: Vec<Subscription>,
+    /// Focus when nothing inside has it (Companies or Market mode, where no tab is drawn), so
+    /// the menu bar's items still find their handlers.
+    root_focus: gpui::FocusHandle,
 }
 
 impl Shell {
@@ -219,6 +225,7 @@ impl Shell {
             mode: CODE_MODE,
             company: 0,
             co: Default::default(),
+            bar: Default::default(),
             selected: None,
             right_tab: 0,
             files,
@@ -232,6 +239,7 @@ impl Shell {
                 files: Vec::new(),
                 trigger: Default::default(),
                 copied: None,
+                commands: Vec::new(),
             },
             agents: Agents::new(),
             agent_settings: AgentSettings {
@@ -260,6 +268,7 @@ impl Shell {
             seen_sessions: Default::default(),
             _watcher: None,
             _subscriptions: vec![activation, search_events, file_events],
+            root_focus: cx.focus_handle(),
         };
         // Quitting hangs up on every tab's process: record it in their session files.
         let quit = cx.on_app_quit(|this, cx| {
@@ -389,6 +398,7 @@ impl Shell {
     fn select_worktree(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = path;
         self.ensure_tabs(cx);
+        self.note_recent();
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -708,6 +718,11 @@ impl Shell {
             || self.commands.open.is_some()
             || self.commands.form.open
             || self.commands.confirm.is_some()
+            || self.bar.notice.is_some()
+            || self.bar.shortcuts
+            || self.bar.new_company.is_some()
+            || self.bar.settings.is_some()
+            || self.bar.pause_all.is_some()
             || cx.has_active_drag();
         let code = self.mode == CODE_MODE;
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
@@ -1049,6 +1064,15 @@ impl Render for Shell {
             window.focus(&self.onboarding.focus, cx);
         }
         self.save_layouts(cx);
+        // A tab focused in Code mode isn't drawn in the other modes, and a focus outside the drawn
+        // tree leaves every menu item without a handler.
+        if self.mode != CODE_MODE
+            && (window.focused(cx).is_none()
+                || self.tab_sets.values().flat_map(|set| set.tabs()).any(|tab| tab.focus_handle(cx).is_focused(window)))
+        {
+            window.focus(&self.root_focus, cx);
+        }
+        self.sync_menus(window, cx);
         self.place_browsers(cx);
         let body = if self.mode == MARKET_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
@@ -1068,14 +1092,16 @@ impl Render for Shell {
                 .min_h_0()
                 .flex()
                 .child(self.rail(&theme, cx))
-                .child(self.sidebar(&theme, cx))
+                .when(self.projects.state.view.sidebar, |this| this.child(self.sidebar(&theme, cx)))
                 .child(self.main(&theme, cx))
-                .child(self.right_panel(&theme, cx))
+                .when(self.projects.state.view.files_panel, |this| this.child(self.right_panel(&theme, cx)))
                 .into_any_element()
         };
         let code = self.mode == CODE_MODE && !self.companies.is_empty();
-        div()
-            .size_full()
+        let status_bar = self.projects.state.view.status_bar;
+        let dialogs = self.menu_dialogs(&theme, window, cx);
+        let root = self.menu_actions(div().track_focus(&self.root_focus), cx);
+        root.size_full()
             .flex()
             .flex_col()
             .when(code, |this| {
@@ -1106,7 +1132,7 @@ impl Render for Shell {
             .relative()
             .child(self.top_bar(&theme, cx))
             .child(body)
-            .when(code, |this| {
+            .when(code && status_bar, |this| {
                 let chip = self.update_chip(&theme, cx);
                 let setup = self.setup_chip(&theme, cx);
                 this.child(
@@ -1114,8 +1140,9 @@ impl Render for Shell {
                         .when_some(setup, |footer, chip| footer.child(chip))
                         .when_some(chip, |footer, chip| footer.child(chip)),
                 )
-                .child(self.agent_settings_dialog(&theme, cx))
             })
+            .when(code, |this| this.child(self.agent_settings_dialog(&theme, cx)))
+            .children(dialogs)
             .map(|this| match self.update_card(&theme, cx) {
                 Some(card) => this.child(card),
                 None => this.when_some(self.setup_card(&theme, cx).filter(|_| code), |this, card| this.child(card)),
@@ -1169,8 +1196,18 @@ impl Shell {
                     .gap_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Search")
-                    .child(Kbd::new("⌘K")),
+                    .child(
+                        div()
+                            .id("top-search")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|this| this.text_color(theme.foreground))
+                            .child("Search")
+                            .child(Kbd::new("⌘K"))
+                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app_menu::Search), cx)),
+                    ),
             )
     }
 }
@@ -1229,7 +1266,8 @@ impl Shell {
                     Button::new("add-company", "")
                         .variant(ButtonVariant::Ghost)
                         .icon_only()
-                        .leading(icon(PLUS).text_color(theme.muted_foreground)),
+                        .leading(icon(PLUS).text_color(theme.muted_foreground))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app_menu::NewCompany), cx)),
                 ),
             )
     }

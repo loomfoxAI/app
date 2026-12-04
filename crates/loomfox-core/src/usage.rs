@@ -499,6 +499,19 @@ pub fn refusal(name: &str) -> String {
     format!("{name} is over budget. Raise the budget to continue.")
 }
 
+/// Sets the company's `[budget]` in `company.toml`.
+pub fn set_company_budget(company: &Path, monthly_usd: f64, soft_alert_pct: u64) -> Result<(), String> {
+    if !(monthly_usd.is_finite() && monthly_usd > 0.0) {
+        return Err("A budget is a number of dollars above 0.".into());
+    }
+    if !(1..=100).contains(&soft_alert_pct) {
+        return Err("The alert is a percentage from 1 to 100.".into());
+    }
+    let path = company.join("company.toml");
+    crate::fox::set_table_value(&path, "budget", "monthly_usd", toml::Value::Float(monthly_usd))?;
+    crate::fox::set_table_value(&path, "budget", "soft_alert_pct", toml::Value::Integer(soft_alert_pct as i64))
+}
+
 /// The "Raise to X" a hard stop suggests: half again the limit, rounded to whole dollars (to
 /// tens above $100).
 pub fn suggested_raise(limit: f64) -> f64 {

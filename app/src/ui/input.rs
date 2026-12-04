@@ -73,7 +73,15 @@ pub struct TextInput {
     layout: Option<TextLayout>,
     cursor_visible: bool,
     blink_task: Option<Task<()>>,
+    /// Edit › Undo / Redo: the text and selection before each edit (a run of typed characters
+    /// is one step).
+    undo: Vec<(SharedString, Range<usize>)>,
+    redo: Vec<(SharedString, Range<usize>)>,
+    typing: bool,
 }
+
+/// Undo steps kept per field.
+const UNDO_LIMIT: usize = 200;
 
 impl TextInput {
     pub fn new(cx: &mut Context<Self>) -> Self {
@@ -98,6 +106,52 @@ impl TextInput {
             layout: None,
             cursor_visible: true,
             blink_task: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            typing: false,
+        }
+    }
+
+    /// Remembers the text before an edit, for Undo.
+    fn remember(&mut self, typing: bool) {
+        if !(typing && self.typing) {
+            self.undo.push((self.content.clone(), self.selected_range.clone()));
+            if self.undo.len() > UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+        }
+        self.typing = typing;
+        self.redo.clear();
+    }
+
+    fn restore(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        let Some((content, range)) = from.pop() else {
+            return;
+        };
+        to.push((self.content.clone(), self.selected_range.clone()));
+        self.content = content;
+        self.selected_range = range;
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.typing = false;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(InputEvent::Change(self.content.clone()));
+        cx.notify();
+    }
+
+    fn copy_selection(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.password || self.selected_range.is_empty() {
+            return;
+        }
+        let text = self.content[self.selected_range.clone()].to_string();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if cut {
+            self.replace_text_in_range(None, "", window, cx);
         }
     }
 
@@ -109,6 +163,9 @@ impl TextInput {
     /// Initial text; the cursor starts at its end.
     pub fn default_value(mut self, text: impl Into<SharedString>) -> Self {
         self.content = self.sanitize(&text.into()).into();
+        self.undo.clear();
+        self.redo.clear();
+        self.typing = false;
         self.selected_range = self.content.len()..self.content.len();
         self
     }
@@ -663,6 +720,13 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         let new_text = self.sanitize(new_text);
+        // A composition's text was remembered when it started.
+        if self.marked_range.is_none() {
+            let typing = range.is_empty()
+                && new_text.chars().count() == 1
+                && !new_text.contains(char::is_whitespace);
+            self.remember(typing);
+        }
 
         self.splice(&range, &new_text);
         let cursor = range.start + new_text.len();
@@ -691,6 +755,9 @@ impl EntityInputHandler for TextInput {
             .map(|range_utf16| self.range_from_utf16(range_utf16))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        if self.marked_range.is_none() {
+            self.remember(false);
+        }
         let new_text = self.sanitize(new_text);
 
         self.splice(&range, &new_text);
@@ -857,7 +924,41 @@ impl Render for TextInput {
             })
             .when(self.disabled, |this| this.opacity(0.5).cursor_not_allowed())
             .when(!self.disabled, |this| {
-                this.cursor(CursorStyle::IBeam)
+                // Edit menu items, each only while it applies (macOS greys out the rest).
+                let selected = !self.selected_range.is_empty() && !self.password;
+                this.when(!self.undo.is_empty(), |this| {
+                    this.on_action(cx.listener(|this, _: &crate::app_menu::Undo, window, cx| {
+                        this.restore(true, window, cx)
+                    }))
+                })
+                .when(!self.redo.is_empty(), |this| {
+                    this.on_action(cx.listener(|this, _: &crate::app_menu::Redo, window, cx| {
+                        this.restore(false, window, cx)
+                    }))
+                })
+                .when(selected, |this| {
+                    this.on_action(cx.listener(|this, _: &crate::app_menu::Cut, window, cx| {
+                        this.copy_selection(true, window, cx)
+                    }))
+                    .on_action(cx.listener(
+                        |this, _: &crate::app_menu::CopySelection, window, cx| {
+                            this.copy_selection(false, window, cx)
+                        },
+                    ))
+                })
+                .on_action(cx.listener(|this, _: &crate::app_menu::Paste, window, cx| {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        this.replace_text_in_range(None, &text, window, cx);
+                    }
+                }))
+                .when(!self.content.is_empty(), |this| {
+                    this.on_action(cx.listener(|this, _: &crate::app_menu::SelectAll, window, cx| {
+                        this.selected_range = 0..this.content.len();
+                        this.selection_reversed = false;
+                        this.selection_changed(window, cx);
+                    }))
+                })
+                .cursor(CursorStyle::IBeam)
                     .on_key_down(cx.listener(Self::on_key_down))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

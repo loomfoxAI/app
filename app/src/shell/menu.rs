@@ -16,7 +16,8 @@ use loomfox_core::agents::{AgentEntry, AgentsFile, agent_id};
 use super::{NewTabKind, Shell};
 use crate::brand;
 use crate::icons::{
-    CHEVRON_RIGHT, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, SMARTPHONE, SPARKLES, TERMINAL, TRASH, icon,
+    CHEVRON_RIGHT, COMMAND, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, SMARTPHONE, SPARKLES, TERMINAL,
+    TRASH, icon,
 };
 use crate::search::{self, Candidate, Group};
 use crate::terminal_view::Launch;
@@ -113,6 +114,8 @@ pub(super) struct Menu {
     pub trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The not-installed agent whose install line was just copied.
     pub copied: Option<String>,
+    /// The menu bar's items that applied when the menu opened: (menu path, action).
+    pub commands: Vec<(String, Box<dyn gpui::Action>)>,
 }
 
 pub(super) struct AgentSettings {
@@ -135,6 +138,8 @@ pub(super) enum Item {
     /// A tab: its row, pane and index.
     Tab(PathBuf, crate::panes::PaneId, usize),
     File(usize),
+    /// A menu bar command, by index into `Menu::commands`.
+    Command(usize),
     Run(String),
 }
 
@@ -294,6 +299,16 @@ impl Shell {
     }
 
     pub(super) fn open_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Every menu command is reachable from here too; editing ones act on the search field
+        // itself, so they're left out.
+        self.menu.commands = self
+            .menu_bar_items()
+            .into_iter()
+            .filter(|(path, action)| {
+                let editing = path.starts_with("Edit › ") && !path.contains("Find");
+                !editing && path != "View › Search" && window.is_action_available(action.as_ref(), cx)
+            })
+            .collect();
         self.menu.open = true;
         self.menu.highlight = 0;
         self.menu.submenu = None;
@@ -333,6 +348,7 @@ impl Shell {
                 },
                 Group::Agents => Item::Agent(self.agents.available()[hit.index].id.clone()),
                 Group::Files => Item::File(hit.index),
+                Group::Commands => Item::Command(hit.index),
             })
             .collect();
         if matches_setup(&query) {
@@ -365,6 +381,15 @@ impl Shell {
                 group: Group::Agents,
                 label: spec.name.clone(),
                 detail: spec.command.clone(),
+                index: ix,
+            });
+        }
+        for (ix, (path, _)) in self.menu.commands.iter().enumerate() {
+            let (menu, name) = path.rsplit_once(" › ").unwrap_or(("", path));
+            candidates.push(Candidate {
+                group: Group::Commands,
+                label: name.trim_end_matches('…').to_string(),
+                detail: menu.to_string(),
                 index: ix,
             });
         }
@@ -422,6 +447,11 @@ impl Shell {
                         self.open_file(path, window, cx);
                     }
                 }
+            },
+            Item::Command(ix) => {
+                let Some(action) = self.menu.commands.get(ix).map(|(_, action)| action.boxed_clone()) else { return };
+                self.close_menu(cx);
+                window.dispatch_action(action, cx);
             },
             Item::Run(text) => self.run_command(text, window, cx),
         }
@@ -809,6 +839,7 @@ impl Shell {
                 Item::Tab(..) => Some(Group::Tabs),
                 Item::Agent(_) => Some(Group::Agents),
                 Item::File(_) => Some(Group::Files),
+                Item::Command(_) => Some(Group::Commands),
                 _ => None,
             };
             if this_group.is_some() && this_group != group {
@@ -871,6 +902,23 @@ impl Shell {
                                 .text_color(theme.muted_foreground)
                                 .child(file.dir.clone()),
                         )
+                },
+                Item::Command(ix) => {
+                    let (path, action) = &self.menu.commands[*ix];
+                    let (menu, name) = path.rsplit_once(" › ").unwrap_or(("", path));
+                    let key = window_keys(action.as_ref(), cx);
+                    row.child(icon(COMMAND).size(px(14.0)).text_color(theme.muted_foreground))
+                        .child(div().flex_none().child(name.to_string()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(menu.replace(" › ", " ▸ ")),
+                        )
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(key))
                 },
                 Item::Run(text) => row
                     .child(icon(TERMINAL).size(px(14.0)).text_color(brand::apricot()))
@@ -1207,3 +1255,20 @@ impl Shell {
 }
 
 use gpui::App;
+
+/// The keys bound to `action` everywhere, as a menu shows them ("⇧⌘N"), or nothing.
+fn window_keys(action: &dyn gpui::Action, cx: &App) -> String {
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    keymap
+        .bindings_for_action(action)
+        .next()
+        .map(|binding| {
+            binding
+                .keystrokes()
+                .iter()
+                .map(|k| crate::app_menu::shortcut_text(&k.unparse(gpui::OperatingSystem::Mac)))
+                .collect::<String>()
+        })
+        .unwrap_or_default()
+}

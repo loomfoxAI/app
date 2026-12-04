@@ -588,6 +588,27 @@ impl Render for TerminalView {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll));
+        // Edit › Copy only with a selection, Paste with a running program; Undo, Cut and Select
+        // All have no meaning in a terminal, so they stay greyed out here.
+        let selected = self.terminal.as_ref().is_some_and(|terminal| terminal.selection_text().is_some());
+        let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none());
+        let root = root
+            .when(selected, |root| {
+                root.on_action(cx.listener(|this, _: &crate::app_menu::CopySelection, _, cx| {
+                    if let Some(text) = this.terminal.as_ref().and_then(|terminal| terminal.selection_text()) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }))
+            })
+            .when(running, |root| {
+                root.on_action(cx.listener(|this, _: &crate::app_menu::Paste, _, cx| {
+                    if let (Some(terminal), Some(text)) =
+                        (&this.terminal, cx.read_from_clipboard().and_then(|item| item.text()))
+                    {
+                        terminal.paste(&text);
+                    }
+                }))
+            });
 
         if let Some(error) = &self.error {
             return root.child(

@@ -398,25 +398,28 @@ impl Shell {
         }
     }
 
+    /// Makes company `name` in the first globe (one named for this Mac's user when none exists).
+    pub(super) fn make_company(&self, name: &str) -> Result<PathBuf, String> {
+        let root = self.root.clone().ok_or("No home folder for Loomfox.")?;
+        std::fs::create_dir_all(&root).map_err(|error| format!("Could not make {}: {error}", root.display()))?;
+        let loomfox = loomfox_core::Loomfox::open(&root).map_err(|error| error.to_string())?;
+        let globe = match loomfox.globes().into_iter().next() {
+            Some(globe) => globe.path,
+            None => {
+                let user = std::env::var("USER").unwrap_or_default();
+                let account: String = user
+                    .chars()
+                    .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '_' })
+                    .collect();
+                root.join("globes").join(if account.is_empty() { "me".into() } else { account })
+            },
+        };
+        loomfox_core::project::create_company(&globe, name)
+    }
+
     fn create_company(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.onboarding.company_name.read(cx).text().to_string();
-        let result = (|| -> Result<PathBuf, String> {
-            let root = self.root.clone().ok_or("No home folder for Loomfox.")?;
-            std::fs::create_dir_all(&root).map_err(|error| format!("Could not make {}: {error}", root.display()))?;
-            let loomfox = loomfox_core::Loomfox::open(&root).map_err(|error| error.to_string())?;
-            let globe = match loomfox.globes().into_iter().next() {
-                Some(globe) => globe.path,
-                None => {
-                    let user = std::env::var("USER").unwrap_or_default();
-                    let account: String = user
-                        .chars()
-                        .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '_' })
-                        .collect();
-                    root.join("globes").join(if account.is_empty() { "me".into() } else { account })
-                },
-            };
-            loomfox_core::project::create_company(&globe, &name)
-        })();
+        let result = self.make_company(&name);
         match result {
             Ok(path) => {
                 let companies = crate::data::load(self.root.clone());
