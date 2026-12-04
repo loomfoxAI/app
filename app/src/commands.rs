@@ -87,7 +87,7 @@ pub fn clean(text: &str) -> String {
 
 /// Unicode format characters (category Cf) that draw nothing but change what is shown: bidi
 /// overrides and isolates, zero-width spaces and joiners, the BOM, tag characters.
-fn invisible(c: char) -> bool {
+pub(crate) fn invisible(c: char) -> bool {
     matches!(c as u32,
         0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x180E | 0x200B..=0x200F
         | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD

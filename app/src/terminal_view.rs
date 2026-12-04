@@ -91,6 +91,8 @@ pub struct TerminalView {
     host_id: Option<u64>,
     /// Images dropped here, newest first (at most four), for the pane header's chips.
     recent_images: Vec<PathBuf>,
+    /// Why the last drop was refused.
+    drop_notice: Option<String>,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
@@ -242,6 +244,7 @@ impl TerminalView {
             last_cell: None,
             host_id: None,
             recent_images: Vec::new(),
+            drop_notice: None,
         }
     }
 
@@ -257,16 +260,31 @@ impl TerminalView {
         &self.recent_images
     }
 
-    /// Puts dropped files' paths in: typed and shell-quoted, or pasted for images (see
-    /// [`crate::file_drop`]).
+    /// Why the last drop was refused, if it was.
+    pub fn drop_notice(&self) -> Option<&str> {
+        self.drop_notice.as_deref()
+    }
+
+    /// Puts dropped files' paths in as one paste (bracketed when the program asked for it):
+    /// shell-quoted, images raw (see [`crate::file_drop`]). A name with control characters
+    /// that the program can't take safely is refused with a notice instead.
     pub fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
         let Some(terminal) = &self.terminal else { return };
         let refs: Vec<&std::path::Path> = paths.iter().map(PathBuf::as_path).collect();
-        for input in crate::file_drop::inputs(&refs) {
-            match input {
-                crate::file_drop::Input::Type(text) => terminal.write(text.into_bytes()),
-                crate::file_drop::Input::Paste(text) => terminal.paste(&text),
-            }
+        let receiver = match self.launch {
+            Launch::Shell => crate::file_drop::Receiver::login_shell(),
+            Launch::Agent(_) => crate::file_drop::Receiver::Other,
+        };
+        match crate::file_drop::text(&refs, receiver) {
+            Ok(text) => {
+                terminal.paste(&text);
+                self.drop_notice = None;
+            },
+            Err(notice) => {
+                self.drop_notice = Some(notice);
+                cx.notify();
+                return;
+            },
         }
         for path in paths.iter().filter(|path| crate::file_drop::is_image(path)) {
             self.recent_images.retain(|seen| seen != path);

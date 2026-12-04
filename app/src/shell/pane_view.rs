@@ -970,7 +970,8 @@ impl Shell {
     ) -> Option<AnyElement> {
         let view = tab.terminal()?;
         let images = view.read(cx).recent_images().to_vec();
-        if !split && images.is_empty() {
+        let notice = view.read(cx).drop_notice().map(str::to_string);
+        if !split && images.is_empty() && notice.is_none() {
             return None;
         }
         let button = |name: &'static str, glyph: &'static [u8]| {
@@ -1034,7 +1035,10 @@ impl Shell {
                         .on_children_prepainted(move |bounds, _, _| {
                             crate::probe::record_all(&format!("image-chip-{id}-"), &bounds)
                         })
-                        .children(chips),
+                        .children(chips)
+                        .when_some(notice, |this, notice| {
+                            this.child(div().min_w_0().truncate().text_xs().text_color(theme.destructive).child(notice))
+                        }),
                 )
                 .child(
                     div()
