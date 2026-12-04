@@ -221,10 +221,11 @@ impl Shell {
 
 // New fox.
 impl Shell {
-    pub(super) fn open_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = self
-            .selected_row()
-            .map(|row| row.project)
+    /// Opens New fox with "Add to {project}" ticked: `project`, else the selected row's, else the
+    /// first code project.
+    pub(super) fn open_new_fox(&mut self, project: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let project = project
+            .or_else(|| self.selected_row().map(|row| row.project))
             .or_else(|| self.current_company().and_then(|company| company.code_projects().next().map(|(ix, _)| ix)));
         let form = &mut self.new_fox;
         form.open = true;
@@ -319,9 +320,15 @@ impl Shell {
         let open = self.add_fox_open == Some(project);
         let mut menu = DropdownMenu::new(("add-fox", project), open)
             .side(Side::Bottom)
-            .align(Align::Start)
+            .align(Align::End)
             .width(px(220.0))
-            .trigger(sidebar_action(("add-fox-trigger", project), USER_PLUS, "Add fox to project", theme))
+            .trigger(header_button(
+                ("add-fox-trigger", project),
+                format!("hdr-addfox-{project}"),
+                USER_PLUS,
+                format!("Add fox to {}", company.projects.get(project).map(|p| p.name.as_str()).unwrap_or("project")),
+                theme,
+            ))
             .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
                 this.add_fox_open = open.then_some(project);
                 cx.notify();
@@ -346,8 +353,45 @@ impl Shell {
         menu.into_any_element()
     }
 
+    /// A code project's heading: its name, then Add fox to project and New fox for it.
+    pub(super) fn project_header(
+        &self,
+        project: usize,
+        name: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let new_fox = div()
+            .id(("new-fox-trigger", project))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_new_fox(Some(project), window, cx)))
+            .child(header_button(
+                ("new-fox-button", project),
+                format!("hdr-newfox-{project}"),
+                PLUS,
+                "New fox".to_string(),
+                theme,
+            ));
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl_2()
+            .pt_2()
+            .pb_1()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted_foreground)
+                    .child(name.to_uppercase()),
+            )
+            .child(div().flex().items_center().gap_1().child(self.add_fox_menu(project, theme, cx)).child(new_fox))
+            .into_any_element()
+    }
+
     pub(super) fn new_fox_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let trigger = sidebar_action("new-fox-trigger", PLUS, "New fox", theme);
         let Some(company) = self.current_company() else { return div().into_any_element() };
         let form = &self.new_fox;
         let field = |label: &'static str, input: AnyElement| {
@@ -515,15 +559,12 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.create_new_fox(window, cx))),
             );
         Dialog::new("new-fox", form.open)
-            .trigger(trigger)
             .width(px(520.0))
             .initial_focus(form.name.read(cx).focus_handle(cx))
             .title("New fox")
             .description(format!("A fox in {}, with its own skills and memory.", company.name))
-            .on_open_change(cx.listener(|this, open: &bool, window, cx| {
-                if *open {
-                    this.open_new_fox(window, cx);
-                } else {
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
                     this.new_fox.open = false;
                     cx.notify();
                 }
@@ -544,31 +585,43 @@ fn folder_error(fox: &str, error: &str) -> String {
     format!("Couldn't give {fox} a folder here. git: {}", detail.join(" "))
 }
 
-/// A muted "+ something" line in the sidebar.
-fn sidebar_action(
+/// A small muted icon button for a sidebar section header, brightening on hover, with a
+/// tooltip. `probe` names it for the click checks.
+fn header_button(
     id: impl Into<gpui::ElementId>,
+    probe: String,
     glyph: &'static [u8],
-    label: &'static str,
+    tip: String,
     theme: &Theme,
-) -> gpui::Stateful<Div> {
-    div()
+) -> AnyElement {
+    let id = id.into();
+    let group = gpui::SharedString::from(probe.clone());
+    let button = div()
         .on_children_prepainted(move |bounds, _, _| {
             if let Some(bounds) = bounds.last() {
-                crate::probe::record(format!("action-{label}"), *bounds);
+                crate::probe::record(probe.clone(), *bounds);
             }
         })
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_2()
-        .px_2()
-        .h(px(28.0))
-        .rounded(px(6.0))
-        .text_color(theme.muted_foreground)
-        .cursor_pointer()
-        .hover(|style| style.bg(brand::panel_raised()).text_color(brand::apricot()))
-        .child(icon(glyph).size(px(14.0)).text_color(theme.muted_foreground))
-        .child(label)
+        .child(
+            div()
+                .id(id.clone())
+                .group(group.clone())
+                .flex_none()
+                .size(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(brand::panel_raised()))
+                .child(
+                    icon(glyph)
+                        .size(px(14.0))
+                        .text_color(theme.muted_foreground)
+                        .group_hover(group, |style| style.text_color(brand::apricot())),
+                ),
+        );
+    Tooltip::new(gpui::ElementId::Name(format!("{id}-tip").into()), tip).trigger(button).into_any_element()
 }
 
 /// The display name of fox `id`, from its profile when loaded.

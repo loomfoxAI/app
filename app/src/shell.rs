@@ -708,7 +708,7 @@ impl Shell {
     /// Opens New fox. With `name`, fills it in (role "tester", the first skill ticked) and
     /// presses Create.
     pub fn show_new_fox(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_fox(window, cx);
+        self.open_new_fox(None, window, cx);
         let handle = gpui::Focusable::focus_handle(self.new_fox.name.read(cx), cx);
         window.focus(&handle, cx);
         if let Some(name) = name {
@@ -991,7 +991,7 @@ impl Shell {
             );
         }
         for (project_ix, project) in company.code_projects() {
-            worktrees.push(section_label(&project.name, theme).into_any_element());
+            worktrees.push(self.project_header(project_ix, &project.name, theme, cx));
             for (ix, row) in company.rows.iter().enumerate().filter(|(_, row)| row.project == project_ix) {
                 worktrees.push(self.worktree_row(ix, row, theme, cx).into_any_element());
             }
@@ -1009,7 +1009,6 @@ impl Shell {
                         .into_any_element(),
                 );
             }
-            worktrees.push(self.add_fox_menu(project_ix, theme, cx));
         }
         worktrees.push(div().h(px(4.0)).into_any_element());
         worktrees.push(self.new_fox_dialog(theme, cx));
