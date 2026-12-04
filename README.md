@@ -524,7 +524,7 @@ While Loomfox runs from `/Applications`, run `scripts/bundle-macos.sh --install`
   running, the card says *Update Available*, with **Release notes** (the commits between the two
   builds, or `RELEASE_NOTES.md` in the bundle) and **Update**.
 - **Update** shows *Restarting*, quits, and a small helper waits for the old process to exit and
-  opens the bundle again; the new app shows *Updated to Loomfox …* for a few seconds. Tabs keep
+  opens the bundle again. Tabs keep
   running through it (see *Sessions survive quitting and updates*). If Loomfox can't quit (a
   dialog is open), the card says so.
 - **×** hides the card for that build. While it is still building, a small *Updating 57%* chip in
