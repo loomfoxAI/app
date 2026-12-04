@@ -577,6 +577,7 @@ impl Shell {
             || self.tasks.new_task.open
             || self.tasks.new_project.open
             || self.tasks.merge.open
+            || self.tasks.discard.open
             || self.tasks.status_open
             || self.tasks.more_open;
         let code = self.mode == CODE_MODE;
@@ -780,7 +781,7 @@ impl Shell {
         let selected = self.rows().iter().find(|row| Some(&row.path) == self.selected.as_ref());
         format!(
             "menu={} submenu={:?} settings={} new_fox={} reports={} reports_to={} skills={:?} new_task={} \
-             new_project={} merge={} status_menu={} row={} active={} tabs={:?}",
+             new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -791,6 +792,7 @@ impl Shell {
             self.tasks.new_task.open,
             self.tasks.new_project.open,
             self.tasks.merge.open,
+            self.tasks.discard.open,
             self.tasks.status_open,
             selected
                 .map(|row| match &row.task {
@@ -1031,6 +1033,7 @@ impl Shell {
         worktrees.push(self.new_task_dialog(theme, cx));
         worktrees.push(self.new_project_dialog(theme, cx));
         worktrees.push(self.merge_dialog(theme, cx));
+        worktrees.push(self.discard_dialog(theme, cx));
 
         let projects = company.projects.iter().map(|project| {
             div()

@@ -83,10 +83,20 @@ pub(super) struct MergeForm {
     pub error: Option<String>,
 }
 
+pub(super) struct DiscardForm {
+    pub open: bool,
+    pub path: PathBuf,
+    /// Uncommitted files, once a discard was refused for them; the next confirm forces.
+    pub dirty: Vec<String>,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
 pub(super) struct TaskUi {
     pub new_task: NewTaskForm,
     pub new_project: NewProjectForm,
     pub merge: MergeForm,
+    pub discard: DiscardForm,
     /// The task header's status menu and overflow menu.
     pub status_open: bool,
     pub more_open: bool,
@@ -135,6 +145,7 @@ impl TaskUi {
                 busy: false,
                 error: None,
             },
+            discard: DiscardForm { open: false, path: PathBuf::new(), dirty: Vec::new(), busy: false, error: None },
             status_open: false,
             more_open: false,
             done_open: HashSet::new(),
@@ -564,18 +575,56 @@ impl Shell {
         self.task_action(path, window, cx, move |project, item| task::set_status(project, item, status));
     }
 
-    fn discard_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        // Closing the task's tabs first: their programs run in the folder being removed.
-        if let Some(set) = self.tab_sets.remove(&path) {
-            for tab in set.tabs {
-                if let Some(view) = tab.terminal() {
-                    view.update(cx, |view, _| view.close());
-                }
-            }
-        }
-        self.task_action(path, window, cx, |project, item| {
-            task::discard(project, item, true).map_err(|e| e.to_string())
+    fn open_discard(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.tasks.more_open = false;
+        self.tasks.discard = DiscardForm { open: true, path, dirty: Vec::new(), busy: false, error: None };
+        cx.notify();
+    }
+
+    /// Discards the task; refused while its folder has uncommitted changes, until confirmed
+    /// again with those files shown.
+    fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.tasks.discard.path.clone();
+        let force = !self.tasks.discard.dirty.is_empty();
+        let Some((project, row, foxes)) = self.task_parts(&path) else { return };
+        let Some(key) = row.task.map(|task| task.key) else { return };
+        let root = self.root.clone();
+        self.tasks.discard.busy = true;
+        self.tasks.discard.error = None;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let item = task::get(&project, &foxes, &key).map_err(TaskError::Message)?;
+            task::discard(&project, &item, force)?;
+            let companies = data::load(root);
+            let git = data::statuses(&companies);
+            Ok::<_, TaskError>((companies, git))
         });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.tasks.discard.busy = false;
+                match result {
+                    Ok((companies, git)) => {
+                        this.tasks.discard.open = false;
+                        // Only now: the programs in the removed folder have nothing left to do.
+                        if let Some(set) = this.tab_sets.remove(&path) {
+                            for tab in set.tabs {
+                                if let Some(view) = tab.terminal() {
+                                    view.update(cx, |view, _| view.close());
+                                }
+                            }
+                        }
+                        this.apply(companies, git, cx);
+                        let first = this.rows().first().map(|row| row.path.clone());
+                        this.select_worktree(first, window, cx);
+                    },
+                    Err(TaskError::Dirty(files)) => this.tasks.discard.dirty = files,
+                    Err(error) => this.tasks.discard.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Review changes: a diff tab with the task's changes against its base.
@@ -892,7 +941,7 @@ impl Shell {
             let path = path.clone();
             more = more.item(
                 MenuItem::new("Discard task…")
-                    .on_select(cx.listener(move |this, _, window, cx| this.discard_task(path.clone(), window, cx))),
+                    .on_select(cx.listener(move |this, _, _, cx| this.open_discard(path.clone(), cx))),
             );
         }
         let active = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded);
@@ -1368,6 +1417,63 @@ impl Shell {
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.tasks.merge.open = false;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .footer(footer)
+            .into_any_element()
+    }
+
+    pub(super) fn discard_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let form = &self.tasks.discard;
+        let row = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == form.path));
+        let task = row.and_then(|row| row.task.as_ref());
+        let title = task.map(|task| task.title.clone()).unwrap_or_default();
+        let what = match task.and_then(|task| task.branch.clone()).filter(|_| row.is_some_and(|row| row.exists)) {
+            Some(branch) => format!("Its folder and the branch {branch} are deleted, with any commits not merged."),
+            None => "It moves out of the list; nothing else changes.".into(),
+        };
+        let forcing = !form.dirty.is_empty();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(div().text_sm().text_color(theme.muted_foreground).child(what))
+            .when(forcing, |this| {
+                this.child(Label::new(format!("{} uncommitted, lost too:", form.dirty.len()))).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .font_family(self.mono.clone())
+                        .text_xs()
+                        .children(form.dirty.iter().take(12).map(|file| div().truncate().child(file.clone()))),
+                )
+            })
+            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("discard-footer-", &bounds))
+            .child(Button::new("discard-cancel", "Keep it").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.tasks.discard.open = false;
+                    cx.notify();
+                },
+            )))
+            .child(
+                Button::new("discard-confirm", if forcing { "Discard anyway" } else { "Discard" })
+                    .variant(ButtonVariant::Destructive)
+                    .disabled(form.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_discard(window, cx))),
+            );
+        Dialog::new("discard-task", form.open)
+            .width(px(480.0))
+            .title(format!("Discard \"{title}\"?"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.tasks.discard.open = false;
                     cx.notify();
                 }
             }))
