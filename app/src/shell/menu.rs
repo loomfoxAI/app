@@ -230,6 +230,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.agents.path = Some(path);
                 this.agents.found = found;
+                this.refresh_plans(false, cx);
                 this.agents.detected = true;
                 cx.notify();
             });

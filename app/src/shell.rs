@@ -21,6 +21,7 @@ mod menu;
 mod menu_bar;
 mod onboarding;
 mod pane_view;
+mod plans;
 mod portraits;
 mod projects;
 mod skills_sheet;
@@ -56,7 +57,6 @@ use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::kbd::Kbd;
-use crate::ui::progress::Progress;
 use crate::ui::scroll_area::ScrollArea;
 use crate::ui::separator::Separator;
 use crate::ui::tabs::Tabs;
@@ -136,6 +136,8 @@ pub struct Shell {
     co: companies::CompaniesUi,
     /// The menu bar's state and dialogs.
     bar: menu_bar::MenuBarUi,
+    /// Each AI agent's plan usage: the status bar's Plans and its popover.
+    plans: plans::PlansUi,
     /// The selected worktree's folder.
     selected: Option<PathBuf>,
     right_tab: usize,
@@ -226,6 +228,7 @@ impl Shell {
             company: 0,
             co: Default::default(),
             bar: Default::default(),
+            plans: Default::default(),
             selected: None,
             right_tab: 0,
             files,
@@ -306,6 +309,8 @@ impl Shell {
 
     /// Reads the worktrees and their git status again, off the UI thread.
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        // Plan usage is asked at most every 5 minutes (refresh_plans keeps to that).
+        self.refresh_plans(false, cx);
         if self.refreshing {
             return;
         }
@@ -723,6 +728,7 @@ impl Shell {
             || self.bar.new_company.is_some()
             || self.bar.settings.is_some()
             || self.bar.pause_all.is_some()
+            || self.plans.open
             || cx.has_active_drag();
         let code = self.mode == CODE_MODE;
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
@@ -1753,7 +1759,8 @@ impl Shell {
             && loomfox_core::git::too_old_for_untrusted()
     }
 
-    fn footer(&self, theme: &Theme, cx: &App) -> Div {
+    fn footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let plans = self.plans_segment(theme, cx);
         let Some(company) = self.current_company() else {
             return div();
         };
@@ -1780,8 +1787,6 @@ impl Shell {
                 .border_color(brand::panel())
                 .child(foxes::fox_badge(&profile.name, profile.portrait.as_ref(), 16.0))
         }));
-        let meter = |id: &'static str, value: f32| div().w(px(44.0)).child(Progress::new(value).id(id));
-        let label = |text: &str| div().flex_none().text_color(theme.muted_foreground).child(text.to_string());
         div()
             .flex_none()
             .h(px(FOOTER))
@@ -1793,14 +1798,7 @@ impl Shell {
             .bg(brand::panel())
             .border_t_1()
             .border_color(theme.border)
-            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Plans"))
-            .child(label("Claude 23%"))
-            .child(meter("meter-claude", 23.0))
-            .child(label("Codex 2%"))
-            .child(meter("meter-codex", 2.0))
-            .child(div().h(px(14.0)).child(Separator::vertical()))
-            .child(label("den-labs 13.1M / 40M this week"))
-            .child(meter("meter-tokens", 32.75))
+            .child(plans)
             .child(div().h(px(14.0)).child(Separator::vertical()))
             .child(
                 div()

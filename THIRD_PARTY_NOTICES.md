@@ -18,6 +18,8 @@ enough that we credit them here.
 | `crates/loomfox-agents/src/catalog.rs` (`docs_url`): each agent's install docs | `homepageUrl` in `src/renderer/src/lib/agent-catalog/` |
 | `app/src/shell/tasks.rs` (New project): one dialog with New repository / Clone / Existing folder / Plain folder, and asking about the repository's own hooks when it is added rather than later | `src/renderer/src/components/sidebar/project-admission/` (`create`, `clone-folder`, `dialog`), `src/renderer/src/components/agent-workspace-trust/` |
 | `app/src/shell/projects.rs`: hidden projects listed at the end of the sidebar with Show, and dropping projects whose folder went away | `src/renderer/src/components/sidebar/hidden-projects/` |
+| `app/src/plan_usage.rs`: reading each agent's plan usage — Claude Code's sign-in (its Keychain item, named with a hash of CLAUDE_CONFIG_DIR, else `.credentials.json`), the `/api/oauth/usage` windows and per-model limits, the plan from the stored subscription and tier; Codex's read-only `app-server` probe (`account/rateLimits/read`) with the backend usage reply as fallback, window classification by duration, reset times, and honouring retry-after | `src/main/rate-limits/providers/claude/` (`claude-oauth-credentials.ts`, `claude-oauth-usage-request.ts`, `claude-usage-window.ts`), `src/main/claude-accounts/runtime-auth/keychain.ts`, `src/main/rate-limits/providers/codex/` (`codex-rpc-rate-limit-probe.ts`, `codex-rate-limit-window-classification.ts`, `codex-backend-usage-client.ts`), `src/main/rate-limits/providers/usage-retry-after.ts` |
+| `app/src/shell/plans.rs`: the status bar's Plans segment and its usage popover (Detailed and Compact rows, sort by Used, per-agent detail) | `src/renderer/src/components/status-bar/usage/` |
 
 ```
 MIT License

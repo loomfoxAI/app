@@ -15,6 +15,7 @@ mod icons;
 mod logos;
 mod markdown;
 mod pan_zoom;
+mod plan_usage;
 mod panes;
 mod probe;
 mod search;

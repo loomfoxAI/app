@@ -34,6 +34,8 @@ grep-matcher = "0.1"
 trash = "5"
 libc = "0.2"
 url = "2"
+# Claude Code names a CLAUDE_CONFIG_DIR login's Keychain item with a hash of the folder.
+sha2 = "0.10"
 
 [features]
 # Dev only, for checking the layout without Screen Recording permission:
