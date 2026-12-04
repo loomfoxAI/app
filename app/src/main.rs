@@ -1,5 +1,6 @@
 //! Loomfox: one desktop app with three modes. This is the Code mode shell.
 
+mod activity;
 mod brand;
 mod browser;
 mod data;
@@ -17,6 +18,7 @@ mod terminal_view;
 mod theme;
 mod host;
 mod update;
+mod ui_state;
 mod viewer;
 // Copied in from the hyuskui registry; kept as the registry has it.
 #[allow(
@@ -211,6 +213,12 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_TYPE=text` types `text` into the active tab (`\n` is Enter).
     /// - `LOOMFOX_SCREENSHOT_NEW_TASK=1` / `LOOMFOX_SCREENSHOT_NEW_PROJECT=1` open those dialogs (their
     ///   first field focused, for `LOOMFOX_SCREENSHOT_KEYS`).
+    /// - `LOOMFOX_SCREENSHOT_ADD_FOLDER=1` runs Add project › Browse folder… with the folder in
+    ///   `LOOMFOX_SCREENSHOT_PICK_FOLDER` instead of the folder picker (which a check can't use;
+    ///   Browse folder… clicked in a check uses it too).
+    /// - `LOOMFOX_SCREENSHOT_PROJECT_MENU=N` opens the menu of the Nth project (by folder order);
+    ///   `LOOMFOX_SCREENSHOT_REMOVE_PROJECT=N` opens its Remove dialog.
+    /// - `LOOMFOX_STATE_DIR` gives a check its own ui.json and activity.json (else it keeps none).
     /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens the New fox dialog (with `LOOMFOX_SCREENSHOT_REPORTS=1`,
     ///   its Reports to menu too); any other value creates a fox of that name through it.
     /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
@@ -307,6 +315,15 @@ mod screenshot {
             }
             if env("LOOMFOX_SCREENSHOT_NEW_PROJECT").is_some() {
                 let _ = window.update(cx, |shell, window, cx| shell.show_new_project(window, cx));
+            }
+            if env("LOOMFOX_SCREENSHOT_PICK_FOLDER").is_some() && env("LOOMFOX_SCREENSHOT_ADD_FOLDER").is_some() {
+                let _ = window.update(cx, |shell, window, cx| shell.show_add_folder(window, cx));
+            }
+            if let Some(ix) = env("LOOMFOX_SCREENSHOT_REMOVE_PROJECT").and_then(|ix| ix.parse().ok()) {
+                let _ = window.update(cx, |shell, window, cx| shell.show_remove_project(ix, window, cx));
+            }
+            if let Some(ix) = env("LOOMFOX_SCREENSHOT_PROJECT_MENU").and_then(|ix| ix.parse().ok()) {
+                let _ = window.update(cx, |shell, _, cx| shell.show_project_menu(ix, cx));
             }
             if let Some(new_fox) = env("LOOMFOX_SCREENSHOT_NEW_FOX") {
                 let name = (new_fox != "1").then_some(new_fox);

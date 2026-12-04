@@ -57,6 +57,9 @@ impl Shell {
             loop {
                 cx.background_executor().timer(TICK).await;
                 tick = tick.wrapping_add(1);
+                if this.update(cx, |this, cx| this.watch_sessions(cx)).is_err() {
+                    return;
+                }
                 if dirty.swap(false, Ordering::Relaxed) && this.update(cx, |this, cx| this.refresh(cx)).is_err() {
                     return;
                 }

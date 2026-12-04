@@ -11,10 +11,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod activity;
 mod foxes;
 mod live;
 mod menu;
 mod portraits;
+mod projects;
 mod tasks;
 mod update_card;
 
@@ -136,6 +138,8 @@ pub struct Shell {
     profile: portraits::ProfileForm,
     updates: update_card::UpdateState,
     tasks: tasks::TaskUi,
+    projects: projects::ProjectsUi,
+    activity: activity::ActivityUi,
     refreshing: bool,
     /// Host sessions this app has shown (or closed): only others are picked up.
     seen_sessions: std::collections::HashSet<u64>,
@@ -208,6 +212,8 @@ impl Shell {
             updates: update_card::UpdateState::new(),
             profile: portraits::ProfileForm::new(cx),
             tasks: tasks::TaskUi::new(cx),
+            projects: projects::ProjectsUi::new(cx),
+            activity: activity::ActivityUi::new(),
             refreshing: false,
             seen_sessions: Default::default(),
             _watcher: None,
@@ -267,13 +273,14 @@ impl Shell {
     /// Takes newly read companies, keeping the selected company and worktree where they still exist.
     fn apply(&mut self, companies: Vec<CompanyView>, git: HashMap<PathBuf, GitStatus>, cx: &mut Context<Self>) {
         let company_path = self.current_company().map(|company| company.path.clone());
-        self.companies = companies;
+        let before = std::mem::replace(&mut self.companies, companies);
         self.git = git;
         self.company = company_path
             .and_then(|path| self.companies.iter().position(|company| company.path == path))
             .unwrap_or(0)
             .min(self.companies.len().saturating_sub(1));
         self.sync_agents(cx);
+        self.note_reviews(&before);
         let still_there = self.selected.as_ref().is_some_and(|path| self.rows().iter().any(|row| &row.path == path));
         if !still_there {
             self.selected = self.rows().first().map(|row| row.path.clone());
@@ -776,6 +783,22 @@ impl Shell {
         self.open_new_project(window, cx);
     }
 
+    /// Opens project `ix`'s menu (its "⋯" only shows on hover, which the checks can't do).
+    pub fn show_project_menu(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.projects.menu = Some(ix);
+        cx.notify();
+    }
+
+    /// Remove Project… for project `ix`, as its menu would.
+    pub fn show_remove_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_remove_project(ix, window, cx);
+    }
+
+    /// Browse folder… with the folder from `LOOMFOX_SCREENSHOT_PICK_FOLDER`.
+    pub fn show_add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.browse_for_project(window, cx);
+    }
+
     /// Opens the + menu, typing `query` into its search when given.
     pub fn show_menu(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu(window, cx);
@@ -802,7 +825,8 @@ impl Shell {
         let selected = self.rows().iter().find(|row| Some(&row.path) == self.selected.as_ref());
         format!(
             "menu={} submenu={:?} settings={} new_fox={} reports={} reports_to={} skills={:?} new_task={} \
-             new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?}",
+             new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
+             add={} project_menu={:?} rename={} remove={} collapsed={} view={:?}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -823,6 +847,14 @@ impl Shell {
                 .unwrap_or_default(),
             self.active_set().map(|set| set.active).unwrap_or_default(),
             self.tab_summary(cx),
+            self.activity.showing,
+            self.projects.options_open,
+            self.projects.add_open,
+            self.projects.menu,
+            self.projects.rename.open,
+            self.projects.remove.open,
+            self.company_ui().projects_collapsed,
+            self.view_options(),
         )
     }
 
@@ -1017,7 +1049,7 @@ impl Shell {
         let Some(company) = self.current_company() else {
             return div();
         };
-        let code_projects = company.code_projects().count();
+        let code_projects = company.code_projects().filter(|(_, project)| !project.hidden).count();
         let foxes = company.foxes.len();
         let subtitle = format!(
             "{code_projects} code project{} · {foxes} fox{}",
@@ -1026,27 +1058,38 @@ impl Shell {
         );
 
         let mut worktrees: Vec<AnyElement> = Vec::new();
-        if code_projects == 0 {
-            worktrees.push(
-                div()
-                    .px_2()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_color(theme.foreground).child("No code projects yet"))
-                    .child(
+        if self.activity.showing {
+            worktrees.push(self.activity_header(theme, cx));
+            worktrees.extend(self.activity_body(theme, cx));
+        } else {
+            worktrees.push(self.projects_header(theme, cx));
+            if !self.company_ui().projects_collapsed {
+                let listed = self.listed_projects();
+                if company.projects.is_empty() {
+                    worktrees.push(
                         div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("A project with a repo/ folder shows you and its foxes here."),
-                    )
-                    .into_any_element(),
-            );
-        }
-        for (project_ix, project) in company.code_projects() {
-            worktrees.push(self.project_header(project_ix, &project.name, theme, cx));
-            worktrees.extend(self.project_rows(project_ix, theme, cx));
+                            .px_2()
+                            .py_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_color(theme.foreground).child("No projects yet"))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Add a folder or a repository with the folder button above."),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                for project_ix in listed {
+                    let project = &company.projects[project_ix];
+                    worktrees.push(self.project_header(project_ix, &project.name, project.repo.is_some(), theme, cx));
+                    worktrees.extend(self.project_rows(project_ix, theme, cx));
+                }
+                worktrees.extend(self.hidden_projects(theme, cx));
+            }
         }
         worktrees.push(div().h(px(4.0)).into_any_element());
         worktrees.push(self.new_fox_dialog(theme, cx));
@@ -1055,24 +1098,8 @@ impl Shell {
         worktrees.push(self.new_project_dialog(theme, cx));
         worktrees.push(self.merge_dialog(theme, cx));
         worktrees.push(self.discard_dialog(theme, cx));
-
-        let projects = company.projects.iter().map(|project| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_2()
-                .h(px(28.0))
-                .rounded(px(6.0))
-                .text_color(theme.muted_foreground)
-                .hover(|style| style.bg(brand::panel_raised()))
-                .child(
-                    icon(if project.repo.is_some() { GIT_BRANCH } else { FOLDER })
-                        .size(px(14.0))
-                        .text_color(theme.muted_foreground),
-                )
-                .child(div().truncate().child(project.name.clone()))
-        });
+        worktrees.push(self.rename_project_dialog(theme, cx));
+        worktrees.push(self.remove_project_dialog(theme, cx));
 
         div()
             .flex_none()
@@ -1093,18 +1120,10 @@ impl Shell {
                     .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(subtitle)),
             )
             .child(
-                ScrollArea::new("sidebar-scroll").flex_1().min_h_0().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .px_2()
-                        .pb_3()
-                        .children(worktrees)
-                        .child(div().h(px(8.0)))
-                        .child(self.projects_header(theme, cx))
-                        .children(projects),
-                ),
+                ScrollArea::new("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex().flex_col().gap_1().px_2().pb_3().children(worktrees)),
             )
     }
 

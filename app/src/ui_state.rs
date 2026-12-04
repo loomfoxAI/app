@@ -1,0 +1,166 @@
+//! What the app remembers about how things are shown: per company, the Projects section's fold,
+//! the manual project order and the view options. It lives in the app's own folder, never in
+//! the company folder (it is how this app shows a company, not part of the company).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// `LOOMFOX_STATE_DIR` if set; else `~/Library/Application Support/Loomfox`. Tests keep nothing,
+/// and screenshot builds keep nothing unless given a folder, so checks never touch the user's.
+pub fn state_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    if let Some(dir) = std::env::var_os("LOOMFOX_STATE_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if cfg!(feature = "screenshot") {
+        return None;
+    }
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    Some(PathBuf::from(home).join("Library/Application Support/Loomfox"))
+}
+
+/// Reads `name` from the state folder, else the default.
+pub fn read<T: for<'de> Deserialize<'de> + Default>(name: &str) -> T {
+    state_dir()
+        .and_then(|dir| std::fs::read(dir.join(name)).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// Writes `value` as `name` in the state folder (replaced whole, never half-written).
+pub fn write<T: Serialize>(name: &str, value: &T) {
+    let Some(dir) = state_dir() else { return };
+    let Ok(bytes) = serde_json::to_vec_pretty(value) else { return };
+    if let Err(error) =
+        std::fs::create_dir_all(&dir).and_then(|_| loomfox_core::fs::write_atomic(&dir.join(name), &bytes))
+    {
+        eprintln!("loomfox: could not save {name}: {error}");
+    }
+}
+
+const FILE: &str = "ui.json";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct UiState {
+    /// By company folder.
+    #[serde(default)]
+    pub companies: BTreeMap<String, CompanyUi>,
+}
+
+impl UiState {
+    pub fn load() -> Self {
+        read(FILE)
+    }
+
+    pub fn save(&self) {
+        write(FILE, self)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompanyUi {
+    pub projects_collapsed: bool,
+    /// Project ids in the order the user put them (Manual order). Others follow in folder order.
+    pub order: Vec<String>,
+    pub view: ViewOptions,
+}
+
+/// How tasks are grouped under each project.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GroupBy {
+    None,
+    #[default]
+    Status,
+    Fox,
+}
+
+impl GroupBy {
+    pub const ALL: [GroupBy; 3] = [GroupBy::None, GroupBy::Status, GroupBy::Fox];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GroupBy::None => "None",
+            GroupBy::Status => "Status",
+            GroupBy::Fox => "Fox",
+        }
+    }
+}
+
+/// The order of projects in the sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectOrder {
+    #[default]
+    Manual,
+    Recent,
+}
+
+impl ProjectOrder {
+    pub const ALL: [ProjectOrder; 2] = [ProjectOrder::Manual, ProjectOrder::Recent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProjectOrder::Manual => "Manual",
+            ProjectOrder::Recent => "Recent",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            ProjectOrder::Manual => "Arrange projects with Move up and Move down",
+            ProjectOrder::Recent => "Most recent task activity",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ViewOptions {
+    pub group: GroupBy,
+    pub project_order: ProjectOrder,
+    /// Done tasks listed in full rather than folded into "Done · N".
+    pub show_done: bool,
+    /// Folders from before tasks left out.
+    pub hide_legacy: bool,
+    /// Only these projects (by id); empty for all.
+    pub projects: Vec<String>,
+    /// Only tasks for this fox.
+    pub fox: Option<String>,
+}
+
+impl ViewOptions {
+    /// How many filters narrow the list (the options button's dot and tooltip).
+    pub fn filters(&self) -> usize {
+        usize::from(!self.projects.is_empty()) + usize::from(self.fox.is_some()) + usize::from(self.hide_legacy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_round_trip_and_count_filters() {
+        let mut view = ViewOptions::default();
+        assert_eq!((view.group, view.project_order, view.filters()), (GroupBy::Status, ProjectOrder::Manual, 0));
+        view.fox = Some("ren".into());
+        view.hide_legacy = true;
+        view.show_done = true;
+        assert_eq!(view.filters(), 2);
+        let mut state = UiState::default();
+        state.companies.insert("/l/c".into(), CompanyUi { view: view.clone(), ..Default::default() });
+        let text = serde_json::to_string(&state).unwrap();
+        let back: UiState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.companies["/l/c"].view, view);
+        // Missing fields take their defaults, so older files still load.
+        let old: CompanyUi = serde_json::from_str(r#"{"projects_collapsed":true}"#).unwrap();
+        assert_eq!((old.projects_collapsed, old.view.group), (true, GroupBy::Status));
+        assert_eq!(state_dir(), None, "tests keep nothing");
+    }
+}

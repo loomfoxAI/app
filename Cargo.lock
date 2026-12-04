@@ -3390,6 +3390,7 @@ dependencies = [
  "loomfox-term",
  "notify",
  "pulldown-cmark",
+ "serde",
  "serde_json",
  "tempfile",
  "url",

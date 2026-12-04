@@ -27,10 +27,15 @@ use crate::ui::label::Label;
 use crate::ui::popover::{Align, Side};
 use crate::ui::textarea::Textarea;
 use crate::ui::tooltip::Tooltip;
+use crate::ui_state::GroupBy;
 
 /// The statuses a task can be moved to from its header (Done and Discarded come from Merge and
 /// Discard).
 const MOVABLE: [TaskStatus; 3] = [TaskStatus::Todo, TaskStatus::Doing, TaskStatus::Review];
+/// A group of task rows under a project, with its label (none when not grouped).
+type Group<'a> = (Option<String>, Vec<&'a (usize, &'a WorktreeRow)>);
+/// The order open tasks are listed in.
+const MOVABLE_ORDER: [TaskStatus; 3] = [TaskStatus::Doing, TaskStatus::Review, TaskStatus::Todo];
 
 pub(super) struct NewTaskForm {
     pub open: bool,
@@ -194,7 +199,7 @@ pub(super) fn icon_button(
     Tooltip::new(gpui::ElementId::Name(format!("{id}-tip").into()), tip).trigger(button).into_any_element()
 }
 
-fn error_box(error: String, theme: &Theme) -> Div {
+pub(super) fn error_box(error: String, theme: &Theme) -> Div {
     div()
         .p_2()
         .rounded(px(6.0))
@@ -243,11 +248,13 @@ impl Shell {
         self.current_company()
     }
 
-    /// A code project's heading: its name, then New task and New fox.
+    /// A project's heading: its name, New task and New fox (code projects), and its menu ("⋯"
+    /// on hover; a right-click opens it too).
     pub(super) fn project_header(
         &self,
         project: usize,
         name: &str,
+        code: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -272,12 +279,15 @@ impl Shell {
                 theme,
             ));
         div()
+            .id(("project-header", project))
+            .group(format!("project-header-{project}"))
             .flex()
             .items_center()
             .justify_between()
             .pl_2()
             .pt_2()
             .pb_1()
+            .on_mouse_down(gpui::MouseButton::Right, self.on_project_right_click(project, cx))
             .child(
                 div()
                     .min_w_0()
@@ -287,7 +297,14 @@ impl Shell {
                     .text_color(theme.muted_foreground)
                     .child(name.to_uppercase()),
             )
-            .child(div().flex().items_center().gap_1().child(new_task).child(new_fox))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(self.project_menu(project, theme, cx))
+                    .when(code, |this| this.child(new_task).child(new_fox)),
+            )
             .into_any_element()
     }
 
@@ -295,19 +312,64 @@ impl Shell {
     /// (folded, with a count).
     pub(super) fn project_rows(&self, project: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(company) = self.company_view() else { return Vec::new() };
-        let rows: Vec<(usize, &WorktreeRow)> =
-            company.rows.iter().enumerate().filter(|(_, row)| row.project == project).collect();
+        let view = self.view_options();
+        // The view's filters: only one fox's tasks, and without the work from before tasks.
+        let rows: Vec<(usize, &WorktreeRow)> = company
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.project == project)
+            .filter(|(_, row)| match &row.task {
+                None => true,
+                Some(task) => {
+                    !(view.hide_legacy && task.legacy)
+                        && view.fox.as_ref().is_none_or(|fox| row.fox.as_ref() == Some(fox))
+                },
+            })
+            .collect();
         let mut out = Vec::new();
         for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none()) {
             out.push(self.worktree_row(*ix, row, theme, cx).into_any_element());
         }
-        for status in [TaskStatus::Doing, TaskStatus::Review, TaskStatus::Todo] {
-            let group: Vec<&(usize, &WorktreeRow)> =
-                rows.iter().filter(|(_, row)| row.task.as_ref().is_some_and(|task| task.status == status)).collect();
+        let rank = |status: TaskStatus| MOVABLE_ORDER.iter().position(|other| *other == status).unwrap_or(usize::MAX);
+        let mut open: Vec<&(usize, &WorktreeRow)> = rows
+            .iter()
+            .filter(|(_, row)| row.task.as_ref().is_some_and(|task| rank(task.status) != usize::MAX))
+            .collect();
+        open.sort_by_key(|(_, row)| {
+            let task = row.task.as_ref();
+            (task.map(|task| rank(task.status)), task.and_then(|task| task.n))
+        });
+        // Groups, each a label and its rows, in order.
+        let groups: Vec<Group> = match view.group {
+            GroupBy::None => vec![(None, open)],
+            GroupBy::Status => MOVABLE_ORDER
+                .iter()
+                .map(|status| {
+                    let group =
+                        open.iter().copied().filter(|(_, row)| row.task.as_ref().is_some_and(|t| t.status == *status));
+                    (Some(status.label().to_string()), group.collect())
+                })
+                .collect(),
+            GroupBy::Fox => {
+                let mut keys: Vec<Option<String>> = company.foxes.iter().cloned().map(Some).collect();
+                keys.push(None);
+                keys.into_iter()
+                    .map(|fox| {
+                        let label = fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "Nobody".into());
+                        let group = open.iter().copied().filter(|(_, row)| row.fox == fox);
+                        (Some(label), group.collect())
+                    })
+                    .collect()
+            },
+        };
+        for (label, group) in groups {
             if group.is_empty() {
                 continue;
             }
-            out.push(group_label(status.label().to_string(), theme).into_any_element());
+            if let Some(label) = label {
+                out.push(group_label(label, theme).into_any_element());
+            }
             for (ix, row) in group {
                 out.push(self.task_row(*ix, row, theme, cx).into_any_element());
             }
@@ -316,7 +378,12 @@ impl Shell {
             .iter()
             .filter(|(_, row)| row.task.as_ref().is_some_and(|task| task.status == TaskStatus::Done))
             .collect();
-        if !done.is_empty() {
+        if !done.is_empty() && view.show_done {
+            out.push(group_label(format!("Done · {}", done.len()), theme).into_any_element());
+            for (ix, row) in done {
+                out.push(self.task_row(*ix, row, theme, cx).into_any_element());
+            }
+        } else if !done.is_empty() {
             let open = self.tasks.done_open.contains(&project);
             out.push(
                 div()
@@ -732,7 +799,11 @@ impl Shell {
                         this.tasks.merge.error =
                             Some("The task folder has uncommitted changes. Tick Commit all to include them.".into());
                     },
-                    Err(error) => this.tasks.merge.error = Some(error.to_string()),
+                    Err(error) => {
+                        let text = format!("Merge stopped: {error}");
+                        this.log_activity(&path, crate::activity::Kind::MergeFailed, text, None);
+                        this.tasks.merge.error = Some(error.to_string());
+                    },
                 }
                 cx.notify();
             });
@@ -1479,31 +1550,6 @@ impl Shell {
             }))
             .child(body)
             .footer(footer)
-            .into_any_element()
-    }
-
-    /// "+ New project" beside the PROJECTS heading.
-    pub(super) fn projects_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pl_2()
-            .pt_2()
-            .pb_1()
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("PROJECTS"))
-            .child(
-                div()
-                    .id("new-project-trigger")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
-                    .child(icon_button(
-                        "new-project-button",
-                        "hdr-newproject".into(),
-                        PLUS,
-                        "New project".into(),
-                        theme,
-                    )),
-            )
             .into_any_element()
     }
 }

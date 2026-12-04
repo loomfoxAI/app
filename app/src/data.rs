@@ -55,6 +55,10 @@ pub struct ProjectView {
     pub path: PathBuf,
     /// `repo/`, for code projects.
     pub repo: Option<PathBuf>,
+    /// A folder of the user's own (`repo = ...`), used where it is: never moved or deleted.
+    pub external: Option<PathBuf>,
+    /// Kept out of the sidebar, listed under Hidden projects.
+    pub hidden: bool,
 }
 
 /// A row of a code project in the sidebar: "You" (the repo checkout) or a task.
@@ -89,6 +93,8 @@ pub struct TaskRow {
     pub ahead: Option<usize>,
     /// A folder from before tasks.
     pub legacy: bool,
+    /// When the task last changed (RFC 3339, so it sorts as text); empty if unknown.
+    pub updated: String,
 }
 
 impl CompanyView {
@@ -189,11 +195,19 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                         branch: item.branch,
                         ahead,
                         legacy: item.legacy,
+                        updated: item.updated,
                     }),
                 });
             }
         }
-        projects.push(ProjectView { id: project.id.clone(), name: project.name.clone(), repo, path: project.path });
+        projects.push(ProjectView {
+            id: project.id.clone(),
+            name: project.name.clone(),
+            repo,
+            path: project.path,
+            external: project.external,
+            hidden: project.hidden,
+        });
     }
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();

@@ -303,6 +303,12 @@ impl TerminalView {
         SessionStatus::effective(self.launch == Launch::Shell, reported, terminal.exit())
     }
 
+    /// How the program ended: `None` while it runs, `Some(code)` after (`code` is `None` for a
+    /// signal).
+    pub fn exit(&self) -> Option<Option<i32>> {
+        self.terminal.as_ref().and_then(|terminal| terminal.exit())
+    }
+
     /// What the agent said with its last status, such as Claude's notification message.
     pub fn status_detail(&self) -> Option<&str> {
         self.session.as_ref().and_then(|session| session.detail.as_deref())
