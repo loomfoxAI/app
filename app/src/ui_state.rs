@@ -72,6 +72,8 @@ impl UiState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompanyUi {
+    pub workers_collapsed: bool,
+    pub workers: WorkerOptions,
     pub projects_collapsed: bool,
     /// Project ids in the order the user put them (Manual order). Others follow in folder order.
     pub order: Vec<String>,
@@ -130,6 +132,32 @@ impl ProjectOrder {
     }
 }
 
+/// The Workers section's options.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkerOptions {
+    /// Foxes with nothing running and nothing in Doing or Review listed too.
+    pub show_idle: bool,
+    pub sort: WorkerSort,
+    /// Each fox's share of its weekly budget, not only the 80% warning.
+    pub show_budget: bool,
+}
+
+impl Default for WorkerOptions {
+    fn default() -> Self {
+        Self { show_idle: true, sort: WorkerSort::Status, show_budget: false }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkerSort {
+    /// Needs you, then working, then the rest; ties by name.
+    #[default]
+    Status,
+    Name,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewOptions {
@@ -141,7 +169,8 @@ pub struct ViewOptions {
     pub hide_legacy: bool,
     /// Only these projects (by id); empty for all.
     pub projects: Vec<String>,
-    /// Only tasks for this fox.
+    /// Only tasks for this fox; `GOD` for the user's own (no fox, and their shells). Set by
+    /// selecting a worker.
     pub fox: Option<String>,
 }
 
@@ -172,6 +201,7 @@ mod tests {
         // Missing fields take their defaults, so older files still load.
         let old: CompanyUi = serde_json::from_str(r#"{"projects_collapsed":true}"#).unwrap();
         assert_eq!((old.projects_collapsed, old.view.group), (true, GroupBy::Status));
+        assert!(old.workers.show_idle && !old.workers_collapsed);
         assert_eq!(state_dir(), None, "tests keep nothing");
     }
 }

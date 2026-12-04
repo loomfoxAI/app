@@ -522,6 +522,27 @@ impl TerminalView {
         }
     }
 
+    /// Pauses (`true`) or resumes the program and everything it started (its process group).
+    /// Never Loomfox's own group, nor a pid not yet known.
+    pub fn set_paused(&self, paused: bool) {
+        let Some(terminal) = &self.terminal else { return };
+        if terminal.exit().is_some() {
+            return;
+        }
+        let Ok(pid) = libc::pid_t::try_from(terminal.pid()) else { return };
+        if pid <= 1 {
+            return;
+        }
+        // SAFETY: plain syscalls on a pid; no memory is shared.
+        unsafe {
+            let group = libc::getpgid(pid);
+            if group <= 1 || group == libc::getpgrp() {
+                return;
+            }
+            libc::killpg(group, if paused { libc::SIGSTOP } else { libc::SIGCONT });
+        }
+    }
+
     /// The program's pid and the screen's text, for logs.
     pub fn describe(&self) -> Option<(u32, String)> {
         self.terminal.as_ref().map(|terminal| (terminal.pid(), terminal.snapshot().text()))

@@ -1,0 +1,708 @@
+//! The sidebar's Workers section, above Projects: You, then every fox in the company, each with
+//! what it is doing now (its agent, status and task), its Doing and Review counts and its
+//! budget warning. Selecting a worker shows only its tasks under Projects (the view's `fox`
+//! filter, `GOD` for You) and opens its latest task. Each worker has a menu: New task for it,
+//! Edit profile, Skills & memory, Pause or Resume its agents, Copy id.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use gpui::{AnyElement, ClipboardItem, Context, FontWeight, Hsla, Window, div, prelude::*, px};
+use loomfox_agents::SessionStatus;
+use loomfox_core::fox::GOD;
+use loomfox_core::task::TaskStatus;
+use loomfox_core::{Budget, WorktreeKind};
+
+use super::foxes::{fox_avatar, you_avatar};
+use super::tasks::icon_button;
+use super::{Shell, status_color};
+use crate::brand;
+use crate::data::WorktreeRow;
+use crate::icons::{CHEVRON_DOWN, ELLIPSIS, PLUS, SLIDERS_HORIZONTAL, TRIANGLE_ALERT, icon};
+use crate::tabs::OpenTab;
+use crate::terminal_view::Launch;
+use crate::theme::Theme;
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::popover::{Align, Side};
+use crate::ui::tooltip::Tooltip;
+use crate::ui_state::{ViewOptions, WorkerSort};
+
+/// A task row being dragged onto a worker.
+#[derive(Clone)]
+pub(super) struct DraggedTask {
+    pub path: PathBuf,
+    pub title: String,
+}
+
+impl Render for DraggedTask {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app: &gpui::App = cx;
+        let theme = crate::theme::ActiveTheme::theme(app).clone();
+        div()
+            .px_2()
+            .py_1()
+            .max_w(px(240.0))
+            .truncate()
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(brand::fox_orange())
+            .bg(brand::panel_raised())
+            .text_xs()
+            .text_color(theme.foreground)
+            .child(self.title.clone())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WorkersUi {
+    pub options_open: bool,
+    /// The worker whose menu is open.
+    pub menu: Option<String>,
+    /// Foxes whose agents were paused from their menu.
+    pub paused: HashSet<String>,
+}
+
+/// Id, name, role, portrait and budget.
+type Person = (String, String, Option<String>, Option<PathBuf>, Option<Budget>);
+
+/// One row of the section.
+struct Worker {
+    /// A fox id, or `GOD` for You.
+    id: String,
+    name: String,
+    role: Option<String>,
+    portrait: Option<PathBuf>,
+    budget: Option<Budget>,
+    status: SessionStatus,
+    /// Something runs in one of its rows.
+    active: bool,
+    live: String,
+    doing: usize,
+    review: usize,
+}
+
+/// Whether `row` is one of `worker`'s: a fox's tasks, or for You the tasks with no fox and the
+/// project shells.
+pub(super) fn belongs_to(worker: &str, row: &WorktreeRow) -> bool {
+    if worker == GOD { row.fox.is_none() } else { row.task.is_some() && row.fox.as_deref() == Some(worker) }
+}
+
+/// Whether the view's worker filter lets `row` through.
+pub(super) fn shown(view: &ViewOptions, row: &WorktreeRow) -> bool {
+    view.fox.as_deref().is_none_or(|worker| belongs_to(worker, row))
+}
+
+fn rank(status: SessionStatus) -> u8 {
+    match status {
+        SessionStatus::NeedsYou => 0,
+        SessionStatus::Working => 1,
+        SessionStatus::Ready => 2,
+        SessionStatus::Idle => 3,
+    }
+}
+
+impl Shell {
+    fn has_tabs(&self, row: &WorktreeRow) -> bool {
+        self.tab_sets.get(&row.path).is_some_and(|set| set.tabs().next().is_some())
+    }
+
+    fn workers(&self, cx: &gpui::App) -> Vec<Worker> {
+        let Some(company) = self.current_company() else { return Vec::new() };
+        let mut people: Vec<Person> = vec![(GOD.to_string(), "You".to_string(), None, None, None)];
+        people.extend(
+            company
+                .profiles
+                .iter()
+                .map(|fox| (fox.id.clone(), fox.name.clone(), fox.role.clone(), fox.portrait.clone(), fox.budget)),
+        );
+        people
+            .into_iter()
+            .map(|(id, name, role, portrait, budget)| {
+                let rows: Vec<&WorktreeRow> = company.rows.iter().filter(|row| belongs_to(&id, row)).collect();
+                let count = |status: TaskStatus| {
+                    rows.iter().filter(|row| row.task.as_ref().is_some_and(|task| task.status == status)).count()
+                };
+                let (doing, review, todo) =
+                    (count(TaskStatus::Doing), count(TaskStatus::Review), count(TaskStatus::Todo));
+                // The row it is busiest in: the most urgent status, then the latest task.
+                let lead = rows
+                    .iter()
+                    .filter(|row| self.has_tabs(row))
+                    .map(|row| (*row, self.worktree_status(&row.path, cx)))
+                    .min_by(|(a, a_status), (b, b_status)| {
+                        let updated = |row: &WorktreeRow| row.task.as_ref().map(|task| task.updated.clone());
+                        rank(*a_status).cmp(&rank(*b_status)).then_with(|| updated(b).cmp(&updated(a)))
+                    });
+                let paused = self.workers.paused.contains(&id);
+                let (status, live) = match lead {
+                    Some((row, status)) => {
+                        let agent = self
+                            .worktree_agent(&row.path, cx)
+                            .map(|(_, name)| name)
+                            .or_else(|| row.task.as_ref()?.agent.as_ref().map(|id| self.agent_label(id)))
+                            .unwrap_or_else(|| "shell".into());
+                        let what = match &row.task {
+                            Some(task) => task.title.clone(),
+                            None => company.projects.get(row.project).map(|p| p.name.clone()).unwrap_or_default(),
+                        };
+                        let word = if paused { "paused" } else { status.label() };
+                        (status, format!("{agent} · {word} · {what}"))
+                    },
+                    None if doing + review + todo > 0 => (SessionStatus::Idle, "idle".to_string()),
+                    None => (SessionStatus::Idle, "no tasks".to_string()),
+                };
+                Worker { id, name, role, portrait, budget, status, active: lead.is_some(), live, doing, review }
+            })
+            .collect()
+    }
+
+    /// "Workers ⌄", its rows, and nothing more when folded.
+    pub(super) fn workers_section(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let ui = self.company_ui();
+        let mut out = vec![self.workers_header(ui.workers_collapsed, theme, cx)];
+        if ui.workers_collapsed {
+            return out;
+        }
+        let mut workers = self.workers(cx);
+        let you = workers.remove(0);
+        if !ui.workers.show_idle {
+            workers.retain(|worker| worker.active || worker.doing + worker.review > 0);
+        }
+        match ui.workers.sort {
+            WorkerSort::Name => workers.sort_by_key(|worker| worker.name.to_lowercase()),
+            WorkerSort::Status => workers.sort_by(|a, b| {
+                rank(a.status)
+                    .cmp(&rank(b.status))
+                    .then(b.active.cmp(&a.active))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            }),
+        }
+        let selected = ui.view.fox.clone();
+        for (ix, worker) in std::iter::once(you).chain(workers).enumerate() {
+            let picked = selected.as_deref() == Some(worker.id.as_str());
+            out.push(self.worker_row(ix, &worker, picked, ui.workers.show_budget, theme, cx));
+        }
+        out
+    }
+
+    fn workers_header(&self, collapsed: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let fold = div().flex_1().min_w_0().child(
+            Tooltip::new("workers-fold-tip", if collapsed { "Expand Workers" } else { "Collapse Workers" }).trigger(
+                div()
+                    .on_children_prepainted(|bounds, _, _| {
+                        if let Some(bounds) = bounds.first() {
+                            crate::probe::record("hdr-workers-fold", *bounds);
+                        }
+                    })
+                    .child(
+                        div()
+                            .id("workers-fold")
+                            .group("workers-fold")
+                            .h(px(32.0))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.update_company_ui(|ui| ui.workers_collapsed = !ui.workers_collapsed, cx)
+                            }))
+                            .child(
+                                div()
+                                    .pl_2()
+                                    .truncate()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child("Workers"),
+                            )
+                            .child(
+                                div()
+                                    .size(px(20.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.0))
+                                    .group_hover("workers-fold", |style| style.bg(brand::panel_raised()))
+                                    .child(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground).when(
+                                        collapsed,
+                                        |icon| {
+                                            icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                                -std::f32::consts::FRAC_PI_2,
+                                            )))
+                                        },
+                                    )),
+                            ),
+                    ),
+            ),
+        );
+        let options = self.worker_options_menu(theme, cx);
+        let new_fox = div()
+            .id("workers-new-fox")
+            .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)))
+            .child(icon_button("workers-new-fox-button", "hdr-workers-new".into(), PLUS, "New fox".into(), theme));
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_1()
+            .h(px(32.0))
+            .child(fold)
+            .child(div().flex().flex_none().items_center().gap_1().child(options).child(new_fox))
+            .into_any_element()
+    }
+
+    fn worker_options_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let options = self.company_ui().workers;
+        let trigger = icon_button(
+            "workers-options-button",
+            "hdr-workers-options".into(),
+            SLIDERS_HORIZONTAL,
+            "Worker options".into(),
+            theme,
+        );
+        let mut menu = DropdownMenu::new("worker-options", self.workers.options_open)
+            .side(Side::Bottom)
+            .align(Align::End)
+            .width(px(220.0))
+            .trigger(trigger)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.workers.options_open = *open;
+                cx.notify();
+            }))
+            .item(MenuItem::new("Show idle foxes").checked(options.show_idle).on_select(cx.listener(
+                |this, _, _, cx| this.update_company_ui(|ui| ui.workers.show_idle = !ui.workers.show_idle, cx),
+            )))
+            .separator()
+            .label("Sort by");
+        for (sort, label) in [(WorkerSort::Status, "Status"), (WorkerSort::Name, "Name")] {
+            menu = menu.item(MenuItem::new(label).radio(options.sort == sort).on_select(
+                cx.listener(move |this, _, _, cx| this.update_company_ui(move |ui| ui.workers.sort = sort, cx)),
+            ));
+        }
+        menu.separator()
+            .item(MenuItem::new("Show budget").checked(options.show_budget).on_select(cx.listener(|this, _, _, cx| {
+                this.update_company_ui(|ui| ui.workers.show_budget = !ui.workers.show_budget, cx)
+            })))
+            .into_any_element()
+    }
+
+    fn worker_row(
+        &self,
+        ix: usize,
+        worker: &Worker,
+        picked: bool,
+        show_budget: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let you = worker.id == GOD;
+        let needs = worker.status == SessionStatus::NeedsYou;
+        let avatar =
+            if you { you_avatar(28.0, theme) } else { fox_avatar(&worker.name, worker.portrait.as_ref(), 28.0) };
+        let budget = worker.budget.filter(|budget| show_budget || budget.warns()).map(|budget| {
+            let warn = budget.warns();
+            let color: Hsla = if warn { brand::apricot() } else { theme.muted_foreground };
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(3.0))
+                .text_color(color)
+                .when(warn, |this| this.child(icon(TRIANGLE_ALERT).size(px(11.0)).text_color(color)))
+                .child(format!("budget {}%", budget.percent()))
+        });
+        let counts = format!("Doing {} · Review {}", worker.doing, worker.review);
+        let id = worker.id.clone();
+        let probe = format!("worker-{}", if you { "you" } else { worker.id.as_str() });
+        let group = format!("worker-{ix}");
+        let menu_id = worker.id.clone();
+        div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
+            .child(
+                div()
+                    .id(("worker", ix))
+                    .group(group.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .border_1()
+                    .when(picked, |this| this.bg(brand::panel_raised()).border_color(theme.border))
+                    .when(!picked && needs, |this| this.border_color(brand::fox_orange()))
+                    .when(!picked && !needs, |this| this.border_color(gpui::transparent_black()))
+                    .hover(|style| style.bg(brand::panel_raised()))
+                    .on_click({
+                        let id = id.clone();
+                        cx.listener(move |this, _, window, cx| this.select_worker(id.clone(), window, cx))
+                    })
+                    .drag_over::<DraggedTask>(|style, _, _, _| style.border_color(brand::fox_orange()))
+                    .on_drop(cx.listener(move |this, task: &DraggedTask, window, cx| {
+                        let fox = (id != GOD).then(|| id.clone());
+                        this.task_action(task.path.clone(), window, cx, move |project, item| {
+                            loomfox_core::task::assign(project, item, fox.as_deref())
+                        });
+                    }))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                            this.workers.menu = Some(menu_id.clone());
+                            cx.notify();
+                        }),
+                    )
+                    .child(avatar)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(worker.name.clone()))
+                                    .when_some(worker.role.clone(), |this, role| {
+                                        this.child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(role),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(if needs { brand::apricot() } else { theme.muted_foreground })
+                                    .child(worker.live.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.muted_foreground)
+                                    .child(div().flex_none().child(counts))
+                                    .children(budget),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .size(px(22.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().size(px(8.0)).rounded_full().bg(status_color(worker.status)))
+                            // The menu button covers the dot while the row is hovered.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .child(self.worker_menu(ix, worker, &group, theme, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn worker_menu(
+        &self,
+        ix: usize,
+        worker: &Worker,
+        group: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.workers.menu.as_deref() == Some(worker.id.as_str());
+        let probe = format!("worker-menu-{}", if worker.id == GOD { "you" } else { worker.id.as_str() });
+        let trigger = div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
+            .child(
+                div()
+                    .id(("worker-menu-trigger", ix))
+                    .size(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .bg(brand::panel_raised())
+                    .hover(|style| style.bg(brand::panel()))
+                    .when(!open, |this| this.invisible().group_hover(group.to_string(), |s| s.visible()))
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(icon(ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
+            );
+        let id = worker.id.clone();
+        let close = |this: &mut Shell| this.workers.menu = None;
+        let mut menu = DropdownMenu::new(("worker-menu", ix), open)
+            .side(Side::Bottom)
+            .align(Align::End)
+            .width(px(220.0))
+            .trigger(trigger)
+            .on_open_change(cx.listener({
+                let id = id.clone();
+                move |this, open: &bool, _, cx| {
+                    this.workers.menu = open.then(|| id.clone());
+                    cx.notify();
+                }
+            }));
+        if id == GOD {
+            return menu
+                .item(MenuItem::new("New task for me").on_select(cx.listener(move |this, _, window, cx| {
+                    close(this);
+                    this.new_task_for(None, window, cx);
+                })))
+                .item(MenuItem::new("Open a shell").on_select(cx.listener(move |this, _, window, cx| {
+                    close(this);
+                    this.open_your_shell(window, cx);
+                })))
+                .into_any_element();
+        }
+        let paused = self.workers.paused.contains(&id);
+        let name = worker.name.clone();
+        menu = menu
+            .item(MenuItem::new(format!("New task for {name}")).on_select(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| {
+                    close(this);
+                    this.new_task_for(Some(id.clone()), window, cx);
+                }
+            })))
+            .item(MenuItem::new("Edit profile…").on_select(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| {
+                    close(this);
+                    this.open_profile(id.clone(), window, cx);
+                }
+            })))
+            .item(MenuItem::new("Skills & memory").on_select(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    close(this);
+                    let folder = this.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.path.clone());
+                    if let Some(folder) = folder {
+                        this.reveal(folder, cx);
+                    }
+                }
+            })))
+            .separator()
+            .item(MenuItem::new(if paused { "Resume all sessions" } else { "Pause all sessions" }).on_select(
+                cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| {
+                        close(this);
+                        this.set_worker_paused(&id, !paused, cx);
+                    }
+                }),
+            ))
+            .item(MenuItem::new("Copy id").on_select(cx.listener(move |this, _, _, cx| {
+                close(this);
+                cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+            })));
+        menu.into_any_element()
+    }
+
+    /// "Showing ren's tasks ×" at the top of Projects while a worker is selected.
+    pub(super) fn worker_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let worker = self.view_options().fox?;
+        let label = if worker == GOD {
+            "Showing your tasks".to_string()
+        } else {
+            let name = self.current_company().map(|c| c.fox_name(&worker)).unwrap_or(worker);
+            format!("Showing {name}'s tasks")
+        };
+        Some(
+            div()
+                .px_2()
+                .pb_1()
+                .flex()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .pl_2()
+                        .pr_1()
+                        .h(px(22.0))
+                        .rounded_full()
+                        .text_xs()
+                        .bg(brand::panel_raised())
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(div().child(label))
+                        .child(
+                            div()
+                                .on_children_prepainted(|bounds, _, _| {
+                                    if let Some(bounds) = bounds.first() {
+                                        crate::probe::record("worker-chip-clear", *bounds);
+                                    }
+                                })
+                                .child(
+                                    div()
+                                        .id("worker-chip-clear")
+                                        .size(px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .cursor_pointer()
+                                        .text_color(theme.muted_foreground)
+                                        .hover(|style| style.bg(brand::panel()).text_color(theme.foreground))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.update_company_ui(|ui| ui.view.fox = None, cx)
+                                        }))
+                                        .child("×"),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    // Actions.
+
+    /// Selects a worker (or clears it when it already is) and opens its latest task.
+    pub(super) fn select_worker(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view_options().fox.as_deref() == Some(id.as_str()) {
+            self.update_company_ui(|ui| ui.view.fox = None, cx);
+            return;
+        }
+        let worker = id.clone();
+        self.update_company_ui(
+            move |ui| {
+                ui.view.fox = Some(worker);
+                ui.projects_collapsed = false;
+            },
+            cx,
+        );
+        let Some(company) = self.current_company() else { return };
+        let latest = company
+            .rows
+            .iter()
+            .filter(|row| belongs_to(&id, row))
+            .filter_map(|row| row.task.as_ref().map(|task| (row, task)))
+            // Open work first, then where something runs, then the latest.
+            .max_by_key(|(row, task)| {
+                let open = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded);
+                (open, self.has_tabs(row), task.updated.clone())
+            })
+            .map(|(row, _)| row.path.clone());
+        let target = latest.or_else(|| (id == GOD).then(|| self.your_shell_row()).flatten());
+        if let Some(path) = target {
+            self.select_worktree(Some(path), window, cx);
+        }
+    }
+
+    /// The project shell (You's row) in the selected row's project, else the first one.
+    fn your_shell_row(&self) -> Option<PathBuf> {
+        let company = self.current_company()?;
+        let project = self.new_task_project();
+        let mains = || company.rows.iter().filter(|row| row.task.is_none() && row.kind == WorktreeKind::Main);
+        mains().find(|row| Some(row.project) == project).or_else(|| mains().next()).map(|row| row.path.clone())
+    }
+
+    fn new_task_for(&mut self, fox: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.new_task_project() {
+            Some(project) => {
+                self.open_new_task(project, window, cx);
+                self.tasks.new_task.fox = fox;
+            },
+            None => self.open_new_project(window, cx),
+        }
+    }
+
+    fn open_your_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.your_shell_row() else { return };
+        self.select_worktree(Some(path), window, cx);
+        self.new_tab(Launch::Shell, window, cx);
+    }
+
+    /// Stops (or continues) every agent running in the fox's task rows.
+    fn set_worker_paused(&mut self, id: &str, paused: bool, cx: &mut Context<Self>) {
+        let rows: Vec<PathBuf> =
+            self.rows().iter().filter(|row| belongs_to(id, row)).map(|row| row.path.clone()).collect();
+        for path in rows {
+            let Some(set) = self.tab_sets.get(&path) else { continue };
+            for tab in set.tabs().filter_map(OpenTab::terminal) {
+                let view = tab.read(cx);
+                if matches!(view.launch(), Launch::Agent(_)) {
+                    view.set_paused(paused);
+                }
+            }
+        }
+        if paused {
+            self.workers.paused.insert(id.to_string());
+        } else {
+            self.workers.paused.remove(id);
+        }
+        cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use loomfox_core::WorktreeKind;
+    use loomfox_core::fox::GOD;
+
+    use super::{belongs_to, shown};
+    use crate::data::{TaskRow, WorktreeRow};
+    use crate::ui_state::ViewOptions;
+
+    fn row(fox: Option<&str>, task: bool) -> WorktreeRow {
+        WorktreeRow {
+            project: 0,
+            kind: if task { WorktreeKind::Linked } else { WorktreeKind::Main },
+            fox: fox.map(str::to_string),
+            label: "main".into(),
+            path: PathBuf::from("/l/booking/repo"),
+            exists: true,
+            task: task.then(|| TaskRow {
+                key: "1".into(),
+                n: Some(1),
+                title: "Fix the booking calendar's time zones".into(),
+                body: String::new(),
+                status: Default::default(),
+                agent: None,
+                base: None,
+                branch: None,
+                ahead: None,
+                legacy: false,
+                updated: String::new(),
+            }),
+        }
+    }
+
+    #[test]
+    fn a_worker_owns_its_tasks_and_you_own_the_rest() {
+        let (shell, unassigned, ren) = (row(None, false), row(None, true), row(Some("ren"), true));
+        assert!(belongs_to(GOD, &shell) && belongs_to(GOD, &unassigned) && !belongs_to(GOD, &ren));
+        assert!(belongs_to("ren", &ren) && !belongs_to("ren", &shell) && !belongs_to("kit", &ren));
+        let mut view = ViewOptions::default();
+        assert!([&shell, &unassigned, &ren].iter().all(|row| shown(&view, row)));
+        view.fox = Some("ren".into());
+        assert_eq!([&shell, &unassigned, &ren].map(|row| shown(&view, row)), [false, false, true]);
+    }
+}

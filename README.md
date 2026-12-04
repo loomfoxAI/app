@@ -188,8 +188,19 @@ Integration tests run `/bin/sh` and check:
 - **Rail** (64px): one avatar per company read from the core, with a tooltip and a `+` button.
   With no companies, the window says where it looked. At launch it selects the first company
   that has a code project.
-- **Sidebar** (260px): the company name and a "N code projects · N foxes" line. Each code project
-  (a project with `repo/`) has a section:
+- **Sidebar** (260px): the company name and a "N code projects · N foxes" line, then two
+  sections.
+  - **Workers ⌄** (foldable; sliders for Show idle foxes, Sort by status or name, Show budget;
+    + for New fox): You first, then every fox, each with its portrait, name and role, what it is
+    doing now ("Claude Code · working · Fix the booking calendar…", or "idle" / "no tasks"),
+    "Doing N · Review N", the needs-you outline, and a warning at 80% of its weekly budget
+    (`budget_tokens` / `budget_used` in `fox.toml`). You own the tasks with no fox and the
+    project shells. Clicking a worker shows only its tasks under Projects ("Showing ren's
+    tasks ×") and opens its latest task; clicking again or × clears it. Its menu (⋯ or
+    right-click): New task for it, Edit profile, Skills & memory (its folder in Files), Pause or
+    Resume all its agent sessions, Copy id; for You, New task for me and Open a shell. Dropping
+    a task row on a worker assigns the task to it.
+  - **Projects ⌄**: each code project (a project with `repo/`) has a section:
   - **You**: "your shell · main", running in `repo/`.
   - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
     portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
@@ -523,14 +534,14 @@ there that isn't a link). In this repo: `cargo run -p loomfox-cli -- <command>`.
 ```sh
 loomfox status                                   # folder, company, session host
 loomfox open                                     # opens the app
-loomfox agent-context                            # every command and option, as JSON
+loomfox agent-context                            # every command and option, and the workers, as JSON
 loomfox company list | show [ID]
 loomfox project list | show ID
 loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | --path DIR]
 loomfox project rename ID --name NAME            # display name; the id and folder stay
 loomfox project hide ID | unhide ID              # out of the sidebar, and back
 loomfox project remove ID [--trash]              # files stay; --trash only for projects Loomfox made
-loomfox fox list | show ID
+loomfox fox list | show ID                       # list: status, Doing / Review counts, current task
 loomfox fox create --name NAME [--role R] [--reports-to ID] [--portrait sample:N|PATH]
 loomfox fox rename ID --name NAME
 loomfox task list [--project P] [--status S] [--fox F]

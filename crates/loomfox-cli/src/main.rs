@@ -111,7 +111,7 @@ fn run(cli: Cli) -> Result<Out> {
     match cli.command {
         Command::Status => context::status(&global),
         Command::Open { dry_run } => context::open(dry_run),
-        Command::AgentContext => Ok(schema::agent_context()),
+        Command::AgentContext => Ok(schema::agent_context(&global)),
         Command::Company { command } => data::company(&global, command),
         Command::Project { command } => data::project(&global, command),
         Command::Fox { command } => data::fox(&global, command),

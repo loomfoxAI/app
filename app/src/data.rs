@@ -43,6 +43,7 @@ pub struct FoxView {
     pub path: PathBuf,
     pub role: Option<String>,
     pub portrait: Option<PathBuf>,
+    pub budget: Option<loomfox_core::Budget>,
     /// The skills and memories the fox sees, with the level each comes from.
     pub skills: Vec<(String, Level)>,
     pub memories: Vec<(String, Level)>,
@@ -163,6 +164,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 path: fox.path,
                 role: fox.role,
                 portrait: fox.portrait.filter(|path| path.is_file()),
+                budget: fox.budget,
             }
         })
         .collect();

@@ -266,7 +266,7 @@ impl Shell {
     }
 
     /// Shows a file in the Files panel: opens its folders and marks it.
-    fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.close_menu(cx);
         self.right_tab = 0;
         self.files.update(cx, |files, cx| files.reveal(&path, cx));

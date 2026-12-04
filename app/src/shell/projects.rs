@@ -232,7 +232,7 @@ impl Shell {
 
     /// Where the header's New task goes: the selected row's project, else the first listed code
     /// project.
-    fn new_task_project(&self) -> Option<usize> {
+    pub(super) fn new_task_project(&self) -> Option<usize> {
         let company = self.current_company()?;
         let selected = self.selected_row().map(|row| row.project);
         selected.or_else(|| self.listed_projects().into_iter().find(|ix| company.projects[*ix].repo.is_some()))
@@ -288,12 +288,14 @@ impl Shell {
                     }),
                 ));
         }
-        let fox_label = view.fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "All foxes".into());
+        let name = |fox: &str| if fox == loomfox_core::fox::GOD { "You".to_string() } else { company.fox_name(fox) };
+        let fox_label = view.fox.as_deref().map(name).unwrap_or_else(|| "All foxes".into());
         let mut foxes = Submenu::new(format!("Tasks for · {fox_label}")).width(px(200.0));
         let mut choices: Vec<Option<String>> = vec![None];
+        choices.push(Some(loomfox_core::fox::GOD.to_string()));
         choices.extend(company.foxes.iter().cloned().map(Some));
         for fox in choices {
-            let label = fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "All foxes".into());
+            let label = fox.as_deref().map(name).unwrap_or_else(|| "All foxes".into());
             let picked = view.fox == fox;
             foxes = foxes.item(MenuItem::new(label).radio(picked).on_select(cx.listener(move |this, _, _, cx| {
                 let fox = fox.clone();

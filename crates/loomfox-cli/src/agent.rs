@@ -78,6 +78,13 @@ fn info_json(info: &Info) -> Value {
     })
 }
 
+/// The running sessions as `agent list` shows them, from a host already running (none
+/// otherwise; this never starts one).
+pub fn live_sessions() -> Vec<Value> {
+    let Some(host) = running_host() else { return Vec::new() };
+    host.list().unwrap_or_default().iter().filter(|info| info.exited.is_none()).map(info_json).collect()
+}
+
 /// Waits until the terminal's output has been quiet for `quiet` (at most `limit`).
 fn settle(terminal: &mut Terminal, quiet: Duration, limit: Duration) {
     let start = Instant::now();

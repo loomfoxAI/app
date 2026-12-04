@@ -319,13 +319,8 @@ impl Shell {
             .iter()
             .enumerate()
             .filter(|(_, row)| row.project == project)
-            .filter(|(_, row)| match &row.task {
-                None => true,
-                Some(task) => {
-                    !(view.hide_legacy && task.legacy)
-                        && view.fox.as_ref().is_none_or(|fox| row.fox.as_ref() == Some(fox))
-                },
-            })
+            .filter(|(_, row)| super::workers::shown(&view, row))
+            .filter(|(_, row)| !row.task.as_ref().is_some_and(|task| view.hide_legacy && task.legacy))
             .collect();
         let mut out: Vec<AnyElement> = self.trust_card(project, theme, cx).into_iter().collect();
         for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none()) {
@@ -466,6 +461,11 @@ impl Shell {
             .when(!selected && !needs, |this| this.border_color(gpui::transparent_black()))
             .hover(|style| style.bg(brand::panel_raised()))
             .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
+            // Dropped on a worker, it is assigned to them.
+            .on_drag(
+                super::workers::DraggedTask { path: row.path.clone(), title: task.title.clone() },
+                |task, _, _, cx| cx.new(|_| task.clone()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -597,7 +597,7 @@ impl Shell {
     }
 
     /// Runs a task action off the UI thread, then reloads; errors show in the task header.
-    fn task_action(
+    pub(super) fn task_action(
         &mut self,
         path: PathBuf,
         window: &mut Window,

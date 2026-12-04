@@ -292,6 +292,7 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_OPEN_ALL=1` opens a shell tab in every row first.
     /// - `LOOMFOX_SCREENSHOT_NEEDS=text` runs `loomfox hook --status needs_you` for the first tab
     ///   of the row whose fox or branch contains `text`, as an agent's hook would.
+    /// - `LOOMFOX_SCREENSHOT_WORKING=text` does the same with `--status working`.
     /// - `LOOMFOX_SCREENSHOT_SELECT=text` selects the first row whose fox or branch contains `text`.
     /// - `LOOMFOX_SCREENSHOT_PROFILE=text` opens Edit profile for the first fox whose id or name
     ///   contains `text`.
@@ -367,7 +368,11 @@ mod screenshot {
             if env("LOOMFOX_SCREENSHOT_UPDATE_RESTARTING").is_some() {
                 let _ = window.update(cx, |shell, _, cx| shell.show_restarting(cx));
             }
-            if let Some(needle) = env("LOOMFOX_SCREENSHOT_NEEDS") {
+            let hooks = [
+                ("LOOMFOX_SCREENSHOT_NEEDS", ["--status", "needs_you", "--detail", "Claude needs your permission to use Bash"]),
+                ("LOOMFOX_SCREENSHOT_WORKING", ["--status", "working", "--detail", "Editing src/calendar.js"]),
+            ];
+            for (needle, args) in hooks.into_iter().filter_map(|(name, args)| Some((env(name)?, args))) {
                 let session = window
                     .update(cx, |shell, _, cx| shell.find_row(&needle).and_then(|path| shell.session_of(&path, cx)))
                     .ok()
@@ -377,7 +382,7 @@ mod screenshot {
                         let status = std::process::Command::new(exe)
                             .args(["hook", "--session"])
                             .arg(&session)
-                            .args(["--status", "needs_you", "--detail", "Claude needs your permission to use Bash"])
+                            .args(args)
                             .status();
                         eprintln!("loomfox: hook into {}: {status:?}", session.display());
                     },

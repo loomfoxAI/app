@@ -291,19 +291,92 @@ fn fox_json(here: &Here, fox: &loomfox_core::Fox) -> Value {
     })
 }
 
+/// You (`GOD`: tasks with no fox) and every fox: what runs now (the most urgent live session,
+/// its status and task), and how many tasks are in Doing and Review.
+pub fn workers_json(here: &Here) -> Vec<Value> {
+    let ids = here.fox_ids();
+    let tasks: Vec<(String, Task)> = here
+        .company
+        .projects()
+        .into_iter()
+        .flat_map(|project| {
+            task::list(&project, &ids, &|id| here.fox_name(id)).into_iter().map(move |task| (project.id.clone(), task))
+        })
+        .collect();
+    let sessions = crate::agent::live_sessions();
+    let rank = |status: &str| ["needs-you", "working", "running", "ready", "idle"].iter().position(|s| *s == status);
+    let mut people = vec![(fox::GOD.to_string(), "You".to_string())];
+    people.extend(here.foxes().into_iter().map(|fox| (fox.id, fox.name)));
+    people
+        .into_iter()
+        .map(|(id, name)| {
+            let mine = |fox: Option<&str>| if id == fox::GOD { fox.is_none() } else { fox == Some(id.as_str()) };
+            let count = |status: TaskStatus| tasks.iter().filter(|(_, t)| mine(t.fox.as_deref()) && t.status == status).count();
+            let now = sessions
+                .iter()
+                .filter(|session| mine(session["fox"].as_str()))
+                .min_by_key(|session| rank(session["status"].as_str().unwrap_or_default()).unwrap_or(usize::MAX));
+            let task = now.and_then(|session| {
+                // The session file is in `projects/{id}/sessions/`.
+                let project = Path::new(session["session_file"].as_str()?).parent()?.parent()?.file_name()?.to_str()?;
+                let key = session["task"].as_str()?;
+                tasks.iter().find(|(p, t)| p == project && t.key == key).map(|(p, t)| (p.clone(), t))
+            });
+            let status = match now {
+                Some(session) => match session["status"].as_str().unwrap_or("working") {
+                    "running" => "working",
+                    other => other,
+                },
+                None => "idle",
+            };
+            json!({
+                "id": id,
+                "name": name,
+                "status": status,
+                "agent": now.map(|session| session["name"].clone()),
+                "session": now.map(|session| session["session"].clone()),
+                "current_task": task.map(|(project, task)| json!({"project": project, "task": task.key, "title": task.title})),
+                "doing": count(TaskStatus::Doing),
+                "review": count(TaskStatus::Review),
+            })
+        })
+        .collect()
+}
+
 pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
     let here = context::company(global)?;
     match command {
         FoxCommand::List => {
             let foxes = here.foxes();
-            let mut text = String::new();
+            let workers = workers_json(&here);
+            let worker = |id: &str| workers.iter().find(|worker| worker["id"] == id).cloned().unwrap_or_default();
+            let mut text = format!(
+                "{:<16} {:<20} {:<20} {:<10} {:>5} {:>6}  {}\n",
+                "ID", "NAME", "ROLE", "STATUS", "DOING", "REVIEW", "CURRENT TASK"
+            );
+            let mut items = Vec::new();
             for fox in &foxes {
-                text.push_str(&format!("{:<16} {:<20} {}\n", fox.id, fox.name, fox.role.clone().unwrap_or_default()));
+                let now = worker(&fox.id);
+                let current = now["current_task"]["title"].as_str().unwrap_or("-");
+                text.push_str(&format!(
+                    "{:<16} {:<20} {:<20} {:<10} {:>5} {:>6}  {current}\n",
+                    fox.id,
+                    fox.name,
+                    fox.role.clone().unwrap_or_default(),
+                    now["status"].as_str().unwrap_or("idle"),
+                    now["doing"].as_u64().unwrap_or(0),
+                    now["review"].as_u64().unwrap_or(0),
+                ));
+                let mut item = fox_json(&here, fox);
+                for key in ["status", "agent", "session", "current_task", "doing", "review"] {
+                    item[key] = now[key].clone();
+                }
+                items.push(item);
             }
             if foxes.is_empty() {
                 text = format!("No foxes in {} yet.", here.company.name);
             }
-            Ok(Out::new(text, foxes.iter().map(|fox| fox_json(&here, fox)).collect()))
+            Ok(Out::new(text, Value::Array(items)))
         },
         FoxCommand::Show { fox } => {
             let fox = here.fox(&fox)?;

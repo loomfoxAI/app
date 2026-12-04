@@ -22,6 +22,7 @@ mod projects;
 mod skills_sheet;
 mod tasks;
 mod update_card;
+mod workers;
 
 use foxes::NewFoxForm;
 use menu::{AgentSettings, Agents, Menu};
@@ -140,6 +141,7 @@ pub struct Shell {
     updates: update_card::UpdateState,
     tasks: tasks::TaskUi,
     projects: projects::ProjectsUi,
+    workers: workers::WorkersUi,
     activity: activity::ActivityUi,
     panes: pane_view::PanesUi,
     commands: commands_menu::CommandsUi,
@@ -237,6 +239,7 @@ impl Shell {
             skills_sheet: skills_sheet::SkillsSheet::new(cx),
             tasks: tasks::TaskUi::new(cx),
             projects: projects::ProjectsUi::new(cx),
+            workers: workers::WorkersUi::default(),
             activity: activity::ActivityUi::new(),
             panes: pane_view::PanesUi::new(cx),
             commands: commands_menu::CommandsUi::new(cx),
@@ -1141,14 +1144,36 @@ impl Shell {
             if foxes == 1 { "" } else { "es" }
         );
 
-        let mut worktrees: Vec<AnyElement> = Vec::new();
+        // Workers first, then Projects (or the activity list in its place).
+        let mut worktrees: Vec<AnyElement> = self.workers_section(theme, cx);
         if self.activity.showing {
             worktrees.push(self.activity_header(theme, cx));
             worktrees.extend(self.activity_body(theme, cx));
         } else {
             worktrees.push(self.projects_header(theme, cx));
             if !self.company_ui().projects_collapsed {
-                let listed = self.listed_projects();
+                let view = self.view_options();
+                worktrees.extend(self.worker_chip(theme, cx));
+                // While a worker is selected, only projects holding its tasks.
+                let listed: Vec<usize> = self
+                    .listed_projects()
+                    .into_iter()
+                    .filter(|ix| {
+                        view.fox.is_none()
+                            || company.rows.iter().any(|row| row.project == *ix && workers::shown(&view, row))
+                    })
+                    .collect();
+                if view.fox.is_some() && listed.is_empty() {
+                    worktrees.push(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("No tasks yet.")
+                            .into_any_element(),
+                    );
+                }
                 if company.projects.is_empty() {
                     worktrees.push(
                         div()

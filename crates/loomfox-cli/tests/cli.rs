@@ -562,6 +562,20 @@ fn an_agent_works_a_task_from_launch_to_merge() {
         "needs-you"
     );
     assert!(env.ok(&["agent", "read", &session]).contains("You said: looks good"));
+    // The workers: ren needs you on the task; You come first, with nothing running.
+    let foxes = env.json(&["fox", "list"]);
+    let ren = foxes.as_array().unwrap().iter().find(|fox| fox["id"] == "ren").unwrap();
+    assert_eq!((ren["status"].as_str(), ren["doing"].as_u64()), (Some("needs-you"), Some(1)));
+    assert_eq!(ren["current_task"]["title"], "Add SMS reminders");
+    let table = env.ok(&["fox", "list"]);
+    assert!(
+        table
+            .lines()
+            .any(|line| line.starts_with("ren ") && line.contains("needs-you") && line.ends_with("Add SMS reminders")),
+        "{table}"
+    );
+    let workers = env.json(&["agent-context"])["workers"].clone();
+    assert_eq!((workers[0]["id"].as_str(), workers[0]["status"].as_str()), (Some("GOD"), Some("idle")));
     assert!(env.fails(&["agent", "keys", &session, "hyper-x"], 1).contains("Unknown key"));
 
     assert!(env.ok(&["task", "diff", "1"]).contains("+export const reminder"));

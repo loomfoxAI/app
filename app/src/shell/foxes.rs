@@ -92,7 +92,7 @@ fn face(name: &str, portrait: Option<&PathBuf>, size: f32, radius: gpui::Pixels)
 }
 
 /// The user's own face, until "GOD" gets a portrait.
-fn you_avatar(size: f32, theme: &Theme) -> AnyElement {
+pub(super) fn you_avatar(size: f32, theme: &Theme) -> AnyElement {
     div()
         .flex_none()
         .size(px(size))

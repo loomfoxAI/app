@@ -74,8 +74,13 @@ pub fn schema() -> Value {
     })
 }
 
-pub fn agent_context() -> Out {
-    let value = schema();
+/// The CLI's schema, and (when a company is chosen or there is only one) its workers: see
+/// [`crate::data::workers_json`].
+pub fn agent_context(global: &crate::context::Global) -> Out {
+    let mut value = schema();
+    if let Ok(here) = crate::context::company(global) {
+        value["workers"] = Value::Array(crate::data::workers_json(&here));
+    }
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     Out::new(text, value)
 }
