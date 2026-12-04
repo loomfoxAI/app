@@ -115,7 +115,7 @@ fn run(cli: Cli) -> Result<Out> {
         Command::AgentContext => Ok(schema::agent_context(&global)),
         Command::Company { command } => data::company(&global, command),
         Command::Project { command } => data::project(&global, command),
-        Command::Fox { command } => data::fox(&global, command),
+        Command::Worker { command } => data::fox(&global, command),
         Command::Task { command } => data::task(&global, command),
         Command::Approval { command } => approval::approval(&global, command),
         Command::Usage { month } => approval::usage(&global, month),

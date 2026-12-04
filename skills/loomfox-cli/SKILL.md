@@ -1,6 +1,6 @@
 ---
 name: loomfox-cli
-description: Work with Loomfox from the command line through `loomfox`: list and create projects, foxes and tasks, start agents on a task in their own git branch, read and steer their sessions, review the diff and merge. Use when the user mentions Loomfox, a Loomfox task or fox, or asks to hand work to another agent in Loomfox.
+description: Work with Loomfox from the command line through `loomfox`: list and create projects, workers and tasks, start agents on a task in their own git branch, read and steer their sessions, review the diff and merge. Use when the user mentions Loomfox, a Loomfox task or worker, or asks to hand work to another agent in Loomfox.
 ---
 
 # Loomfox CLI
@@ -13,21 +13,22 @@ command for machine-readable output. Errors exit 1 with a message on stderr.
 
 ## Concepts
 
-- **Company**: a folder of projects and foxes. `--company ID` picks one; it is remembered.
+- **Company**: a folder of projects and workers. `--company ID` picks one; it is remembered.
 - **Project**: `code` (a git repository) or `folder`. Named by its id (`loomfox project list`).
 - **Task**: work on a project, named by its number. In a code project a started task has its
   own folder and branch `task/{n}-{slug}`, so tasks never step on each other. Statuses:
   todo, doing, review, done (after merge), discarded.
-- **Fox**: an agent profile (name, role, portrait), named by its id.
+- **Worker**: an AI agent profile (name, role, portrait, skills, memory), named by its id. On
+  disk it lives in `foxes/{id}/fox.toml`; `loomfox fox …` and `--fox` still work as aliases.
 - **Session**: a program in the session host, named by its number (`loomfox agent list`).
 - **Approval**: a decision only the user makes, named by its number (`loomfox approval list`):
-  publishing, hiring a fox, spending past a budget, or any other call that is theirs.
+  publishing, hiring a worker, spending past a budget, or any other call that is theirs.
 
 ## The usual flow
 
 ```sh
 loomfox task create --project booking --title "Add SMS reminders" \
-  --body "Text guests an hour before their booking." --fox ren --agent claude
+  --body "Text guests an hour before their booking." --worker ren --agent claude
 loomfox agent launch --project booking --task 5        # prints the session number
 loomfox agent wait 3 --until idle --timeout 900        # exit 2 on timeout
 loomfox agent read 3 --lines 40                        # the screen, as text
@@ -39,7 +40,7 @@ loomfox task merge 5 --commit-all                      # into its base; folder a
 
 ## Asking the user to decide
 
-When you run as a fox (`LOOMFOX_FOX` is set), ask before anything that leaves the company or
+When you run as a worker (`LOOMFOX_FOX` is set), ask before anything that leaves the company or
 that the user must OK. The request lands in their Needs you inbox; the command returns at once.
 
 ```sh
@@ -51,14 +52,15 @@ loomfox approval request --kind publish --title "Publish Episode 15 to YouTube" 
 loomfox approval show 4                                # status: pending, approved, …
 ```
 
-- Publish only after the user approved, unless your fox's Permissions say "Publish without
+- Publish only after the user approved, unless your worker's Permissions say "Publish without
   asking". If they request changes or decline, the note arrives in your session; do what it
   says and request again if needed.
-- Hiring: `loomfox fox create --name … --role … --reports-to FOX --why "…"` from an agent files
-  a hire approval. The new fox waits ("pending") and can't take tasks until the user approves.
+- Hiring: `loomfox worker create --name … --role … --reports-to ID --why "…"` from an agent
+  files a hire approval. The new worker waits ("pending") and can't take tasks until the user
+  approves.
 - Never run `approval approve`, `decline`, `request-changes` or `snooze`: only the user decides
   ("Only you can decide approvals." is the answer you get).
-- A fox paused at its monthly budget can't be launched; tell the user instead of retrying.
+- A worker paused at its monthly budget can't be launched; tell the user instead of retrying.
 
 ## Rules
 

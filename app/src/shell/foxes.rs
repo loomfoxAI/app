@@ -47,7 +47,7 @@ impl NewFoxForm {
             name: cx.new(|cx| TextInput::new(cx).placeholder("Any name, e.g. Bram")),
             role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. writer, QA, designer")),
             model: cx.new(|cx| TextInput::new(cx).placeholder("default")),
-            memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this fox should always remember.")),
+            memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this worker should always remember.")),
             reports_to: GOD.into(),
             reports_open: false,
             skills: HashSet::new(),
@@ -371,15 +371,15 @@ impl Shell {
                 },
             )))
             .child(
-                Button::new("nf-create", if form.busy { "Creating…" } else { "Create fox" })
+                Button::new("nf-create", if form.busy { "Creating…" } else { "Create worker" })
                     .disabled(form.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.create_new_fox(window, cx))),
             );
         Dialog::new("new-fox", form.open)
             .width(px(520.0))
             .initial_focus(form.name.read(cx).focus_handle(cx))
-            .title("New fox")
-            .description(format!("A fox in {}, with its own skills and memory.", company.name))
+            .title("New worker")
+            .description(format!("A worker in {}, with its own skills and memory.", company.name))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.new_fox.open = false;

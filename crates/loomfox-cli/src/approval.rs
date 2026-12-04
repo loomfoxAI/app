@@ -80,6 +80,7 @@ pub fn approval_json(here: &Here, item: &Approval) -> Value {
         "created": item.created,
         "hire": item.hire.as_ref().map(|hire| json!({
             "fox": hire.fox,
+            "worker": hire.fox,
             "name": hire.name,
             "role": hire.role,
             "reports_to": hire.reports_to,
@@ -140,7 +141,7 @@ pub fn request_hire(
     if let Ok(asker) = here.fox(&from)
         && !asker.may_propose_foxes
     {
-        return Err(format!("{} may not propose new foxes (Permissions in its fox page).", asker.name).into());
+        return Err(format!("{} may not propose new workers (Permissions in its worker page).", asker.name).into());
     }
     if new.reports_to != fox::GOD {
         here.fox(&new.reports_to)?;
@@ -163,7 +164,7 @@ pub fn request_hire(
         &here.company.path,
         &NewApproval {
             kind: Kind::Hire,
-            title: format!("Hire {article} {role} fox"),
+            title: format!("Hire {article} {role} worker"),
             summary: why.trim().to_string(),
             on_approval: format!("{} joins the company and can be given tasks.", new.name),
             requested_by: from,
@@ -187,7 +188,7 @@ pub fn request_hire(
              it can't take tasks before then.",
             filed.n, filed.title, new.name
         ),
-        json!({ "approval": approval_json(here, &filed), "fox": id, "pending": true }),
+        json!({ "approval": approval_json(here, &filed), "fox": id, "worker": id, "pending": true }),
     ))
 }
 
@@ -256,14 +257,14 @@ pub fn approval(global: &Global, command: ApprovalCommand) -> Result<Out> {
         } => {
             let kind = kind_of(kind);
             if kind == Kind::Hire {
-                return Err("Ask for a new fox with `loomfox fox create --name … --role … --why …`; \
+                return Err("Ask for a new worker with `loomfox worker create --name … --role … --why …`; \
                             from an agent it files the hire approval."
                     .into());
             }
             let from = from
                 .or_else(|| agent_session().and_then(|session| session.fox))
                 .or_else(|| std::env::var("LOOMFOX_FOX").ok().filter(|fox| !fox.is_empty()))
-                .ok_or("Say who asks: --from FOX (agents running as a fox get it from LOOMFOX_FOX).")?;
+                .ok_or("Say who asks: --from WORKER (agents running as a worker get it from LOOMFOX_FOX).")?;
             here.fox(&from)?;
             if let Some(project) = &project {
                 here.project(project)?;
@@ -361,7 +362,9 @@ pub fn usage(global: &Global, month: Option<String>) -> Result<Out> {
             budget.map(|limit| format!(" of ${limit:.2}")).unwrap_or_default(),
             if unpriced > 0 { format!("  (+{unpriced} unpriced tokens)") } else { String::new() }
         ));
-        rows.push(json!({ "fox": fox.id, "usd": usd, "budget_usd": budget, "unpriced_tokens": unpriced }));
+        rows.push(
+            json!({ "fox": fox.id, "worker": fox.id, "usd": usd, "budget_usd": budget, "unpriced_tokens": unpriced }),
+        );
     }
-    Ok(Out::new(text, json!({ "month": month, "foxes": rows, "lines": lines.len() })))
+    Ok(Out::new(text, json!({ "month": month, "foxes": rows, "workers": rows, "lines": lines.len() })))
 }

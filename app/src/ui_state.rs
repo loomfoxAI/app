@@ -112,7 +112,7 @@ impl GroupBy {
         match self {
             GroupBy::None => "None",
             GroupBy::Status => "Status",
-            GroupBy::Fox => "Fox",
+            GroupBy::Fox => "Worker",
         }
     }
 }

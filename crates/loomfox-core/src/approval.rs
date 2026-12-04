@@ -351,7 +351,7 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
         }
     }
     if new.kind == Kind::Hire && new.hire.is_none() {
-        return Err("A hire approval needs the proposed fox.".into());
+        return Err("A hire approval needs the proposed worker.".into());
     }
     let dir = dir(company);
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;

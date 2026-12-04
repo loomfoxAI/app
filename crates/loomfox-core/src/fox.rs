@@ -233,7 +233,7 @@ pub fn validate_name(name: &str, existing: &[String]) -> Result<(), String> {
         return Err("Use lowercase letters, digits, - and _ only.".into());
     }
     if existing.iter().any(|fox| fox == name) {
-        return Err(format!("There is already a fox called {name}."));
+        return Err(format!("There is already a worker called {name}."));
     }
     Ok(())
 }
@@ -258,16 +258,16 @@ pub fn validate_display_name(name: &str, others: &[String]) -> Result<String, St
     }
     let lower = name.to_lowercase();
     if others.iter().any(|other| other.trim().to_lowercase() == lower) {
-        return Err(format!("There is already a fox called {name}."));
+        return Err(format!("There is already a worker called {name}."));
     }
     Ok(name.to_string())
 }
 
 /// The id a display name suggests: lowercase ASCII letters and digits, with `-` for anything
-/// else (runs collapsed, none at the ends); `_` and `-` are kept. `fox` when nothing is left
+/// else (runs collapsed, none at the ends); `_` and `-` are kept. `worker` when nothing is left
 /// (an empty or non-Latin name).
 pub fn slug(name: &str) -> String {
-    slug_or(name, "fox")
+    slug_or(name, "worker")
 }
 
 /// [`slug`] with another word for when nothing is left.
@@ -342,9 +342,9 @@ pub fn trash_pending(company: &Path, id: &str, trash: &Path) -> Result<(), Strin
 /// Sets who fox `id` reports to: [`GOD`] (you) or another fox's id.
 pub fn set_reports_to(company: &Path, id: &str, to: &str) -> Result<(), String> {
     if to != GOD {
-        fox_dir(company, to).map_err(|_| format!("There is no fox {to} to report to."))?;
+        fox_dir(company, to).map_err(|_| format!("There is no worker {to} to report to."))?;
         if to == id {
-            return Err("A fox can't report to itself.".into());
+            return Err("A worker can't report to itself.".into());
         }
     }
     set_top_level(&fox_dir(company, id)?.join("fox.toml"), "reports_to", to)
@@ -663,9 +663,9 @@ mod tests {
         assert_eq!(slug("Dr. Ren O'Neil!"), "dr-ren-o-neil");
         assert_eq!(slug("kit_2"), "kit_2");
         assert_eq!(slug("Zoë"), "zo");
-        assert_eq!(slug("きつね"), "fox");
-        assert_eq!(slug(""), "fox");
-        assert_eq!(slug("--"), "fox");
+        assert_eq!(slug("きつね"), "worker");
+        assert_eq!(slug(""), "worker");
+        assert_eq!(slug("--"), "worker");
         let taken = vec!["bram".to_string(), "bram-2".to_string(), "fox".to_string()];
         assert_eq!(unique_id("bram", &taken), "bram-3");
         assert_eq!(unique_id("kit", &taken), "kit");

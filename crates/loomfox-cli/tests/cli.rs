@@ -164,11 +164,11 @@ fn agent_context_is_json_covering_every_command() {
         "project unhide",
         "project trust",
         "project remove",
-        "fox list",
-        "fox show",
-        "fox create",
-        "fox rename",
-        "fox set",
+        "worker list",
+        "worker show",
+        "worker create",
+        "worker rename",
+        "worker set",
         "approval request",
         "approval list",
         "approval show",
@@ -413,15 +413,24 @@ fn foxes_are_made_renamed_and_validated() {
     ]);
     assert_eq!((bram["id"].as_str(), bram["reports_to_name"].as_str()), (Some("bram-okafor"), Some("Ren")));
     assert!(PathBuf::from(bram["portrait"].as_str().unwrap()).exists());
-    assert!(env.fails(&["fox", "create", "--name", "ren"], 1).contains("already a fox called ren"));
-    assert!(env.fails(&["fox", "create", "--name", "Ada", "--reports-to", "nobody"], 1).contains("No fox \"nobody\""));
+    assert!(env.fails(&["fox", "create", "--name", "ren"], 1).contains("already a worker called ren"));
+    assert!(
+        env.fails(&["fox", "create", "--name", "Ada", "--reports-to", "nobody"], 1).contains("No worker \"nobody\"")
+    );
     assert!(
         env.fails(&["fox", "create", "--name", "Ada", "--portrait", "sample:9"], 1).contains("sample:0 to sample:6")
     );
     let renamed = env.json(&["fox", "rename", "kit", "--name", "Kit Mori"]);
     assert_eq!((renamed["id"].as_str(), renamed["name"].as_str()), (Some("kit"), Some("Kit Mori")));
     assert!(env.ok(&["fox", "show", "kit"]).starts_with("Kit Mori (kit)"));
-    assert!(env.fails(&["fox", "show", "../kit"], 1).contains("isn't a fox id"));
+    // `worker` is the documented name; `fox` and `--fox` stay as aliases, and JSON has both keys.
+    assert!(env.ok(&["worker", "list"]).contains("Kit Mori"));
+    assert!(!env.ok(&["--help"]).contains(" fox "));
+    env.booking();
+    let task = env.json(&["task", "create", "--project", "booking", "--title", "Logo", "--worker", "kit"]);
+    assert_eq!((task["worker"].as_str(), task["fox"].as_str()), (Some("kit"), Some("kit")));
+    assert_eq!(task["worker_name"], "Kit Mori");
+    assert!(env.fails(&["fox", "show", "../kit"], 1).contains("isn't a worker id"));
 }
 
 #[test]
@@ -459,7 +468,7 @@ fn tasks_from_creation_to_merge_and_discard() {
     ]);
     assert!(env.fails(&["task", "create", "--project", "booking", "--title", "  "], 1).contains("title"));
     assert!(
-        env.fails(&["task", "create", "--project", "booking", "--title", "X", "--fox", "zed"], 1).contains("No fox")
+        env.fails(&["task", "create", "--project", "booking", "--title", "X", "--fox", "zed"], 1).contains("No worker")
     );
 
     let started = env.json(&["task", "start", "1"]);
@@ -782,7 +791,7 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
             .contains("waiting for your approval")
     );
     let hire = env.json(&["approval", "show", "2"]);
-    assert_eq!((hire["kind"].as_str(), hire["title"].as_str()), (Some("hire"), Some("Hire a Translator fox")));
+    assert_eq!((hire["kind"].as_str(), hire["title"].as_str()), (Some("hire"), Some("Hire a Translator worker")));
     assert_eq!(hire["hire"]["budget_usd"], 40.0);
     assert!(env.ok(&["approval", "approve", "2"]).contains("is hired"));
     let hired = env.json(&["fox", "show", "translator"]);
@@ -792,7 +801,7 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
     // Declining a hire moves the waiting fox to the Trash.
     as_agent(&["fox", "create", "--name", "Narrator", "--reports-to", "kit"]);
     env.ok(&["approval", "decline", "3", "--note", "Not this month."]);
-    assert!(env.fails(&["fox", "show", "narrator"], 1).contains("No fox"));
+    assert!(env.fails(&["fox", "show", "narrator"], 1).contains("No worker"));
     assert!(env.home.join("Trash/fox-narrator").is_dir());
 
     // A broken reporting line blocks tasks until fixed; only you fix it.

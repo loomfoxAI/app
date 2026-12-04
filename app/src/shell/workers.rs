@@ -251,7 +251,7 @@ impl Shell {
         let new_fox = div()
             .id("workers-new-fox")
             .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)))
-            .child(icon_button("workers-new-fox-button", "hdr-workers-new".into(), PLUS, "New fox".into(), theme));
+            .child(icon_button("workers-new-fox-button", "hdr-workers-new".into(), PLUS, "New worker".into(), theme));
         div()
             .flex()
             .items_center()
@@ -281,7 +281,7 @@ impl Shell {
                 this.workers.options_open = *open;
                 cx.notify();
             }))
-            .item(MenuItem::new("Show idle foxes").checked(options.show_idle).on_select(cx.listener(
+            .item(MenuItem::new("Show idle workers").checked(options.show_idle).on_select(cx.listener(
                 |this, _, _, cx| this.update_company_ui(|ui| ui.workers.show_idle = !ui.workers.show_idle, cx),
             )))
             .separator()

@@ -537,7 +537,7 @@ impl Shell {
         let step = self.onboarding.step;
         let (title, line) = match step {
             WELCOME if self.companies.is_empty() => {
-                ("Name your company", "Loomfox keeps your projects, foxes and agents together under a company.")
+                ("Name your company", "Loomfox keeps your projects, workers and agents together under a company.")
             },
             WELCOME => ("Your company", "Loomfox found your company. You can add more later."),
             AGENTS => ("Your agents", "The agents installed on this Mac. Loomfox starts them in your projects."),
@@ -741,9 +741,9 @@ impl Shell {
                             .flex_col()
                             .child(div().font_weight(FontWeight::MEDIUM).child(company.name.clone()))
                             .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                                "{projects} project{} · {foxes} fox{}",
+                                "{projects} project{} · {foxes} worker{}",
                                 if projects == 1 { "" } else { "s" },
-                                if foxes == 1 { "" } else { "es" }
+                                if foxes == 1 { "" } else { "s" }
                             ))),
                     )
                     .when(selected, |this| this.child(icon(CHECK).size(px(16.0)).text_color(brand::apricot())))

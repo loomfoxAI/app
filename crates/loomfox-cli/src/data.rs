@@ -49,7 +49,7 @@ pub fn company(global: &Global, command: CompanyCommand) -> Result<Out> {
                 let projects = here.company.projects().len();
                 let foxes = here.foxes().len();
                 text.push_str(&format!(
-                    "{mark} {:<20} {}  ({projects} projects, {foxes} foxes)\n",
+                    "{mark} {:<20} {}  ({projects} projects, {foxes} workers)\n",
                     here.company.id, here.company.name
                 ));
                 items.push(json!({
@@ -58,6 +58,7 @@ pub fn company(global: &Global, command: CompanyCommand) -> Result<Out> {
                     "path": here.company.path,
                     "projects": projects,
                     "foxes": foxes,
+                    "workers": foxes,
                     "current": Some(&here.company.path) == current.as_ref(),
                 }));
             }
@@ -95,6 +96,7 @@ pub fn company(global: &Global, command: CompanyCommand) -> Result<Out> {
                     "path": here.company.path,
                     "projects": projects,
                     "foxes": foxes,
+                    "workers": foxes,
                 }),
             ))
         },
@@ -385,7 +387,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 items.push(item);
             }
             if foxes.is_empty() {
-                text = format!("No foxes in {} yet.", here.company.name);
+                text = format!("No workers in {} yet.", here.company.name);
             }
             Ok(Out::new(text, Value::Array(items)))
         },
@@ -454,7 +456,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
             }
             fox::create_fox(&here.company.path, &new)?;
             let made = here.fox(&id)?;
-            Ok(Out::new(format!("Created fox {name} ({id})."), fox_json(&here, &made)))
+            Ok(Out::new(format!("Created worker {name} ({id})."), fox_json(&here, &made)))
         },
         FoxCommand::Set { fox, reports_to, monthly_usd } => {
             crate::approval::refuse_agents("Only you can change reporting lines and budgets.")?;
@@ -496,6 +498,8 @@ pub fn task_json(here: &Here, task: &Task) -> Value {
         "status": task.status.as_str(),
         "fox": task.fox,
         "fox_name": task.fox.as_deref().map(|fox| here.fox_name(fox)),
+        "worker": task.fox,
+        "worker_name": task.fox.as_deref().map(|fox| here.fox_name(fox)),
         "agent": task.agent,
         "base": task.base,
         "branch": task.branch,
@@ -609,7 +613,7 @@ fn body_text(body: Option<String>, file: Option<PathBuf>) -> Result<String> {
 fn task_line(here: &Here, task: &Task) -> String {
     let mut text = format!("Task {}: {} · {}\n", task.key, task.title, task.status.label());
     if let Some(fox) = &task.fox {
-        text.push_str(&format!("Fox: {}\n", here.fox_name(fox)));
+        text.push_str(&format!("Worker: {}\n", here.fox_name(fox)));
     }
     if let Some(agent) = &task.agent {
         text.push_str(&format!("Agent: {agent}\n"));

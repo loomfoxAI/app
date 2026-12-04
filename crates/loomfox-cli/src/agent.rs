@@ -70,6 +70,7 @@ fn info_json(info: &Info) -> Value {
         "agent": info.meta["launch"],
         "name": info.meta["name"],
         "fox": info.meta["fox"],
+        "worker": info.meta["fox"],
         "task": info.meta["task"],
         "folder": info.meta["worktree"],
         "session_file": info.meta["session"],
@@ -391,7 +392,7 @@ fn launch_agent(
         let found = here.assignable(fox)?;
         if found.paused_reason.as_deref() == Some("budget") {
             return Err(format!(
-                "{} is paused at its monthly budget; raise the budget in Loomfox (or `loomfox fox set {} --monthly-usd N`) first.",
+                "{} is paused at its monthly budget; raise the budget in Loomfox (or `loomfox worker set {} --monthly-usd N`) first.",
                 found.name, found.id
             )
             .into());
@@ -473,6 +474,7 @@ fn launch_agent(
             "pid": info.pid,
             "agent": spec.id,
             "fox": fox,
+            "worker": fox,
             "project": project.id,
             "task": task.as_ref().map(|item| item.key.clone()),
             "folder": folder,

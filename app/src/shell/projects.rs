@@ -289,13 +289,13 @@ impl Shell {
                 ));
         }
         let name = |fox: &str| if fox == loomfox_core::fox::GOD { "You".to_string() } else { company.fox_name(fox) };
-        let fox_label = view.fox.as_deref().map(name).unwrap_or_else(|| "All foxes".into());
+        let fox_label = view.fox.as_deref().map(name).unwrap_or_else(|| "All workers".into());
         let mut foxes = Submenu::new(format!("Tasks for · {fox_label}")).width(px(200.0));
         let mut choices: Vec<Option<String>> = vec![None];
         choices.push(Some(loomfox_core::fox::GOD.to_string()));
         choices.extend(company.foxes.iter().cloned().map(Some));
         for fox in choices {
-            let label = fox.as_deref().map(name).unwrap_or_else(|| "All foxes".into());
+            let label = fox.as_deref().map(name).unwrap_or_else(|| "All workers".into());
             let picked = view.fox == fox;
             foxes = foxes.item(MenuItem::new(label).radio(picked).on_select(cx.listener(move |this, _, _, cx| {
                 let fox = fox.clone();

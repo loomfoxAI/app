@@ -1,6 +1,6 @@
 # Loomfox (desktop app)
 
-One desktop app with three modes: **Companies** (Slack-like AI companies of foxes), **Code** (an
+One desktop app with three modes: **Companies** (Slack-like AI companies of workers), **Code** (an
 agent development environment, Orca-style) and **Market**. This repository is the skeleton, with
 the Code mode shell first. It is written in Rust with [GPUI](https://www.gpui.rs) and
 [hyuskui](https://ui.hyuskui.com) components.
@@ -188,13 +188,14 @@ Integration tests run `/bin/sh` and check:
 - **Rail** (64px): one avatar per company read from the core, with a tooltip and a `+` button.
   With no companies, the window says where it looked. At launch it selects the first company
   that has a code project.
-- **Sidebar** (260px): the company name and a "N code projects · N foxes" line, then two
+- **Sidebar** (260px): the company name and a "N code projects · N workers" line, then two
   sections.
-  - **Workers ⌄** (foldable; sliders for Show idle foxes, Sort by status or name, Show budget;
-    + for New fox): You first, then every fox, each with its portrait, name and role, what it is
+  - **Workers ⌄** (foldable; sliders for Show idle workers, Sort by status or name, Show budget;
+    + for New worker): You first, then every worker, each with its portrait, name and role, what it is
     doing now ("Claude Code · working · Fix the booking calendar…", or "idle" / "no tasks"),
-    "Doing N · Review N", the needs-you outline, and a warning at 80% of its weekly budget
-    (`budget_tokens` / `budget_used` in `fox.toml`). You own the tasks with no fox and the
+    "Doing N · Review N", the needs-you outline, and a warning at its soft alert (80% by default) of
+    its monthly budget (`[budget] monthly_usd` in `fox.toml`, spend from `usage/{yyyy-mm}.jsonl`).
+    You own the tasks with no worker and the
     project shells. Clicking a worker shows only its tasks under Projects ("Showing ren's
     tasks ×") and opens its latest task; clicking again or × clears it. Its menu (⋯ or
     right-click): New task for it, Edit profile, Skills & memory (its folder in Files), Pause or
@@ -212,7 +213,7 @@ Integration tests run `/bin/sh` and check:
     creates its folder (see loomfox-core) and opens a shell in it. If git refuses, its message
     shows under the project.
 
-  Below the projects is **+ New fox**, then PROJECTS. A company without code projects says "No
+  Below the projects is **+ New worker**, then PROJECTS. A company without code projects says "No
   code projects yet". Rows are read again:
   - off the UI thread every 5 seconds,
   - when the window comes to the front,
@@ -237,7 +238,7 @@ Integration tests run `/bin/sh` and check:
   - the agent's message when a tab needs you, and `IDE ▾`.
 
   For You it shows a placeholder avatar, "You · your shell", the project and `main`. No budget
-  meter is drawn: `fox.toml` has no budget field yet, and there is no per-fox usage data.
+  meter is drawn for you; workers' budgets are in Companies mode.
   Each tab is a **live terminal**:
   - **Tab contents**: a status icon, a shell or agent mark, the fox's avatar (when the tab runs
     as a fox), the title and ×. The title is the program's OSC title, else the program name.
@@ -572,18 +573,21 @@ loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | 
 loomfox project rename ID --name NAME            # display name; the id and folder stay
 loomfox project hide ID | unhide ID              # out of the sidebar, and back
 loomfox project remove ID [--trash]              # files stay; --trash only for projects Loomfox made
-loomfox fox list | show ID                       # list: status, Doing / Review counts, current task
-loomfox fox create --name NAME [--role R] [--reports-to ID] [--portrait sample:N|PATH]
-loomfox fox rename ID --name NAME
-loomfox task list [--project P] [--status S] [--fox F]
+loomfox worker list | show ID                    # list: status, Doing / Review counts, current task
+loomfox worker create --name NAME [--role R] [--reports-to ID] [--portrait sample:N|PATH]
+       [--skill NAME]... [--connector NAME]... [--budget-usd N] [--why TEXT]
+                                                 # from an agent: files a hire approval instead
+loomfox worker rename ID --name NAME
+loomfox worker set ID [--reports-to ID|GOD] [--monthly-usd N]   # you only
+loomfox task list [--project P] [--status S] [--worker W]
 loomfox task show N | start N | diff N
-loomfox task create --project P --title T [--body B | --body-file F] [--fox F] [--agent A] [--start]
+loomfox task create --project P --title T [--body B | --body-file F] [--worker W] [--agent A] [--start]
 loomfox task move N --status todo|doing|review
-loomfox task assign N --fox ID|none
+loomfox task assign N --worker ID|none
 loomfox task merge N [--commit-all]
 loomfox task discard N [--force]
 loomfox agent installed
-loomfox agent launch (--task N --project P | --project P) [--agent claude] [--fox F] [--prompt TEXT]
+loomfox agent launch (--task N --project P | --project P) [--agent claude] [--worker W] [--prompt TEXT]
 loomfox agent list
 loomfox agent read SESSION [--lines N] [--follow]
 loomfox agent send SESSION TEXT [--enter]
@@ -594,7 +598,19 @@ loomfox skills install [--agent claude|codex|cursor|droid|grok|kiro|all] [--forc
 loomfox skills status                            # where the skill is, and whether it is this version
 loomfox setup cli [--target PATH]                # link ~/.local/bin/loomfox
 loomfox setup status                             # the link, the login shell's PATH, the skills
+loomfox approval request --kind publish|budget|decision --title T [--summary S] [--on-approval S]
+       [--risks S] [--file PATH]... [--decide-by TIME] [--channel C] [--project P] [--task N] [--from W]
+loomfox approval list [--all] | show N
+loomfox approval approve N [--note S] | request-changes N --note S | decline N [--note S]
+loomfox approval snooze N [--until TIME]          # deciding is refused inside an agent's session
+loomfox usage [--month 2026-12]                   # API-equivalent dollars per worker, from transcripts
 ```
+
+- **Words.** In the app and the CLI the AI agent is a **worker**; foxes are the art (portraits,
+  the brand mark). `loomfox fox …` and `--fox` still work as hidden aliases of `loomfox worker …`
+  and `--worker`. For one version, `--json` output carries `fox` / `fox_name` / `foxes` keys next
+  to the new `worker` / `worker_name` / `workers` ones; scripts should move to the new keys. On
+  disk nothing changed: `foxes/{id}/fox.toml`, `fox = …` in task files and session records.
 
 - **Output.** Text by default; `--json` on any command prints one JSON document. Failures exit 1
   with a sentence on stderr (and `{"error": ...}` on stdout with `--json`); `agent wait` exits 2

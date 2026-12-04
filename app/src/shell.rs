@@ -1107,7 +1107,7 @@ impl Shell {
 
 fn placeholder_mode(name: &str, theme: &Theme) -> Div {
     let line = match name {
-        "Companies" => "Slack-like AI companies of foxes: channels, foxes and workflows. Coming after Code mode.",
+        "Companies" => "Slack-like AI companies of workers: channels, workers and workflows. Coming after Code mode.",
         _ => "Publish and buy company snapshots. Coming after Companies mode.",
     };
     div()
@@ -1174,9 +1174,9 @@ impl Shell {
         let code_projects = company.code_projects().filter(|(_, project)| !project.hidden).count();
         let foxes = company.foxes.len();
         let subtitle = format!(
-            "{code_projects} code project{} · {foxes} fox{}",
+            "{code_projects} code project{} · {foxes} worker{}",
             if code_projects == 1 { "" } else { "s" },
-            if foxes == 1 { "" } else { "es" }
+            if foxes == 1 { "" } else { "s" }
         );
 
         // Workers first, then Projects (or the activity list in its place).
@@ -1653,7 +1653,7 @@ impl Shell {
                     .child(div().min_w_0().truncate().text_color(brand::fox_orange()).child(needs)),
             )
             .child(
-                Button::new("all-foxes", format!("All {foxes} fox{}", if foxes == 1 { "" } else { "es" }))
+                Button::new("all-foxes", format!("All {foxes} worker{}", if foxes == 1 { "" } else { "s" }))
                     .leading(faces)
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Xs)

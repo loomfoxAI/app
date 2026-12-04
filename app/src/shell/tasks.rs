@@ -276,7 +276,7 @@ impl Shell {
                 ("new-fox-button", project),
                 format!("hdr-newfox-{project}"),
                 USER_PLUS,
-                "New fox".to_string(),
+                "New worker".to_string(),
                 theme,
             ));
         div()
@@ -1257,7 +1257,7 @@ impl Shell {
                 div()
                     .flex()
                     .gap_3()
-                    .child(field("Fox", foxes_menu.into_any_element()))
+                    .child(field("Worker", foxes_menu.into_any_element()))
                     .child(field("Agent", agents_menu.into_any_element())),
             )
             .child(

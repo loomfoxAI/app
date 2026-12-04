@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "loomfox",
     version,
-    about = "Loomfox from the command line: companies, projects, foxes, tasks and agent sessions.",
+    about = "Loomfox from the command line: companies, projects, workers, tasks and agent sessions.",
     after_help = "Data lives in LOOMFOX_ROOT (default ~/loomfox); sessions run in the session host \
                   (LOOMFOX_HOST_DIR). Run `loomfox agent-context` for a JSON description of every command."
 )]
@@ -47,8 +47,9 @@ pub enum Command {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// Foxes (agents with a profile) in the company.
-    Fox {
+    /// Workers (agents with a profile) in the company. `fox` is the old name, still accepted.
+    #[command(alias = "fox")]
+    Worker {
         #[command(subcommand)]
         command: FoxCommand,
     },
@@ -57,12 +58,12 @@ pub enum Command {
         #[command(subcommand)]
         command: TaskCommand,
     },
-    /// Approvals: decisions foxes ask you to make (publishing, hiring, budgets, other calls).
+    /// Approvals: decisions workers ask you to make (publishing, hiring, budgets, other calls).
     Approval {
         #[command(subcommand)]
         command: ApprovalCommand,
     },
-    /// What foxes' agent sessions cost this month, from Claude Code's transcripts.
+    /// What workers' agent sessions cost this month, from Claude Code's transcripts.
     Usage {
         /// A month like 2026-12. Default: this month.
         #[arg(long)]
@@ -89,7 +90,7 @@ pub enum Command {
 pub enum CompanyCommand {
     /// List the companies.
     List,
-    /// A company's projects and foxes.
+    /// A company's projects and workers.
     Show {
         /// Id or name; defaults to the current company.
         company: Option<String>,
@@ -168,53 +169,56 @@ pub enum ProjectCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum FoxCommand {
-    /// List the company's foxes.
+    /// List the company's workers.
     List,
-    /// A fox's profile.
+    /// A worker's profile.
     Show {
-        /// The fox's id.
+        /// The worker's id.
+        #[arg(value_name = "WORKER")]
         fox: String,
     },
-    /// Create a fox.
+    /// Create a worker.
     Create {
         /// Display name; the id is made from it.
         #[arg(long)]
         name: String,
         #[arg(long, default_value = "")]
         role: String,
-        /// A fox id, or GOD (you).
-        #[arg(long, value_name = "FOX", default_value = "GOD")]
+        /// A worker id, or GOD (you).
+        #[arg(long, value_name = "WORKER", default_value = "GOD")]
         reports_to: String,
         /// `sample:0` to `sample:6`, or a PNG, JPEG or WebP file.
         #[arg(long, value_name = "sample:N|PATH")]
         portrait: Option<String>,
-        /// Why the company needs it. From an agent, `fox create` files a hire approval for the
-        /// user instead of making the fox; this is the reason the user reads.
+        /// Why the company needs it. From an agent, `worker create` files a hire approval for the
+        /// user instead of making the worker; this is the reason the user reads.
         #[arg(long, default_value = "")]
         why: String,
-        /// A company or globe skill to copy into the fox (repeat for more).
+        /// A company or globe skill to copy into the worker (repeat for more).
         #[arg(long = "skill", value_name = "NAME")]
         skills: Vec<String>,
         /// A connector it may use, like "Google Drive (read)" (repeat for more).
         #[arg(long = "connector", value_name = "NAME")]
         connectors: Vec<String>,
-        /// The new fox's monthly budget in API-equivalent US dollars.
+        /// The new worker's monthly budget in API-equivalent US dollars.
         #[arg(long, value_name = "USD")]
         budget_usd: Option<u32>,
     },
-    /// Change a fox's display name (its id, folder and branches stay).
+    /// Change a worker's display name (its id, folder and branches stay).
     Rename {
-        /// The fox's id.
+        /// The worker's id.
+        #[arg(value_name = "WORKER")]
         fox: String,
         #[arg(long)]
         name: String,
     },
-    /// Change who a fox reports to, or its monthly budget.
+    /// Change who a worker reports to, or its monthly budget.
     Set {
-        /// The fox's id.
+        /// The worker's id.
+        #[arg(value_name = "WORKER")]
         fox: String,
-        /// A fox id, or GOD (you).
-        #[arg(long, value_name = "FOX")]
+        /// A worker id, or GOD (you).
+        #[arg(long, value_name = "WORKER")]
         reports_to: Option<String>,
         /// Its monthly budget in API-equivalent US dollars.
         #[arg(long, value_name = "USD")]
@@ -226,7 +230,7 @@ pub enum FoxCommand {
 pub enum ApprovalKindArg {
     /// Publishing something outside the company (a video, a post, a release).
     Publish,
-    /// A new fox (filed for you by `fox create` when an agent runs it).
+    /// A new worker (filed for you by `worker create` when an agent runs it).
     Hire,
     /// Spending more than a budget allows.
     Budget,
@@ -266,8 +270,8 @@ pub enum ApprovalCommand {
         /// A task number.
         #[arg(long)]
         task: Option<String>,
-        /// Who asks (a fox id). Default: the fox this session runs as.
-        #[arg(long = "from", value_name = "FOX")]
+        /// Who asks (a worker id). Default: the worker this session runs as.
+        #[arg(long = "from", value_name = "WORKER")]
         from: Option<String>,
     },
     /// Approvals waiting for the user (all of them with --all).
@@ -277,13 +281,13 @@ pub enum ApprovalCommand {
     },
     /// One approval.
     Show { approval: String },
-    /// Approve (the user only). Approving a hire makes the fox.
+    /// Approve (the user only). Approving a hire makes the worker.
     Approve {
         approval: String,
         #[arg(long)]
         note: Option<String>,
     },
-    /// Send it back with what to change (the user only). The note goes to the fox's session.
+    /// Send it back with what to change (the user only). The note goes to the worker's session.
     RequestChanges {
         approval: String,
         #[arg(long)]
@@ -321,8 +325,8 @@ pub enum TaskCommand {
         project: Option<String>,
         #[arg(long, value_enum)]
         status: Option<StatusArg>,
-        /// Only this fox's (an id).
-        #[arg(long)]
+        /// Only this worker's (an id).
+        #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
     },
     /// A task: its status, branch, folder and description.
@@ -345,8 +349,8 @@ pub enum TaskCommand {
         /// Read the description from this file (`-` for stdin).
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
-        /// Assign it to this fox (an id).
-        #[arg(long)]
+        /// Assign it to this worker (an id).
+        #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
         /// The agent to work on it (a catalog id, e.g. claude).
         #[arg(long)]
@@ -369,10 +373,10 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Assign the task to a fox (`none` for nobody).
+    /// Assign the task to a worker (`none` for nobody).
     Assign {
         task: String,
-        #[arg(long)]
+        #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: String,
         #[arg(long)]
         project: Option<String>,
@@ -428,8 +432,8 @@ pub enum AgentCommand {
         /// A catalog id. Default: the task's agent, else claude.
         #[arg(long)]
         agent: Option<String>,
-        /// Run as this fox (an id). Default: the task's fox.
-        #[arg(long)]
+        /// Run as this worker (an id). Default: the task's worker.
+        #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
         /// The first prompt. Default for a task: its title and description.
         #[arg(long)]
