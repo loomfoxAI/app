@@ -523,7 +523,8 @@ impl TerminalView {
     }
 
     /// Pauses (`true`) or resumes the program and everything it started (its process group).
-    /// Never Loomfox's own group, nor a pid not yet known.
+    /// Only a program leading its own group (as a PTY's does, after `setsid`): never Loomfox's
+    /// group nor the session host's, nor a pid not yet known.
     pub fn set_paused(&self, paused: bool) {
         let Some(terminal) = &self.terminal else { return };
         if terminal.exit().is_some() {
@@ -536,7 +537,7 @@ impl TerminalView {
         // SAFETY: plain syscalls on a pid; no memory is shared.
         unsafe {
             let group = libc::getpgid(pid);
-            if group <= 1 || group == libc::getpgrp() {
+            if group != pid || group == libc::getpgrp() {
                 return;
             }
             libc::killpg(group, if paused { libc::SIGSTOP } else { libc::SIGCONT });

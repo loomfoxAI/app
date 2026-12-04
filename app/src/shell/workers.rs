@@ -108,6 +108,8 @@ impl Shell {
 
     fn workers(&self, cx: &gpui::App) -> Vec<Worker> {
         let Some(company) = self.current_company() else { return Vec::new() };
+        // The same rows Projects lists: without the work from before tasks when that is hidden.
+        let hide_legacy = self.view_options().hide_legacy;
         let mut people: Vec<Person> = vec![(GOD.to_string(), "You".to_string(), None, None, None)];
         people.extend(
             company
@@ -118,7 +120,12 @@ impl Shell {
         people
             .into_iter()
             .map(|(id, name, role, portrait, budget)| {
-                let rows: Vec<&WorktreeRow> = company.rows.iter().filter(|row| belongs_to(&id, row)).collect();
+                let rows: Vec<&WorktreeRow> = company
+                    .rows
+                    .iter()
+                    .filter(|row| belongs_to(&id, row))
+                    .filter(|row| !(hide_legacy && row.task.as_ref().is_some_and(|task| task.legacy)))
+                    .collect();
                 let count = |status: TaskStatus| {
                     rows.iter().filter(|row| row.task.as_ref().is_some_and(|task| task.status == status)).count()
                 };
@@ -145,8 +152,13 @@ impl Shell {
                             Some(task) => task.title.clone(),
                             None => company.projects.get(row.project).map(|p| p.name.clone()).unwrap_or_default(),
                         };
-                        let word = if paused { "paused" } else { status.label() };
-                        (status, format!("{agent} · {word} · {what}"))
+                        // An agent named only while one runs; a lone shell at its prompt is idle.
+                        let line = match (paused, status) {
+                            (true, _) => format!("{agent} · paused · {what}"),
+                            (false, SessionStatus::Idle) => format!("idle · {what}"),
+                            (false, status) => format!("{agent} · {} · {what}", status.label()),
+                        };
+                        (status, line)
                     },
                     None if doing + review + todo > 0 => (SessionStatus::Idle, "idle".to_string()),
                     None => (SessionStatus::Idle, "no tasks".to_string()),
@@ -402,20 +414,31 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .relative()
-                            .flex_none()
-                            .size(px(22.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(div().size(px(8.0)).rounded_full().bg(status_color(worker.status)))
-                            // The menu button covers the dot while the row is hovered.
+                            .on_children_prepainted({
+                                let probe = format!("worker-menu-{}", if you { "you" } else { worker.id.as_str() });
+                                move |bounds, _, _| {
+                                    if let Some(bounds) = bounds.first() {
+                                        crate::probe::record(probe.clone(), *bounds);
+                                    }
+                                }
+                            })
                             .child(
                                 div()
-                                    .absolute()
-                                    .top_0()
-                                    .left_0()
-                                    .child(self.worker_menu(ix, worker, &group, theme, cx)),
+                                    .relative()
+                                    .flex_none()
+                                    .size(px(22.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(div().size(px(8.0)).rounded_full().bg(status_color(worker.status)))
+                                    // The menu button covers the dot while the row is hovered.
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left_0()
+                                            .child(self.worker_menu(ix, worker, &group, theme, cx)),
+                                    ),
                             ),
                     ),
             )
@@ -431,28 +454,30 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.workers.menu.as_deref() == Some(worker.id.as_str());
-        let probe = format!("worker-menu-{}", if worker.id == GOD { "you" } else { worker.id.as_str() });
-        let trigger = div()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .child(
-                div()
-                    .id(("worker-menu-trigger", ix))
-                    .size(px(22.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .bg(brand::panel_raised())
-                    .hover(|style| style.bg(brand::panel()))
-                    .when(!open, |this| this.invisible().group_hover(group.to_string(), |s| s.visible()))
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(icon(ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
-            );
+        let trigger = div().child(
+            div()
+                .id(("worker-menu-trigger", ix))
+                .size(px(22.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .bg(brand::panel_raised())
+                .hover(|style| style.bg(brand::panel()))
+                .when(!open, |this| this.invisible().group_hover(group.to_string(), |s| s.visible()))
+                // Opens here, on the press, so the row underneath is not selected.
+                .on_mouse_down(gpui::MouseButton::Left, {
+                    let id = worker.id.clone();
+                    cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.workers.menu =
+                            if this.workers.menu.as_ref() == Some(&id) { None } else { Some(id.clone()) };
+                        cx.notify();
+                    })
+                })
+                .child(icon(ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
+        );
         let id = worker.id.clone();
         let close = |this: &mut Shell| this.workers.menu = None;
         let mut menu = DropdownMenu::new(("worker-menu", ix), open)
@@ -463,7 +488,12 @@ impl Shell {
             .on_open_change(cx.listener({
                 let id = id.clone();
                 move |this, open: &bool, _, cx| {
-                    this.workers.menu = open.then(|| id.clone());
+                    // Closing one menu never closes another that just opened.
+                    if *open {
+                        this.workers.menu = Some(id.clone());
+                    } else if this.workers.menu.as_ref() == Some(&id) {
+                        this.workers.menu = None;
+                    }
                     cx.notify();
                 }
             }));
@@ -498,12 +528,9 @@ impl Shell {
             })))
             .item(MenuItem::new("Skills & memory").on_select(cx.listener({
                 let id = id.clone();
-                move |this, _, _, cx| {
+                move |this, _, window, cx| {
                     close(this);
-                    let folder = this.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.path.clone());
-                    if let Some(folder) = folder {
-                        this.reveal(folder, cx);
-                    }
+                    this.open_skills_sheet(id.clone(), window, cx);
                 }
             })))
             .separator()
