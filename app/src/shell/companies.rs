@@ -7,7 +7,8 @@
 //! [`crate::data::HomeView`]; the inbox, approval cards, worker page and org chart are in
 //! `companies_pages.rs`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
@@ -210,6 +211,86 @@ pub(super) struct CompaniesUi {
     pub worker_tab: usize,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
+    /// Hard stops already written (or tried) this month, by (month, company, worker): a write
+    /// that fails isn't retried on every refresh.
+    pub budget_tried: HashSet<(String, PathBuf, String)>,
+    /// Hard stops that couldn't be written, by (company, worker): shown in Needs you.
+    pub pause_failed: HashMap<(PathBuf, String), String>,
+    /// The last agent launch refused for a budget, shown above the tabs in Code mode.
+    pub launch_refused: Option<String>,
+}
+
+/// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
+/// `"budget"` (not yet tried this month, and not under a stricter manual pause).
+#[derive(Debug, PartialEq)]
+pub(super) struct BudgetStop {
+    pub company: PathBuf,
+    pub id: String,
+    pub name: String,
+    pub write: bool,
+}
+
+/// Every company's workers past a hard stop. `over_budget` decides, whatever `paused_reason`
+/// says: another reason gives way to `"budget"`, a manual pause stays (it is stricter), and
+/// either way the worker's live sessions are paused.
+pub(super) fn budget_stops(
+    companies: &[CompanyView],
+    tried: &HashSet<(String, PathBuf, String)>,
+    month: &str,
+) -> Vec<BudgetStop> {
+    companies
+        .iter()
+        .flat_map(|company| {
+            company.profiles.iter().filter(|fox| over_budget(fox)).map(move |fox| {
+                let reason = fox.paused_reason.as_deref();
+                let write = reason != Some("budget")
+                    && reason != Some("manual")
+                    && !tried.contains(&(month.to_string(), company.path.clone(), fox.id.clone()));
+                BudgetStop { company: company.path.clone(), id: fox.id.clone(), name: fox.name.clone(), write }
+            })
+        })
+        .collect()
+}
+
+/// Writes the stops that need it, each at most once a month. True when one took, so one
+/// refresh is due; failures are kept for Needs you ("Couldn't pause …").
+pub(super) fn write_budget_stops(
+    stops: &[BudgetStop],
+    month: &str,
+    tried: &mut HashSet<(String, PathBuf, String)>,
+    failed: &mut HashMap<(PathBuf, String), String>,
+) -> bool {
+    let mut wrote = false;
+    for stop in stops.iter().filter(|stop| stop.write) {
+        tried.insert((month.to_string(), stop.company.clone(), stop.id.clone()));
+        let key = (stop.company.clone(), stop.id.clone());
+        match fox::set_paused_reason(&stop.company, &stop.id, Some("budget")) {
+            Ok(()) => {
+                wrote = true;
+                failed.remove(&key);
+            },
+            Err(error) => {
+                failed.insert(key, format!("Couldn't pause {}: {error}", stop.name));
+            },
+        }
+    }
+    wrote
+}
+
+/// SIGSTOPs (or SIGCONTs) a host session's process group, as a paused tab does.
+fn signal_group(pid: u32, paused: bool) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return };
+    if pid <= 1 {
+        return;
+    }
+    // SAFETY: plain syscalls on a pid; no memory is shared.
+    unsafe {
+        let group = libc::getpgid(pid);
+        if group != pid || group == libc::getpgrp() {
+            return;
+        }
+        libc::killpg(group, if paused { libc::SIGSTOP } else { libc::SIGCONT });
+    }
 }
 
 /// Something waiting on you.
@@ -664,7 +745,11 @@ impl Shell {
                     fox.name.clone(),
                     fox.portrait.clone(),
                     format!("Raise {}'s budget", fox.name),
-                    format!("paused at its {} monthly budget", dollars(limit)),
+                    self.co
+                        .pause_failed
+                        .get(&(company.path.clone(), fox.id.clone()))
+                        .cloned()
+                        .unwrap_or_else(|| format!("paused at its {} monthly budget", dollars(limit))),
                     "Raise budget",
                 )
             },
@@ -774,13 +859,28 @@ impl Shell {
     /// Sets the worker's monthly budget to `usd`, clears its pause and resumes its agents.
     pub(super) fn raise_and_resume(&mut self, id: &str, usd: f64, cx: &mut Context<Self>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        // Only a limit above the spend lifts the stop; a manual pause stays.
+        let profile = self.current_company().and_then(|c| c.profile(id));
+        let manual = profile.and_then(|fox| fox.paused_reason.as_deref()) == Some("manual");
+        let name = profile.map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
         let result =
-            fox::set_monthly_budget(&company, id, usd).and_then(|()| fox::set_paused_reason(&company, id, None));
+            fox::set_monthly_budget(&company, id, usd).and_then(|()| {
+                match loomfox_core::usage::launch_refusal(&company, id) {
+                    Some(_) => Err(format!("{name} has spent {} or more; raise the budget above that.", dollars(usd))),
+                    None if manual => Ok(()),
+                    None => fox::set_paused_reason(&company, id, None),
+                }
+            });
+        let month = loomfox_core::usage::this_month();
+        self.co.budget_tried.remove(&(month, company.clone(), id.to_string()));
+        self.co.pause_failed.remove(&(company.clone(), id.to_string()));
         match result {
             Ok(()) => {
                 self.co.kept_paused.remove(id);
                 self.co.error = None;
-                self.set_worker_paused(id, false, cx);
+                if !manual {
+                    self.set_worker_paused(id, false, cx);
+                }
             },
             Err(error) => self.co.error = Some(error),
         }
@@ -791,6 +891,11 @@ impl Shell {
     /// Clears a pause that wasn't a budget's.
     pub(super) fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        if let Some(refusal) = loomfox_core::usage::launch_refusal(&company, id) {
+            self.co.error = Some(refusal);
+            cx.notify();
+            return;
+        }
         match fox::set_paused_reason(&company, id, None) {
             Ok(()) => self.set_worker_paused(id, false, cx),
             Err(error) => self.co.error = Some(error),
@@ -799,31 +904,53 @@ impl Shell {
         cx.notify();
     }
 
-    /// The budget hard stop: a worker at its limit with `hard_stop` gets `paused_reason =
-    /// "budget"` and its agent tabs paused, once. Runs after every refresh; raising the budget
-    /// (or editing `fox.toml`) lets it work again.
+    /// The budget hard stop, in every company: a worker at its limit with `hard_stop` gets
+    /// `paused_reason = "budget"` (written once a month; a failure shows in Needs you) and its
+    /// live agent sessions paused, wherever they run. Runs after every load; never reloads
+    /// itself: one refresh is scheduled, only when a write took.
     pub(super) fn enforce_budgets(&mut self, cx: &mut Context<Self>) {
-        let stopped: Vec<(std::path::PathBuf, String)> = self
-            .companies
-            .iter()
-            .flat_map(|company| {
-                company
-                    .profiles
-                    .iter()
-                    .filter(|fox| over_budget(fox) && fox.paused_reason.is_none())
-                    .map(|fox| (company.path.clone(), fox.id.clone()))
-            })
-            .collect();
-        if stopped.is_empty() {
+        let month = loomfox_core::usage::this_month();
+        let stops = budget_stops(&self.companies, &self.co.budget_tried, &month);
+        if stops.is_empty() {
             return;
         }
+        let wrote = write_budget_stops(&stops, &month, &mut self.co.budget_tried, &mut self.co.pause_failed);
         let current = self.current_company().map(|company| company.path.clone());
-        for (company, id) in &stopped {
-            if fox::set_paused_reason(company, id, Some("budget")).is_ok() && current.as_ref() == Some(company) {
-                self.set_worker_paused(id, true, cx);
-            }
+        for stop in stops.iter().filter(|stop| Some(&stop.company) == current.as_ref()) {
+            self.set_worker_paused(&stop.id, true, cx);
         }
-        self.reload(cx);
+        // Sessions in every company, tabs or not: the host knows each one's folder and worker.
+        let targets: Vec<(String, Vec<PathBuf>, PathBuf)> = stops
+            .iter()
+            .map(|stop| {
+                let company = self.companies.iter().find(|company| company.path == stop.company);
+                let rows = company.map(|company| company.rows.iter().map(|row| row.path.clone()).collect());
+                (stop.id.clone(), rows.unwrap_or_default(), stop.company.clone())
+            })
+            .collect();
+        if let Some(host) = crate::host::shared() {
+            cx.background_executor()
+                .spawn(async move {
+                    for info in host.list().unwrap_or_default() {
+                        if info.exited.is_some() || info.meta.get("launch").and_then(|v| v.as_str()) == Some("shell") {
+                            continue;
+                        }
+                        let fox = info.meta.get("fox").and_then(|v| v.as_str());
+                        let dir = info.meta.get("worktree").and_then(|v| v.as_str()).map(PathBuf::from);
+                        let hit = targets.iter().any(|(id, rows, company)| {
+                            fox == Some(id.as_str())
+                                && dir.as_ref().is_some_and(|dir| rows.contains(dir) || dir.starts_with(company))
+                        });
+                        if hit {
+                            signal_group(info.pid, true);
+                        }
+                    }
+                })
+                .detach();
+        }
+        if wrote {
+            self.refresh(cx);
+        }
     }
 
     fn stop_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1060,7 +1187,10 @@ pub(super) fn manager_name(company: &CompanyView, fox: &FoxView) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{and_list, dollars, elapsed, month_name};
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+
+    use super::{and_list, budget_stops, dollars, elapsed, month_name, write_budget_stops};
 
     #[test]
     fn home_words() {
@@ -1071,5 +1201,110 @@ mod tests {
         assert_eq!(elapsed(0, 125 * 60), "2 h 5 min");
         assert_eq!(and_list(&["Piper".into(), "Reed".into()]), "Piper and Reed");
         assert_eq!(and_list(&["Kit".into(), "Mika".into(), "Ren".into()]), "Kit, Mika and Ren");
+    }
+
+    /// A root with two companies, each with one worker past a $60 hard stop.
+    fn two_companies(reason_b: &str) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let month = loomfox_core::usage::this_month();
+        for (company, fox, name, extra) in
+            [("alpha", "sora", "Sora", String::new()), ("beta", "ren", "Ren", reason_b.to_string())]
+        {
+            let dir = root.path().join("globes/demo/companies").join(company);
+            std::fs::create_dir_all(dir.join("foxes").join(fox)).unwrap();
+            std::fs::create_dir_all(dir.join("usage")).unwrap();
+            std::fs::write(
+                dir.join("foxes").join(fox).join("fox.toml"),
+                format!("name = \"{name}\"\nreports_to = \"GOD\"\n{extra}\n[budget]\nmonthly_usd = 60\n"),
+            )
+            .unwrap();
+            let line = format!(
+                r#"{{"fox":"{fox}","session":"s1","model":"claude-sonnet-4-5","input":1,"output":1,"cache_write":0,"cache_read":0,"usd":61.4}}"#
+            );
+            std::fs::write(dir.join("usage").join(format!("{month}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        root
+    }
+
+    fn reason(root: &std::path::Path, company: &str, fox: &str) -> String {
+        std::fs::read_to_string(
+            root.join("globes/demo/companies").join(company).join("foxes").join(fox).join("fox.toml"),
+        )
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("paused_reason = ").map(str::to_string))
+        .unwrap_or_default()
+    }
+
+    /// apply → enforce → (one refresh when a write took) → apply …, counted.
+    fn applies_until_quiet(
+        root: &std::path::Path,
+        tried: &mut HashSet<(String, PathBuf, String)>,
+        failed: &mut HashMap<(PathBuf, String), String>,
+    ) -> usize {
+        let month = loomfox_core::usage::this_month();
+        let mut applies = 0;
+        loop {
+            applies += 1;
+            assert!(applies <= 5, "the hard stop keeps reloading");
+            let companies = crate::data::load(Some(root.to_path_buf()));
+            let stops = budget_stops(&companies, tried, &month);
+            if !write_budget_stops(&stops, &month, tried, failed) {
+                return applies;
+            }
+        }
+    }
+
+    #[test]
+    fn a_worker_over_budget_in_a_company_not_shown_is_paused_too() {
+        let root = two_companies("paused_reason = \"vacation\"");
+        let (mut tried, mut failed) = (HashSet::new(), HashMap::new());
+        let companies = crate::data::load(Some(root.path().to_path_buf()));
+        assert_eq!(companies.len(), 2);
+        let stops = budget_stops(&companies, &tried, &loomfox_core::usage::this_month());
+        assert_eq!(stops.iter().map(|stop| stop.id.as_str()).collect::<Vec<_>>(), ["sora", "ren"]);
+        // One write each, then one refresh that finds nothing left to write.
+        assert_eq!(applies_until_quiet(root.path(), &mut tried, &mut failed), 2);
+        assert_eq!(reason(root.path(), "alpha", "sora"), "\"budget\"");
+        // Another reason gives way to the budget's.
+        assert_eq!(reason(root.path(), "beta", "ren"), "\"budget\"");
+        assert!(failed.is_empty());
+    }
+
+    #[test]
+    fn a_manual_pause_stays_but_its_sessions_still_stop() {
+        let root = two_companies("paused_reason = \"manual\"");
+        let companies = crate::data::load(Some(root.path().to_path_buf()));
+        let stops = budget_stops(&companies, &HashSet::new(), &loomfox_core::usage::this_month());
+        let ren = stops.iter().find(|stop| stop.id == "ren").unwrap();
+        assert!(!ren.write, "a manual pause is stricter and stays");
+        let beta = root.path().join("globes/demo/companies/beta");
+        assert_eq!(
+            loomfox_core::usage::launch_refusal(&beta, "ren").as_deref(),
+            Some("Ren is over budget. Raise the budget to continue.")
+        );
+    }
+
+    #[test]
+    fn a_hard_stop_that_cannot_be_written_does_not_loop() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = two_companies("");
+        let dir = root.path().join("globes/demo/companies/alpha/foxes/sora");
+        std::fs::set_permissions(dir.join("fox.toml"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (mut tried, mut failed) = (HashSet::new(), HashMap::new());
+        // Ren's write takes (one refresh); Sora's fails once and isn't tried again.
+        let first = applies_until_quiet(root.path(), &mut tried, &mut failed);
+        let again = applies_until_quiet(root.path(), &mut tried, &mut failed);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((first, again), (2, 1));
+        let key = (root.path().join("globes/demo/companies/alpha"), "sora".to_string());
+        let message = failed.get(&key).cloned().unwrap_or_default();
+        assert!(message.starts_with("Couldn't pause Sora: "), "{message}");
+        assert_eq!(reason(root.path(), "alpha", "sora"), "");
+        // Tried this month: not written again on later loads.
+        let companies = crate::data::load(Some(root.path().to_path_buf()));
+        let stops = budget_stops(&companies, &tried, &loomfox_core::usage::this_month());
+        assert!(stops.iter().all(|stop| !stop.write));
     }
 }

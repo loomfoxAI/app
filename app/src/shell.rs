@@ -448,6 +448,19 @@ impl Shell {
         let Some(row) = self.rows().iter().find(|row| row.path == path).cloned() else {
             return;
         };
+        // The budget hard stop, checked at the launch itself whatever `paused_reason` says.
+        let company = self.current_company().map(|company| company.path.clone());
+        if let (Launch::Agent(_), Some(fox), Some(company)) = (&launch, &fox, &company)
+            && let Some(refusal) = loomfox_core::usage::launch_refusal(company, fox)
+        {
+            eprintln!("loomfox: {refusal}");
+            self.co.launch_refused = Some(refusal);
+            cx.notify();
+            return;
+        }
+        if matches!(launch, Launch::Agent(_)) {
+            self.co.launch_refused = None;
+        }
         let Some(company) = self.current_company() else {
             return;
         };
@@ -1520,6 +1533,18 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
+            .when_some(self.co.launch_refused.clone(), |this, refusal| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .text_sm()
+                        .text_color(brand::apricot())
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(refusal),
+                )
+            })
             .child(div().flex_1().min_h_0().flex().child(self.panes_view(theme, cx)))
     }
 

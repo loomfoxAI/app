@@ -390,6 +390,9 @@ fn launch_agent(
     let fox = fox.or_else(|| task.as_ref().and_then(|item| item.fox.clone()));
     if let Some(fox) = &fox {
         let found = here.assignable(fox)?;
+        if let Some(refusal) = loomfox_core::usage::launch_refusal(&here.company.path, &found.id) {
+            return Err(refusal.into());
+        }
         if found.paused_reason.as_deref() == Some("budget") {
             return Err(format!(
                 "{} is paused at its monthly budget; raise the budget in Loomfox (or `loomfox worker set {} --monthly-usd N`) first.",

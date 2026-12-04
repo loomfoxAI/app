@@ -470,6 +470,35 @@ pub fn budget_settings(path: &Path) -> Option<BudgetSettings> {
     (monthly_usd > 0.0).then_some(BudgetSettings { monthly_usd, soft_alert_pct, hard_stop })
 }
 
+/// Whether `fox` is at or past a monthly budget with a hard stop: its `fox.toml` `[budget]`
+/// against this month's spend. Its `paused_reason` doesn't matter: only raising the limit above
+/// the spend lifts the stop.
+pub fn over_budget(company: &Path, fox: &str) -> bool {
+    over_budget_in(company, fox, &this_month())
+}
+
+fn over_budget_in(company: &Path, fox: &str, month: &str) -> bool {
+    let Some(settings) = budget_settings(&company.join("foxes").join(fox).join("fox.toml")) else { return false };
+    let spent = spend_by_fox(company, month).get(fox).copied().unwrap_or(0.0);
+    settings.hard_stop && (spent * 100.0).round() >= (settings.monthly_usd * 100.0).round()
+}
+
+/// Why `fox` can't start an agent session: over its budget. Every launch path asks this.
+pub fn launch_refusal(company: &Path, fox: &str) -> Option<String> {
+    over_budget(company, fox).then(|| {
+        let name = crate::read_toml_str(&company.join("foxes").join(fox).join("fox.toml"), "name")
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| fox.to_string());
+        refusal(&name)
+    })
+}
+
+/// "{name} is over budget. Raise the budget to continue."
+pub fn refusal(name: &str) -> String {
+    format!("{name} is over budget. Raise the budget to continue.")
+}
+
 /// The "Raise to X" a hard stop suggests: half again the limit, rounded to whole dollars (to
 /// tens above $100).
 pub fn suggested_raise(limit: f64) -> f64 {
@@ -568,5 +597,29 @@ mod tests {
         assert_eq!(suggested_raise(60.0), 90.0);
         assert_eq!(suggested_raise(300.0), 450.0);
         assert_eq!(suggested_raise(75.0), 110.0);
+    }
+
+    #[test]
+    fn a_worker_over_its_hard_stop_cannot_launch_whatever_its_paused_reason() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = tmp.path();
+        let fox = company.join("foxes/sora");
+        std::fs::create_dir_all(&fox).unwrap();
+        let toml = fox.join("fox.toml");
+        std::fs::write(&toml, "name = \"Sora\"\npaused_reason = \"manual\"\n\n[budget]\nmonthly_usd = 60\n").unwrap();
+        std::fs::create_dir_all(dir(company)).unwrap();
+        let line = r#"{"fox":"sora","session":"s1","model":"claude-sonnet-4-5","input":1,"output":1,"cache_write":0,"cache_read":0,"usd":61.4}"#;
+        std::fs::write(month_file(company, &this_month()), format!("{line}\n")).unwrap();
+        assert_eq!(
+            launch_refusal(company, "sora").as_deref(),
+            Some("Sora is over budget. Raise the budget to continue.")
+        );
+        // Raising the limit above the spend is the way back.
+        crate::fox::set_monthly_budget(company, "sora", 90.0).unwrap();
+        assert_eq!(launch_refusal(company, "sora"), None);
+        // No hard stop: it keeps working.
+        std::fs::write(&toml, "name = \"Sora\"\n\n[budget]\nmonthly_usd = 60\nhard_stop = false\n").unwrap();
+        assert_eq!(launch_refusal(company, "sora"), None);
+        assert_eq!(launch_refusal(company, "nobody"), None);
     }
 }
