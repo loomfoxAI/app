@@ -213,7 +213,9 @@ Integration tests run `/bin/sh` and check:
     Sidebar, Remove Project…. Git runs in every project; a repository's own hooks and filters
     run only when it is trusted: Loomfox made it, the user ticked "Run this repository's own git
     hooks and filters" when cloning or adding it, or allowed them from this menu. Background
-    status never runs them.
+    status never runs them. In a repository not trusted yet, no `.gitattributes` applies (git 2.40 or
+    later) and every driver its config or `info/attributes` names is switched off; one whose
+    settings include other files gets no git at all until its hooks are allowed.
   - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
     portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
     line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row
