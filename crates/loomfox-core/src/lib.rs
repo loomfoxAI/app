@@ -24,6 +24,7 @@ pub mod fs;
 pub mod git;
 pub mod project;
 mod resolve;
+pub mod skills;
 pub mod task;
 pub mod time;
 

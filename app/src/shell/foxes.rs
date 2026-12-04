@@ -462,38 +462,46 @@ impl Shell {
         );
 
         let counts = profile.map(|profile| {
-            let by_level = |items: &[(String, Level)]| {
-                [Level::Fox, Level::Company, Level::Globe]
-                    .into_iter()
-                    .filter_map(|level| {
-                        let names: Vec<&str> =
-                            items.iter().filter(|(_, l)| *l == level).map(|(name, _)| name.as_str()).collect();
-                        (!names.is_empty()).then(|| format!("{}: {}", level_name(level), names.join(", ")))
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ")
+            let id = profile.id.clone();
+            let label = if profile.skills.is_empty() && profile.memories.is_empty() {
+                "Add skills".to_string()
+            } else {
+                format!(
+                    "{} · {}",
+                    plural(profile.skills.len(), "skill", "skills"),
+                    plural(profile.memories.len(), "memory", "memories")
+                )
             };
-            let tip = format!(
-                "Skills: {}. Memories: {}.",
-                Some(by_level(&profile.skills)).filter(|text| !text.is_empty()).unwrap_or_else(|| "none".into()),
-                Some(by_level(&profile.memories)).filter(|text| !text.is_empty()).unwrap_or_else(|| "none".into()),
-            );
-            Tooltip::new("fox-counts-tip", tip).trigger(
+            Tooltip::new("fox-counts-tip", "Manage skills & memories").trigger(
                 div()
-                    .id("fox-counts")
-                    .flex_none()
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(999.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "{} · {}",
-                        plural(profile.skills.len(), "skill", "skills"),
-                        plural(profile.memories.len(), "memory", "memories")
-                    )),
+                    .on_children_prepainted(|bounds, _, _| {
+                        if let Some(bounds) = bounds.first() {
+                            crate::probe::record("fox-counts", *bounds);
+                        }
+                    })
+                    .child(
+                        div()
+                            .id("fox-counts")
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .pl_2()
+                            .pr_1()
+                            .py(px(2.0))
+                            .rounded(px(999.0))
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .cursor_pointer()
+                            .hover(|style| style.bg(brand::panel_raised()).text_color(theme.foreground))
+                            .child(label)
+                            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_skills_sheet(id.clone(), window, cx)
+                            })),
+                    ),
             )
         });
 

@@ -19,6 +19,7 @@ mod menu;
 mod pane_view;
 mod portraits;
 mod projects;
+mod skills_sheet;
 mod tasks;
 mod update_card;
 
@@ -135,6 +136,7 @@ pub struct Shell {
     agent_settings: AgentSettings,
     new_fox: NewFoxForm,
     profile: portraits::ProfileForm,
+    skills_sheet: skills_sheet::SkillsSheet,
     updates: update_card::UpdateState,
     tasks: tasks::TaskUi,
     projects: projects::ProjectsUi,
@@ -232,6 +234,7 @@ impl Shell {
             new_fox: NewFoxForm::new(cx),
             updates: update_card::UpdateState::new(),
             profile: portraits::ProfileForm::new(cx),
+            skills_sheet: skills_sheet::SkillsSheet::new(cx),
             tasks: tasks::TaskUi::new(cx),
             projects: projects::ProjectsUi::new(cx),
             activity: activity::ActivityUi::new(),
@@ -255,6 +258,9 @@ impl Shell {
             async {}
         });
         shell._subscriptions.push(quit);
+        // The Library list narrows as its search is typed in.
+        let filter = cx.subscribe(&shell.skills_sheet.filter, |_, _, _: &InputEvent, cx| cx.notify());
+        shell._subscriptions.push(filter);
         if std::env::var_os("LOOMFOX_LOG_UPDATE").is_some() {
             eprintln!("loomfox: started pid {} build {}", std::process::id(), crate::update::BUILD_ID);
         }
@@ -876,6 +882,11 @@ impl Shell {
         self.open_submenu_for(id, cx);
     }
 
+    /// Opens the Skills & memories sheet of the fox with this id.
+    pub fn show_skills_sheet(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_skills_sheet(fox.to_string(), window, cx);
+    }
+
     pub fn show_agent_settings(&mut self, cx: &mut Context<Self>) {
         self.open_agent_settings(cx);
     }
@@ -1167,6 +1178,7 @@ impl Shell {
         worktrees.push(div().h(px(4.0)).into_any_element());
         worktrees.push(self.new_fox_dialog(theme, cx));
         worktrees.push(self.profile_dialog(theme, cx));
+        worktrees.push(self.skills_sheet_dialog(theme, cx));
         worktrees.push(self.new_task_dialog(theme, cx));
         worktrees.push(self.new_project_dialog(theme, cx));
         worktrees.push(self.merge_dialog(theme, cx));

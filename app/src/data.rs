@@ -39,6 +39,8 @@ pub struct FoxView {
     pub id: String,
     /// The display name, shown wherever people read it.
     pub name: String,
+    /// `foxes/{id}/`.
+    pub path: PathBuf,
     pub role: Option<String>,
     pub portrait: Option<PathBuf>,
     /// The skills and memories the fox sees, with the level each comes from.
@@ -143,6 +145,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
                 id: fox.id,
                 name: fox.name,
+                path: fox.path,
                 role: fox.role,
                 portrait: fox.portrait.filter(|path| path.is_file()),
             }

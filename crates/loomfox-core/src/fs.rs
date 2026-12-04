@@ -73,6 +73,25 @@ pub fn is_regular_file(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
 }
 
+/// Copies a file or folder to `target`. Symlinks inside are skipped, so a link can't pull in
+/// files from elsewhere, and every target is created fresh (`create_dir`, `create_new`), so
+/// nothing is written through a link at the target.
+pub fn copy_fresh(source: &Path, target: &Path) -> std::io::Result<()> {
+    let kind = std::fs::symlink_metadata(source)?.file_type();
+    if kind.is_dir() {
+        std::fs::create_dir(target)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            copy_fresh(&entry.path(), &target.join(entry.file_name()))?;
+        }
+    } else if kind.is_file() {
+        let mut from = std::fs::File::open(source)?;
+        let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+        std::io::copy(&mut from, &mut to)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

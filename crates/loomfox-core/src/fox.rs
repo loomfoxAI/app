@@ -329,29 +329,12 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
         } else {
             skill.path.clone()
         };
+        // The skill itself when the entry is a link, so a linked skill is copied, not skipped.
+        let source = source.canonicalize().unwrap_or(source);
         let target = dir.join("skills").join(source.file_name().unwrap_or_default());
-        copy(&source, &target).map_err(|error| format!("copying skill {}: {error}", skill.name))?;
+        crate::fs::copy_fresh(&source, &target).map_err(|error| format!("copying skill {}: {error}", skill.name))?;
     }
     Ok(dir)
-}
-
-/// Copies a skill file or folder into the new fox's `skills/`. Symlinks in the source are skipped,
-/// so a link can't pull in files from outside the skills folder, and every target is created
-/// fresh (`create_dir`, `create_new`), so nothing is written through a link at the target.
-fn copy(source: &Path, target: &Path) -> std::io::Result<()> {
-    let kind = std::fs::symlink_metadata(source)?.file_type();
-    if kind.is_dir() {
-        std::fs::create_dir(target)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            copy(&entry.path(), &target.join(entry.file_name()))?;
-        }
-    } else if kind.is_file() {
-        let mut from = std::fs::File::open(source)?;
-        let mut to = std::fs::OpenOptions::new().write(true).create_new(true).open(target)?;
-        std::io::copy(&mut from, &mut to)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
