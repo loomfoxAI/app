@@ -55,6 +55,8 @@ struct Inline {
     at: PathBuf,
     input: Entity<TextInput>,
     error: Option<String>,
+    /// Enter and edits in the field; dropped with it.
+    _submit: Subscription,
 }
 
 /// A line of the tree as drawn: an entry, or the inline name field.
@@ -64,7 +66,7 @@ enum Line {
 }
 
 /// The repositories the panel may read git statuses for (project code and task folders), and
-/// the folders their `.git` may point into.
+/// the projects' own repositories, which task checkouts must belong to.
 #[derive(Clone, Default, PartialEq)]
 pub struct Known {
     pub repos: Vec<PathBuf>,
@@ -78,6 +80,8 @@ pub struct FilesPanel {
     on_code: bool,
     expanded: HashSet<PathBuf>,
     known: Known,
+    status_running: bool,
+    status_again: bool,
     listings: HashMap<PathBuf, Vec<Entry>>,
     dotfiles: bool,
     show_ignored: bool,
@@ -86,6 +90,8 @@ pub struct FilesPanel {
     contents: bool,
     filter: Entity<TextInput>,
     matches: Option<Vec<PathBuf>>,
+    /// The Names filter stopped at `files::MAX_FILES` files.
+    names_truncated: bool,
     filter_collapsed: HashSet<PathBuf>,
     filter_cancel: Arc<AtomicBool>,
     query: Entity<TextInput>,
@@ -158,6 +164,8 @@ impl FilesPanel {
             on_code: false,
             expanded: HashSet::new(),
             known: Known::default(),
+            status_running: false,
+            status_again: false,
             listings: HashMap::new(),
             dotfiles: false,
             show_ignored: true,
@@ -166,6 +174,7 @@ impl FilesPanel {
             contents: false,
             filter,
             matches: None,
+            names_truncated: false,
             filter_collapsed: HashSet::new(),
             filter_cancel: Arc::default(),
             query,
@@ -263,9 +272,11 @@ impl FilesPanel {
             let Ok(event) = event else { return };
             let mut dirty = dirty.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             for path in event.paths {
-                if path.components().any(|part| part.as_os_str() == ".git") {
-                    // The index changing can change letters: count it as the root.
-                    dirty.insert(PathBuf::new());
+                if let Some(at) = path.components().position(|part| part.as_os_str() == ".git") {
+                    // Only the index or HEAD moving can change letters: noted as `{top}/.git`.
+                    if path.file_name().is_some_and(|name| name == "index" || name == "HEAD") {
+                        dirty.insert(path.components().take(at + 1).collect());
+                    }
                 } else if let Some(parent) = path.parent() {
                     dirty.insert(parent.to_path_buf());
                 }
@@ -289,15 +300,22 @@ impl FilesPanel {
         let Some(root) = self.root() else { return };
         let mut shown = false;
         for dir in &changed {
-            if dir.as_os_str().is_empty() {
-                shown = true;
-            } else if *dir == root || self.expanded.contains(dir) {
+            if *dir == root || self.expanded.contains(dir) {
                 self.listings.remove(dir);
                 shown = true;
             }
         }
-        if shown || changed.iter().any(|dir| dir.starts_with(&root)) {
-            // Letters can change anywhere below (a folder takes its children's).
+        // Letters change only inside a repository whose statuses are read (anywhere in it: a
+        // folder takes its children's letter), or when its index or HEAD moves. Agents writing
+        // session logs elsewhere don't rerun git.
+        let targets = files::status_targets(&root, &self.known.repos, &self.expanded);
+        let in_repo = |dir: &PathBuf| match dir.file_name() {
+            Some(name) if name == ".git" => {
+                dir.parent().is_some_and(|top| self.known.repos.iter().any(|repo| repo == top))
+            },
+            _ => targets.iter().any(|top| dir.starts_with(top)),
+        };
+        if changed.iter().any(in_repo) {
             self.refresh_status(cx);
         }
         if shown {
@@ -314,6 +332,13 @@ impl FilesPanel {
     /// open folders, read in the background.
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root() else { return };
+        // One run at a time, so an older result never lands after a newer one; a change during
+        // a run runs it once more.
+        if self.status_running {
+            self.status_again = true;
+            return;
+        }
+        self.status_running = true;
         // Only repositories Loomfox made or was given: a repository found while browsing could
         // run programs from its own config, so its files are shown without letters.
         let repos = files::status_targets(&root, &self.known.repos, &self.expanded);
@@ -339,6 +364,10 @@ impl FilesPanel {
             let _ = this.update(cx, |this, cx| {
                 this.letters = letters;
                 this.ignored = ignored;
+                this.status_running = false;
+                if std::mem::take(&mut this.status_again) {
+                    this.refresh_status(cx);
+                }
                 cx.notify();
             });
         })
@@ -364,15 +393,15 @@ impl FilesPanel {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.filter_cancel = cancel.clone();
-        let (dotfiles, ignored) = (self.dotfiles, self.show_ignored);
+        let dotfiles = self.dotfiles;
         let task = cx.background_executor().spawn(async move {
-            let found = files::find_names(&root, &words, dotfiles, ignored, &cancel);
+            let found = files::find_names(&root, &words, dotfiles, files::MAX_FILES, &cancel);
             (!cancel.load(Ordering::Relaxed)).then_some(found)
         });
         cx.spawn(async move |this, cx| {
             if let Some(found) = task.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.matches = Some(found);
+                    (this.matches, this.names_truncated) = (Some(found.0), found.1);
                     this.filter_collapsed.clear();
                     cx.notify();
                 });
@@ -610,12 +639,11 @@ impl FilesPanel {
                     }
                 },
             });
-        self._subscriptions.push(submit);
         if kind != InlineKind::Rename {
             self.expanded.insert(at.clone());
         }
         input.update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
-        self.inline = Some(Inline { kind, at, input, error: None });
+        self.inline = Some(Inline { kind, at, input, error: None, _submit: submit });
         self.menu = None;
         cx.notify();
     }
@@ -893,9 +921,15 @@ impl FilesPanel {
         let lines = self.lines(cx);
         let filtering = !self.filter_words(cx).is_empty();
         let empty = if filtering && self.matches.as_ref().is_some_and(Vec::is_empty) {
-            Some("No file names match.")
+            Some(if self.names_truncated {
+                "No file names match in the first 20,000 files."
+            } else {
+                "No file names match."
+            })
         } else if !filtering && lines.is_empty() {
             Some("This folder is empty.")
+        } else if filtering && self.names_truncated {
+            Some("Matches in the first 20,000 files only.")
         } else {
             None
         };

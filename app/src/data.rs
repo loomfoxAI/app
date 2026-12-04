@@ -59,6 +59,8 @@ pub struct ProjectView {
     pub external: Option<PathBuf>,
     /// Kept out of the sidebar, listed under Hidden projects.
     pub hidden: bool,
+    /// A folder of the user's own not trusted yet: no git runs in it (`git::trusted`).
+    pub needs_trust: bool,
 }
 
 /// A row of a code project in the sidebar: "You" (the repo checkout) or a task.
@@ -200,7 +202,9 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 });
             }
         }
+        let needs_trust = repo.as_deref().is_some_and(|repo| !git::trusted(repo));
         projects.push(ProjectView {
+            needs_trust,
             id: project.id.clone(),
             name: project.name.clone(),
             repo,
@@ -257,6 +261,7 @@ mod tests {
         let company = root.join("globes/demo/companies/kitsune_studio");
         let repo = company.join("projects/booking/repo");
         std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.parent().unwrap().join("project.toml"), "name = \"Booking\"\nkind = \"code\"\n").unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
         git(&repo, &["add", "README.md"]);
@@ -316,6 +321,7 @@ mod tests {
         let company = root.join("globes/demo/companies/kitsune_studio");
         let repo = company.join("projects/booking/repo");
         std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.parent().unwrap().join("project.toml"), "name = \"Booking\"\nkind = \"code\"\n").unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
         git(&repo, &["add", "README.md"]);

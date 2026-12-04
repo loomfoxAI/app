@@ -111,6 +111,7 @@ fn project_json(project: &Project) -> Value {
         "lead": project.lead,
         "path": project.path,
         "repo": project.repo(),
+        "git_trusted": project.repo().is_some_and(|repo| loomfox_core::git::trusted(&repo)),
         "hidden": project.hidden,
     })
 }
@@ -147,6 +148,12 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
             let mut text = format!("{} ({}) · {}\n", project.name, project.id, project.kind.as_str());
             if let Some(repo) = project.repo() {
                 text.push_str(&format!("Repository: {}\n", repo.display()));
+                if !loomfox_core::git::trusted(&repo) {
+                    text.push_str(&format!(
+                        "Git is off here until you trust the folder: loomfox project trust {}\n",
+                        project.id
+                    ));
+                }
             }
             if let Some(lead) = &project.lead {
                 text.push_str(&format!("Lead: {}\n", here.fox_name(lead)));
@@ -196,6 +203,17 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
         ProjectCommand::Unhide { project } => {
             let made = project::set_hidden(&here.company.path, &project, false)?;
             Ok(Out::new(format!("{} shows in the sidebar again.", made.name), project_json(&made)))
+        },
+        ProjectCommand::Trust { project } => {
+            let project = here.project(&project)?;
+            let repo = project.repo().ok_or_else(|| format!("{} has no git repository.", project.name))?;
+            let text = if loomfox_core::git::trusted(&repo) {
+                format!("Loomfox already runs git in {}.", repo.display())
+            } else {
+                let top = loomfox_core::git::trust(&repo)?;
+                format!("Trusted {}. Loomfox will run git there in the background.", top.display())
+            };
+            Ok(Out::new(text, project_json(&project)))
         },
         ProjectCommand::Remove { project, trash } => {
             let listed = here.project(&project)?;

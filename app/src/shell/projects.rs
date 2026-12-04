@@ -558,6 +558,60 @@ impl Shell {
         self.apply(companies, git, cx);
     }
 
+    /// Under a folder of the user's own that isn't trusted yet: why it shows no git, and Trust.
+    pub(super) fn trust_card(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let project = self.current_company()?.projects.get(ix).filter(|project| project.needs_trust)?;
+        let repo = project.repo.clone()?;
+        let error = self.trust_error.as_ref().filter(|(at, _)| *at == ix).map(|(_, error)| error.clone());
+        Some(
+            div()
+                .mx_2()
+                .mb_1()
+                .p_2()
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme.border)
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .text_xs()
+                .child(div().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child("Trust this repo?"))
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Loomfox will run git here in the background. Until then it shows no git status."),
+                )
+                .children(error.map(|error| error_box(error, theme)))
+                .child(
+                    div()
+                        .on_children_prepainted(move |bounds, _, _| {
+                            if let Some(bounds) = bounds.first() {
+                                crate::probe::record(format!("trust-{ix}"), *bounds);
+                            }
+                        })
+                        .child(
+                            Button::new(("trust-project", ix), "Trust")
+                                .variant(ButtonVariant::Outline)
+                                .size(crate::ui::button::ButtonSize::Xs)
+                                .on_click(cx.listener(move |this, _, _, cx| this.trust_project(ix, &repo, cx))),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn trust_project(&mut self, ix: usize, repo: &Path, cx: &mut Context<Self>) {
+        // Checks keep the user's own settings untouched: trust needs a folder of their own.
+        let result = if cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_STATE_DIR").is_none() {
+            Err("Set LOOMFOX_STATE_DIR to keep trust in a check.".to_string())
+        } else {
+            loomfox_core::git::trust(repo).map(|_| ())
+        };
+        self.trust_error = result.err().map(|error| (ix, error));
+        self.reload(cx);
+        self.refresh(cx);
+    }
+
     /// "Hidden projects (N)", each with Show, under the list.
     pub(super) fn hidden_projects(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let company = self.current_company()?;
@@ -879,6 +933,7 @@ mod tests {
             repo: None,
             external: None,
             hidden: false,
+            needs_trust: false,
         }
     }
 

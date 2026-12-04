@@ -132,14 +132,11 @@ pub fn release_notes(available: &Available) -> String {
 
 fn git_log(repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
     let range = format!("{from}..{to}");
-    let output = loomfox_core::git::command(
-        Some(repo),
-        &["log", "--oneline", "--no-decorate", &range, "--"],
-        loomfox_core::git::Hooks::Off,
-    )
-    .stderr(Stdio::null())
-    .output()
-    .ok()?;
+    let output = loomfox_core::git::command_in_own_source(repo, &["log", "--oneline", "--no-decorate", &range, "--"])
+        .ok()?
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).lines().map(str::to_string).collect())
 }
 

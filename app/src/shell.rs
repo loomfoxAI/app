@@ -146,6 +146,8 @@ pub struct Shell {
     /// Startup is putting tabs back (in their saved panes).
     restoring_now: bool,
     refreshing: bool,
+    /// Why trusting a project's folder failed, under that project's heading.
+    trust_error: Option<(usize, String)>,
     /// Host sessions this app has shown (or closed): only others are picked up.
     seen_sessions: std::collections::HashSet<u64>,
     /// Watches the Loomfox folder for changes made outside the app (the CLI, an agent).
@@ -238,6 +240,7 @@ impl Shell {
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
+            trust_error: None,
             seen_sessions: Default::default(),
             _watcher: None,
             _subscriptions: vec![activation, search_events, file_events],
@@ -1500,13 +1503,9 @@ impl Shell {
         });
         let known = self.current_company().map_or_else(Default::default, |company| {
             let mut repos: Vec<PathBuf> = company.rows.iter().map(|row| row.path.clone()).collect();
-            repos.extend(company.projects.iter().filter_map(|project| project.repo.clone()));
-            let managed = company
-                .projects
-                .iter()
-                .flat_map(|project| [Some(project.path.clone()), project.external.clone()])
-                .flatten();
-            crate::files_panel::Known { repos, managed: managed.collect() }
+            let mains: Vec<PathBuf> = company.projects.iter().filter_map(|project| project.repo.clone()).collect();
+            repos.extend(mains.iter().cloned());
+            crate::files_panel::Known { repos, managed: mains }
         });
         self.files.update(cx, |files, cx| files.sync(company, code, active, known, cx));
         self.files.clone().into_any_element()

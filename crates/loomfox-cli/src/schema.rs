@@ -61,6 +61,7 @@ pub fn schema() -> Value {
             "LOOMFOX_HOST_DIR": "The session host's folder (default ~/Library/Application Support/Loomfox).",
             "LOOMFOX_AGENT_PATH": "Folders searched for agent commands before the login shell's PATH (for tests).",
             "LOOMFOX_TRASH_DIR": "Where `project remove --trash` moves folders (default ~/.Trash; for tests).",
+            "LOOMFOX_STATE_DIR": "Where the app's own state is kept, including trusted-repos.toml from `project trust` (default ~/Library/Application Support/Loomfox).",
         },
         "output": "Text by default; --json prints one JSON document. Errors: exit code 1 with a message on stderr (and {\"error\": …} on stdout with --json); `agent wait` exits 2 on timeout.",
         "concepts": {

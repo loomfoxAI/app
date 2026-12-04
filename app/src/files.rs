@@ -92,11 +92,22 @@ pub fn name_matches(relative: &str, words: &[String]) -> bool {
 
 /// The files under `root` whose paths match `words`, walking with .gitignore rules unless
 /// `ignored` is on. Stops after [`MAX_FILES`] files, or when `cancel` is set.
-pub fn find_names(root: &Path, words: &[String], dotfiles: bool, ignored: bool, cancel: &AtomicBool) -> Vec<PathBuf> {
+pub fn find_names(
+    root: &Path,
+    words: &[String],
+    dotfiles: bool,
+    max: usize,
+    cancel: &AtomicBool,
+) -> (Vec<PathBuf>, bool) {
     let mut found = Vec::new();
-    for (seen, entry) in walker(root, dotfiles, ignored, None).build().filter_map(Result::ok).enumerate() {
-        if seen >= MAX_FILES || cancel.load(Ordering::Relaxed) {
+    // Git-ignored folders (node_modules, dist) are never walked: they'd use up `max` before the
+    // project's own files.
+    for (seen, entry) in walker(root, dotfiles, false, None).build().filter_map(Result::ok).enumerate() {
+        if cancel.load(Ordering::Relaxed) {
             break;
+        }
+        if seen >= max {
+            return (found, true);
         }
         if !entry.file_type().is_some_and(|kind| kind.is_file() || kind.is_symlink()) {
             continue;
@@ -106,7 +117,7 @@ pub fn find_names(root: &Path, words: &[String], dotfiles: bool, ignored: bool, 
             found.push(entry.into_path());
         }
     }
-    found
+    (found, false)
 }
 
 /// The Names filter's tree: the matching files and the folders that hold them, folders first,
@@ -208,22 +219,40 @@ pub fn status_targets(root: &Path, known: &[PathBuf], open: &HashSet<PathBuf>) -
     targets
 }
 
-/// Whether `repo`'s `.git` is a real folder, or a file (a task checkout's) pointing inside one
-/// of `managed`. A symlinked `.git`, or one pointing elsewhere, isn't read.
-pub fn git_dir_ok(repo: &Path, managed: &[PathBuf]) -> bool {
+/// Whether `repo` is one of `mains` (the projects' own repositories) or a task checkout of one:
+/// its `.git` is then that main repository's real `.git` folder, or a file pointing into
+/// `{main}/.git/worktrees/{name}` whose `commondir` leads back to that `.git`. Anything else (a
+/// repository nested in a project folder, a symlinked `.git`, one pointing elsewhere) is
+/// unmanaged, and no git runs in it.
+pub fn git_dir_ok(repo: &Path, mains: &[PathBuf]) -> bool {
+    let real_dir = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let mains: Vec<PathBuf> = mains
+        .iter()
+        .map(|main| main.join(".git"))
+        .filter(|dot_git| real_dir(dot_git))
+        .filter_map(|dot_git| dot_git.canonicalize().ok())
+        .collect();
     let dot_git = repo.join(".git");
     let Ok(meta) = std::fs::symlink_metadata(&dot_git) else { return false };
     if meta.is_dir() {
-        return true;
+        return dot_git.canonicalize().is_ok_and(|dot_git| mains.contains(&dot_git));
     }
     if !meta.is_file() {
         return false;
     }
-    let Ok(text) = std::fs::read_to_string(&dot_git) else { return false };
-    let Some(target) = text.lines().next().and_then(|line| line.strip_prefix("gitdir: ")) else { return false };
-    let target = repo.join(target.trim());
-    let Ok(target) = target.canonicalize() else { return false };
-    managed.iter().filter_map(|root| root.canonicalize().ok()).any(|root| target.starts_with(root))
+    let Some(gitdir) = loomfox_core::git::gitdir_file(&dot_git) else { return false };
+    let Some(main) = gitdir
+        .parent()
+        .filter(|worktrees| worktrees.file_name().is_some_and(|name| name == "worktrees"))
+        .and_then(Path::parent)
+        .filter(|main| mains.iter().any(|known| known == main))
+    else {
+        return false;
+    };
+    std::fs::read_to_string(gitdir.join("commondir"))
+        .ok()
+        .and_then(|text| gitdir.join(text.trim()).canonicalize().ok())
+        .is_some_and(|common| common == main)
 }
 
 /// Type-ahead: the first row after `from` (wrapping) whose name starts with `prefix`, ignoring
@@ -290,7 +319,13 @@ pub fn new_folder(dir: &Path, name: &str) -> Result<PathBuf, String> {
 pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     check_name(name)?;
     let to = path.with_file_name(name);
-    let same_entry = path.file_name().is_some_and(|old| old.to_string_lossy().to_lowercase() == name.to_lowercase());
+    // A case-only rename on a case-insensitive volume finds the entry itself at `to`; on a
+    // case-sensitive one `to` may be another file, which is never overwritten.
+    let same_entry = {
+        use std::os::unix::fs::MetadataExt;
+        let id = |path: &Path| std::fs::symlink_metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
+        id(path).is_some() && id(path) == id(&to)
+    };
     if to == path {
         return Ok(to);
     }
@@ -340,9 +375,26 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Moves `path` to the Trash (a symlink itself, not its target). The panel's root never.
 pub fn trash(path: &Path, root: &Path) -> Result<(), String> {
+    let folder = std::env::var_os("LOOMFOX_TRASH_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    trash_into(path, root, folder.as_deref())
+}
+
+/// [`trash`], into `folder` when given (`LOOMFOX_TRASH_DIR`, as the CLI: tests never touch the
+/// user's Trash). The entry itself moves: a symlink, not what it points to.
+fn trash_into(path: &Path, root: &Path, folder: Option<&Path>) -> Result<(), String> {
     if path == root || !path.starts_with(root) {
         return Err("Only files inside the panel's folder can be deleted.".into());
     }
+    if let Some(folder) = folder {
+        std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let to = (1..1000)
+            .map(|n| folder.join(if n == 1 { name.clone() } else { format!("{name} {n}") }))
+            .find(|to| !exists(to))
+            .ok_or("Couldn't move it to the Trash.")?;
+        return std::fs::rename(path, &to).map_err(|error| format!("Couldn't move it to the Trash: {error}"));
+    }
+    // The trash crate resolves the parent folder only, so a symlink goes, not its target.
     let mut context = trash::TrashContext::default();
     {
         use trash::macos::{DeleteMethod, TrashContextExtMacos};
@@ -562,7 +614,8 @@ mod tests {
         let dir = tree();
         let root = dir.path();
         let words = filter_words("CAL");
-        let found = find_names(root, &words, false, false, &AtomicBool::new(false));
+        let (found, truncated) = find_names(root, &words, false, MAX_FILES, &AtomicBool::new(false));
+        assert!(!truncated);
         // The task checkout's copy isn't listed.
         assert_eq!(found, [root.join("src/calendar.js")]);
         let rows = filtered_rows(root, &found, &HashSet::new());
@@ -595,6 +648,57 @@ mod tests {
     }
 
     #[test]
+    fn the_names_filter_skips_ignored_folders_and_says_when_it_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        std::fs::write(root.join(".gitignore"), "node_modules/\n").unwrap();
+        // Sorted before src, and bigger than the cap.
+        std::fs::create_dir_all(root.join("node_modules/dayjs")).unwrap();
+        for n in 0..50 {
+            std::fs::write(root.join(format!("node_modules/dayjs/locale-{n}.js")), "").unwrap();
+        }
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/calendar.js"), "").unwrap();
+        let cancel = AtomicBool::new(false);
+        let (found, truncated) = find_names(root, &filter_words("calendar"), false, 10, &cancel);
+        assert_eq!((found, truncated), (vec![root.join("src/calendar.js")], false));
+        let (_, truncated) = find_names(root, &filter_words("calendar"), false, 2, &cancel);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn renaming_never_overwrites_another_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("calendar.js"), "weekStart\n").unwrap();
+        std::fs::write(root.join("dates.js"), "export {}\n").unwrap();
+        assert!(rename(&root.join("calendar.js"), "dates.js").unwrap_err().contains("already exists"));
+        assert_eq!(std::fs::read_to_string(root.join("dates.js")).unwrap(), "export {}\n");
+        // Only the case changes: allowed where it's the same file (a case-insensitive volume).
+        let to = rename(&root.join("calendar.js"), "Calendar.js").unwrap();
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "weekStart\n");
+    }
+
+    #[test]
+    fn trash_moves_the_entry_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let trash = dir.path().join("Trash");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/calendar.js"), "weekStart\n").unwrap();
+        std::os::unix::fs::symlink(root.join("src/calendar.js"), root.join("latest.js")).unwrap();
+        trash_into(&root.join("latest.js"), &root, Some(&trash)).unwrap();
+        assert!(root.join("src/calendar.js").exists() && !exists(&root.join("latest.js")));
+        assert!(std::fs::symlink_metadata(trash.join("latest.js")).unwrap().file_type().is_symlink());
+        std::fs::write(root.join("latest.js"), "").unwrap();
+        trash_into(&root.join("latest.js"), &root, Some(&trash)).unwrap();
+        assert!(trash.join("latest.js 2").exists());
+        assert!(trash_into(&root, &root, Some(&trash)).is_err());
+        assert!(trash_into(&dir.path().join("Trash"), &root, Some(&trash)).is_err());
+    }
+
+    #[test]
     fn statuses_only_for_known_repositories() {
         let root = Path::new("/c");
         let known =
@@ -611,27 +715,41 @@ mod tests {
     }
 
     #[test]
-    fn odd_git_folders_are_not_read() {
+    fn only_project_repositories_and_their_task_checkouts_are_read() {
         let dir = tempfile::tempdir().unwrap();
-        let managed = [dir.path().join("booking")];
-        let repo = dir.path().join("booking/repo");
-        std::fs::create_dir_all(repo.join(".git/worktrees/fix")).unwrap();
-        assert!(git_dir_ok(&repo, &managed));
-        // A task checkout points into the project's repository.
-        let task = dir.path().join("booking/work/fix");
+        let project = dir.path().join("booking");
+        let main = project.join("repo");
+        let mains = [main.clone()];
+        let worktree = main.join(".git/worktrees/fix");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::write(worktree.join("commondir"), "../..\n").unwrap();
+        assert!(git_dir_ok(&main, &mains));
+        // A task checkout points into the project's repository, which points back.
+        let task = project.join("work/1-fix");
         std::fs::create_dir_all(&task).unwrap();
-        std::fs::write(task.join(".git"), format!("gitdir: {}\n", repo.join(".git/worktrees/fix").display())).unwrap();
-        assert!(git_dir_ok(&task, &managed));
-        // Pointing outside, a symlink, or nothing at all: not read.
-        let outside = dir.path().join("downloads/tool");
-        std::fs::create_dir_all(outside.join("real.git")).unwrap();
-        std::fs::write(task.join(".git"), format!("gitdir: {}\n", outside.join("real.git").display())).unwrap();
-        assert!(!git_dir_ok(&task, &managed));
-        let linked = dir.path().join("booking/linked");
+        let point =
+            |at: &Path, to: &Path| std::fs::write(at.join(".git"), format!("gitdir: {}\n", to.display())).unwrap();
+        point(&task, &worktree);
+        assert!(git_dir_ok(&task, &mains));
+        // A repository nested in the project folder isn't the project's.
+        let nested = project.join("vendor/scheduler-sdk");
+        std::fs::create_dir_all(nested.join(".git")).unwrap();
+        assert!(!git_dir_ok(&nested, &mains));
+        // A .git file pointing elsewhere, or into a folder whose commondir leads elsewhere.
+        point(&task, &nested.join(".git"));
+        assert!(!git_dir_ok(&task, &mains));
+        let stray = main.join(".git/worktrees/stray");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(stray.join("commondir"), format!("{}\n", nested.join(".git").display())).unwrap();
+        point(&task, &stray);
+        assert!(!git_dir_ok(&task, &mains));
+        std::fs::remove_file(stray.join("commondir")).unwrap();
+        assert!(!git_dir_ok(&task, &mains));
+        // A symlinked .git, even to the main one.
+        let linked = project.join("linked");
         std::fs::create_dir_all(&linked).unwrap();
-        std::os::unix::fs::symlink(repo.join(".git"), linked.join(".git")).unwrap();
-        assert!(!git_dir_ok(&linked, &managed));
-        assert!(!git_dir_ok(&outside, &managed));
+        std::os::unix::fs::symlink(main.join(".git"), linked.join(".git")).unwrap();
+        assert!(!git_dir_ok(&linked, &mains));
     }
 
     #[test]

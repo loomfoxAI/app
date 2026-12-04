@@ -327,7 +327,7 @@ impl Shell {
                 },
             })
             .collect();
-        let mut out = Vec::new();
+        let mut out: Vec<AnyElement> = self.trust_card(project, theme, cx).into_iter().collect();
         for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none()) {
             out.push(self.worktree_row(*ix, row, theme, cx).into_any_element());
         }

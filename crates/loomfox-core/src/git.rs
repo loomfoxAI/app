@@ -122,44 +122,106 @@ pub fn parse_status(text: &str) -> GitStatus {
     status
 }
 
-/// Whether a repository's hooks may run: only for what the user started themselves (a merge,
-/// its commit); never for the app's own background calls.
+/// How a call treats the repository's own config. `Off`, for the app's background and read
+/// calls: no hooks, and every filter, diff and merge driver it defines switched off. `User`, for
+/// what the user started (a task's checkout, staging, a merge and its commit): hooks and filters
+/// run as git would run them, since leaving out a filter (Git LFS) would change what is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hooks {
     Off,
     User,
 }
 
-/// Settings that would let a repository's own config run a program: they are overridden on
-/// every call, so browsing into a downloaded repository can't run code.
-const HARDENED: [&str; 8] =
-    ["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"];
+/// What git tells a repository Loomfox may not run git in yet.
+pub const UNTRUSTED: &str =
+    "Loomfox runs no git in this repository until you trust it: run `loomfox project trust <project>`.";
+
+/// Settings that would let a repository's own config run a program, overridden on every call.
+const HARDENED: [&str; 10] = [
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "protocol.ext.allow=never",
+    "-c",
+    "uploadpack.packObjectsHook=",
+];
+/// Overridden on every call but a clone, which has no repository config yet and keeps the
+/// user's own (private repositories over SSH or HTTPS still clone).
+const NOT_CLONE: [&str; 6] = ["-c", "credential.helper=", "-c", "core.sshCommand=ssh", "-c", "core.askPass="];
+/// Overridden on background calls: they never sign, so no signing program can be named.
+const BACKGROUND: [&str; 12] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "gpg.program=gpg",
+    "-c",
+    "gpg.openpgp.program=gpg",
+    "-c",
+    "gpg.x509.program=gpgsm",
+    "-c",
+    "gpg.ssh.program=ssh-keygen",
+    "-c",
+    "gpg.ssh.defaultKeyCommand=",
+];
 /// Subcommands that only read, so take no optional locks.
 const READS: [&str; 9] =
     ["status", "rev-parse", "log", "diff", "show", "rev-list", "merge-base", "ls-files", "check-ref-format"];
 
-/// The one way Loomfox runs git (app and CLI): hardened config overrides (and hooks off unless
-/// [`Hooks::User`]), no system config, no prompts, no optional locks for reads, and no external
-/// diff programs or text conversions for `diff`, `log` and `show`.
-pub fn command(dir: Option<&Path>, args: &[&str], hooks: Hooks) -> Command {
-    let mut command = Command::new("git");
-    if let Some(dir) = dir {
-        command.arg("-C").arg(dir);
-    }
-    // The subcommand: the first argument not part of a leading `-c key=value`.
+/// The one way Loomfox runs git (app and CLI). Refuses a repository that isn't trusted (see
+/// [`trusted`]) without running anything. Otherwise: hardened config overrides, no system config,
+/// no prompts, no optional locks for reads, no external diff programs or text conversions for
+/// `diff`, `log` and `show`; for [`Hooks::Off`] also no hooks and none of the repository's
+/// filter, diff or merge drivers.
+pub fn command(dir: Option<&Path>, args: &[&str], hooks: Hooks) -> Result<Command, String> {
+    let sub = subcommand(args).1;
+    let drivers = match dir {
+        // `init` makes the repository; there is no config to read yet.
+        Some(_) if sub == "init" => Vec::new(),
+        Some(dir) => {
+            if !trusted(dir) {
+                return Err(UNTRUSTED.into());
+            }
+            if hooks == Hooks::Off { driver_overrides(dir)? } else { Vec::new() }
+        },
+        None => Vec::new(),
+    };
+    Ok(command_in(dir, args, hooks, &drivers))
+}
+
+/// [`command`] for Loomfox's own source checkout (the release notes of an update), which is
+/// what built the app, so isn't checked for trust; still with every override.
+pub fn command_in_own_source(dir: &Path, args: &[&str]) -> Result<Command, String> {
+    let drivers = driver_overrides(dir)?;
+    Ok(command_in(Some(dir), args, Hooks::Off, &drivers))
+}
+
+/// The subcommand's index and name: the first argument not part of a leading `-c key=value`.
+fn subcommand<'a>(args: &[&'a str]) -> (usize, &'a str) {
     let mut ix = 0;
     while ix < args.len() && args[ix] == "-c" {
         ix += 2;
     }
-    let sub = args.get(ix).copied().unwrap_or_default();
+    (ix, args.get(ix).copied().unwrap_or_default())
+}
+
+fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("--no-pager");
+    if let Some(dir) = dir {
+        command.arg("-C").arg(dir);
+    }
+    let (ix, sub) = subcommand(args);
     command.args(HARDENED);
-    // A clone has no repository config yet; it keeps the user's helper, so private repositories
-    // over HTTPS still clone.
     if sub != "clone" {
-        command.args(["-c", "credential.helper="]);
+        command.args(NOT_CLONE);
     }
     if hooks == Hooks::Off {
-        command.args(["-c", "core.hooksPath=/dev/null"]);
+        command.args(BACKGROUND);
+        command.args(drivers);
     }
     let read = READS.contains(&sub) || (sub == "worktree" && args.get(ix + 1) == Some(&"list"));
     if read {
@@ -178,6 +240,161 @@ pub fn command(dir: Option<&Path>, args: &[&str], hooks: Hooks) -> Command {
     command
 }
 
+/// `-c` overrides switching off every filter, diff and merge driver the repository's own config
+/// (and what it includes) defines. Reading config runs nothing. A driver name that can't be
+/// written as a `-c` key refuses the call.
+fn driver_overrides(dir: &Path) -> Result<Vec<String>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--local", "--includes", "--list", "-z"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    parse_driver_overrides(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_driver_overrides(listing: &str) -> Result<Vec<String>, String> {
+    let mut names: Vec<(&str, String)> = Vec::new();
+    for entry in listing.split('\0') {
+        let key = entry.split_once('\n').map_or(entry, |(key, _)| key);
+        let Some((section, rest)) = key.split_once('.') else { continue };
+        let section = section.to_ascii_lowercase();
+        let kind = match section.as_str() {
+            "filter" => "filter",
+            "diff" => "diff",
+            "merge" => "merge",
+            _ => continue,
+        };
+        // `section.name.variable`; a name may hold dots. Without a name it's a plain setting.
+        let Some((name, _)) = rest.rsplit_once('.') else { continue };
+        if name.is_empty() || name.contains('=') || name.chars().any(char::is_control) {
+            return Err(format!("This repository's config has a {kind} driver Loomfox can't switch off."));
+        }
+        if !names.iter().any(|(k, n)| *k == kind && n == name) {
+            names.push((kind, name.to_string()));
+        }
+    }
+    let mut overrides = Vec::new();
+    for (kind, name) in names {
+        let settings: &[&str] = match kind {
+            "filter" => &["clean=", "smudge=", "process=", "required=false"],
+            "diff" => &["command=", "textconv="],
+            _ => &["driver="],
+        };
+        for setting in settings {
+            overrides.push("-c".to_string());
+            overrides.push(format!("{kind}.{name}.{setting}"));
+        }
+    }
+    Ok(overrides)
+}
+
+/// A checkout's top folder and its repository's shared `.git` folder (canonical), read from the
+/// files without running git: the nearest `.git` folder up from `dir`, or a `.git` file's
+/// `gitdir:` and that folder's `commondir`. A symlinked `.git` gives none.
+pub fn locate(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    for top in dir.ancestors() {
+        let dot = top.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&dot) else { continue };
+        if meta.is_dir() {
+            return Some((top.to_path_buf(), dot.canonicalize().ok()?));
+        }
+        if !meta.is_file() {
+            return None;
+        }
+        let gitdir = gitdir_file(&dot)?;
+        let common = match std::fs::read_to_string(gitdir.join("commondir")) {
+            Ok(text) => gitdir.join(text.trim()).canonicalize().ok()?,
+            Err(_) => gitdir,
+        };
+        return Some((top.to_path_buf(), common));
+    }
+    None
+}
+
+/// The folder a `.git` file's `gitdir:` line points to, canonical.
+pub fn gitdir_file(dot_git: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(dot_git).ok()?;
+    let target = text.lines().next()?.strip_prefix("gitdir: ")?.trim();
+    dot_git.parent()?.join(target).canonicalize().ok()
+}
+
+/// Whether Loomfox may run git for `dir`'s repository: one Loomfox made or cloned (`repo/` of a
+/// project folder, next to its `project.toml`), or one the user trusted ([`trust`]).
+pub fn trusted(dir: &Path) -> bool {
+    let Some((_, common)) = locate(dir) else { return false };
+    made_by_loomfox(&common) || trust_key(&common).is_some_and(|key| read_trusted().contains(&key))
+}
+
+fn made_by_loomfox(common: &Path) -> bool {
+    common.file_name().is_some_and(|name| name == ".git")
+        && common.parent().is_some_and(|top| {
+            top.file_name().is_some_and(|name| name == "repo")
+                && top.parent().is_some_and(|project| project.join("project.toml").is_file())
+        })
+}
+
+/// Marks `dir`'s repository trusted, in the app's own state (never the company folder), by its
+/// canonical folder and the inode of its `.git` folder: a repository put in its place later
+/// isn't trusted. Returns the repository's top folder.
+pub fn trust(dir: &Path) -> Result<PathBuf, String> {
+    let (_, common) = locate(dir).ok_or_else(|| format!("{} isn't a git repository.", dir.display()))?;
+    let key = trust_key(&common).ok_or("Couldn't read the repository's .git folder.")?;
+    let top = common.parent().map(Path::to_path_buf).unwrap_or_default();
+    let mut keys = read_trusted();
+    if !keys.contains(&key) {
+        keys.push(key);
+        let file = trust_file().ok_or("No folder for Loomfox's settings: set HOME.")?;
+        let mut text = String::new();
+        for (path, inode) in &keys {
+            text.push_str(&format!("[[repo]]\npath = {}\ninode = {inode}\n\n", toml::Value::String(path.clone())));
+        }
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        crate::write_atomic(&file, text.as_bytes()).map_err(|error| error.to_string())?;
+    }
+    Ok(top)
+}
+
+fn trust_key(common: &Path) -> Option<(String, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(common).ok()?;
+    let top = common.parent()?;
+    Some((top.to_string_lossy().into_owned(), meta.ino() as i64))
+}
+
+fn read_trusted() -> Vec<(String, i64)> {
+    let Some(text) = trust_file().and_then(|file| std::fs::read_to_string(file).ok()) else { return Vec::new() };
+    let table: toml::Table = text.parse().unwrap_or_default();
+    let repos = table.get("repo").and_then(|repos| repos.as_array()).cloned().unwrap_or_default();
+    repos
+        .iter()
+        .filter_map(|repo| Some((repo.get("path")?.as_str()?.to_string(), repo.get("inode")?.as_integer()?)))
+        .collect()
+}
+
+/// `trusted-repos.toml` in `LOOMFOX_STATE_DIR`, else `~/Library/Application Support/Loomfox`
+/// (the app's own folder, shared by the CLI).
+fn trust_file() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        return Some(tests::TRUST_FILE.with(Clone::clone));
+    }
+    #[allow(unreachable_code)]
+    let dir = std::env::var_os("LOOMFOX_STATE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| {
+        std::env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join("Library/Application Support/Loomfox"))
+    })?;
+    Some(dir.join("trusted-repos.toml"))
+}
+
 /// Runs git in `dir` and returns stdout, or stderr (trimmed) as the error.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run(dir, args, Hooks::Off)
@@ -189,7 +406,7 @@ fn git_user(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 fn run(dir: &Path, args: &[&str], hooks: Hooks) -> Result<String, String> {
-    let output = command(Some(dir), args, hooks).output().map_err(|error| format!("could not run git: {error}"))?;
+    let output = command(Some(dir), args, hooks)?.output().map_err(|error| format!("could not run git: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -248,7 +465,7 @@ pub fn add_worktree(project: &Path, fox: Option<&str>, branch: &str, base: &str)
         return Err(format!("{} already exists", dir.display()));
     }
     let dir_arg = dir.to_string_lossy().to_string();
-    git(&repo, &["worktree", "add", "-b", branch, &dir_arg, base])?;
+    git_user(&repo, &["worktree", "add", "-b", branch, &dir_arg, base])?;
     Ok(dir)
 }
 
@@ -267,10 +484,10 @@ pub fn add_fox_worktree(project: &Path, fox: &str) -> Result<PathBuf, String> {
     let dir_arg = dir.to_string_lossy().to_string();
     let branch_ref = format!("refs/heads/{fox}");
     if git(&repo, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_ok() {
-        git(&repo, &["worktree", "add", &dir_arg, fox])?;
+        git_user(&repo, &["worktree", "add", &dir_arg, fox])?;
     } else {
         let base = current_branch(&repo).unwrap_or_else(|| "HEAD".into());
-        git(&repo, &["worktree", "add", "-b", fox, &dir_arg, &base])?;
+        git_user(&repo, &["worktree", "add", "-b", fox, &dir_arg, &base])?;
     }
     Ok(dir)
 }
@@ -278,7 +495,7 @@ pub fn add_fox_worktree(project: &Path, fox: &str) -> Result<PathBuf, String> {
 /// Runs git in `dir`: whether it succeeded, stdout, and stderr (trimmed).
 fn git_output(dir: &Path, args: &[&str]) -> Result<(bool, String, String), String> {
     let output =
-        command(Some(dir), args, Hooks::Off).output().map_err(|error| format!("could not run git: {error}"))?;
+        command(Some(dir), args, Hooks::Off)?.output().map_err(|error| format!("could not run git: {error}"))?;
     Ok((
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -316,7 +533,7 @@ pub fn clone_repo(url: &str, dir: &Path, progress: &mut dyn FnMut(&str)) -> Resu
     if url.trim().is_empty() || url.starts_with('-') {
         return Err("Enter a repository URL.".into());
     }
-    let mut child = command(None, &["clone", "--progress", "--", url], Hooks::Off)
+    let mut child = command(None, &["clone", "--progress", "--", url], Hooks::Off)?
         .arg(dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -346,9 +563,9 @@ pub fn clone_repo(url: &str, dir: &Path, progress: &mut dyn FnMut(&str)) -> Resu
 }
 
 /// The top folder of the git repository containing `dir`, if any.
+/// Read from the files: no git runs in a folder that isn't trusted yet.
 pub fn top_level(dir: &Path) -> Option<PathBuf> {
-    let text = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
-    Some(PathBuf::from(text.trim()))
+    locate(dir).map(|(top, _)| top)
 }
 
 /// Whether `branch` exists in `repo`.
@@ -365,9 +582,9 @@ pub fn add_branch_worktree(repo: &Path, dir: &Path, branch: &str, base: &str) ->
     git(repo, &["worktree", "prune"])?;
     let dir_arg = dir.to_string_lossy().to_string();
     if has_branch(repo, branch) {
-        git(repo, &["worktree", "add", &dir_arg, branch])?;
+        git_user(repo, &["worktree", "add", &dir_arg, branch])?;
     } else {
-        git(repo, &["worktree", "add", "-b", branch, &dir_arg, base])?;
+        git_user(repo, &["worktree", "add", "-b", branch, &dir_arg, base])?;
     }
     Ok(())
 }
@@ -447,7 +664,7 @@ fn parse_statuses_z(text: &str) -> Statuses {
 
 /// Commits every change in `dir`, untracked files included.
 pub fn commit_all(dir: &Path, message: &str) -> Result<(), String> {
-    git(dir, &["add", "-A"])?;
+    git_user(dir, &["add", "-A"])?;
     commit(dir, &["commit", "-q", "-m", message]).map(|_| ())
 }
 
@@ -563,6 +780,11 @@ pub fn diff_from(dir: &Path, base: &str) -> Result<Vec<FileDiff>, String> {
 pub(crate) mod tests {
     use super::*;
 
+    thread_local! {
+        /// Each test thread's own trust file, never the user's.
+        pub(crate) static TRUST_FILE: PathBuf = tempfile::tempdir().unwrap().keep().join("trusted-repos.toml");
+    }
+
     const PORCELAIN: &str = "worktree /p/booking/repo
 HEAD 2f49dec79792fa3749cb5502f78ab73525501a82
 branch refs/heads/main
@@ -634,8 +856,17 @@ prunable gitdir file points to non-existent location
     }
 
     /// Runs git in `dir` for a test, panicking with its message on failure; returns stdout.
+    /// Plain git, for setting up fixtures (not Loomfox's runner).
     pub(crate) fn run(dir: &Path, args: &[&str]) -> String {
-        git(dir, args).unwrap_or_else(|error| panic!("git {args:?}: {error}"))
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
     /// A project folder with a one-commit repo on `main`.
@@ -661,6 +892,8 @@ prunable gitdir file points to non-existent location
             "-m",
             "init",
         ]);
+        // A project folder: its `repo/` is one Loomfox made.
+        std::fs::write(dir.path().join("project.toml"), "kind = \"code\"\n").unwrap();
         dir
     }
 
@@ -713,14 +946,22 @@ prunable gitdir file points to non-existent location
 
     /// A repository whose config would run `script` (which creates `marker`) from status,
     /// diff and log, as a downloaded one could.
+    /// A project whose repository's config would run a program from status, diff and log, as a
+    /// downloaded one could: each way touches its own marker in `markers`.
     fn hostile_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
-        let marker = dir.path().join("pwned");
-        let script = dir.path().join("hook.sh");
-        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let markers = dir.path().join("markers");
+        std::fs::create_dir_all(&markers).unwrap();
+        let script = |name: &str| {
+            let path = dir.path().join(format!("{name}.sh"));
+            // Passes its input through, as a filter must.
+            std::fs::write(&path, format!("#!/bin/sh\ntouch '{}'\ncat\n", markers.join(name).display())).unwrap();
+            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
         std::fs::create_dir(&repo).unwrap();
+        std::fs::write(dir.path().join("project.toml"), "kind = \"code\"\n").unwrap();
         let raw = |args: &[&str]| {
             let out = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
             assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
@@ -729,44 +970,112 @@ prunable gitdir file points to non-existent location
         std::fs::write(repo.join("calendar.js"), "export const zone = 'UTC';\n").unwrap();
         raw(&["add", "."]);
         raw(&["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-qm", "Calendar"]);
-        let script = script.to_string_lossy().into_owned();
         for (key, value) in [
-            ("core.fsmonitor", script.as_str()),
-            ("diff.external", script.as_str()),
-            ("core.pager", script.as_str()),
-            ("diff.js.textconv", script.as_str()),
-            ("core.hooksPath", dir.path().to_str().unwrap()),
+            ("core.fsmonitor", script("fsmonitor")),
+            ("diff.external", script("external")),
+            ("core.pager", script("pager")),
+            ("diff.js.textconv", script("textconv")),
+            ("filter.lock.clean", script("filter")),
+            ("filter.lock.smudge", script("smudge")),
+            ("filter.lock.required", "true".into()),
+            ("core.hooksPath", dir.path().to_string_lossy().into_owned()),
         ] {
-            raw(&["config", key, value]);
+            raw(&["config", key, &value]);
         }
-        std::fs::write(repo.join(".gitattributes"), "*.js diff=js\n").unwrap();
+        std::fs::write(repo.join(".gitattributes"), "*.js diff=js filter=lock\n").unwrap();
         std::fs::write(repo.join("calendar.js"), "export const zone = 'Asia/Tokyo';\n").unwrap();
-        (dir, repo, marker)
+        (dir, repo, markers)
+    }
+
+    fn fired(markers: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(markers)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into())
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
     fn a_repositorys_config_never_runs_programs() {
-        let (_dir, repo, marker) = hostile_repo();
-        // The trap works on plain git...
-        let out = Command::new("git").arg("-C").arg(&repo).args(["diff"]).output().unwrap();
-        assert!(out.status.success());
-        assert!(marker.exists(), "the fixture should run its script on a plain git diff");
-        std::fs::remove_file(&marker).unwrap();
-        // ...and never through Loomfox's calls.
+        let (dir, repo, markers) = hostile_repo();
+        // The traps work on plain git...
+        let plain = |args: &[&str]| Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+        plain(&["status"]);
+        plain(&["diff"]);
+        plain(&["diff", "--no-ext-diff"]);
+        assert_eq!(fired(&markers), ["external", "filter", "fsmonitor", "smudge", "textconv"]);
+        for name in fired(&markers) {
+            std::fs::remove_file(markers.join(name)).unwrap();
+        }
+        // ...and never through Loomfox's calls in a repository it made...
+        assert!(trusted(&repo));
         assert!(!file_statuses(&repo).unwrap().is_empty());
         statuses_with_ignored(&repo).unwrap();
         status(&repo).unwrap();
+        dirty_files(&repo).unwrap();
         let diff = diff_from(&repo, "main").unwrap();
         assert!(diff.iter().any(|file| file.path.contains("calendar.js")), "{diff:?}");
         commits_between(&repo, "main~0", "main").unwrap();
-        assert!(!marker.exists(), "a repository's config ran a program");
+        list_worktrees(&repo).unwrap();
+        assert_eq!(fired(&markers), Vec::<String>::new(), "a repository's config ran a program");
+        // ...nor in one it didn't, where git doesn't run at all.
+        std::fs::remove_file(dir.path().join("project.toml")).unwrap();
+        assert!(!trusted(&repo));
+        assert_eq!(status(&repo).unwrap_err(), UNTRUSTED);
+        assert_eq!(diff_from(&repo, "main").unwrap_err(), UNTRUSTED);
+        assert_eq!(current_branch(&repo), None);
+        assert_eq!(top_level(&repo.join("calendar.js")).as_deref(), Some(repo.as_path()));
+        assert!(fired(&markers).is_empty());
+    }
+
+    #[test]
+    fn drivers_named_in_config_are_switched_off() {
+        let listing = "core.bare\nfalse\0filter.lfs.process\ngit-lfs filter-process\0filter.a.b.clean\nx\0\
+                       diff.js.textconv\ncat\0merge.ours.driver\ntrue\0diff.external\nx\0";
+        let overrides = parse_driver_overrides(listing).unwrap();
+        for expected in [
+            "filter.lfs.clean=",
+            "filter.lfs.process=",
+            "filter.lfs.required=false",
+            "filter.a.b.smudge=",
+            "diff.js.command=",
+            "diff.js.textconv=",
+            "merge.ours.driver=",
+        ] {
+            assert!(overrides.iter().any(|arg| arg == expected), "{expected}: {overrides:?}");
+        }
+        // `diff.external` is a plain setting (overridden statically), not a driver.
+        assert!(!overrides.iter().any(|arg| arg.starts_with("diff.external.")));
+        assert!(parse_driver_overrides("filter.a=b.clean\nx\0").is_err());
+    }
+
+    #[test]
+    fn a_repository_the_user_trusts_and_one_put_in_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("site");
+        std::fs::create_dir(&repo).unwrap();
+        tests::run(&repo, &["init", "-q", "-b", "main"]);
+        assert_eq!(status(&repo).unwrap_err(), UNTRUSTED);
+        assert_eq!(trust(&repo.join(".")).unwrap(), repo.canonicalize().unwrap());
+        assert!(trusted(&repo) && trusted(&repo.join("src")));
+        assert_eq!(status(&repo).unwrap().branch.as_deref(), Some("main"));
+        // Another repository at the same path isn't the one trusted.
+        std::fs::remove_dir_all(repo.join(".git")).unwrap();
+        tests::run(&repo, &["init", "-q", "-b", "main"]);
+        assert!(!trusted(&repo));
+        // A symlinked .git is never trusted.
+        let linked = dir.path().join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(repo.join(".git"), linked.join(".git")).unwrap();
+        assert!(locate(&linked).is_none() && !trusted(&linked));
     }
 
     #[test]
     fn the_runner_hardens_every_call() {
         let args =
             |command: &Command| command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        let diff = args(&command(None, &["diff", "--no-color", "HEAD"], Hooks::Off));
+        let diff = args(&command(None, &["diff", "--no-color", "HEAD"], Hooks::Off).unwrap());
         let at = |name: &str, list: &[String]| list.iter().position(|arg| arg == name).unwrap();
         for setting in [
             "core.fsmonitor=false",
@@ -782,11 +1091,12 @@ prunable gitdir file points to non-existent location
         assert!(at("--no-optional-locks", &diff) < at("diff", &diff) && at("diff", &diff) < at("--no-ext-diff", &diff));
         assert!(diff.contains(&"--no-textconv".to_string()));
         // A merge the user starts keeps their hooks; writes take locks.
-        let merge = args(&command(None, &["merge", "--ff-only", "abc"], Hooks::User));
+        let merge = args(&command(None, &["merge", "--ff-only", "abc"], Hooks::User).unwrap());
         assert!(!merge.iter().any(|arg| arg.starts_with("core.hooksPath") || arg == "--no-optional-locks"));
-        let with_identity = args(&command(None, &["-c", "user.name=Loomfox", "commit", "-q"], Hooks::User));
+        let with_identity = args(&command(None, &["-c", "user.name=Loomfox", "commit", "-q"], Hooks::User).unwrap());
         assert_eq!(with_identity[with_identity.len() - 4..], ["-c", "user.name=Loomfox", "commit", "-q"]);
         let envs: Vec<_> = command(None, &["status"], Hooks::Off)
+            .unwrap()
             .get_envs()
             .map(|(key, _)| key.to_string_lossy().into_owned())
             .collect();

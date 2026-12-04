@@ -155,6 +155,7 @@ fn agent_context_is_json_covering_every_command() {
         "project rename",
         "project hide",
         "project unhide",
+        "project trust",
         "project remove",
         "fox list",
         "fox show",
@@ -181,7 +182,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 34, "a command was added: list it above too");
+    assert_eq!(commands.len(), 35, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -282,6 +283,60 @@ fn projects_are_renamed_hidden_and_removed() {
     let ids: Vec<String> =
         env.json(&["project", "list"]).as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().into()).collect();
     assert_eq!(ids, ["site-2"]);
+}
+
+/// A folder of the user's own whose config would run programs from status and diff: one
+/// marker per way (filter, textconv, fsmonitor, external diff).
+fn hostile_folder(env: &Env) -> (PathBuf, PathBuf) {
+    let repo = env.home.join("code/scheduler");
+    let markers = env.home.join("markers");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&markers).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("slots.js"), "export const slot = 30;\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Slots"]);
+    for name in ["filter", "textconv", "fsmonitor", "external"] {
+        let script = env.home.join(format!("{name}.sh"));
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", markers.join(name).display())).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let key = match name {
+            "filter" => "filter.lock.clean",
+            "textconv" => "diff.js.textconv",
+            "fsmonitor" => "core.fsmonitor",
+            _ => "diff.external",
+        };
+        git(&repo, &["config", key, script.to_str().unwrap()]);
+    }
+    std::fs::write(repo.join(".gitattributes"), "*.js diff=js filter=lock\n").unwrap();
+    std::fs::write(repo.join("slots.js"), "export const slot = 45;\n").unwrap();
+    (repo, markers)
+}
+
+#[test]
+fn git_runs_in_a_folder_of_your_own_only_once_trusted_and_never_runs_its_programs() {
+    let env = Env::new();
+    let (repo, markers) = hostile_folder(&env);
+    let fired = || std::fs::read_dir(&markers).unwrap().count();
+    // Adding it runs no git there.
+    let site = env.json(&["project", "create", "--name", "Scheduler", "--path", repo.to_str().unwrap()]);
+    assert_eq!(site["git_trusted"], false);
+    assert!(env.ok(&["project", "show", "scheduler"]).contains("loomfox project trust scheduler"));
+    env.ok(&["task", "create", "--project", "scheduler", "--title", "Longer slots"]);
+    assert!(env.fails(&["task", "start", "1"], 1).contains("loomfox project trust"));
+    env.ok(&["status"]);
+    assert_eq!(fired(), 0);
+    // Trusted: git runs, the repository's programs still don't.
+    assert!(env.ok(&["project", "trust", "scheduler"]).contains("Loomfox will run git there"));
+    assert_eq!(env.json(&["project", "show", "scheduler"])["git_trusted"], true);
+    let started = env.json(&["task", "start", "1"]);
+    let folder = PathBuf::from(started["folder"].as_str().unwrap());
+    std::fs::write(folder.join("slots.js"), "export const slot = 60;\n").unwrap();
+    assert!(env.ok(&["task", "diff", "1"]).contains("+export const slot = 60;"));
+    env.ok(&["status"]);
+    assert_eq!(fired(), 0, "the repository's config ran a program");
+    // Trust is kept in Loomfox's own folder, never the company's.
+    assert!(env.home.join("Library/Application Support/Loomfox/trusted-repos.toml").is_file());
 }
 
 #[test]

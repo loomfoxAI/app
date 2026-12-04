@@ -133,6 +133,12 @@ pub enum ProjectCommand {
         /// The project's id.
         project: String,
     },
+    /// Let Loomfox run git in the background in a project's own folder (`--path`). Until then it
+    /// shows no git status there and runs no git in it.
+    Trust {
+        /// The project's id.
+        project: String,
+    },
     /// Take a project out of Loomfox. Its files stay unless --trash.
     Remove {
         /// The project's id.

@@ -172,16 +172,17 @@ pub fn create_project(company: &Path, new: &NewProject, progress: &mut dyn FnMut
         for sub in ["tasks", "sessions"] {
             std::fs::create_dir(dir.join(sub)).map_err(|error| error.to_string())?;
         }
-        match &new.source {
-            Source::Init => git::init_repo(&dir.join("repo"), &name)?,
-            Source::Clone(url) => git::clone_repo(url, &dir.join("repo"), progress)?,
-            Source::Existing(_) | Source::Empty => {},
-        }
+        // `project.toml` first: next to it, `repo/` is a repository Loomfox made (git::trusted).
         crate::write_atomic(
             &dir.join("project.toml"),
             project_toml(&name, kind, new.lead.as_deref(), external.as_deref()).as_bytes(),
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        match &new.source {
+            Source::Init => git::init_repo(&dir.join("repo"), &name),
+            Source::Clone(url) => git::clone_repo(url, &dir.join("repo"), progress),
+            Source::Existing(_) | Source::Empty => Ok(()),
+        }
     })();
     match made {
         Ok(()) => Ok(Project::open(dir)),
@@ -314,8 +315,13 @@ pub(crate) mod tests {
     /// A git repository outside the Loomfox folder, with an identity for commits.
     pub(crate) fn outside_repo(dir: &Path) -> PathBuf {
         let repo = dir.join("elsewhere/site");
-        std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
-        git::init_repo(&repo, "Site").unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        git::tests::run(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "# Site\n").unwrap();
+        git::tests::run(&repo, &["add", "README.md"]);
+        git::tests::run(&repo, &["commit", "-q", "-m", "Start Site"]);
+        // The user added it and trusted it.
+        git::trust(&repo).unwrap();
         repo
     }
 
