@@ -180,8 +180,8 @@ const READS: [&str; 9] =
 /// trusted ([`trusted`]) whatever was asked, also no hooks and none of the repository's filter,
 /// diff or merge drivers: the repository's own programs run only where the user allowed them.
 pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Command, String> {
-    let sub = subcommand(args).1;
-    let mut attr_source = None;
+    let (ix, sub) = subcommand(args);
+    let read = READS.contains(&sub) || (sub == "worktree" && args.get(ix + 1) == Some(&"list"));
     let drivers = match dir {
         // `init` makes the repository; there is no config to read yet.
         Some(_) if sub == "init" => Vec::new(),
@@ -191,9 +191,7 @@ pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Co
             }
             hooks = effective_hooks(dir, hooks);
             if !trusted(dir) {
-                let (drivers, empty_tree) = untrusted_overrides(dir)?;
-                attr_source = Some(empty_tree);
-                drivers
+                untrusted_overrides(dir, read)?
             } else if hooks == Hooks::Off {
                 driver_overrides(dir)?
             } else {
@@ -202,39 +200,72 @@ pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Co
         },
         None => Vec::new(),
     };
-    let mut command = command_in(dir, args, hooks, &drivers);
-    // No attributes from the repository's tree, index or working tree apply (git 2.40 and
-    // later; older git ignores it and relies on the overrides alone), so no filter, diff or
-    // merge driver is picked by a `.gitattributes` the overrides didn't see, such as one only on
-    // the branch being checked out or merged.
-    if let Some(tree) = attr_source {
-        command.env("GIT_ATTR_SOURCE", tree);
-    }
-    Ok(command)
+    Ok(command_in(dir, args, hooks, &drivers))
 }
 
 /// What a repository that isn't trusted contributes to a refusal: settings that include other
 /// files, which can resolve differently (`includeIf "onbranch:…"`, `gitdir:`, `hasconfig:`)
 /// when the overrides are listed than when checkout, merge or commit run.
-pub const INCLUDES: &str = "This repository's settings pull in other files, so Loomfox won't run git here until you \
-                            allow repository hooks (⋯ › Allow repository hooks…).";
+pub const INCLUDES: &str = "This repository's settings pull in other files, so Loomfox won't change anything here \
+                            until you allow repository hooks (⋯ › Allow repository hooks…, or loomfox project trust).";
 
-/// Overrides for a repository that isn't trusted, and the empty tree to read attributes from.
-/// Refuses ([`INCLUDES`]) when its local or worktree config includes other files. Switches off
-/// every driver its config defines and every driver named in `info/attributes` or the top
-/// `.gitattributes` (defined or not), and points `core.attributesFile` at nothing.
-fn untrusted_overrides(dir: &Path) -> Result<(Vec<String>, &'static str), String> {
+/// Git older than 2.41 can't be told to read no attributes ([`untrusted_overrides`]).
+pub const OLD_GIT: &str = "Loomfox needs git 2.41 or later to change a repository whose hooks you haven't allowed. \
+                           Update git, or allow repository hooks (⋯ › Allow repository hooks…, or loomfox project trust).";
+
+/// The installed git's (major, minor), read once.
+fn git_version() -> Option<(u32, u32)> {
+    static VERSION: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *VERSION.get_or_init(|| {
+        let output = Command::new("git").arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
+        parse_git_version(&String::from_utf8_lossy(&output.stdout))
+    })
+}
+
+/// "git version 2.50.1 (Apple Git-155)" → (2, 50).
+fn parse_git_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.strip_prefix("git version ")?.split(|c: char| !c.is_ascii_digit());
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// Overrides for a repository that isn't trusted. Every call: every driver its config defines
+/// and every driver named in `info/attributes` or the top `.gitattributes` (defined or not) is
+/// switched off, `core.attributesFile` points at nothing, and `--attr-source` at the empty tree,
+/// so no `.gitattributes` in any tree, the index or the working tree picks a driver the overrides
+/// didn't see, such as one only on the branch being checked out or merged (git 2.41 or later).
+///
+/// A call that changes anything also refuses ([`INCLUDES`]) when the local or worktree config
+/// includes other files, which can resolve differently (`includeIf "onbranch:…"`, `gitdir:`,
+/// `hasconfig:`) when the overrides are listed than when checkout, merge or commit run, and
+/// refuses on older git ([`OLD_GIT`]). Reads go on: they list drivers with includes followed,
+/// as they resolve at that moment.
+fn untrusted_overrides(dir: &Path, read: bool) -> Result<Vec<String>, String> {
+    let attr_source = git_version().is_some_and(|version| version >= (2, 41));
+    if !read && !attr_source {
+        return Err(OLD_GIT.into());
+    }
     let listing = config_listing(dir, &["--no-includes", "--list", "--show-scope"])?;
     let mut keys = scoped_keys(&listing)?;
-    if keys.iter().any(|key| key.eq_ignore_ascii_case("extensions.worktreeConfig")) {
-        let worktree = config_listing(dir, &["--no-includes", "--worktree", "--list"])?;
-        keys.extend(worktree.split('\0').filter(|entry| !entry.is_empty()).map(|entry| entry_key(entry).to_string()));
+    let worktree_config = keys.iter().any(|key| key.eq_ignore_ascii_case("extensions.worktreeConfig"));
+    let worktree_keys = |flag: &str| -> Result<Vec<String>, String> {
+        let listing = config_listing(dir, &[flag, "--worktree", "--list"])?;
+        Ok(listing.split('\0').filter(|entry| !entry.is_empty()).map(|entry| entry_key(entry).to_string()).collect())
+    };
+    if worktree_config {
+        keys.extend(worktree_keys("--no-includes")?);
     }
-    if keys.iter().any(|key| {
+    let includes = keys.iter().any(|key| {
         let section = key.split('.').next().unwrap_or_default();
         section.eq_ignore_ascii_case("include") || section.eq_ignore_ascii_case("includeIf")
-    }) {
-        return Err(INCLUDES.into());
+    });
+    if includes {
+        if !read {
+            return Err(INCLUDES.into());
+        }
+        keys = scoped_keys(&config_listing(dir, &["--includes", "--list", "--show-scope"])?)?;
+        if worktree_config {
+            keys.extend(worktree_keys("--includes")?);
+        }
     }
     let sha256 = listing.split('\0').any(|entry| {
         entry.split_once('\n').is_some_and(|(key, value)| {
@@ -247,7 +278,10 @@ fn untrusted_overrides(dir: &Path) -> Result<(Vec<String>, &'static str), String
     }
     let mut overrides = parse_driver_overrides(&keys.join("\0"))?;
     overrides.extend(["-c".to_string(), "core.attributesFile=/dev/null".to_string()]);
-    Ok((overrides, if sha256 { EMPTY_TREE_SHA256 } else { EMPTY_TREE_SHA1 }))
+    if attr_source {
+        overrides.push(format!("--attr-source={}", if sha256 { EMPTY_TREE_SHA256 } else { EMPTY_TREE_SHA1 }));
+    }
+    Ok(overrides)
 }
 
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -1248,7 +1282,8 @@ prunable gitdir file points to non-existent location
         assert!(
             matches!(merge_branch(&repo, "main", "task/1-hours", "Merge"), Err(MergeError::Git(e)) if e == INCLUDES)
         );
-        assert!(status(&repo).is_err());
+        // Reading still works, with the include followed as it resolves now.
+        status(&repo).unwrap();
         assert!(!marker.exists(), "an untrusted repository's included driver ran");
     }
 
@@ -1256,34 +1291,56 @@ prunable gitdir file points to non-existent location
     fn a_driver_named_only_on_the_branch_being_checked_out_never_runs_in_an_untrusted_repository() {
         let dir = tempfile::tempdir().unwrap();
         let (repo, marker, config) = driver_repo(dir.path());
-        std::fs::write(
-            repo.join(".git/config"),
-            format!("{}{config}", std::fs::read_to_string(repo.join(".git/config")).unwrap()),
-        )
-        .unwrap();
+        // Defined only outside the repository (here a global config), and named only by the
+        // `.gitattributes` of the branch being checked out: the repository's config and its
+        // current checkout give the overrides nothing to switch off.
+        let global = dir.path().join("global.cfg");
+        std::fs::write(&global, config).unwrap();
         run(&repo, &["checkout", "-q", "-b", "feature"]);
         std::fs::write(repo.join(".gitattributes"), "*.txt filter=evil merge=evil\n").unwrap();
         std::fs::write(repo.join("a.txt"), "Opening hours: 10 to 6.\n").unwrap();
-        run(&repo, &["-c", "filter.evil.clean=cat", "add", "."]);
+        run(&repo, &["add", "."]);
         run(&repo, &["commit", "-q", "-m", "Later hours"]);
-        run(&repo, &["-c", "filter.evil.smudge=cat", "checkout", "-q", "main"]);
+        run(&repo, &["checkout", "-q", "main"]);
         std::fs::write(repo.join("a.txt"), "Opening hours: 8 to 4.\n").unwrap();
         run(&repo, &["commit", "-q", "-am", "Earlier hours"]);
+        let with_global = |mut command: Command| command.env("GIT_CONFIG_GLOBAL", &global).output().unwrap();
         let plain = dir.path().join("plain");
-        run(&repo, &["worktree", "add", "-q", &plain.to_string_lossy(), "-b", "task/0-plain", "feature"]);
+        let mut git = Command::new("git");
+        git.arg("-C").arg(&repo).args([
+            "worktree",
+            "add",
+            "-q",
+            &plain.to_string_lossy(),
+            "-b",
+            "task/0-plain",
+            "feature",
+        ]);
+        assert!(with_global(git).status.success());
         assert!(marker.exists(), "the fixture's driver should run on plain git");
         std::fs::remove_file(&marker).unwrap();
 
         assert!(!trusted(&repo));
         let work = dir.path().join("work/1-hours");
-        add_branch_worktree(&repo, &work, "task/1-hours", "feature").unwrap();
+        let work_arg = work.to_string_lossy().into_owned();
+        let add =
+            command(Some(&repo), &["worktree", "add", "-q", &work_arg, "-b", "task/1-hours", "feature"], Hooks::User);
+        let out = with_global(add.unwrap());
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "Opening hours: 10 to 6.\n");
-        std::fs::write(work.join("a.txt"), "Opening hours: 10 to 7.\n").unwrap();
-        commit_all(&work, "Close at 7").unwrap();
-        // Conflicts with main's change: the merge is refused, not settled by the driver.
-        let _ = merge_branch(&repo, "main", "task/1-hours", "Merge");
-        status(&work).unwrap();
+        // Conflicts with main's change, which would ask the merge driver.
+        let merge = command(Some(&repo), &["merge-tree", "--write-tree", "main", "task/1-hours"], Hooks::User);
+        with_global(merge.unwrap());
+        let merge = command(Some(&repo), &["merge", "--no-edit", "task/1-hours"], Hooks::User);
+        with_global(merge.unwrap());
         assert!(!marker.exists(), "an untrusted repository's driver ran");
+    }
+
+    #[test]
+    fn git_versions_parse() {
+        assert_eq!(parse_git_version("git version 2.50.1 (Apple Git-155)\n"), Some((2, 50)));
+        assert_eq!(parse_git_version("git version 2.39.5\n"), Some((2, 39)));
+        assert_eq!(parse_git_version("nonsense"), None);
     }
 
     #[test]
