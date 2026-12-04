@@ -242,6 +242,13 @@ impl TerminalView {
         }
     }
 
+    /// Pastes `text` (bracketed, when the program asked for that), so nothing in it runs.
+    pub fn paste_text(&self, text: &str) {
+        if let Some(terminal) = &self.terminal {
+            terminal.paste(text);
+        }
+    }
+
     /// The session host's id for this tab's program, if the host runs it.
     pub fn host_id(&self) -> Option<u64> {
         self.host_id

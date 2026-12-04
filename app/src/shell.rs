@@ -629,6 +629,7 @@ impl Shell {
             || self.panes.rename.open
             || self.commands.open.is_some()
             || self.commands.form.open
+            || self.commands.confirm.is_some()
             || cx.has_active_drag();
         let code = self.mode == CODE_MODE;
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
@@ -1155,6 +1156,7 @@ impl Shell {
         worktrees.push(self.rename_project_dialog(theme, cx));
         worktrees.push(self.rename_tab_dialog(cx));
         worktrees.push(self.command_dialog(theme, cx));
+        worktrees.push(self.command_confirm_dialog(theme, cx));
         worktrees.push(self.remove_project_dialog(theme, cx));
 
         div()

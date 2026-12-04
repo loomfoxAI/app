@@ -34,10 +34,20 @@ pub(super) struct CommandsUi {
     query: Entity<TextInput>,
     /// Each project folder's commands, read when first needed and again when the menu opens.
     cache: RefCell<HashMap<PathBuf, Vec<Command>>>,
-    /// The label of the command last run, by project folder.
-    last: HashMap<PathBuf, String>,
+    /// The command last run, by project folder: its label and [`Command::hash`].
+    last: HashMap<PathBuf, (String, String)>,
     pub form: CommandForm,
+    /// A command waiting for the user to read it and confirm: one not run here before, or one
+    /// that changed since it last ran.
+    pub confirm: Option<Confirm>,
     _query_events: Subscription,
+}
+
+pub(super) struct Confirm {
+    pane: PaneId,
+    command: Command,
+    /// It changed since it was last run under this label.
+    changed: bool,
 }
 
 pub(super) struct CommandForm {
@@ -64,6 +74,7 @@ impl CommandsUi {
             query,
             cache: RefCell::default(),
             last: HashMap::new(),
+            confirm: None,
             form: CommandForm {
                 open: false,
                 editing: None,
@@ -94,20 +105,67 @@ impl Shell {
         self.command_project().map(|project| self.commands.commands(&project)).unwrap_or_default()
     }
 
-    /// Runs `command` in a new terminal tab in pane `pane`, titled with its label.
+    fn approved(&self, project: &std::path::Path, command: &Command) -> bool {
+        let key = project.to_string_lossy();
+        self.projects.state.approved_commands.get(key.as_ref()).is_some_and(|hashes| hashes.contains(&command.hash()))
+    }
+
+    fn approve(&mut self, project: &std::path::Path, command: &Command) {
+        let key = project.to_string_lossy().into_owned();
+        self.projects.state.approved_commands.entry(key).or_default().insert(command.hash());
+        self.projects.state.save();
+    }
+
+    /// Runs `command` in pane `pane` if the user has run this exact command here before, else
+    /// shows it in full and asks first.
     pub(super) fn run_quick(&mut self, pane: PaneId, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        self.commands.open = None;
+        let Some(project) = self.command_project() else { return };
+        if self.approved(&project, &command) {
+            self.run_approved(pane, command, window, cx);
+        } else {
+            self.commands.confirm = Some(Confirm { pane, command, changed: false });
+            cx.notify();
+        }
+    }
+
+    /// Opens a new terminal tab in pane `pane`, titled with the command's label, and pastes the
+    /// command; only Enter, when it's on, runs it.
+    fn run_approved(&mut self, pane: PaneId, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.command_project() {
-            self.commands.last.insert(project, command.label.clone());
+            self.commands.last.insert(project, (command.label.clone(), command.hash()));
         }
         self.commands.open = None;
+        self.commands.confirm = None;
         self.focus_pane(pane, cx);
         self.new_tab(Launch::Shell, window, cx);
         let Some(tab) = self.layout_mut().and_then(|layout| layout.focused_mut().active_tab_mut()) else { return };
         tab.name = Some(command.label.clone());
         if let Some(view) = tab.terminal() {
-            view.read(cx).type_text(&command.input());
+            let view = view.read(cx);
+            view.paste_text(&command.text());
+            if command.enter {
+                view.type_text("\r");
+            }
         }
         cx.notify();
+    }
+
+    /// The play side: the last command again, unless it changed since (then it's shown first).
+    fn run_last(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.command_project() else { return };
+        let Some((label, hash)) = self.commands.last.get(&project).cloned() else {
+            return self.open_commands(Some(pane), window, cx);
+        };
+        let now = self.commands.commands(&project).into_iter().find(|command| command.label == label);
+        match now {
+            Some(command) if command.hash() == hash => self.run_quick(pane, command, window, cx),
+            Some(command) => {
+                self.commands.confirm = Some(Confirm { pane, command, changed: true });
+                cx.notify();
+            },
+            None => self.open_commands(Some(pane), window, cx),
+        }
     }
 
     fn open_commands(&mut self, pane: Option<PaneId>, window: &mut Window, cx: &mut Context<Self>) {
@@ -166,6 +224,11 @@ impl Shell {
             cx.notify();
             return;
         }
+        // The user just wrote it, as it was saved (control characters taken out).
+        if let Some(saved) = commands::load(&project).get(form_ix(&list, self.commands.form.editing)) {
+            let saved = saved.clone();
+            self.approve(&project, &saved);
+        }
         self.commands.cache.borrow_mut().insert(project, list);
         self.commands.form.open = false;
         self.focus_active(window, cx);
@@ -180,7 +243,7 @@ impl Shell {
         }
         let removed = list.remove(ix);
         if commands::save(&project, &list).is_ok() {
-            if self.commands.last.get(&project) == Some(&removed.label) {
+            if self.commands.last.get(&project).is_some_and(|(label, _)| *label == removed.label) {
                 self.commands.last.remove(&project);
             }
             self.commands.cache.borrow_mut().insert(project, list);
@@ -193,10 +256,9 @@ impl Shell {
         let Some(project) = self.command_project() else { return div().into_any_element() };
         let list = self.commands.commands(&project);
         let last =
-            self.commands.last.get(&project).and_then(|label| list.iter().find(|command| &command.label == label));
+            self.commands.last.get(&project).filter(|(label, _)| list.iter().any(|command| &command.label == label));
         let open = self.commands.open == Some(pane);
-        let run_label = last.map(|command| command.label.clone()).unwrap_or_else(|| "Run".into());
-        let last = last.cloned();
+        let run_label = last.map(|(label, _)| label.clone()).unwrap_or_else(|| "Run".into());
         let play = div()
             .id(("qc-play", pane as usize))
             .h(px(24.0))
@@ -213,10 +275,7 @@ impl Shell {
             .hover(|style| style.bg(brand::panel_raised()))
             .child(icon(PLAY).size(px(12.0)).flex_none().text_color(theme.muted_foreground))
             .child(div().truncate().child(run_label))
-            .on_click(cx.listener(move |this, _, window, cx| match &last {
-                Some(command) => this.run_quick(pane, command.clone(), window, cx),
-                None => this.open_commands(Some(pane), window, cx),
-            }));
+            .on_click(cx.listener(move |this, _, window, cx| this.run_last(pane, window, cx)));
         let chevron = div()
             .id(("qc-more", pane as usize))
             .h(px(24.0))
@@ -311,14 +370,14 @@ impl Shell {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_sm().truncate().child(command.label.clone()))
+                        .child(div().text_sm().truncate().child(commands::shown(&command.label)))
                         .child(
                             div()
                                 .text_xs()
                                 .font_family(crate::fonts::mono(cx))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
-                                .child(command.command.lines().collect::<Vec<_>>().join("; ")),
+                                .child(commands::shown(&command.command.lines().collect::<Vec<_>>().join("; "))),
                         ),
                 )
                 .child(
@@ -472,6 +531,84 @@ impl Shell {
                     .when_some(form.error.clone(), |this, error| {
                         this.child(div().text_sm().text_color(theme.destructive).child(error))
                     }),
+            )
+            .footer(footer)
+            .into_any_element()
+    }
+}
+
+/// Where the form's command is in `list` after saving: the one edited, else the last.
+fn form_ix(list: &[Command], editing: Option<usize>) -> usize {
+    editing.filter(|ix| *ix < list.len()).unwrap_or(list.len().saturating_sub(1))
+}
+
+impl Shell {
+    /// Shows a command in full before its first run here, or after it changed.
+    pub(super) fn command_confirm_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let confirm = self.commands.confirm.as_ref();
+        let (title, description, text, enter) = match confirm {
+            Some(confirm) => {
+                let label = commands::shown(&confirm.command.label);
+                let description = if confirm.changed {
+                    format!(
+                        "\u{201c}{label}\u{201d} changed in {} since you last ran it. Check what it runs now.",
+                        commands::FILE
+                    )
+                } else {
+                    format!("This is the first time you run \u{201c}{label}\u{201d} here. Check what it runs.")
+                };
+                let title = if confirm.changed { "Run the changed command?" } else { "Run this command?" };
+                (title, description, commands::shown(&confirm.command.text()), confirm.command.enter)
+            },
+            None => ("Run this command?", String::new(), String::new(), true),
+        };
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("qc-confirm-", &bounds))
+            .child(Button::new("qc-confirm-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.commands.confirm = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("qc-confirm-run", "Run").on_click(cx.listener(|this, _, window, cx| {
+                let Some(confirm) = this.commands.confirm.take() else { return };
+                if let Some(project) = this.command_project() {
+                    this.approve(&project, &confirm.command);
+                }
+                this.run_approved(confirm.pane, confirm.command, window, cx);
+            })));
+        Dialog::new("quick-command-confirm", confirm.is_some())
+            .width(px(480.0))
+            .title(title)
+            .description(description)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.commands.confirm = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(6.0))
+                            .bg(theme.muted)
+                            .font_family(crate::fonts::mono(cx))
+                            .text_sm()
+                            .child(text),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(if enter {
+                        "It runs as soon as it's pasted (Enter is on)."
+                    } else {
+                        "It's pasted without Enter: nothing runs until you press it."
+                    })),
             )
             .footer(footer)
             .into_any_element()
