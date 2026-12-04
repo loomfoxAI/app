@@ -40,6 +40,9 @@ loomfox task merge 5 --commit-all                      # into its base; folder a
 - Merge only after reading `task diff`. If merge reports conflicts, say which files and stop;
   don't force anything.
 - `task discard` refuses uncommitted work; use `--force` only when the user said to drop it.
+- `project remove ID` only takes the project out of Loomfox; its files stay. Add `--trash` only
+  when the user asked to delete a project Loomfox made (a folder of their own is never moved).
+  `project rename`, `project hide` and `project unhide` change only what the app shows.
 - `agent send` and `agent keys` go only to running sessions. Don't type into a session the
   user is working in unless asked.
 - `agent keys 3 ctrl-c` interrupts an agent; `esc`, `enter`, `up`, `down`, `tab` also work.

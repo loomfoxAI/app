@@ -109,8 +109,13 @@ impl Company {
             .collect()
     }
 
+    /// The company's projects, without removed ones.
     pub fn projects(&self) -> Vec<Project> {
-        subdirs(&self.path.join("projects")).into_iter().map(|(_, path)| Project::open(path)).collect()
+        subdirs(&self.path.join("projects"))
+            .into_iter()
+            .map(|(_, path)| Project::open(path))
+            .filter(|project| !project.removed)
+            .collect()
     }
 
     /// Up to two letters for the company rail: see [`initials`].
@@ -151,6 +156,10 @@ pub struct Project {
     pub path: PathBuf,
     /// `repo = "..."` from `project.toml`: an existing folder outside Loomfox, used as is.
     pub external: Option<PathBuf>,
+    /// `hidden = true`: kept out of the sidebar (the app lists it under Hidden projects).
+    pub hidden: bool,
+    /// `removed = true`: taken out of Loomfox. Its files stay; nothing lists it.
+    pub removed: bool,
 }
 
 impl Project {
@@ -169,9 +178,12 @@ impl Project {
             None if path.join("repo").is_dir() || external.is_some() => project::ProjectKind::Code,
             None => project::ProjectKind::Folder,
         };
+        let flag = |key: &str| table.get(key).and_then(|value| value.as_bool()).unwrap_or(false);
         Self {
             name: get("name").map(str::to_string).unwrap_or_else(|| id.clone()),
             lead: get("lead").map(str::to_string),
+            hidden: flag("hidden"),
+            removed: flag("removed"),
             id,
             kind,
             path,

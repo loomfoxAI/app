@@ -169,15 +169,25 @@ pub fn set_role(company: &Path, fox: &str, role: &str) -> Result<(), String> {
 /// Writes the top-level `key = "value"` into a TOML file through a temporary file (see
 /// [`with_top_level`]).
 pub(crate) fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> {
+    set_top_level_value(path, key, toml::Value::String(value.to_string()))
+}
+
+/// [`set_top_level`] for any TOML value (`hidden = true`).
+pub(crate) fn set_top_level_value(path: &Path, key: &str, value: toml::Value) -> Result<(), String> {
     let text = crate::read_regular(path).unwrap_or_default();
-    crate::write_atomic(path, with_top_level(&text, key, value).as_bytes())
+    crate::write_atomic(path, with_top_level_value(&text, key, value).as_bytes())
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// `text` with the top-level `key = "value"`: the line setting `key` before the first table is
 /// replaced, else one is added at the top. Comments and the other lines are kept.
+#[cfg(test)]
 fn with_top_level(text: &str, key: &str, value: &str) -> String {
-    let line = format!("{key} = {}", toml::Value::String(value.to_string()));
+    with_top_level_value(text, key, toml::Value::String(value.to_string()))
+}
+
+fn with_top_level_value(text: &str, key: &str, value: toml::Value) -> String {
+    let line = format!("{key} = {value}");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let end = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
     match lines[..end].iter().position(|l| l.contains('=') && l.split('=').next().unwrap_or("").trim() == key) {

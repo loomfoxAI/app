@@ -140,10 +140,11 @@ fn project_toml(name: &str, kind: ProjectKind, lead: Option<&str>, external: Opt
 pub fn create_project(company: &Path, new: &NewProject, progress: &mut dyn FnMut(&str)) -> Result<Project, String> {
     let projects = company.join("projects");
     let existing: Vec<(String, PathBuf)> = subdirs(&projects);
+    // Every folder keeps its id taken; removed projects free their name and folder.
     let ids: Vec<String> = existing.iter().map(|(id, _)| id.clone()).collect();
-    let names: Vec<String> = existing.iter().map(|(_, path)| Project::open(path.clone()).name).collect();
-    let name = fox::validate_display_name(&new.name, &names)
-        .map_err(|error| error.replace("a fox called", "a project called"))?;
+    let listed: Vec<Project> =
+        existing.iter().map(|(_, path)| Project::open(path.clone())).filter(|project| !project.removed).collect();
+    let names: Vec<String> = listed.iter().map(|project| project.name.clone()).collect();
     let kind = match new.source {
         Source::Init | Source::Clone(_) => ProjectKind::Code,
         Source::Empty => ProjectKind::Folder,
@@ -153,6 +154,15 @@ pub fn create_project(company: &Path, new: &NewProject, progress: &mut dyn FnMut
         Source::Existing(path) => Some(check_existing(company, path, kind)?),
         _ => None,
     };
+    if let Some(external) = &external
+        && let Some(taken) = listed.iter().find(|project| {
+            project.external.as_ref().and_then(|path| path.canonicalize().ok()).as_ref() == Some(external)
+        })
+    {
+        return Err(format!("{} is already the project {}.", external.display(), taken.name));
+    }
+    let name = fox::validate_display_name(&new.name, &names)
+        .map_err(|error| error.replace("a fox called", "a project called"))?;
     let id = unique_id(&fox::slug_or(&name, "project"), &ids);
     validate_name(&id, &ids)?;
     std::fs::create_dir_all(&projects).map_err(|error| format!("{}: {error}", projects.display()))?;
@@ -180,6 +190,82 @@ pub fn create_project(company: &Path, new: &NewProject, progress: &mut dyn FnMut
             Err(error)
         },
     }
+}
+
+/// The project `id` in `company`, unless it was removed.
+fn listed_project(company: &Path, id: &str) -> Result<Project, String> {
+    let project = Project::open(project_dir(company, id)?);
+    if project.removed {
+        return Err(format!("There is no project {id} in this company."));
+    }
+    Ok(project)
+}
+
+/// Sets project `id`'s display name. Its id, folder, branches and sessions don't change, so it
+/// is safe while its agents run. Names are unique in the company, ignoring case.
+pub fn set_name(company: &Path, id: &str, name: &str) -> Result<Project, String> {
+    let project = listed_project(company, id)?;
+    let others: Vec<String> = subdirs(&company.join("projects"))
+        .into_iter()
+        .map(|(_, path)| Project::open(path))
+        .filter(|other| !other.removed && other.id != project.id)
+        .map(|other| other.name)
+        .collect();
+    let name =
+        fox::validate_display_name(name, &others).map_err(|error| error.replace("a fox called", "a project called"))?;
+    fox::set_top_level(&project.path.join("project.toml"), "name", &name)?;
+    Ok(Project::open(project.path))
+}
+
+/// Hides project `id` from the sidebar, or shows it again.
+pub fn set_hidden(company: &Path, id: &str, hidden: bool) -> Result<Project, String> {
+    let project = listed_project(company, id)?;
+    fox::set_top_level_value(&project.path.join("project.toml"), "hidden", toml::Value::Boolean(hidden))?;
+    Ok(Project::open(project.path))
+}
+
+/// What [`remove`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// `removed = true` in `project.toml`: nothing lists it, its files stay where they are.
+    Dropped(Project),
+    /// Its Loomfox folder (`projects/{id}/`, with `repo/` and task folders) was moved here.
+    Trashed(Project, PathBuf),
+}
+
+/// Takes project `id` out of Loomfox. Without `trash` only the entry goes: a flag in its
+/// `project.toml`, so its task folders (git worktrees with absolute links) keep working and
+/// adding the folder again works. With `trash` (a Trash folder) a project Loomfox made has its
+/// folder moved there; a project on a folder of the user's own never has that folder moved.
+pub fn remove(company: &Path, id: &str, trash: Option<&Path>) -> Result<Removed, String> {
+    let project = listed_project(company, id)?;
+    let Some(trash) = trash else {
+        fox::set_top_level_value(&project.path.join("project.toml"), "removed", toml::Value::Boolean(true))?;
+        return Ok(Removed::Dropped(Project::open(project.path)));
+    };
+    if project.external.is_some() {
+        return Err(format!(
+            "{} is your own folder; Loomfox never moves it. Remove the project without moving files to the Trash.",
+            project.external.as_deref().unwrap_or(&project.path).display()
+        ));
+    }
+    std::fs::create_dir_all(trash).map_err(|error| format!("{}: {error}", trash.display()))?;
+    let taken: Vec<String> = std::fs::read_dir(trash)
+        .map(|entries| {
+            entries.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().into()).collect()
+        })
+        .unwrap_or_default();
+    let target = trash.join(unique_id(&project.id, &taken));
+    std::fs::rename(&project.path, &target)
+        .map_err(|error| format!("Could not move {} to the Trash: {error}", project.path.display()))?;
+    Ok(Removed::Trashed(project, target))
+}
+
+/// The Trash folder: `LOOMFOX_TRASH_DIR` if set (tests), else `~/.Trash`.
+pub fn trash_dir() -> Option<PathBuf> {
+    std::env::var_os("LOOMFOX_TRASH_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| {
+        std::env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join(".Trash"))
+    })
 }
 
 /// Makes `companies/{id}/` in `globe` with `company.toml`, `foxes/` and the `discovery` folder
@@ -320,5 +406,49 @@ pub(crate) mod tests {
         // Ids can't climb out.
         assert!(project_dir(&company, "..").is_err());
         assert!(project_dir(&company, "discovery").is_ok());
+        // A folder that already is a project is refused.
+        let error = create_project(&company, &new(plain.clone(), ProjectKind::Folder), &mut progress).unwrap_err();
+        assert!(error.contains("is already the project X"), "{error}");
+    }
+
+    #[test]
+    fn projects_are_renamed_hidden_and_removed() {
+        let (dir, company) = company();
+        let mut progress = |_: &str| {};
+        let new = |name: &str, source| NewProject { name: name.into(), kind: ProjectKind::Code, source, lead: None };
+        let booking = create_project(&company, &new("Booking", Source::Init), &mut progress).unwrap();
+        let outside = outside_repo(dir.path());
+        let site = create_project(&company, &new("Site", Source::Existing(outside.clone())), &mut progress).unwrap();
+
+        let renamed = set_name(&company, "booking", "Clinic bookings").unwrap();
+        assert_eq!((renamed.id.as_str(), renamed.name.as_str()), ("booking", "Clinic bookings"));
+        assert!(set_name(&company, "booking", "site").unwrap_err().contains("a project called"));
+        let text = std::fs::read_to_string(booking.path.join("project.toml")).unwrap();
+        assert!(text.contains("kind = \"code\"") && text.contains("name = \"Clinic bookings\""), "{text}");
+
+        assert!(set_hidden(&company, "site", true).unwrap().hidden);
+        assert!(!set_hidden(&company, "site", false).unwrap().hidden);
+
+        // Removing drops the entry; the user's folder and the project's files stay.
+        let trash = dir.path().join("Trash");
+        assert!(remove(&company, "site", Some(&trash)).unwrap_err().contains("never moves it"));
+        assert!(matches!(remove(&company, "site", None).unwrap(), Removed::Dropped(_)));
+        assert!(outside.join("README.md").is_file() && site.path.is_dir());
+        let ids = |company: &Path| {
+            let company = crate::Company { id: String::new(), name: String::new(), path: company.to_path_buf() };
+            company.projects().into_iter().map(|p| p.id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&company), ["booking", "discovery"]);
+        assert!(set_name(&company, "site", "Again").is_err());
+        // The folder can be added again, under the same name.
+        let again = create_project(&company, &new("Site", Source::Existing(outside.clone())), &mut progress).unwrap();
+        assert_eq!(again.id, "site-2");
+
+        // A project Loomfox made goes to the Trash only when asked.
+        match remove(&company, "booking", Some(&trash)).unwrap() {
+            Removed::Trashed(_, to) => assert!(to.join("repo/README.md").is_file() && to.starts_with(&trash)),
+            other => panic!("{other:?}"),
+        }
+        assert!(!booking.path.exists());
     }
 }

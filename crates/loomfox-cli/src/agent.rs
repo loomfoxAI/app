@@ -154,12 +154,20 @@ fn type_into(host: &Arc<Host>, info: &Info, bytes: &[u8]) -> Result<()> {
 /// Ends the running sessions in `folder` (a task's, just merged or discarded: their programs'
 /// folder is gone), as the app closes their tabs. Returns how many.
 pub fn end_sessions_in(folder: &std::path::Path) -> usize {
+    end_sessions_where(|dir| dir == folder)
+}
+
+/// Ends the running sessions in or below any of `roots` (a project's, just removed).
+pub fn end_sessions_under(roots: &[std::path::PathBuf]) -> usize {
+    end_sessions_where(|dir| roots.iter().any(|root| dir.starts_with(root)))
+}
+
+fn end_sessions_where(matches: impl Fn(&std::path::Path) -> bool) -> usize {
     let Some(host) = running_host() else { return 0 };
-    let folder = folder.to_string_lossy();
     let mut ended = 0;
     for info in host.list().unwrap_or_default() {
         if info.exited.is_none()
-            && info.meta["worktree"].as_str() == Some(&*folder)
+            && info.meta["worktree"].as_str().is_some_and(|dir| matches(std::path::Path::new(dir)))
             && host.kill_session(info.id).is_ok()
         {
             ended += 1;

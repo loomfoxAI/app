@@ -59,6 +59,8 @@ impl Env {
             .env("LOOMFOX_ROOT", &self.root)
             .env("LOOMFOX_HOST_DIR", &self.host)
             .env("LOOMFOX_AGENT_PATH", &self.stubs)
+            // Never the user's Trash.
+            .env("LOOMFOX_TRASH_DIR", self.home.join("Trash"))
             .env("LOOMFOX_TEST_CLI", assert_cmd::cargo::cargo_bin("loomfox"))
             .env("SHELL", "/bin/sh")
             .env_remove("LOOMFOX_COMPANY");
@@ -150,6 +152,10 @@ fn agent_context_is_json_covering_every_command() {
         "project list",
         "project show",
         "project create",
+        "project rename",
+        "project hide",
+        "project unhide",
+        "project remove",
         "fox list",
         "fox show",
         "fox create",
@@ -175,7 +181,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 30, "a command was added: list it above too");
+    assert_eq!(commands.len(), 34, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -238,6 +244,44 @@ fn projects_from_every_source() {
     assert!(env.ok(&["project", "show", "booking"]).contains("No tasks."));
     assert!(env.fails(&["project", "show", "../kitsune_studio"], 1).contains("no project"));
     assert!(env.fails(&["project", "show", "payments"], 1).contains("no project payments"));
+}
+
+#[test]
+fn projects_are_renamed_hidden_and_removed() {
+    let env = Env::new();
+    env.booking();
+    let outside = env.home.join("site");
+    std::fs::create_dir_all(&outside).unwrap();
+    git(&outside, &["init", "-q", "-b", "main"]);
+    env.ok(&["project", "create", "--name", "Site", "--path", outside.to_str().unwrap()]);
+    assert!(
+        env.fails(&["project", "create", "--name", "Site again", "--path", outside.to_str().unwrap()], 1)
+            .contains("is already the project Site")
+    );
+
+    let renamed = env.json(&["project", "rename", "booking", "--name", "Clinic bookings"]);
+    assert_eq!((renamed["id"].as_str(), renamed["name"].as_str()), (Some("booking"), Some("Clinic bookings")));
+    assert!(env.fails(&["project", "rename", "booking", "--name", "site"], 1).contains("a project called"));
+    assert_eq!(env.json(&["project", "hide", "site"])["hidden"], true);
+    assert_eq!(env.json(&["project", "unhide", "site"])["hidden"], false);
+
+    // A folder of the user's own is never moved; removing drops only the entry.
+    assert!(env.fails(&["project", "remove", "site", "--trash"], 1).contains("never moves it"));
+    let removed = env.ok(&["project", "remove", "site"]);
+    assert!(removed.contains("Its files stay at"), "{removed}");
+    assert!(outside.join(".git").is_dir());
+    assert!(env.fails(&["project", "show", "site"], 1).contains("No project \"site\""));
+    // ... and it can be added again.
+    env.ok(&["project", "create", "--name", "Site", "--path", outside.to_str().unwrap()]);
+
+    // A project Loomfox made goes to the Trash (here a test folder) only with --trash.
+    env.ok(&["task", "create", "--project", "booking", "--title", "Fix the calendar", "--start"]);
+    let gone = env.json(&["project", "remove", "booking", "--trash"]);
+    let trashed = PathBuf::from(gone["trashed"].as_str().unwrap());
+    assert!(trashed.starts_with(env.home.join("Trash")) && trashed.join("repo/README.md").is_file());
+    let ids: Vec<String> =
+        env.json(&["project", "list"]).as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().into()).collect();
+    assert_eq!(ids, ["site-2"]);
 }
 
 #[test]
@@ -463,7 +507,12 @@ fn a_killed_session_ends() {
     std::thread::sleep(Duration::from_millis(500));
     // Closed: the host forgets it once the program is gone.
     let list = env.json(&["agent", "list"]);
-    assert!(list.as_array().unwrap().iter().all(|s| s["session"] != session.parse::<u64>().unwrap() || s["status"] == "exited"));
+    assert!(
+        list.as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["session"] != session.parse::<u64>().unwrap() || s["status"] == "exited")
+    );
 }
 
 #[test]

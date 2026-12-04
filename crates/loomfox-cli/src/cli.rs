@@ -115,6 +115,33 @@ pub enum ProjectCommand {
         #[arg(long, value_name = "DIR")]
         path: Option<PathBuf>,
     },
+    /// Change a project's display name (its id and folder stay).
+    Rename {
+        /// The project's id.
+        project: String,
+        /// The new display name.
+        #[arg(long)]
+        name: String,
+    },
+    /// Hide a project from the app's sidebar.
+    Hide {
+        /// The project's id.
+        project: String,
+    },
+    /// Show a hidden project in the sidebar again.
+    Unhide {
+        /// The project's id.
+        project: String,
+    },
+    /// Take a project out of Loomfox. Its files stay unless --trash.
+    Remove {
+        /// The project's id.
+        project: String,
+        /// Also move the project's folder to the Trash (only for projects Loomfox made; a
+        /// folder of your own is never moved).
+        #[arg(long)]
+        trash: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

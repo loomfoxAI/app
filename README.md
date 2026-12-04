@@ -526,6 +526,9 @@ loomfox agent-context                            # every command and option, as 
 loomfox company list | show [ID]
 loomfox project list | show ID
 loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | --path DIR]
+loomfox project rename ID --name NAME            # display name; the id and folder stay
+loomfox project hide ID | unhide ID              # out of the sidebar, and back
+loomfox project remove ID [--trash]              # files stay; --trash only for projects Loomfox made
 loomfox fox list | show ID
 loomfox fox create --name NAME [--role R] [--reports-to ID] [--portrait sample:N|PATH]
 loomfox fox rename ID --name NAME

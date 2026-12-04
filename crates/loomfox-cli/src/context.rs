@@ -62,7 +62,7 @@ impl Here {
     /// The project with id `id`.
     pub fn project(&self, id: &str) -> Result<Project> {
         let dir = loomfox_core::project::project_dir(&self.company.path, id)?;
-        if !dir.is_dir() {
+        if !dir.is_dir() || Project::open(&dir).removed {
             let ids: Vec<String> = self.company.projects().into_iter().map(|project| project.id).collect();
             return Err(format!("No project \"{id}\" in {}. Projects: {}.", self.company.name, ids.join(", ")).into());
         }

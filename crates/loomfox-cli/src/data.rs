@@ -111,6 +111,7 @@ fn project_json(project: &Project) -> Value {
         "lead": project.lead,
         "path": project.path,
         "repo": project.repo(),
+        "hidden": project.hidden,
     })
 }
 
@@ -183,6 +184,46 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
                 format!("Created project {} ({}) in {}.", made.name, made.id, here.company.name),
                 project_json(&made),
             ))
+        },
+        ProjectCommand::Rename { project, name } => {
+            let made = project::set_name(&here.company.path, &project, &name)?;
+            Ok(Out::new(format!("Project {} is now called {}.", made.id, made.name), project_json(&made)))
+        },
+        ProjectCommand::Hide { project } => {
+            let made = project::set_hidden(&here.company.path, &project, true)?;
+            Ok(Out::new(format!("{} is hidden from the sidebar.", made.name), project_json(&made)))
+        },
+        ProjectCommand::Unhide { project } => {
+            let made = project::set_hidden(&here.company.path, &project, false)?;
+            Ok(Out::new(format!("{} shows in the sidebar again.", made.name), project_json(&made)))
+        },
+        ProjectCommand::Remove { project, trash } => {
+            let listed = here.project(&project)?;
+            // Sessions record their folder as the system resolved it (/private/var for /var).
+            let roots: Vec<PathBuf> = [Some(listed.path.clone()), listed.external.clone()]
+                .into_iter()
+                .flatten()
+                .map(|dir| dir.canonicalize().unwrap_or(dir))
+                .collect();
+            let trash_dir = if trash { Some(project::trash_dir().ok_or("No Trash folder: set HOME.")?) } else { None };
+            let removed = project::remove(&here.company.path, &project, trash_dir.as_deref())?;
+            // Its agents' folders are gone from Loomfox: end them, as the app closes their tabs.
+            let ended = crate::agent::end_sessions_under(&roots);
+            let (text, value) = match removed {
+                project::Removed::Dropped(made) => (
+                    format!(
+                        "Removed {} from Loomfox. Its files stay at {}, so you can add it again later.",
+                        made.name,
+                        made.external.as_deref().unwrap_or(&made.path).display()
+                    ),
+                    json!({ "id": made.id, "name": made.name, "trashed": Value::Null }),
+                ),
+                project::Removed::Trashed(made, to) => (
+                    format!("Removed {} and moved its folder to the Trash.", made.name),
+                    json!({ "id": made.id, "name": made.name, "trashed": to }),
+                ),
+            };
+            Ok(Out::new(format!("{text}{}", ended_note(ended)), value))
         },
     }
 }
