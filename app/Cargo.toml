@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# The app is `loomfox-app`; `loomfox` is the command-line tool (crates/loomfox-cli).
 [[bin]]
-name = "loomfox"
+name = "loomfox-app"
 path = "src/main.rs"
 
 [dependencies]
@@ -14,6 +15,9 @@ gpui_platform.workspace = true
 loomfox-core.workspace = true
 loomfox-agents.workspace = true
 loomfox-term.workspace = true
+loomfox-host.workspace = true
+# Changes made outside the app (the CLI, agents) show up live.
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 # PNG decoding for simulator frames, and encoding for the screenshot check.
 image = { version = "0.25", default-features = false, features = ["png"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }

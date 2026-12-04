@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod foxes;
+mod live;
 mod menu;
 mod portraits;
 mod tasks;
@@ -136,6 +137,10 @@ pub struct Shell {
     updates: update_card::UpdateState,
     tasks: tasks::TaskUi,
     refreshing: bool,
+    /// Host sessions this app has shown (or closed): only others are picked up.
+    seen_sessions: std::collections::HashSet<u64>,
+    /// Watches the Loomfox folder for changes made outside the app (the CLI, an agent).
+    _watcher: Option<notify::RecommendedWatcher>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -204,6 +209,8 @@ impl Shell {
             profile: portraits::ProfileForm::new(cx),
             tasks: tasks::TaskUi::new(cx),
             refreshing: false,
+            seen_sessions: Default::default(),
+            _watcher: None,
             _subscriptions: vec![activation, search_events],
         };
         // Quitting hangs up on every tab's process: record it in their session files.
@@ -225,6 +232,7 @@ impl Shell {
         }
         shell.watch_for_updates(cx);
         shell.restore_tabs(cx);
+        shell.follow_changes(cx);
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
             let first =
@@ -394,6 +402,9 @@ impl Shell {
         // Titles and statuses change the tab bar and the sidebar.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, |this, _, _: &Exited, cx| this.refresh(cx)).detach();
+        if let Some(id) = view.read(cx).host_id() {
+            self.seen_sessions.insert(id);
+        }
         self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox });
     }
 
@@ -412,8 +423,18 @@ impl Shell {
         if log {
             eprintln!("loomfox: session host pid {} has {} sessions", host.host_pid, sessions.len());
         }
+        self.pick_up(sessions, log, cx);
+    }
+
+    /// Shows the host's sessions this app hasn't shown yet, each as a tab in its row: those
+    /// from before it started, and those started since by the CLI.
+    fn pick_up(&mut self, sessions: Vec<crate::host::Info>, log: bool, cx: &mut Context<Self>) {
+        let Some(host) = crate::host::shared() else { return };
         let mut restored = Vec::new();
         for info in sessions {
+            if !self.seen_sessions.insert(info.id) {
+                continue;
+            }
             let Some(path) = info.meta["worktree"].as_str().map(PathBuf::from) else { continue };
             let fox = info.meta["fox"].as_str().map(str::to_string);
             let launch = match info.meta["launch"].as_str() {

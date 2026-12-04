@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -17,12 +17,11 @@ use gpui::{
     prelude::*, px, size,
 };
 use loomfox_agents::SessionStatus;
-use loomfox_agents::catalog::{AgentSpec, Hooks};
-use loomfox_agents::hook;
+use loomfox_agents::catalog::AgentSpec;
 use loomfox_agents::session::{self, SessionEvent, SessionFile, Tail};
 use loomfox_term::{
-    CellSnapshot, CursorShape, GridSize, KeyInput, MouseModifiers, MouseReport, Palette, Rgb, Snapshot, SpawnSpec,
-    TermColor, TermEvent, Terminal, encode_mouse, key_to_bytes,
+    CellSnapshot, CursorShape, GridSize, KeyInput, MouseModifiers, MouseReport, Palette, Rgb, Snapshot, TermColor,
+    TermEvent, Terminal, encode_mouse, key_to_bytes,
 };
 
 const FONT_SIZE: f32 = 13.0;
@@ -42,16 +41,6 @@ pub enum Launch {
     /// An agent CLI, started through the login shell so it is found on the user's PATH even
     /// when the app was opened from Finder.
     Agent(AgentSpec),
-}
-
-impl Launch {
-    /// The `agent` field of the session record.
-    pub fn agent_name(&self) -> String {
-        match self {
-            Launch::Shell => "shell".into(),
-            Launch::Agent(agent) => agent.id.clone(),
-        }
-    }
 }
 
 /// Where a tab records its session: a new file in the project's `sessions/`.
@@ -98,28 +87,11 @@ pub struct TerminalView {
     held: Option<loomfox_term::MouseButton>,
     /// The cell of the last reported move, so a move within a cell isn't sent again.
     last_cell: Option<(u16, u16)>,
+    /// The session host's id for the program, when the host runs it.
+    host_id: Option<u64>,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
-
-/// The command an agent tab runs, with Loomfox's hooks pointed at the session file.
-fn agent_command(agent: &AgentSpec, session: Option<&Path>) -> String {
-    let mut command = hook::sh_quote(&agent.command);
-    for arg in &agent.args {
-        command.push(' ');
-        command.push_str(&hook::sh_quote(arg));
-    }
-    let (Some(session), Ok(exe)) = (session, std::env::current_exe()) else {
-        return command;
-    };
-    match agent.hooks {
-        Hooks::Claude => {
-            format!("{command} --settings {}", hook::sh_quote(&hook::claude_settings(&exe, session).to_string()))
-        },
-        Hooks::Codex => format!("{command} -c {}", hook::sh_quote(&hook::codex_notify_override(&exe, session))),
-        Hooks::None => command,
-    }
-}
 
 impl TerminalView {
     pub fn new(
@@ -131,78 +103,51 @@ impl TerminalView {
         mono: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
-        let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
-        let shell_name = std::path::Path::new(&shell)
-            .file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| shell.clone());
         let session_path = record.as_ref().map(|record| record.file.path.clone());
-        let (args, name, cmd) = match &launch {
-            Launch::Shell => (vec!["-l".to_string()], shell_name.clone(), format!("{shell} -l")),
-            Launch::Agent(agent) => {
-                let bare = hook::sh_quote(&agent.command);
-                let shown = agent.command.replace('\'', "");
-                let command = agent_command(agent, session_path.as_deref());
-                let script = format!(
-                    "command -v {bare} >/dev/null 2>&1 || {{ printf '\\033[33mloomfox: `{shown}` is not on your PATH \
-                     (looked up with {shell_name} -l). Install it, then open a new tab.\\033[0m\\n'; exit 127; }}; exec {command}"
-                );
-                // Tests and screenshots point detection at stub agents; start those, not the real ones.
-                let script = match std::env::var("LOOMFOX_AGENT_PATH") {
-                    Ok(path) if !path.is_empty() => {
-                        format!("export PATH={}:\"$PATH\"; {script}", hook::sh_quote(&path))
-                    },
-                    _ => script,
-                };
-                (vec!["-lc".to_string(), script], agent.name.clone(), command)
-            },
+        let agent = match &launch {
+            Launch::Shell => None,
+            Launch::Agent(agent) => Some(agent),
         };
-        let mut env = env;
-        if let Launch::Agent(agent) = &launch {
-            env.extend(agent.env.iter().cloned());
+        let plan = crate::host::launch::plan(agent, cwd, env, session_path.as_deref());
+        let context = crate::host::launch::Context {
+            session_id: record.as_ref().map(|record| record.file.id.clone()).unwrap_or_default(),
+            session_path: session_path.clone(),
+            fox: record.as_ref().and_then(|record| record.fox.clone()),
+            company: record.as_ref().and_then(|record| record.company.clone()),
+            project: record.as_ref().and_then(|record| record.project.clone()),
+            task: record.as_ref().and_then(|record| record.task.clone()),
+        };
+        if let Err(error) = crate::host::launch::record_start(&plan, &context) {
+            eprintln!("loomfox: could not write its session file: {error}");
         }
-        if let Some(path) = &session_path {
-            env.insert("LOOMFOX_SESSION".into(), path.to_string_lossy().to_string());
-        }
-        let session = record.map(|record| {
-            let start = SessionEvent::Start {
-                session: record.file.id.clone(),
-                agent: launch.agent_name(),
-                fox: record.fox,
-                company: record.company,
-                project: record.project,
-                worktree: cwd.to_string_lossy().to_string(),
-                task: record.task,
-                cmd: cmd.clone(),
-            };
-            if let Err(error) = session::append(&record.file.path, start) {
-                eprintln!("loomfox: could not write {}: {error}", record.file.path.display());
-            }
-            Session { tail: Tail::new(&record.file.path), path: record.file.path, reported: None, detail: None }
-        });
-        let spec = SpawnSpec { program: shell, args, cwd, env, title: None };
+        let session = session_path.map(|path| Session { tail: Tail::new(&path), path, reported: None, detail: None });
         // The session host keeps the program running past this app (quit, update); without
-        // one, the tab runs it itself.
+        // one, the tab runs it itself. The shell's meta (the row's folder and fox) gains what
+        // runs and the session file.
         let mut meta = meta;
-        meta["launch"] = launch.agent_name().into();
-        meta["name"] = name.clone().into();
-        if let Some(session) = &session {
-            meta["session"] = session.path.to_string_lossy().to_string().into();
+        for (key, value) in crate::host::launch::meta(&plan, &context).as_object().into_iter().flatten() {
+            if key != "worktree" && key != "fox" {
+                meta[key] = value.clone();
+            }
         }
+        let crate::host::launch::Plan { spec, name, .. } = plan;
         let hosted = crate::host::shared().and_then(|host| match host.spawn(&spec, GridSize::default(), meta) {
-            Ok((terminal, _)) => Some(terminal),
+            Ok((terminal, info)) => Some((terminal, info.id)),
             Err(error) => {
                 eprintln!("loomfox: the session host couldn't start {name} ({error}); running it here");
                 None
             },
         });
+        let host_id = hosted.as_ref().map(|(_, id)| *id);
         let terminal = match hosted {
-            Some(terminal) => Ok(terminal),
+            Some((terminal, _)) => Ok(terminal),
             None => {
                 Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}"))
             },
         };
-        Self::with_terminal(terminal, launch, session, name, mono, cx)
+        let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
+        view.host_id = host_id;
+        view
     }
 
     /// A tab for a session the host kept from an earlier app: its output so far, then what
@@ -222,7 +167,9 @@ impl TerminalView {
             detail: None,
         });
         let terminal = host.attach(info).map_err(|error| format!("Could not show {name}: {error}"));
-        Self::with_terminal(terminal, launch, session, name, mono, cx)
+        let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
+        view.host_id = Some(info.id);
+        view
     }
 
     fn with_terminal(
@@ -291,7 +238,13 @@ impl TerminalView {
             grid: Rc::default(),
             held: None,
             last_cell: None,
+            host_id: None,
         }
+    }
+
+    /// The session host's id for this tab's program, if the host runs it.
+    pub fn host_id(&self) -> Option<u64> {
+        self.host_id
     }
 
     fn record_exit(&mut self, code: Option<i32>) {
@@ -356,7 +309,7 @@ impl TerminalView {
     }
 
     #[cfg(feature = "screenshot")]
-    pub fn session_path(&self) -> Option<&Path> {
+    pub fn session_path(&self) -> Option<&std::path::Path> {
         self.session.as_ref().map(|session| session.path.as_path())
     }
 

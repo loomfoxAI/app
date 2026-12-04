@@ -1,0 +1,508 @@
+//! Agent sessions: started in the session host the app uses, so they run on after this command
+//! and show up in the app as tabs in their task. `read` renders a session's screen through the
+//! same terminal (alacritty) the app draws, so it is the text a person would see.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use loomfox_agents::SessionStatus;
+use loomfox_agents::catalog;
+use loomfox_agents::session::{self, SessionFile};
+use loomfox_core::project::ProjectKind;
+use loomfox_core::task::{self, TaskStatus};
+use loomfox_host::client::Host;
+use loomfox_host::{Info, launch};
+use loomfox_term::{GridSize, Terminal};
+use serde_json::{Value, json};
+
+use crate::cli::{AgentCommand, UntilArg};
+use crate::context::{self, Global, Here};
+use crate::data::find_task;
+use crate::{Fail, Out, Result};
+
+/// With no hook statuses, a session counts as idle after this long without output.
+const QUIET: Duration = Duration::from_secs(3);
+
+/// The session host, started if none is running.
+fn host() -> Result<Arc<Host>> {
+    let dir = loomfox_host::dir().ok_or("No session host folder: set LOOMFOX_HOST_DIR or HOME.")?;
+    Host::connect_or_start(&dir)
+        .map_err(|error| Fail::from(format!("Could not reach the session host in {}: {error}", dir.display())))
+}
+
+/// The running host, if there is one; `list` and friends don't start one just to find nothing.
+fn running_host() -> Option<Arc<Host>> {
+    Host::connect(&loomfox_host::dir()?).ok()
+}
+
+fn find(host: &Arc<Host>, id: u64) -> Result<Info> {
+    let sessions = host.list().map_err(|error| Fail::from(error.to_string()))?;
+    sessions
+        .into_iter()
+        .find(|info| info.id == id)
+        .ok_or_else(|| Fail::from(format!("No session {id}; see `loomfox agent list`.")))
+}
+
+/// The latest status an agent's hooks wrote to its session file.
+fn hook_status(info: &Info) -> Option<SessionStatus> {
+    let path = info.meta["session"].as_str()?;
+    session::latest_status(&session::read(std::path::Path::new(path)).ok()?)
+}
+
+fn status_word(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::NeedsYou => "needs-you",
+        SessionStatus::Working => "working",
+        SessionStatus::Ready => "ready",
+        SessionStatus::Idle => "idle",
+    }
+}
+
+fn info_json(info: &Info) -> Value {
+    let status = match info.exited {
+        Some(_) => "exited",
+        None => hook_status(info).map(status_word).unwrap_or("running"),
+    };
+    json!({
+        "session": info.id,
+        "pid": info.pid,
+        "agent": info.meta["launch"],
+        "name": info.meta["name"],
+        "fox": info.meta["fox"],
+        "task": info.meta["task"],
+        "folder": info.meta["worktree"],
+        "session_file": info.meta["session"],
+        "status": status,
+        "exit_code": info.exited.flatten(),
+    })
+}
+
+/// Waits until the terminal's output has been quiet for `quiet` (at most `limit`).
+fn settle(terminal: &mut Terminal, quiet: Duration, limit: Duration) {
+    let start = Instant::now();
+    let mut last = Instant::now();
+    while start.elapsed() < limit {
+        if terminal.poll() > 0 {
+            last = Instant::now();
+        } else if last.elapsed() >= quiet {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+/// The screen's lines without the blank ones at the end.
+fn screen_lines(terminal: &Terminal) -> Vec<String> {
+    let text = terminal.snapshot().text();
+    let mut lines: Vec<String> = text.lines().map(|line| line.trim_end().to_string()).collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
+}
+
+/// Bytes for a key name as a terminal sends them.
+fn key_bytes(name: &str) -> Option<Vec<u8>> {
+    let lower = name.to_lowercase();
+    let fixed: Option<&[u8]> = match lower.as_str() {
+        "esc" | "escape" => Some(b"\x1b"),
+        "enter" | "return" => Some(b"\r"),
+        "tab" => Some(b"\t"),
+        "shift-tab" => Some(b"\x1b[Z"),
+        "backspace" => Some(b"\x7f"),
+        "space" => Some(b" "),
+        "up" => Some(b"\x1b[A"),
+        "down" => Some(b"\x1b[B"),
+        "right" => Some(b"\x1b[C"),
+        "left" => Some(b"\x1b[D"),
+        "home" => Some(b"\x1b[H"),
+        "end" => Some(b"\x1b[F"),
+        "pageup" => Some(b"\x1b[5~"),
+        "pagedown" => Some(b"\x1b[6~"),
+        "delete" => Some(b"\x1b[3~"),
+        _ => None,
+    };
+    if let Some(bytes) = fixed {
+        return Some(bytes.to_vec());
+    }
+    let letter = lower.strip_prefix("ctrl-")?;
+    let mut chars = letter.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch @ 'a'..='z'), None) => Some(vec![ch as u8 & 0x1f]),
+        _ => None,
+    }
+}
+
+/// Refuses a session whose program is over: closed by the user (which ends it) or exited.
+fn running(info: &Info) -> Result<()> {
+    if info.exited.is_some() {
+        return Err(format!("Session {} has ended (closed or exited); nothing was sent.", info.id).into());
+    }
+    Ok(())
+}
+
+fn type_into(host: &Arc<Host>, info: &Info, bytes: &[u8]) -> Result<()> {
+    // Watching first: only a watching client may take the input. Closing hands it back.
+    let _terminal = host.attach(info).map_err(|error| Fail::from(error.to_string()))?;
+    host.type_into(info.id, bytes).map_err(|error| Fail::from(error.to_string()))?;
+    std::thread::sleep(Duration::from_millis(100));
+    host.close();
+    Ok(())
+}
+
+/// Ends the running sessions in `folder` (a task's, just merged or discarded: their programs'
+/// folder is gone), as the app closes their tabs. Returns how many.
+pub fn end_sessions_in(folder: &std::path::Path) -> usize {
+    let Some(host) = running_host() else { return 0 };
+    let folder = folder.to_string_lossy();
+    let mut ended = 0;
+    for info in host.list().unwrap_or_default() {
+        if info.exited.is_none()
+            && info.meta["worktree"].as_str() == Some(&*folder)
+            && host.kill_session(info.id).is_ok()
+        {
+            ended += 1;
+        }
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    host.close();
+    ended
+}
+
+pub fn agent(global: &Global, command: AgentCommand) -> Result<Out> {
+    match command {
+        AgentCommand::Installed => installed(global),
+        AgentCommand::Launch { task, project, agent, fox, prompt } => {
+            launch_agent(&context::company(global)?, task, &project, agent, fox, prompt)
+        },
+        AgentCommand::List => {
+            let sessions = match running_host() {
+                Some(host) => {
+                    let list = host.list().unwrap_or_default();
+                    host.close();
+                    list
+                },
+                None => Vec::new(),
+            };
+            let mut text = String::new();
+            for info in &sessions {
+                let value = info_json(info);
+                text.push_str(&format!(
+                    "{:>4}  {:<10} {:<10} task {:<6} {:<8} {}\n",
+                    info.id,
+                    value["agent"].as_str().unwrap_or("?"),
+                    value["status"].as_str().unwrap_or("?"),
+                    value["task"].as_str().unwrap_or("-"),
+                    value["fox"].as_str().unwrap_or("-"),
+                    value["folder"].as_str().unwrap_or(""),
+                ));
+            }
+            if sessions.is_empty() {
+                text = "No sessions.".into();
+            }
+            Ok(Out::new(text, sessions.iter().map(info_json).collect()))
+        },
+        AgentCommand::Read { session, lines, follow } => {
+            let host = host()?;
+            let info = find(&host, session)?;
+            let mut terminal = host.attach(&info).map_err(|error| Fail::from(error.to_string()))?;
+            settle(&mut terminal, Duration::from_millis(250), Duration::from_secs(3));
+            let screen = screen_lines(&terminal);
+            let shown: Vec<String> = match lines {
+                Some(n) => screen[screen.len().saturating_sub(n)..].to_vec(),
+                None => screen.clone(),
+            };
+            if follow && !global.json {
+                for line in &shown {
+                    println!("{line}");
+                }
+                let mut last = screen;
+                while terminal.exit().is_none() {
+                    settle(&mut terminal, Duration::from_millis(200), Duration::from_secs(1));
+                    let now = screen_lines(&terminal);
+                    // What's new: the lines after the longest end of the last screen that
+                    // starts this one (the screen scrolled), else the whole screen (it was redrawn).
+                    let overlap = (0..=last.len().min(now.len()))
+                        .rev()
+                        .find(|&k| last[last.len() - k..] == now[..k])
+                        .unwrap_or(0);
+                    for line in &now[overlap..] {
+                        println!("{line}");
+                    }
+                    last = now;
+                }
+                host.close();
+                return Ok(Out::new("", Value::Null));
+            }
+            host.close();
+            Ok(Out::new(
+                shown.join("\n"),
+                json!({ "session": session, "lines": shown, "exited": info.exited.is_some() }),
+            ))
+        },
+        AgentCommand::Send { session, text, enter } => {
+            let host = host()?;
+            let info = find(&host, session)?;
+            running(&info)?;
+            let mut bytes = loomfox_term::sanitize_paste(&text).into_bytes();
+            if enter {
+                bytes.push(b'\r');
+            }
+            type_into(&host, &info, &bytes)?;
+            Ok(Out::new(
+                format!("Sent to session {session}."),
+                json!({ "session": session, "sent": text, "enter": enter }),
+            ))
+        },
+        AgentCommand::Keys { session, keys } => {
+            let mut bytes = Vec::new();
+            for key in &keys {
+                bytes.extend(key_bytes(key).ok_or_else(|| {
+                    Fail::from(format!("Unknown key \"{key}\": use ctrl-a…ctrl-z, esc, enter, tab, shift-tab, backspace, space, up, down, left, right, home, end, pageup, pagedown, delete."))
+                })?);
+            }
+            let host = host()?;
+            let info = find(&host, session)?;
+            running(&info)?;
+            type_into(&host, &info, &bytes)?;
+            Ok(Out::new(
+                format!("Pressed {} in session {session}.", keys.join(" ")),
+                json!({ "session": session, "keys": keys }),
+            ))
+        },
+        AgentCommand::Wait { session, until, timeout } => wait(session, until, Duration::from_secs(timeout)),
+        AgentCommand::Kill { session } => {
+            let host = host()?;
+            let info = find(&host, session)?;
+            host.kill_session(info.id).map_err(|error| Fail::from(error.to_string()))?;
+            std::thread::sleep(Duration::from_millis(100));
+            host.close();
+            Ok(Out::new(format!("Ended session {session}."), json!({ "session": session, "killed": true })))
+        },
+    }
+}
+
+fn installed(global: &Global) -> Result<Out> {
+    let here = context::company(global)?;
+    let agents = here.agents();
+    let mut path = catalog::login_path().unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    // Tests and screenshots point detection at stub agents.
+    if let Ok(stubs) = std::env::var("LOOMFOX_AGENT_PATH")
+        && !stubs.is_empty()
+    {
+        path = format!("{stubs}:{path}");
+    }
+    let found = catalog::detect(&agents, &path);
+    let mut text = String::new();
+    let mut items = Vec::new();
+    for agent in &agents {
+        let at = found.get(&agent.command).cloned().flatten();
+        let state = match (&at, agent.enabled) {
+            (None, _) => "not installed".to_string(),
+            (Some(_), false) => "installed, turned off".to_string(),
+            (Some(path), true) => path.display().to_string(),
+        };
+        text.push_str(&format!("{:<10} {:<16} {state}\n", agent.id, agent.name));
+        items.push(json!({
+            "id": agent.id,
+            "name": agent.name,
+            "command": agent.command,
+            "installed": at.is_some(),
+            "path": at,
+            "enabled": agent.enabled,
+        }));
+    }
+    Ok(Out::new(text, Value::Array(items)))
+}
+
+fn launch_agent(
+    here: &Here,
+    task_key: Option<String>,
+    project_id: &str,
+    agent: Option<String>,
+    fox: Option<String>,
+    prompt: Option<String>,
+) -> Result<Out> {
+    let project = here.project(project_id)?;
+    let mut task = match &task_key {
+        Some(key) => Some(find_task(here, Some(&project.id), key)?.1),
+        None => None,
+    };
+    if let Some(item) = &task {
+        if matches!(item.status, TaskStatus::Done | TaskStatus::Discarded) {
+            return Err(format!("Task {} is {}; there's nothing to work on.", item.key, item.status.label()).into());
+        }
+        // The task's own folder, made now if it has none; folder projects run in the project.
+        if !item.started() || item.status == TaskStatus::Todo {
+            task = Some(task::start(&project, item)?);
+        }
+    }
+    let folder = match &task {
+        Some(item) => item.dir.clone(),
+        None if project.kind == ProjectKind::Code => project.repo().ok_or("The project has no repository.")?,
+        None => project.work_dir(),
+    };
+    let agent_id =
+        agent.or_else(|| task.as_ref().and_then(|item| item.agent.clone())).unwrap_or_else(|| "claude".into());
+    let mut spec = here
+        .agents()
+        .into_iter()
+        .find(|spec| spec.id == agent_id)
+        .ok_or_else(|| Fail::from(format!("No agent \"{agent_id}\"; see `loomfox agent installed`.")))?;
+    let fox = fox.or_else(|| task.as_ref().and_then(|item| item.fox.clone()));
+    if let Some(fox) = &fox {
+        here.fox(fox)?;
+    }
+    let prompt = prompt.or_else(|| {
+        task.as_ref().map(|item| {
+            if item.body.trim().is_empty() {
+                item.title.clone()
+            } else {
+                format!("{}\n\n{}", item.title, item.body.trim())
+            }
+        })
+    });
+    // Claude and Codex take the first prompt as an argument; others get it typed in.
+    let mut typed = None;
+    if let Some(prompt) = prompt.filter(|prompt| !prompt.trim().is_empty()) {
+        if matches!(spec.id.as_str(), "claude" | "codex") {
+            spec.args.push(prompt);
+        } else {
+            typed = Some(prompt);
+        }
+    }
+
+    let file =
+        SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
+    let mut env = HashMap::new();
+    env.insert("LOOMFOX_COMPANY".to_string(), here.company.name.clone());
+    env.insert("LOOMFOX_PROJECT".to_string(), project.id.clone());
+    if let Some(fox) = &fox {
+        env.insert("LOOMFOX_FOX".to_string(), fox.clone());
+    }
+    if let Some(item) = &task {
+        env.insert("LOOMFOX_TASK".to_string(), item.key.clone());
+    }
+    let plan = launch::plan(Some(&spec), folder.clone(), env, Some(&file.path));
+    let context = launch::Context {
+        session_id: file.id.clone(),
+        session_path: Some(file.path.clone()),
+        fox: fox.clone(),
+        company: Some(here.company.name.clone()),
+        project: Some(project.id.clone()),
+        task: task.as_ref().map(|item| item.key.clone()),
+    };
+    launch::record_start(&plan, &context)
+        .map_err(|error| format!("Could not write {}: {error}", file.path.display()))?;
+    let meta = launch::meta(&plan, &context);
+    let host = host()?;
+    let (_terminal, info) = host
+        .spawn(&plan.spec, GridSize::default(), meta)
+        .map_err(|error| Fail::from(format!("Could not start {}: {error}", spec.name)))?;
+    if let Some(item) = &task
+        && item.agent.as_deref() != Some(spec.id.as_str())
+    {
+        let _ = task::set_agent(&project, item, Some(&spec.id));
+    }
+    if let Some(text) = typed {
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut bytes = loomfox_term::sanitize_paste(&text).into_bytes();
+        bytes.push(b'\r');
+        let _ = host.type_into(info.id, &bytes);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    host.close();
+    let where_ = match &task {
+        Some(item) => format!("task {} ({})", item.key, item.title),
+        None => project.name.clone(),
+    };
+    Ok(Out::new(
+        format!(
+            "Started {} in {where_}: session {} (pid {}).\nFolder: {}",
+            spec.name,
+            info.id,
+            info.pid,
+            folder.display()
+        ),
+        json!({
+            "session": info.id,
+            "pid": info.pid,
+            "agent": spec.id,
+            "fox": fox,
+            "project": project.id,
+            "task": task.as_ref().map(|item| item.key.clone()),
+            "folder": folder,
+            "session_file": file.path,
+        }),
+    ))
+}
+
+fn wait(session: u64, until: UntilArg, timeout: Duration) -> Result<Out> {
+    let host = host()?;
+    let deadline = Instant::now() + timeout;
+    let mut terminal: Option<Terminal> = None;
+    let mut last_output = Instant::now();
+    // A status that was already there may be from the turn before the last `send`: give the
+    // agent a moment to report it started working again before believing it.
+    let mut first_reached: Option<Instant> = None;
+    let done = |what: &str, info: &Info| {
+        host.close();
+        Ok(Out::new(
+            format!("Session {session}: {what}."),
+            json!({ "session": session, "reached": what, "info": info_json(info) }),
+        ))
+    };
+    loop {
+        let info = find(&host, session)?;
+        let status = hook_status(&info);
+        match until {
+            UntilArg::Exit => {
+                if info.exited.is_some() {
+                    return done("exited", &info);
+                }
+            },
+            UntilArg::NeedsYou => {
+                if status == Some(SessionStatus::NeedsYou) {
+                    return done("needs-you", &info);
+                }
+                if info.exited.is_some() {
+                    host.close();
+                    return Err(format!("Session {session} ended without asking for you.").into());
+                }
+            },
+            UntilArg::Idle => {
+                if info.exited.is_some() {
+                    return done("exited", &info);
+                }
+                match status {
+                    Some(SessionStatus::Ready | SessionStatus::Idle) => {
+                        let since = *first_reached.get_or_insert_with(Instant::now);
+                        if since.elapsed() >= Duration::from_secs(2) {
+                            return done("idle", &info);
+                        }
+                    },
+                    Some(_) => first_reached = None,
+                    // No hooks: idle once the output has been quiet for a while.
+                    None => {
+                        let term = match terminal.as_mut() {
+                            Some(term) => term,
+                            None => terminal.insert(host.attach(&info).map_err(|error| Fail::from(error.to_string()))?),
+                        };
+                        if term.poll() > 0 {
+                            last_output = Instant::now();
+                        }
+                        if last_output.elapsed() >= QUIET {
+                            return done("idle", &info);
+                        }
+                    },
+                }
+            },
+        }
+        if Instant::now() >= deadline {
+            host.close();
+            return Err(Fail { message: format!("Timed out waiting for session {session}."), code: 2 });
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}

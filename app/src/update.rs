@@ -39,7 +39,7 @@ pub fn poll_interval() -> Duration {
     Duration::from_secs(secs.max(1))
 }
 
-/// The `.app` this process runs from, if any (`X.app/Contents/MacOS/loomfox`).
+/// The `.app` this process runs from, if any (`X.app/Contents/MacOS/loomfox-app`).
 pub fn bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     exe.ancestors().find(|dir| dir.extension().is_some_and(|ext| ext == "app")).map(Path::to_path_buf)
@@ -75,9 +75,10 @@ impl ExeId {
     }
 }
 
-/// The bundle's executable.
+/// The bundle's executable. (Bundles from before the CLI ran `MacOS/loomfox`; that name is now
+/// a link to the CLI, kept for the hook commands of sessions those builds started.)
 pub fn bundle_exe(bundle: &Path) -> PathBuf {
-    bundle.join("Contents/MacOS/loomfox")
+    bundle.join("Contents/MacOS/loomfox-app")
 }
 
 /// Whether the bundle holds a different build: its build id differs from the running one *and*

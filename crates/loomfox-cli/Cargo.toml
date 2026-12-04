@@ -1,0 +1,23 @@
+[package]
+name = "loomfox-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# `loomfox`: Loomfox from the command line, for people and for agents. The app is `loomfox-app`.
+[[bin]]
+name = "loomfox"
+path = "src/main.rs"
+
+[dependencies]
+loomfox-core.workspace = true
+loomfox-agents.workspace = true
+loomfox-host.workspace = true
+loomfox-term.workspace = true
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+[dev-dependencies]
+assert_cmd = "2"
+tempfile = "3"

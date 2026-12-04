@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use loomfox_term::{Backend, Feed, GridSize, SpawnSpec, Terminal};
 use serde_json::{Value, json};
 
-use super::server::{Paths, prepare_dir};
-use super::{Frame, Info, VERSION, kind, size_json};
+use crate::server::{Paths, prepare_dir};
+use crate::{Frame, Info, VERSION, kind, size_json};
 
 /// How long a request waits for the host's answer.
 const REPLY: Duration = Duration::from_secs(5);
@@ -98,7 +98,6 @@ impl Host {
     }
 
     /// Disconnects: the host keeps the sessions for the next app.
-    #[cfg(test)]
     pub fn close(&self) {
         let _ = lock(&self.out).shutdown(std::net::Shutdown::Both);
     }
@@ -111,6 +110,18 @@ impl Host {
     #[cfg(test)]
     pub fn send_input_for_test(&self, id: u64, bytes: &[u8]) {
         let _ = self.send(Frame::new(kind::INPUT, id, bytes.to_vec()));
+    }
+
+    /// Types `bytes` into session `id` from a client that attached to it (the CLI's `send`):
+    /// this connection takes the input first, and gives it back to the app by disconnecting.
+    pub fn type_into(&self, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.send(Frame::new(kind::TAKE, id, Vec::new()))?;
+        self.send(Frame::new(kind::INPUT, id, bytes.to_vec()))
+    }
+
+    /// Ends session `id`'s program, as closing its tab does.
+    pub fn kill_session(&self, id: u64) -> io::Result<()> {
+        self.send(Frame::new(kind::KILL, id, Vec::new()))
     }
 
     /// The host's sessions, oldest first.

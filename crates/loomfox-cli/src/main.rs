@@ -1,0 +1,122 @@
+//! `loomfox`: Loomfox from the command line, for people and for agents.
+//!
+//! Data commands (companies, projects, foxes, tasks) read and write the Loomfox folder
+//! (`LOOMFOX_ROOT`, else `~/loomfox`) directly; the app notices the changes. Agent commands talk
+//! to the session host (`LOOMFOX_HOST_DIR`), starting it when needed, so a session launched
+//! here shows up in the app as a tab in its task.
+//!
+//! Output is for people by default; `--json` prints one JSON document instead. Errors go to
+//! stderr (and, with `--json`, as `{"error": …}` to stdout) with exit code 1; `agent wait`
+//! exits 2 when it times out.
+
+mod agent;
+mod cli;
+mod context;
+mod data;
+mod schema;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use serde_json::{Value, json};
+
+use cli::{Cli, Command};
+
+/// What a command prints: text for people and the same as JSON.
+pub struct Out {
+    pub text: String,
+    pub json: Value,
+}
+
+impl Out {
+    pub fn new(text: impl Into<String>, json: Value) -> Self {
+        Self { text: text.into(), json }
+    }
+}
+
+/// A command that failed: its message, and the exit code.
+#[derive(Debug)]
+pub struct Fail {
+    pub message: String,
+    pub code: u8,
+}
+
+impl From<String> for Fail {
+    fn from(message: String) -> Self {
+        Self { message, code: 1 }
+    }
+}
+
+impl From<&str> for Fail {
+    fn from(message: &str) -> Self {
+        Self { message: message.into(), code: 1 }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Fail>;
+
+fn main() -> ExitCode {
+    // Helpers other programs run, outside the documented commands: an agent's hook reporting
+    // its state, and the session host itself.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("hook") => {
+            return match loomfox_agents::hook::run(&args[1..], std::io::stdin()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("loomfox hook: {error}");
+                    ExitCode::FAILURE
+                },
+            };
+        },
+        Some("session-host") => {
+            let Some(dir) = loomfox_host::dir() else {
+                eprintln!("loomfox session-host: no HOME");
+                return ExitCode::FAILURE;
+            };
+            return match loomfox_host::server::run(&dir) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("loomfox session-host: {error}");
+                    ExitCode::FAILURE
+                },
+            };
+        },
+        _ => {},
+    }
+
+    let cli = Cli::parse();
+    let json = cli.json;
+    match run(cli) {
+        Ok(out) => {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&out.json).unwrap_or_default());
+            } else if !out.text.is_empty() {
+                println!("{}", out.text.trim_end());
+            }
+            ExitCode::SUCCESS
+        },
+        Err(fail) => {
+            if json {
+                println!("{}", json!({ "error": fail.message }));
+            }
+            eprintln!("loomfox: {}", fail.message);
+            ExitCode::from(fail.code)
+        },
+    }
+}
+
+fn run(cli: Cli) -> Result<Out> {
+    let global = context::Global { company: cli.company.clone(), json: cli.json };
+    match cli.command {
+        Command::Status => context::status(&global),
+        Command::Open { dry_run } => context::open(dry_run),
+        Command::AgentContext => Ok(schema::agent_context()),
+        Command::Company { command } => data::company(&global, command),
+        Command::Project { command } => data::project(&global, command),
+        Command::Fox { command } => data::fox(&global, command),
+        Command::Task { command } => data::task(&global, command),
+        Command::Agent { command } => agent::agent(&global, command),
+        Command::Skills { command } => context::skills(command),
+    }
+}

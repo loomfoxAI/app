@@ -7,14 +7,19 @@ the Code mode shell first. It is written in Rust with [GPUI](https://www.gpui.rs
 
 ## Layout
 
+A Cargo workspace: one app, one command-line tool, and the crates both are built from.
+
 ```
 Cargo.toml              workspace; pins GPUI to the Zed commit hyuskui is tested against
 rust-toolchain.toml     Rust 1.100.0, the version that Zed commit builds with
-app/                    binary `loomfox`: the GPUI window
+app/                    package `loomfox`, binary `loomfox-app`: the GPUI window
   src/main.rs           opens the window (1440x900, transparent titlebar)
   src/shell.rs          the Code mode shell (see "The window" below); shell/menu.rs is the
                         + menu and Agent settings, shell/foxes.rs the fox folders, New fox
                         and the fox header
+  src/shell/tasks.rs    task rows, the task header, New task / New project / Merge / Discard
+  src/shell/live.rs     changes made outside the app (the CLI, agents) show up live
+  src/diff_view.rs      a task's changes as a tab
   src/terminal_view.rs  one tab's live terminal: input, scrolling, painting the grid
   src/data.rs           what the shell shows: companies, code projects, foxes and their
                         folders, from loomfox-core and git
@@ -30,7 +35,14 @@ app/                    binary `loomfox`: the GPUI window
 crates/loomfox-core     no UI: the ~/loomfox folder as data
 crates/loomfox-agents   session types, the sessions/*.jsonl format, and `loomfox hook`
 crates/loomfox-term     terminals: a PTY and screen state (alacritty_terminal), key and color helpers
+crates/loomfox-host     the session host (`session-host`), its client, and how agents are launched
+crates/loomfox-cli      binary `loomfox`: the command line (see "The `loomfox` command")
+skills/loomfox-cli/     the agent skill `loomfox skills install` writes
+scripts/                bundle-macos.sh builds and installs the app and the command
 ```
+
+The app and the command share everything below them: data goes through loomfox-core, sessions
+through loomfox-host, so a task made with one is a task in the other.
 
 ### loomfox-core
 
@@ -500,6 +512,64 @@ address and title).
   the bundled JetBrains Mono.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
+## The `loomfox` command
+
+`crates/loomfox-cli` builds `loomfox`, for people and agents to drive Loomfox from a shell. The
+bundle ships it at `Loomfox.app/Contents/Resources/bin/loomfox`;
+`scripts/bundle-macos.sh --install` links it as `~/.local/bin/loomfox` (it never replaces a file
+there that isn't a link). In this repo: `cargo run -p loomfox-cli -- <command>`.
+
+```sh
+loomfox status                                   # folder, company, session host
+loomfox open                                     # opens the app
+loomfox agent-context                            # every command and option, as JSON
+loomfox company list | show [ID]
+loomfox project list | show ID
+loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | --path DIR]
+loomfox fox list | show ID
+loomfox fox create --name NAME [--role R] [--reports-to ID] [--portrait sample:N|PATH]
+loomfox fox rename ID --name NAME
+loomfox task list [--project P] [--status S] [--fox F]
+loomfox task show N | start N | diff N
+loomfox task create --project P --title T [--body B | --body-file F] [--fox F] [--agent A] [--start]
+loomfox task move N --status todo|doing|review
+loomfox task assign N --fox ID|none
+loomfox task merge N [--commit-all]
+loomfox task discard N [--force]
+loomfox agent installed
+loomfox agent launch (--task N --project P | --project P) [--agent claude] [--fox F] [--prompt TEXT]
+loomfox agent list
+loomfox agent read SESSION [--lines N] [--follow]
+loomfox agent send SESSION TEXT [--enter]
+loomfox agent keys SESSION ctrl-c|esc|enter|...
+loomfox agent wait SESSION --until idle|needs-you|exit [--timeout S]
+loomfox agent kill SESSION
+loomfox skills install                           # ~/.claude/skills/loomfox-cli/SKILL.md
+```
+
+- **Output.** Text by default; `--json` on any command prints one JSON document. Failures exit 1
+  with a sentence on stderr (and `{"error": ...}` on stdout with `--json`); `agent wait` exits 2
+  when it times out.
+- **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
+  needed.
+- **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through
+  loomfox-core, as the app does. **Session commands** talk to the session host
+  (`LOOMFOX_HOST_DIR`), starting it if needed: `agent launch` runs the agent in the task's folder
+  as its fox, records its session file, and the app shows it as a tab in that task.
+- **Reading a session.** `agent read` renders the program's screen through a terminal emulator,
+  so it reads like what a person sees. `agent wait --until idle` uses the agent's hook statuses
+  (Claude Code, Codex) and, for agents without hooks, three quiet seconds.
+- **Safety.** Ids and paths are checked before use (no `..`, no paths into other projects).
+  `send` and `keys` refuse a session that has ended or that the user closed. `task merge` stops
+  on uncommitted changes unless `--commit-all`, and names the files on a conflict; `task discard`
+  refuses uncommitted work without `--force`. Merging or discarding a task ends its sessions.
+- **Live in the app.** The app watches the Loomfox folder (task files, `project.toml`, foxes,
+  companies; not the code) and asks the host for new sessions every 1.5 s, so CLI changes show up
+  without a restart.
+
+The tests (`cargo test -p loomfox-cli`) run the binary in a temporary HOME, Loomfox folder and
+session host, with stub agents.
+
 ## Build the macOS app
 
 ```sh
@@ -507,7 +577,7 @@ scripts/bundle-macos.sh            # builds target/release/Loomfox.app
 scripts/bundle-macos.sh --install  # also copies it to /Applications
 ```
 
-The bundle holds the release binary, `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; sharing it with others needs a Developer ID signature and notarization. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
+The bundle holds the app (`Contents/MacOS/loomfox-app`), the command (`Contents/Resources/bin/loomfox`), `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; sharing it with others needs a Developer ID signature and notarization. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
 
 ### Updating a running app
 

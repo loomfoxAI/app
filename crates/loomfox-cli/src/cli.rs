@@ -1,0 +1,327 @@
+//! The command tree. `agent-context` describes it as JSON, so every command and option here is
+//! documented for agents with no extra work.
+
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand, ValueEnum};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "loomfox",
+    version,
+    about = "Loomfox from the command line: companies, projects, foxes, tasks and agent sessions.",
+    after_help = "Data lives in LOOMFOX_ROOT (default ~/loomfox); sessions run in the session host \
+                  (LOOMFOX_HOST_DIR). Run `loomfox agent-context` for a JSON description of every command."
+)]
+pub struct Cli {
+    /// Print one JSON document instead of text.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// The company to work in: its id (folder name) or name. Defaults to the only one, else
+    /// the one used last.
+    #[arg(long, global = true, value_name = "COMPANY")]
+    pub company: Option<String>,
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Where Loomfox keeps its data, the current company and the session host.
+    Status,
+    /// Open the Loomfox app.
+    Open {
+        /// Print what would be opened instead of opening it.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Every command and option as JSON, for agents.
+    AgentContext,
+    /// Companies.
+    Company {
+        #[command(subcommand)]
+        command: CompanyCommand,
+    },
+    /// Projects in the company.
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+    /// Foxes (agents with a profile) in the company.
+    Fox {
+        #[command(subcommand)]
+        command: FoxCommand,
+    },
+    /// Tasks: work on a project, each on its own branch in a code project.
+    Task {
+        #[command(subcommand)]
+        command: TaskCommand,
+    },
+    /// Agent sessions in the session host.
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
+    /// The Loomfox skill for coding agents.
+    Skills {
+        #[command(subcommand)]
+        command: SkillsCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CompanyCommand {
+    /// List the companies.
+    List,
+    /// A company's projects and foxes.
+    Show {
+        /// Id or name; defaults to the current company.
+        company: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum KindArg {
+    /// A git repository worked on in tasks.
+    Code,
+    /// A plain folder.
+    Folder,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ProjectCommand {
+    /// List the company's projects.
+    List,
+    /// A project and its tasks.
+    Show {
+        /// The project's id.
+        project: String,
+    },
+    /// Create a project.
+    Create {
+        /// Display name; the id is made from it.
+        #[arg(long)]
+        name: String,
+        /// Code (git) or folder. Default: code, or folder for --path to a folder without git.
+        #[arg(long, value_enum)]
+        kind: Option<KindArg>,
+        /// Start a new git repository (the default for code projects).
+        #[arg(long, conflicts_with_all = ["clone", "path"])]
+        init: bool,
+        /// Clone this repository URL.
+        #[arg(long, value_name = "URL", conflicts_with = "path")]
+        clone: Option<String>,
+        /// Use this existing folder where it is.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum FoxCommand {
+    /// List the company's foxes.
+    List,
+    /// A fox's profile.
+    Show {
+        /// The fox's id.
+        fox: String,
+    },
+    /// Create a fox.
+    Create {
+        /// Display name; the id is made from it.
+        #[arg(long)]
+        name: String,
+        #[arg(long, default_value = "")]
+        role: String,
+        /// A fox id, or GOD (you).
+        #[arg(long, value_name = "FOX", default_value = "GOD")]
+        reports_to: String,
+        /// `sample:0` to `sample:6`, or a PNG, JPEG or WebP file.
+        #[arg(long, value_name = "sample:N|PATH")]
+        portrait: Option<String>,
+    },
+    /// Change a fox's display name (its id, folder and branches stay).
+    Rename {
+        /// The fox's id.
+        fox: String,
+        #[arg(long)]
+        name: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum StatusArg {
+    Todo,
+    Doing,
+    Review,
+    Done,
+    Discarded,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum TaskCommand {
+    /// List tasks.
+    List {
+        /// Only this project's.
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long, value_enum)]
+        status: Option<StatusArg>,
+        /// Only this fox's (an id).
+        #[arg(long)]
+        fox: Option<String>,
+    },
+    /// A task: its status, branch, folder and description.
+    Show {
+        /// The task's number (or `old-…` for work from before tasks).
+        task: String,
+        /// The project; needed when more than one has this task number.
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Create a task.
+    Create {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        title: String,
+        /// The description, in markdown.
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read the description from this file (`-` for stdin).
+        #[arg(long, value_name = "FILE")]
+        body_file: Option<PathBuf>,
+        /// Assign it to this fox (an id).
+        #[arg(long)]
+        fox: Option<String>,
+        /// The agent to work on it (a catalog id, e.g. claude).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Make its folder and branch now and move it to Doing.
+        #[arg(long)]
+        start: bool,
+    },
+    /// Make the task's folder and branch, and move it to Doing.
+    Start {
+        task: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Move the task to another status.
+    Move {
+        task: String,
+        #[arg(long, value_enum)]
+        status: StatusArg,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Assign the task to a fox (`none` for nobody).
+    Assign {
+        task: String,
+        #[arg(long)]
+        fox: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// The task's changes against its base, as a unified diff.
+    Diff {
+        task: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Merge the task's branch into its base, then remove its folder and branch.
+    Merge {
+        task: String,
+        /// Commit uncommitted changes first, with the task's title as the message.
+        #[arg(long)]
+        commit_all: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Drop the task: its folder and branch are deleted.
+    Discard {
+        task: String,
+        /// Even with uncommitted changes.
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum UntilArg {
+    /// The agent finished its turn (its hooks say ready or idle; without hooks, no output for
+    /// a few seconds).
+    Idle,
+    /// The agent is waiting on a person.
+    NeedsYou,
+    /// The program ended.
+    Exit,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AgentCommand {
+    /// Agents found on this Mac.
+    Installed,
+    /// Start an agent in a task's folder (or a project's) as a session the app shows as a tab.
+    Launch {
+        /// The task to work on; its folder is made if it has none yet.
+        #[arg(long)]
+        task: Option<String>,
+        #[arg(long)]
+        project: String,
+        /// A catalog id. Default: the task's agent, else claude.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Run as this fox (an id). Default: the task's fox.
+        #[arg(long)]
+        fox: Option<String>,
+        /// The first prompt. Default for a task: its title and description.
+        #[arg(long)]
+        prompt: Option<String>,
+    },
+    /// Sessions in the session host.
+    List,
+    /// The session's screen as text.
+    Read {
+        session: u64,
+        /// Only the last N lines.
+        #[arg(long)]
+        lines: Option<usize>,
+        /// Keep printing new lines until the program ends.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Type text into the session.
+    Send {
+        session: u64,
+        text: String,
+        /// Press Enter after the text.
+        #[arg(long)]
+        enter: bool,
+    },
+    /// Press keys in the session: ctrl-c, esc, enter, tab, up, down, left, right, backspace, …
+    Keys {
+        session: u64,
+        #[arg(required = true)]
+        keys: Vec<String>,
+    },
+    /// Wait until the session is idle, needs you, or exits.
+    Wait {
+        session: u64,
+        #[arg(long, value_enum)]
+        until: UntilArg,
+        /// Give up after this many seconds (exit code 2).
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
+    /// End the session's program.
+    Kill { session: u64 },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SkillsCommand {
+    /// Write the Loomfox skill to ~/.claude/skills/loomfox-cli/SKILL.md.
+    Install,
+}

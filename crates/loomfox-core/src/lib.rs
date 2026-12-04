@@ -20,7 +20,7 @@
 
 pub mod agents;
 pub mod fox;
-mod fs;
+pub mod fs;
 pub mod git;
 pub mod project;
 mod resolve;

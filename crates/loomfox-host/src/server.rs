@@ -15,7 +15,7 @@ use loomfox_agents::session::{self, SessionEvent};
 use loomfox_term::{HostPty, SpawnSpec};
 use serde_json::{Value, json};
 
-use super::{Frame, Info, RING, VERSION, kind, size_from};
+use crate::{Frame, Info, RING, VERSION, kind, size_from};
 
 /// How long the host stays with no program running and no app connected.
 const IDLE: Duration = Duration::from_secs(600);

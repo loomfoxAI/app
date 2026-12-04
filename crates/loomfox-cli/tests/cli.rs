@@ -1,0 +1,479 @@
+//! The `loomfox` binary end to end, each test in its own HOME, Loomfox folder and session host
+//! (stopped when the test ends), with a stub agent instead of a real one.
+
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+use std::time::Duration;
+
+use assert_cmd::Command;
+use serde_json::Value;
+
+struct Env {
+    _dir: tempfile::TempDir,
+    _host: tempfile::TempDir,
+    home: PathBuf,
+    root: PathBuf,
+    host: PathBuf,
+    stubs: PathBuf,
+}
+
+impl Env {
+    /// A Loomfox folder with one company, Kitsune Studio, and three foxes.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // Socket paths are limited to 104 bytes: the host gets a short folder of its own.
+        let host_dir = tempfile::Builder::new().prefix("lfc").tempdir_in("/tmp").unwrap();
+        let home = dir.path().join("home");
+        let root = dir.path().join("loomfox");
+        let stubs = dir.path().join("bin");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        for dir in [&home, &stubs, &company.join("projects")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(root.join("globes/demo/globe.toml"), "name = \"demo\"\n").unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Kitsune Studio\"\n").unwrap();
+        for (id, name, role) in
+            [("ren", "Ren", "backend engineer"), ("kit", "Kit Tanaka", "designer"), ("sora", "Sora", "frontend")]
+        {
+            let fox = company.join("foxes").join(id);
+            std::fs::create_dir_all(fox.join("memories")).unwrap();
+            std::fs::write(
+                fox.join("fox.toml"),
+                format!("name = \"{name}\"\nrole = \"{role}\"\nreports_to = \"GOD\"\nmodel = \"\"\n"),
+            )
+            .unwrap();
+        }
+        let host = host_dir.path().join("h");
+        Self { _dir: dir, _host: host_dir, home, root, host, stubs }
+    }
+
+    fn company(&self) -> PathBuf {
+        self.root.join("globes/demo/companies/kitsune_studio")
+    }
+
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut command = Command::cargo_bin("loomfox").unwrap();
+        command
+            .args(args)
+            .env("HOME", &self.home)
+            .env("LOOMFOX_ROOT", &self.root)
+            .env("LOOMFOX_HOST_DIR", &self.host)
+            .env("LOOMFOX_AGENT_PATH", &self.stubs)
+            .env("LOOMFOX_TEST_CLI", assert_cmd::cargo::cargo_bin("loomfox"))
+            .env("SHELL", "/bin/sh")
+            .env_remove("LOOMFOX_COMPANY");
+        command
+    }
+
+    /// Runs and expects success; returns stdout.
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.cmd(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "loomfox {args:?} failed: {}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn json(&self, args: &[&str]) -> Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        serde_json::from_str(&self.ok(&all)).unwrap()
+    }
+
+    /// Runs and expects failure with `code`; returns stderr.
+    fn fails(&self, args: &[&str], code: i32) -> String {
+        let output = self.cmd(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "loomfox {args:?}: {}", String::from_utf8_lossy(&output.stdout));
+        String::from_utf8(output.stderr).unwrap()
+    }
+
+    /// A stub agent named `name`: runs `script` (sh) in the session's folder.
+    fn stub(&self, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let path = self.stubs.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn booking(&self) {
+        self.ok(&["project", "create", "--name", "Booking"]);
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        // This test's session host, and nothing else.
+        if let Some(pid) =
+            std::fs::read_to_string(self.host.join("host.pid")).ok().and_then(|pid| pid.trim().parse::<i32>().ok())
+        {
+            let _ = Process::new("kill").arg(pid.to_string()).status();
+        }
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Process::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+/// The stub Claude: says what it was asked, writes and commits a file, reports through the
+/// Loomfox hook like the real one, then waits.
+const CLAUDE: &str = r#"
+"$LOOMFOX_TEST_CLI" hook --session "$LOOMFOX_SESSION" --status working
+printf 'Claude Code (stub)\n> %s\n' "$(printf '%s' "$1" | head -1)"
+printf 'export const reminder = "Your booking is in an hour.";\n' > reminders.js
+git add reminders.js && git -c user.name=Claude -c user.email=claude@loomfox.local commit -qm "Add the reminder text"
+echo "Added reminders.js."
+"$LOOMFOX_TEST_CLI" hook --session "$LOOMFOX_SESSION" --status ready --detail "Added reminders.js"
+read line
+echo "You said: $line"
+"$LOOMFOX_TEST_CLI" hook --session "$LOOMFOX_SESSION" --status needs_you --detail "Ship it?"
+exec sleep 60
+"#;
+
+#[test]
+fn agent_context_is_json_covering_every_command() {
+    let env = Env::new();
+    let context: Value = serde_json::from_str(&env.ok(&["agent-context"])).unwrap();
+    let commands: Vec<&str> =
+        context["commands"].as_array().unwrap().iter().map(|c| c["command"].as_str().unwrap()).collect();
+    for expected in [
+        "status",
+        "open",
+        "agent-context",
+        "company list",
+        "company show",
+        "project list",
+        "project show",
+        "project create",
+        "fox list",
+        "fox show",
+        "fox create",
+        "fox rename",
+        "task list",
+        "task show",
+        "task create",
+        "task start",
+        "task move",
+        "task assign",
+        "task diff",
+        "task merge",
+        "task discard",
+        "agent installed",
+        "agent launch",
+        "agent list",
+        "agent read",
+        "agent send",
+        "agent keys",
+        "agent wait",
+        "agent kill",
+        "skills install",
+    ] {
+        assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
+    }
+    assert_eq!(commands.len(), 30, "a command was added: list it above too");
+    let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
+    assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
+    assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
+}
+
+#[test]
+fn companies_status_and_choosing_one() {
+    let env = Env::new();
+    let list = env.json(&["company", "list"]);
+    assert_eq!(list[0]["id"], "kitsune_studio");
+    assert!(env.ok(&["status"]).contains("Company: Kitsune Studio (kitsune_studio)"));
+    // A second company: commands need --company once, then remember it.
+    let den = env.root.join("globes/demo/companies/den_labs");
+    std::fs::create_dir_all(&den).unwrap();
+    std::fs::write(den.join("company.toml"), "name = \"Den Labs\"\n").unwrap();
+    assert!(env.fails(&["fox", "list"], 1).contains("choose one with --company: den_labs, kitsune_studio"));
+    assert!(env.ok(&["--company", "kitsune studio", "fox", "list"]).contains("Kit Tanaka"));
+    assert!(env.ok(&["fox", "list"]).contains("Kit Tanaka"));
+    let show = env.json(&["company", "show", "den_labs"]);
+    assert_eq!(show["name"], "Den Labs");
+    assert!(env.fails(&["--company", "Acme", "fox", "list"], 1).contains("No company \"Acme\""));
+    // --json errors are JSON too.
+    let output = env.cmd(&["--json", "--company", "Acme", "fox", "list"]).output().unwrap();
+    let error: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(error["error"].as_str().unwrap().starts_with("No company"));
+}
+
+#[test]
+fn projects_from_every_source() {
+    let env = Env::new();
+    // A new repository (the default).
+    let made = env.json(&["project", "create", "--name", "Booking"]);
+    assert_eq!((made["id"].as_str(), made["kind"].as_str()), (Some("booking"), Some("code")));
+    let repo = PathBuf::from(made["repo"].as_str().unwrap());
+    assert_eq!(git(&repo, &["log", "--format=%s"]), "Start Booking");
+    // A plain folder.
+    let notes = env.json(&["project", "create", "--name", "Market notes", "--kind", "folder"]);
+    assert_eq!((notes["id"].as_str(), notes["kind"].as_str()), (Some("market-notes"), Some("folder")));
+    // A clone, with its progress on stderr.
+    let origin = env.home.join("origin.git");
+    git(&env.home, &["clone", "-q", "--bare", repo.to_str().unwrap(), origin.to_str().unwrap()]);
+    let output =
+        env.cmd(&["project", "create", "--name", "Booking web", "--clone", origin.to_str().unwrap()]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(env.company().join("projects/booking-web/repo/README.md").exists());
+    // An existing folder, used where it is; one inside the Loomfox folder is refused.
+    let outside = env.home.join("site");
+    std::fs::create_dir_all(&outside).unwrap();
+    git(&outside, &["init", "-q", "-b", "main"]);
+    let site = env.json(&["project", "create", "--name", "Site", "--path", outside.to_str().unwrap()]);
+    assert_eq!(PathBuf::from(site["repo"].as_str().unwrap()).canonicalize().unwrap(), outside.canonicalize().unwrap());
+    let inside = env.company().join("projects/booking/repo");
+    env.fails(&["project", "create", "--name", "Again", "--path", inside.to_str().unwrap()], 1);
+    // Same name: a new id.
+    assert_eq!(env.json(&["project", "create", "--name", "booking!"])["id"], "booking-2");
+
+    let list = env.json(&["project", "list"]);
+    let ids: Vec<&str> = list.as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["booking", "booking-2", "booking-web", "market-notes", "site"]);
+    assert!(env.ok(&["project", "show", "booking"]).contains("No tasks."));
+    assert!(env.fails(&["project", "show", "../kitsune_studio"], 1).contains("no project"));
+    assert!(env.fails(&["project", "show", "payments"], 1).contains("no project payments"));
+}
+
+#[test]
+fn foxes_are_made_renamed_and_validated() {
+    let env = Env::new();
+    let bram = env.json(&[
+        "fox",
+        "create",
+        "--name",
+        "Bram Okafor",
+        "--role",
+        "QA",
+        "--reports-to",
+        "ren",
+        "--portrait",
+        "sample:2",
+    ]);
+    assert_eq!((bram["id"].as_str(), bram["reports_to_name"].as_str()), (Some("bram-okafor"), Some("Ren")));
+    assert!(PathBuf::from(bram["portrait"].as_str().unwrap()).exists());
+    assert!(env.fails(&["fox", "create", "--name", "ren"], 1).contains("already a fox called ren"));
+    assert!(env.fails(&["fox", "create", "--name", "Ada", "--reports-to", "nobody"], 1).contains("No fox \"nobody\""));
+    assert!(
+        env.fails(&["fox", "create", "--name", "Ada", "--portrait", "sample:9"], 1).contains("sample:0 to sample:6")
+    );
+    let renamed = env.json(&["fox", "rename", "kit", "--name", "Kit Mori"]);
+    assert_eq!((renamed["id"].as_str(), renamed["name"].as_str()), (Some("kit"), Some("Kit Mori")));
+    assert!(env.ok(&["fox", "show", "kit"]).starts_with("Kit Mori (kit)"));
+    assert!(env.fails(&["fox", "show", "../kit"], 1).contains("isn't a fox id"));
+}
+
+#[test]
+fn tasks_from_creation_to_merge_and_discard() {
+    let env = Env::new();
+    env.booking();
+    let made = env.json(&[
+        "task",
+        "create",
+        "--project",
+        "booking",
+        "--title",
+        "Fix the calendar's time zones",
+        "--body",
+        "Store UTC.",
+        "--fox",
+        "ren",
+    ]);
+    assert_eq!(
+        (made["key"].as_str(), made["status"].as_str(), made["started"].as_bool()),
+        (Some("1"), Some("todo"), Some(false))
+    );
+    let body = env.home.join("copy.md");
+    std::fs::write(&body, "Make the first screens short.\n").unwrap();
+    env.ok(&[
+        "task",
+        "create",
+        "--project",
+        "booking",
+        "--title",
+        "Rewrite the onboarding copy",
+        "--body-file",
+        body.to_str().unwrap(),
+        "--start",
+    ]);
+    assert!(env.fails(&["task", "create", "--project", "booking", "--title", "  "], 1).contains("title"));
+    assert!(
+        env.fails(&["task", "create", "--project", "booking", "--title", "X", "--fox", "zed"], 1).contains("No fox")
+    );
+
+    let started = env.json(&["task", "start", "1"]);
+    assert_eq!(
+        (started["status"].as_str(), started["branch"].as_str()),
+        (Some("doing"), Some("task/1-fix-the-calendar-s-time-zones"))
+    );
+    let folder = PathBuf::from(started["folder"].as_str().unwrap());
+    assert_eq!(git(&folder, &["branch", "--show-current"]), "task/1-fix-the-calendar-s-time-zones");
+    std::fs::write(folder.join("time.js"), "export const zone = \"UTC\";\n").unwrap();
+
+    assert_eq!(env.json(&["task", "list", "--fox", "ren"]).as_array().unwrap().len(), 1);
+    assert_eq!(env.json(&["task", "list", "--status", "doing"]).as_array().unwrap().len(), 2);
+    assert_eq!(env.json(&["task", "assign", "1", "--fox", "kit"])["fox"], "kit");
+    assert_eq!(env.json(&["task", "assign", "1", "--fox", "none"])["fox"], Value::Null);
+    assert_eq!(env.json(&["task", "move", "1", "--status", "review"])["status"], "review");
+    env.fails(&["task", "move", "1", "--status", "done"], 1);
+    assert!(env.ok(&["task", "show", "1"]).contains("Store UTC."));
+    assert!(env.fails(&["task", "show", "1;rm"], 1).contains("isn't a task number"));
+    assert!(env.ok(&["task", "diff", "1"]).contains("+export const zone = \"UTC\";"));
+
+    // Uncommitted work: merge refuses, then commits it with --commit-all.
+    assert!(env.fails(&["task", "merge", "1"], 1).contains("uncommitted changes: time.js"));
+    let merged = env.json(&["task", "merge", "1", "--commit-all"]);
+    assert_eq!(merged["status"], "done");
+    let repo = env.company().join("projects/booking/repo");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "Merge task 1: Fix the calendar's time zones");
+    assert!(repo.join("time.js").exists() && !folder.exists());
+
+    // Discard refuses uncommitted work without --force.
+    let second = env.company().join("projects/booking/work/2-rewrite-the-onboarding-copy");
+    std::fs::write(second.join("copy.md"), "Hello.\n").unwrap();
+    assert!(env.fails(&["task", "discard", "2"], 1).contains("uncommitted"));
+    assert_eq!(env.json(&["task", "discard", "2", "--force"])["status"], "discarded");
+    assert!(!second.exists());
+    assert_eq!(git(&repo, &["branch", "--list", "task/*"]), "");
+}
+
+#[test]
+fn a_merge_that_conflicts_names_the_files() {
+    let env = Env::new();
+    env.booking();
+    env.ok(&["task", "create", "--project", "booking", "--title", "Retitle", "--start"]);
+    let folder = env.company().join("projects/booking/work/1-retitle");
+    std::fs::write(folder.join("README.md"), "# Booking for teams\n").unwrap();
+    env.ok(&["task", "merge", "1", "--commit-all"]);
+    env.ok(&["task", "create", "--project", "booking", "--title", "Rename", "--start"]);
+    let repo = env.company().join("projects/booking/repo");
+    // Base moves on under the task.
+    std::fs::write(repo.join("README.md"), "# Booking for clinics\n").unwrap();
+    git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-qam", "Clinics"]);
+    let folder = env.company().join("projects/booking/work/2-rename");
+    std::fs::write(folder.join("README.md"), "# Booking for salons\n").unwrap();
+    let error = env.fails(&["task", "merge", "2", "--commit-all"], 1);
+    assert!(error.contains("conflicts in: README.md"), "{error}");
+    assert_eq!(env.json(&["task", "show", "2"])["status"], "doing");
+}
+
+#[test]
+fn an_agent_works_a_task_from_launch_to_merge() {
+    let env = Env::new();
+    env.booking();
+    env.stub("claude", CLAUDE);
+    let installed = env.json(&["agent", "installed"]);
+    let claude = installed.as_array().unwrap().iter().find(|agent| agent["id"] == "claude").unwrap();
+    assert_eq!(claude["installed"], true);
+
+    env.ok(&[
+        "task",
+        "create",
+        "--project",
+        "booking",
+        "--title",
+        "Add SMS reminders",
+        "--body",
+        "An hour before.",
+        "--fox",
+        "ren",
+        "--agent",
+        "claude",
+    ]);
+    let launched = env.json(&["agent", "launch", "--project", "booking", "--task", "1"]);
+    let session = launched["session"].as_u64().unwrap().to_string();
+    assert_eq!(launched["task"], "1");
+    assert_eq!(env.json(&["task", "show", "1"])["status"], "doing");
+
+    let idle = env.json(&["agent", "wait", &session, "--until", "idle", "--timeout", "30"]);
+    assert_eq!(idle["reached"], "idle");
+    let screen = env.ok(&["agent", "read", &session]);
+    assert!(screen.contains("> Add SMS reminders"), "{screen}");
+    assert!(screen.contains("Added reminders.js."), "{screen}");
+    assert_eq!(env.ok(&["agent", "read", &session, "--lines", "1"]).trim(), "Added reminders.js.");
+
+    let list = env.json(&["agent", "list"]);
+    let item = list.as_array().unwrap().iter().find(|s| s["session"] == session.parse::<u64>().unwrap()).unwrap();
+    assert_eq!(
+        (item["task"].as_str(), item["fox"].as_str(), item["status"].as_str()),
+        (Some("1"), Some("ren"), Some("ready"))
+    );
+
+    env.ok(&["agent", "send", &session, "looks good", "--enter"]);
+    assert_eq!(
+        env.json(&["agent", "wait", &session, "--until", "needs-you", "--timeout", "30"])["reached"],
+        "needs-you"
+    );
+    assert!(env.ok(&["agent", "read", &session]).contains("You said: looks good"));
+    assert!(env.fails(&["agent", "keys", &session, "hyper-x"], 1).contains("Unknown key"));
+
+    assert!(env.ok(&["task", "diff", "1"]).contains("+export const reminder"));
+    let merged = env.ok(&["task", "merge", "1"]);
+    assert!(merged.contains("Its session was ended."), "{merged}");
+    std::thread::sleep(Duration::from_millis(500));
+    // The program is gone: nothing more is sent to it.
+    let error = env.fails(&["agent", "send", &session, "hello"], 1);
+    assert!(error.contains("ended") || error.contains("No session"), "{error}");
+
+    // The session file has the task and the agent's statuses.
+    let file = PathBuf::from(launched["session_file"].as_str().unwrap());
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("\"task\":\"1\"") && text.contains("\"status\":\"needs_you\""), "{text}");
+}
+
+#[test]
+fn sessions_are_read_steered_waited_on_and_killed() {
+    let env = Env::new();
+    env.booking();
+    // A plain agent without hooks: it gets its prompt typed in.
+    env.stub("aider", "printf 'aider> '\nwhile read line; do echo \"got: $line\"; printf 'aider> '; done");
+    let launched =
+        env.json(&["agent", "launch", "--project", "booking", "--agent", "aider", "--prompt", "hello there"]);
+    let session = launched["session"].as_u64().unwrap().to_string();
+    assert_eq!(launched["task"], Value::Null);
+    // No hooks: idle once the output goes quiet.
+    assert_eq!(env.json(&["agent", "wait", &session, "--until", "idle", "--timeout", "30"])["reached"], "idle");
+    assert!(env.ok(&["agent", "read", &session]).contains("got: hello there"));
+    env.ok(&["agent", "send", &session, "second"]);
+    env.ok(&["agent", "keys", &session, "enter"]);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(env.ok(&["agent", "read", &session]).contains("got: second"));
+    // Timing out exits 2.
+    assert!(env.fails(&["agent", "wait", &session, "--until", "needs-you", "--timeout", "1"], 2).contains("Timed out"));
+    env.ok(&["agent", "keys", &session, "ctrl-d"]);
+    assert_eq!(env.json(&["agent", "wait", &session, "--until", "exit", "--timeout", "30"])["reached"], "exited");
+    let error = env.fails(&["agent", "send", &session, "more"], 1);
+    assert!(error.contains("has ended"), "{error}");
+    assert!(env.fails(&["agent", "read", "999"], 1).contains("No session 999"));
+    assert!(env.fails(&["agent", "launch", "--project", "booking", "--agent", "gpt"], 1).contains("No agent \"gpt\""));
+}
+
+#[test]
+fn a_killed_session_ends() {
+    let env = Env::new();
+    env.booking();
+    env.stub("claude", "exec sleep 60");
+    let session = env.json(&["agent", "launch", "--project", "booking"])["session"].as_u64().unwrap().to_string();
+    env.ok(&["agent", "kill", &session]);
+    std::thread::sleep(Duration::from_millis(500));
+    // Closed: the host forgets it once the program is gone.
+    let list = env.json(&["agent", "list"]);
+    assert!(list.as_array().unwrap().iter().all(|s| s["session"] != session.parse::<u64>().unwrap() || s["status"] == "exited"));
+}
+
+#[test]
+fn skills_install_and_open() {
+    let env = Env::new();
+    let out = env.json(&["skills", "install"]);
+    let path = PathBuf::from(out["path"].as_str().unwrap());
+    assert_eq!(path, env.home.join(".claude/skills/loomfox-cli/SKILL.md"));
+    assert!(std::fs::read_to_string(path).unwrap().starts_with("---\nname: loomfox-cli\n"));
+    let open = env.json(&["open", "--dry-run"]);
+    assert_eq!(open["opened"], false);
+    assert_eq!(open["command"][0], "open");
+}
