@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod activity;
+mod commands_menu;
 mod foxes;
 mod live;
-mod commands_menu;
 mod menu;
 mod pane_view;
 mod portraits;
@@ -744,6 +744,13 @@ impl Shell {
     }
 
     /// Opens `path` as the Files panel does.
+    /// Drops `paths` on the active terminal, as from Finder.
+    pub fn drop_on_terminal(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if let Some(view) = self.active_tab().and_then(OpenTab::terminal).cloned() {
+            view.update(cx, |view, cx| view.drop_paths(paths, cx));
+        }
+    }
+
     pub fn open_file_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.open_file(path, window, cx);
     }

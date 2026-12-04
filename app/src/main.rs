@@ -6,10 +6,12 @@ mod browser;
 mod commands;
 mod data;
 mod diff_view;
+mod file_drop;
 mod fonts;
 mod icons;
 mod logos;
 mod markdown;
+mod pan_zoom;
 mod panes;
 mod probe;
 mod search;
@@ -422,6 +424,12 @@ mod screenshot {
                 if name.is_some() {
                     cx.background_executor().timer(Duration::from_millis(2500)).await;
                 }
+            }
+            // Files dropped on the focused terminal, comma-separated.
+            if let Some(paths) = env("LOOMFOX_SCREENSHOT_DROP") {
+                let paths: Vec<std::path::PathBuf> = paths.split(',').map(Into::into).collect();
+                let _ = window.update(cx, |shell, _, cx| shell.drop_on_terminal(&paths, cx));
+                cx.background_executor().timer(Duration::from_millis(500)).await;
             }
             if let Some(path) = env("LOOMFOX_SCREENSHOT_OPEN") {
                 let _ = window.update(cx, |shell, window, cx| shell.open_file_tab(path.into(), window, cx));

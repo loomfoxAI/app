@@ -89,6 +89,8 @@ pub struct TerminalView {
     last_cell: Option<(u16, u16)>,
     /// The session host's id for the program, when the host runs it.
     host_id: Option<u64>,
+    /// Images dropped here, newest first (at most four), for the pane header's chips.
+    recent_images: Vec<PathBuf>,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
@@ -239,6 +241,7 @@ impl TerminalView {
             held: None,
             last_cell: None,
             host_id: None,
+            recent_images: Vec::new(),
         }
     }
 
@@ -247,6 +250,30 @@ impl TerminalView {
         if let Some(terminal) = &self.terminal {
             terminal.paste(text);
         }
+    }
+
+    /// Images dropped here, newest first.
+    pub fn recent_images(&self) -> &[PathBuf] {
+        &self.recent_images
+    }
+
+    /// Puts dropped files' paths in: typed and shell-quoted, or pasted for images (see
+    /// [`crate::file_drop`]).
+    pub fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let Some(terminal) = &self.terminal else { return };
+        let refs: Vec<&std::path::Path> = paths.iter().map(PathBuf::as_path).collect();
+        for input in crate::file_drop::inputs(&refs) {
+            match input {
+                crate::file_drop::Input::Type(text) => terminal.write(text.into_bytes()),
+                crate::file_drop::Input::Paste(text) => terminal.paste(&text),
+            }
+        }
+        for path in paths.iter().filter(|path| crate::file_drop::is_image(path)) {
+            self.recent_images.retain(|seen| seen != path);
+            self.recent_images.insert(0, path.clone());
+        }
+        self.recent_images.truncate(4);
+        cx.notify();
     }
 
     /// The session host's id for this tab's program, if the host runs it.
@@ -515,6 +542,10 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                this.drop_paths(paths.paths(), cx);
+                window.focus(&this.focus, cx);
+            }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_scroll(cx.listener(Self::on_scroll));
 

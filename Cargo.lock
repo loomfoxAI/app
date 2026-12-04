@@ -3383,6 +3383,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "imagesize",
  "libc",
  "loomfox-agents",
  "loomfox-core",

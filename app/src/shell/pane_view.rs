@@ -14,7 +14,7 @@ use gpui::{
 
 use super::{Shell, TabSet, foxes, status_icon, tab_mark};
 use crate::brand;
-use crate::icons::{CHEVRON_LEFT, CHEVRON_RIGHT, ELLIPSIS, PLAY, X, icon};
+use crate::icons::{CHEVRON_LEFT, CHEVRON_RIGHT, COLUMNS_2, ELLIPSIS, IMAGE, PLAY, PLUS, X, icon};
 use crate::panes::{Axis, Edge, Layout, Node, PaneId};
 use crate::tabs::{Mark, OpenTab, Tab};
 use crate::theme::Theme;
@@ -397,7 +397,15 @@ impl Shell {
         let handle = self.strip_scroll(&path, id, tabs.active);
         let target = self.panes.target.filter(|_| cx.has_active_drag());
         let body = match tabs.active_tab() {
-            Some(tab) => div().flex_1().min_h_0().min_w_0().flex().child(tab.view()).into_any_element(),
+            Some(tab) => div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .children(self.terminal_header(id, tabs.active, tab, split, theme, cx))
+                .child(div().flex_1().min_h_0().min_w_0().flex().child(tab.view()))
+                .into_any_element(),
             None => div()
                 .flex_1()
                 .min_h_0()
@@ -948,6 +956,120 @@ impl Shell {
 }
 
 impl Shell {
+    /// Over a terminal, when its pane is split or images were dropped on it (as Orca's pane
+    /// title bar): the recent images as chips, which open in a tab, then new tab, split right
+    /// and close.
+    fn terminal_header(
+        &self,
+        id: PaneId,
+        ix: usize,
+        tab: &OpenTab,
+        split: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let view = tab.terminal()?;
+        let images = view.read(cx).recent_images().to_vec();
+        if !split && images.is_empty() {
+            return None;
+        }
+        let button = |name: &'static str, glyph: &'static [u8]| {
+            div()
+                .id((name, id as usize))
+                .size(px(20.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(brand::panel_raised()))
+                .child(icon(glyph).size(px(13.0)).text_color(theme.muted_foreground))
+        };
+        let tip = |name: &'static str, text: &'static str| Tooltip::new((name, id as usize), text);
+        let chips = images.into_iter().enumerate().map(|(n, path)| {
+            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            let full = super::display_path(&path);
+            let chip = div()
+                .id(("image-chip", (id as usize) << 8 | n))
+                .flex_none()
+                .max_w(px(128.0))
+                .h(px(18.0))
+                .px_1p5()
+                .flex()
+                .items_center()
+                .gap_1()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .cursor_pointer()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .hover(|style| style.bg(brand::panel_raised()))
+                .child(icon(IMAGE).size(px(11.0)).flex_none().text_color(theme.muted_foreground))
+                .child(div().truncate().child(name))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_file(path.clone(), window, cx)));
+            Tooltip::new(("image-chip-tip", (id as usize) << 8 | n), full).trigger(chip)
+        });
+        let close_tip = if split { "Close Pane" } else { "Close tab" };
+        Some(
+            div()
+                .flex_none()
+                .h(px(24.0))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .bg(brand::panel())
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .overflow_hidden()
+                        .on_children_prepainted(move |bounds, _, _| {
+                            crate::probe::record_all(&format!("image-chip-{id}-"), &bounds)
+                        })
+                        .children(chips),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap_0p5()
+                        .on_children_prepainted(move |bounds, _, _| {
+                            crate::probe::record_all(&format!("pane-header-{id}-"), &bounds)
+                        })
+                        .child(tip("hdr-new-tip", "New Terminal Tab").trigger(button("hdr-new", PLUS).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                this.focus_pane(id, cx);
+                                this.new_tab(crate::terminal_view::Launch::Shell, window, cx);
+                            }),
+                        )))
+                        .child(tip("hdr-split-tip", "Split Terminal Right").trigger(
+                            button("hdr-split", COLUMNS_2).on_click(
+                                cx.listener(move |this, _, window, cx| this.split_pane(id, Axis::Row, window, cx)),
+                            ),
+                        ))
+                        .child(tip("hdr-close-tip", close_tip).trigger(button("hdr-close", X).on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                if split {
+                                    this.close_pane(id, window, cx)
+                                } else {
+                                    this.close_tab_in(id, ix, window, cx)
+                                }
+                            },
+                        )))),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// A file tab's git status letter and its colour (Orca's dark theme): `M` amber, `A` and
     /// `U` green, `D` red, `R` and `C` teal.
     fn file_letter(&self, tab: &OpenTab, cx: &App) -> Option<(&'static str, Hsla)> {
