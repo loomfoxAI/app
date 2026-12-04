@@ -28,6 +28,7 @@ use crate::ui::popover::{Align, Side};
 use crate::ui::textarea::Textarea;
 use crate::ui::tooltip::Tooltip;
 use crate::ui_state::GroupBy;
+use loomfox_core::WorktreeKind;
 
 /// The statuses a task can be moved to from its header (Done and Discarded come from Merge and
 /// Discard).
@@ -288,15 +289,7 @@ impl Shell {
             .pt_2()
             .pb_1()
             .on_mouse_down(gpui::MouseButton::Right, self.on_project_right_click(project, cx))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(name.to_uppercase()),
-            )
+            .child(self.project_title(project, name, theme, cx))
             .child(
                 div()
                     .flex()
@@ -308,7 +301,58 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A code project's rows: You first, then its tasks in Doing, Review and To do, then Done
+    /// The project's main checkout (or folder): your own shell there, opened by the header's name.
+    fn project_main(&self, project: usize) -> Option<&WorktreeRow> {
+        self.company_view()?.rows.iter().find(|row| row.project == project && row.fox.is_none() && row.task.is_none())
+    }
+
+    /// The name (click: open or focus your shell in the project) and, muted after it, the main
+    /// checkout's git summary ("1 changed", "2 ahead").
+    fn project_title(&self, project: usize, name: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let main = self.project_main(project);
+        let path = main.map(|row| row.path.clone());
+        let selected = path.is_some() && path == self.selected;
+        let summary = main
+            .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
+            .and_then(|row| self.git.get(&row.path))
+            .map(|status| status.summary())
+            .filter(|summary| !summary.is_empty() && summary != "clean");
+        let probe = format!("hdr-project-{project}");
+        div()
+            .min_w_0()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
+            .child(
+                div()
+                    .id(("project-name", project))
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if selected { theme.foreground } else { theme.muted_foreground })
+                    .when(path.is_some(), |this| {
+                        this.cursor_pointer().hover(|style| style.text_color(theme.foreground))
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(path) = path.clone() {
+                            this.select_worktree(Some(path), window, cx);
+                        }
+                    }))
+                    .child(name.to_uppercase()),
+            )
+            .when_some(summary, |this, summary| {
+                this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).opacity(0.75).child(summary))
+            })
+            .into_any_element()
+    }
+
+    /// A code project's rows: its tasks in Doing, Review and To do, then Done
     /// (folded, with a count).
     pub(super) fn project_rows(&self, project: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(company) = self.company_view() else { return Vec::new() };
@@ -323,7 +367,8 @@ impl Shell {
             .filter(|(_, row)| !row.task.as_ref().is_some_and(|task| view.hide_legacy && task.legacy))
             .collect();
         let mut out: Vec<AnyElement> = self.trust_card(project, theme, cx).into_iter().collect();
-        for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none()) {
+        // Your own shell in the project is its header's name now (and Workers › You).
+        for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none() && row.fox.is_some()) {
             out.push(self.worktree_row(*ix, row, theme, cx).into_any_element());
         }
         let rank = |status: TaskStatus| MOVABLE_ORDER.iter().position(|other| *other == status).unwrap_or(usize::MAX);

@@ -201,7 +201,9 @@ Integration tests run `/bin/sh` and check:
     Resume all its agent sessions, Copy id; for You, New task for me and Open a shell. Dropping
     a task row on a worker assigns the task to it.
   - **Projects ⌄**: each code project (a project with `repo/`) has a section:
-  - **You**: "your shell · main", running in `repo/`.
+  - **The header**: the project's name and, muted after it, the main checkout's git summary
+    ("↑1 · 2 changed"; nothing when clean). Clicking the name opens or focuses your shell in
+    `repo/` (there is no separate "You" row; Workers › You covers your own shells).
   - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
     portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
     line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row
