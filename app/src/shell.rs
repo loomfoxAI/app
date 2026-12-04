@@ -14,6 +14,7 @@ use std::time::Duration;
 mod activity;
 mod foxes;
 mod live;
+mod commands_menu;
 mod menu;
 mod pane_view;
 mod portraits;
@@ -141,6 +142,7 @@ pub struct Shell {
     projects: projects::ProjectsUi,
     activity: activity::ActivityUi,
     panes: pane_view::PanesUi,
+    commands: commands_menu::CommandsUi,
     /// Changed files' status letters in rows with a file tab open, by full path.
     file_status: HashMap<PathBuf, char>,
     /// Startup is putting tabs back (in their saved panes).
@@ -220,6 +222,7 @@ impl Shell {
             projects: projects::ProjectsUi::new(cx),
             activity: activity::ActivityUi::new(),
             panes: pane_view::PanesUi::new(cx),
+            commands: commands_menu::CommandsUi::new(cx),
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
@@ -624,6 +627,8 @@ impl Shell {
             || self.panes.tab_menu.is_some()
             || self.panes.pane_menu.is_some()
             || self.panes.rename.open
+            || self.commands.open.is_some()
+            || self.commands.form.open
             || cx.has_active_drag();
         let code = self.mode == CODE_MODE;
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
@@ -1149,6 +1154,7 @@ impl Shell {
         worktrees.push(self.discard_dialog(theme, cx));
         worktrees.push(self.rename_project_dialog(theme, cx));
         worktrees.push(self.rename_tab_dialog(cx));
+        worktrees.push(self.command_dialog(theme, cx));
         worktrees.push(self.remove_project_dialog(theme, cx));
 
         div()

@@ -3,6 +3,7 @@
 mod activity;
 mod brand;
 mod browser;
+mod commands;
 mod data;
 mod diff_view;
 mod fonts;
@@ -210,6 +211,22 @@ mod screenshot {
                 redraw(window, cx);
                 let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
                 eprintln!("loomfox: dragged {rest}: {state}");
+                continue;
+            }
+            // `type:text` types into whatever has focus; `key:name` presses one key ("tab").
+            if let Some(text) = step.strip_prefix("type:") {
+                for ch in text.chars() {
+                    let key = ch.to_string();
+                    let keystroke = gpui::Keystroke { key: key.clone(), key_char: Some(key), ..Default::default() };
+                    let _ = any.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+                }
+                redraw(window, cx);
+                continue;
+            }
+            if let Some(key) = step.strip_prefix("key:") {
+                let keystroke = gpui::Keystroke { key: key.to_string(), ..Default::default() };
+                let _ = any.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
+                redraw(window, cx);
                 continue;
             }
             // `hover:name` only moves the pointer there, for hover cards and tooltips.

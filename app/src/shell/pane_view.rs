@@ -14,7 +14,7 @@ use gpui::{
 
 use super::{Shell, TabSet, foxes, status_icon, tab_mark};
 use crate::brand;
-use crate::icons::{CHEVRON_LEFT, CHEVRON_RIGHT, ELLIPSIS, X, icon};
+use crate::icons::{CHEVRON_LEFT, CHEVRON_RIGHT, ELLIPSIS, PLAY, X, icon};
 use crate::panes::{Axis, Edge, Layout, Node, PaneId};
 use crate::tabs::{Mark, OpenTab, Tab};
 use crate::theme::Theme;
@@ -584,6 +584,7 @@ impl Shell {
             .when(overflow, |this| this.child(arrow(false, cx)))
             .child(self.new_tab_button(focused, theme, cx))
             .child(div().flex_1())
+            .child(self.commands_button(id, theme, cx))
             .child(self.pane_menu(id, split, theme, cx))
             .into_any_element()
     }
@@ -861,6 +862,20 @@ impl Shell {
                 close_menu(this);
                 this.split_pane(id, Axis::Column, window, cx);
             })));
+        // The project's quick commands, as Orca's pane menu lists them.
+        let commands = self.quick_commands();
+        if !commands.is_empty() {
+            menu = menu.separator().label("Quick commands");
+            for command in commands {
+                let label = command.label.clone();
+                menu = menu.item(MenuItem::new(label).icon_svg(PLAY).on_select(cx.listener(
+                    move |this, _, window, cx| {
+                        close_menu(this);
+                        this.run_quick(id, command.clone(), window, cx);
+                    },
+                )));
+            }
+        }
         if split {
             menu = menu.separator().item(MenuItem::new("Close split pane").destructive(true).icon_svg(X).on_select(
                 cx.listener(move |this, _, window, cx| {

@@ -143,6 +143,10 @@ impl<T> Pane<T> {
         self.tabs.get(self.active)
     }
 
+    pub fn active_tab_mut(&mut self) -> Option<&mut T> {
+        self.tabs.get_mut(self.active)
+    }
+
     pub fn push(&mut self, tab: T) {
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
