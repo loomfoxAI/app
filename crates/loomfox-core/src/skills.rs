@@ -171,7 +171,9 @@ fn skills_dir(level: &Path) -> Result<PathBuf, String> {
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) if meta.file_type().is_dir() => Ok(dir),
         Ok(_) => Err(format!("{} isn't a plain folder.", dir.display())),
-        Err(_) => std::fs::create_dir_all(&dir).map(|_| dir.clone()).map_err(|error| format!("{}: {error}", dir.display())),
+        Err(_) => {
+            std::fs::create_dir_all(&dir).map(|_| dir.clone()).map_err(|error| format!("{}: {error}", dir.display()))
+        },
     }
 }
 
@@ -244,7 +246,8 @@ pub fn write_skill(level: &Path, name: &str, description: &str, body: &str) -> R
 /// Removes the skill `name` from `level`: a link is removed (never what it points at), a copy or
 /// a skill of the level's own is deleted.
 pub fn remove_skill(level: &Path, name: &str) -> Result<(), String> {
-    let skill = level_skills(level).into_iter().find(|skill| skill.name == name).ok_or(format!("No skill {name} here."))?;
+    let skill =
+        level_skills(level).into_iter().find(|skill| skill.name == name).ok_or(format!("No skill {name} here."))?;
     let entry = &skill.entry;
     let meta = std::fs::symlink_metadata(entry).map_err(|error| format!("{}: {error}", entry.display()))?;
     let result = if meta.file_type().is_dir() { std::fs::remove_dir_all(entry) } else { std::fs::remove_file(entry) };
@@ -482,7 +485,10 @@ mod tests {
         assert!(check_source("--upload-pack=evil").is_err());
         assert!(check_source("a\nb").is_err());
         assert!(check_source("").is_err());
-        assert_eq!(cli_error("\u{1b}[31m│ Error: no skills found\u{1b}[0m\n".as_bytes(), b""), "Error: no skills found");
+        assert_eq!(
+            cli_error("\u{1b}[31m│ Error: no skills found\u{1b}[0m\n".as_bytes(), b""),
+            "Error: no skills found"
+        );
     }
 
     /// A stand-in `npx` that does to the store what `skills add -g` does.
