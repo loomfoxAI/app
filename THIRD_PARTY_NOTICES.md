@@ -16,11 +16,52 @@ enough that we credit them here.
 | `crates/loomfox-core/src/setup.rs`: linking the CLI from the bundle (refusing anything that isn't its own link), and reading the login shell's PATH between markers with a timeout | `src/main/cli/installation/cli-command-installation.ts`, `src/main/startup/shell-environment/hydrate-shell-path.ts` |
 | `crates/loomfox-core/src/agent_skill.rs`: which skills folder each agent reads, and replacing only copies Loomfox wrote (by hash) | `src/shared/skills/installation/skill-install-providers.ts`, `src/shared/skills/bundled/bundled-skill-plan.ts` |
 | `crates/loomfox-agents/src/catalog.rs` (`docs_url`): each agent's install docs | `homepageUrl` in `src/renderer/src/lib/agent-catalog/` |
+| `app/src/shell/tasks.rs` (New project): one dialog with New repository / Clone / Existing folder / Plain folder, and asking about the repository's own hooks when it is added rather than later | `src/renderer/src/components/sidebar/project-admission/` (`create`, `clone-folder`, `dialog`), `src/renderer/src/components/agent-workspace-trust/` |
+| `app/src/shell/projects.rs`: hidden projects listed at the end of the sidebar with Show, and dropping projects whose folder went away | `src/renderer/src/components/sidebar/hidden-projects/` |
 
 ```
 MIT License
 
 Copyright (c) 2026 Lovecast Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Paperclip
+
+Companies mode follows ideas from Paperclip (https://github.com/paperclipai/paperclip), read at
+commit `ca210758`. No code was copied; Loomfox stores everything as files in the company folder
+and is written anew in Rust. The parts below follow Paperclip's design closely enough that we
+credit them here.
+
+| Loomfox | Follows Paperclip's |
+|---|---|
+| `crates/loomfox-core/src/approval.rs`, `app/src/shell/companies_pages.rs` (approval cards): approvals a worker asks for (publish, hire, budget, decision), with Approve / Request changes / Decline and the decision kept with a note | `server/src/services/approvals.ts`, `ui/src/pages/Approvals.tsx`, `ApprovalDetail.tsx` |
+| Hire approvals: a proposed worker that can't take tasks until you approve, and is removed if you decline | `server/src/services/hire-hook.ts`, `packages/paperclip-runner/src/protocol-actions/hire-agent.ts` |
+| `crates/loomfox-core/src/usage.rs`, `app/src/shell/companies.rs`: monthly budgets per worker and per company, a soft alert and a hard stop that pauses the worker until the budget is raised | `server/src/services/budgets.ts`, `budget-enforcement-worker.ts`, `budget-resume-continuation.ts`, `ui/src/pages/Costs.tsx` |
+| `app/src/shell/companies.rs` (Home, Needs you): one inbox of what waits on you, and a dashboard of workers, tasks, spend and what runs now | `ui/src/pages/Inbox.tsx`, `ui/src/pages/Dashboard.tsx` |
+| `app/src/shell/companies_pages.rs` (Org chart): workers under who they report to, with a reporting-line picker | `ui/src/pages/Org.tsx`, `ui/src/pages/OrgChart.tsx` |
+
+```
+MIT License
+
+Copyright (c) 2025 Paperclip AI
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
