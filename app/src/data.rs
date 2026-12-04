@@ -47,6 +47,9 @@ pub struct FoxView {
 
 #[derive(Clone)]
 pub struct ProjectView {
+    /// The folder name: what session records and the CLI use.
+    pub id: String,
+    /// The display name.
     pub name: String,
     pub path: PathBuf,
     /// `repo/`, for code projects.
@@ -140,7 +143,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 rows.push(WorktreeRow { project: ix, kind, fox: Some(fox.clone()), label, path: folder, exists: true });
             }
         }
-        projects.push(ProjectView { name: project.name.clone(), repo, path: project.path });
+        projects.push(ProjectView { id: project.id.clone(), name: project.name.clone(), repo, path: project.path });
     }
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
@@ -203,8 +206,7 @@ mod tests {
         };
         fox::create_fox(&company, &new("test_fox", "test_fox", fox::GOD)).unwrap();
         fox::create_fox(&company, &new("", "Kit", "test_fox")).unwrap();
-        let project =
-            loomfox_core::Project { name: "booking".into(), kind: None, path: company.join("projects/booking") };
+        let project = loomfox_core::Project::open(company.join("projects/booking"));
         let folder = project.ensure_fox_folder("test_fox", &["test_fox".into(), "kit".into()]).unwrap();
         // A session running in the fox's folder.
         let mut session = Command::new("sleep").arg("30").current_dir(&folder).spawn().unwrap();

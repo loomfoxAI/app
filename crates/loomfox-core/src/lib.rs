@@ -10,17 +10,22 @@
 //!     foxes/{fox}/fox.toml  skills/  memories/
 //!     projects/{project}/
 //!       project.toml  repo/  channels/  sessions/
-//!       worktrees/{fox}-{branch}/
+//!       tasks/{n}-{slug}.md     one file per task (see [`task`])
+//!       work/{n}-{slug}/        a started task's folder, on branch task/{n}-{slug}
+//!       worktrees/{fox}…/       folders from before tasks, listed as tasks
 //! ```
 //!
-//! Listing only reads; [`fox::create_fox`] and the git helpers write. Every listing tolerates missing pieces: a folder that is not there
+//! Listing only reads; [`fox`], [`project`], [`task`] and the git helpers write. Every listing tolerates missing pieces: a folder that is not there
 //! is an empty list, and an unreadable or missing `*.toml` falls back to the folder name.
 
 pub mod agents;
 pub mod fox;
 mod fs;
 pub mod git;
+pub mod project;
 mod resolve;
+pub mod task;
+pub mod time;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -105,13 +110,7 @@ impl Company {
     }
 
     pub fn projects(&self) -> Vec<Project> {
-        subdirs(&self.path.join("projects"))
-            .into_iter()
-            .map(|(name, path)| {
-                let kind = read_toml_str(&path.join("project.toml"), "kind");
-                Project { name, kind, path }
-            })
-            .collect()
+        subdirs(&self.path.join("projects")).into_iter().map(|(_, path)| Project::open(path)).collect()
     }
 
     /// Up to two letters for the company rail: see [`initials`].
@@ -133,20 +132,67 @@ pub struct Fox {
     pub path: PathBuf,
 }
 
-/// `projects/{project}/`.
+/// `projects/{id}/`, described by its `project.toml`:
+///
+/// ```toml
+/// name = "Booking"      # display name; the folder name (id) never changes
+/// kind = "code"         # or "folder"
+/// lead = "ren"          # a fox id, optional
+/// repo = "/abs/path"    # optional: an existing folder used in place of `repo/`
+/// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
+    /// The folder name: what session records, tasks and the CLI use. Never changes.
+    pub id: String,
+    /// The display name, else the id.
     pub name: String,
-    /// `discovery`, `code` or `general`, from `project.toml`.
-    pub kind: Option<String>,
+    pub kind: project::ProjectKind,
+    pub lead: Option<String>,
     pub path: PathBuf,
+    /// `repo = "..."` from `project.toml`: an existing folder outside Loomfox, used as is.
+    pub external: Option<PathBuf>,
 }
 
 impl Project {
-    /// The git repository of a code project, if it has one.
+    /// The project at `path`, read from its `project.toml` (missing values fall back: the
+    /// folder name for id and name, `code` when there is a `repo/`, else `folder`).
+    pub fn open(path: impl Into<PathBuf>) -> Self {
+        let path = path.into();
+        let id = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        let table: toml::Table =
+            read_regular(&path.join("project.toml")).and_then(|text| text.parse().ok()).unwrap_or_default();
+        let get = |key: &str| table.get(key).and_then(|value| value.as_str()).map(str::trim).filter(|v| !v.is_empty());
+        let external = get("repo").map(PathBuf::from).filter(|repo| repo.is_absolute());
+        let kind = match get("kind") {
+            Some("code") => project::ProjectKind::Code,
+            Some(_) => project::ProjectKind::Folder,
+            None if path.join("repo").is_dir() || external.is_some() => project::ProjectKind::Code,
+            None => project::ProjectKind::Folder,
+        };
+        Self {
+            name: get("name").map(str::to_string).unwrap_or_else(|| id.clone()),
+            lead: get("lead").map(str::to_string),
+            id,
+            kind,
+            path,
+            external,
+        }
+    }
+
+    /// The git repository of a code project: `repo = "..."` when set, else `repo/`, if it is a
+    /// folder.
     pub fn repo(&self) -> Option<PathBuf> {
-        let repo = self.path.join("repo");
+        if self.kind != project::ProjectKind::Code {
+            return None;
+        }
+        let repo = self.external.clone().unwrap_or_else(|| self.path.join("repo"));
         repo.is_dir().then_some(repo)
+    }
+
+    /// Where work on the project happens when there is no task folder: the repo, else the
+    /// external folder, else the project folder.
+    pub fn work_dir(&self) -> PathBuf {
+        self.repo().or_else(|| self.external.clone().filter(|dir| dir.is_dir())).unwrap_or_else(|| self.path.clone())
     }
 
     /// `worktrees/{fox}-{branch}/`. `foxes` are the company's fox names, so a fox or branch
@@ -440,7 +486,7 @@ mod tests {
         let projects = ks.projects();
         assert_eq!(projects.len(), 1);
         let booking = &projects[0];
-        assert_eq!(booking.kind.as_deref(), Some("code"));
+        assert_eq!(booking.kind, project::ProjectKind::Code);
         assert!(booking.repo().is_some());
         assert_eq!(booking.channels(), ["general"]);
         assert_eq!(booking.sessions().len(), 1);
@@ -460,8 +506,7 @@ mod tests {
     #[test]
     fn fox_folders_are_created_per_project_and_fox() {
         let project_dir = crate::git::tests::project_with_repo();
-        let project =
-            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        let project = Project::open(project_dir.path());
         let foxes = vec!["ren".to_string(), "sly-fox".to_string(), "sly".to_string()];
         assert_eq!(project.fox_folder("ren", &foxes), None);
 
@@ -486,8 +531,7 @@ mod tests {
     #[test]
     fn legacy_fox_folders_are_picked_up() {
         let project_dir = crate::git::tests::project_with_repo();
-        let project =
-            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        let project = Project::open(project_dir.path());
         let foxes = vec!["ren".to_string(), "sly-fox".to_string(), "sly".to_string()];
         fixture::mkdir(&project.path, "worktrees/ren-zeta");
         fixture::mkdir(&project.path, "worktrees/ren-alpha");
@@ -504,8 +548,7 @@ mod tests {
     #[test]
     fn a_fox_slash_branch_blocks_the_fox_branch() {
         let project_dir = crate::git::tests::project_with_repo();
-        let project =
-            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        let project = Project::open(project_dir.path());
         git_in(&project.path.join("repo"), &["branch", "kit/booking-calendar"]);
         let error = project.ensure_fox_folder("kit", &["kit".to_string()]).unwrap_err();
         assert!(error.contains("kit"), "{error}");
@@ -515,8 +558,7 @@ mod tests {
     #[test]
     fn code_worktrees_from_git_and_the_folder() {
         let project_dir = crate::git::tests::project_with_repo();
-        let project =
-            Project { name: "booking".into(), kind: Some("code".into()), path: project_dir.path().to_path_buf() };
+        let project = Project::open(project_dir.path());
         let foxes = vec!["ren".to_string(), "sly-fox".to_string()];
 
         // Just the main checkout.
@@ -543,7 +585,7 @@ mod tests {
     #[test]
     fn projects_without_a_repo_have_no_code_worktrees() {
         let dir = fixture::loomfox();
-        let project = Project { name: "x".into(), kind: None, path: dir.path().join("nowhere") };
+        let project = Project::open(dir.path().join("nowhere"));
         assert_eq!(project.code_worktrees(&[]).unwrap(), Vec::new());
     }
 

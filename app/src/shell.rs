@@ -353,14 +353,14 @@ impl Shell {
         let (cwd, _) = self.cwd(&row);
         let mut env = HashMap::new();
         env.insert("LOOMFOX_COMPANY".to_string(), company.name.clone());
-        env.insert("LOOMFOX_PROJECT".to_string(), project.name.clone());
+        env.insert("LOOMFOX_PROJECT".to_string(), project.id.clone());
         if let Some(fox) = &fox {
             env.insert("LOOMFOX_FOX".to_string(), fox.clone());
         }
         let tab_fox = fox.clone();
         let record = match SessionFile::new(&project.path.join("sessions")) {
             Ok(file) => {
-                Some(Record { file, fox, company: Some(company.name.clone()), project: Some(project.name.clone()) })
+                Some(Record { file, fox, company: Some(company.name.clone()), project: Some(project.id.clone()) })
             },
             Err(error) => {
                 eprintln!("loomfox: no session record for {}: {error}", project.path.display());

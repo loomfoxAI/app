@@ -168,7 +168,7 @@ pub fn set_role(company: &Path, fox: &str, role: &str) -> Result<(), String> {
 
 /// Writes the top-level `key = "value"` into a TOML file through a temporary file (see
 /// [`with_top_level`]).
-fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> {
+pub(crate) fn set_top_level(path: &Path, key: &str, value: &str) -> Result<(), String> {
     let text = crate::read_regular(path).unwrap_or_default();
     crate::write_atomic(path, with_top_level(&text, key, value).as_bytes())
         .map_err(|error| format!("{}: {error}", path.display()))
@@ -236,6 +236,11 @@ pub fn validate_display_name(name: &str, others: &[String]) -> Result<String, St
 /// else (runs collapsed, none at the ends); `_` and `-` are kept. `fox` when nothing is left
 /// (an empty or non-Latin name).
 pub fn slug(name: &str) -> String {
+    slug_or(name, "fox")
+}
+
+/// [`slug`] with another word for when nothing is left.
+pub fn slug_or(name: &str, fallback: &str) -> String {
     let mut out = String::new();
     for ch in name.trim().chars() {
         let ch = ch.to_ascii_lowercase();
@@ -246,7 +251,7 @@ pub fn slug(name: &str) -> String {
         }
     }
     let out = out.trim_matches(|ch| ch == '-' || ch == '_');
-    if out.is_empty() { "fox".to_string() } else { out.to_string() }
+    if out.is_empty() { fallback.to_string() } else { out.to_string() }
 }
 
 /// `base`, or `base-2`, `base-3`, … whichever is not in `existing`.

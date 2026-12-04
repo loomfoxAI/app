@@ -144,7 +144,7 @@ impl Shell {
         let fox_name = fox.clone();
         self.fox_error = None;
         let task = cx.background_executor().spawn(async move {
-            let project = loomfox_core::Project { name: String::new(), kind: None, path: project_path };
+            let project = loomfox_core::Project::open(project_path);
             let folder = project.ensure_fox_folder(&fox, &foxes)?;
             let companies = data::load(root);
             let git = data::statuses(&companies);
@@ -278,7 +278,7 @@ impl Shell {
             // The git step first: if it fails, no fox folder is left behind.
             let folder = match &project {
                 Some((_, path)) => {
-                    let project = loomfox_core::Project { name: String::new(), kind: None, path: path.clone() };
+                    let project = loomfox_core::Project::open(path.clone());
                     Some(project.ensure_fox_folder(&new.id, &foxes).map_err(|e| folder_error(&new.name, &e))?)
                 },
                 None => None,

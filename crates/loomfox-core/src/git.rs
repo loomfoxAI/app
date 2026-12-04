@@ -215,6 +215,229 @@ pub fn add_fox_worktree(project: &Path, fox: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Runs git in `dir`: whether it succeeded, stdout, and stderr (trimmed).
+fn git_output(dir: &Path, args: &[&str]) -> Result<(bool, String, String), String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    Ok((
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).trim().to_string(),
+    ))
+}
+
+/// Commits with the user's git identity, or Loomfox's when git has none configured.
+fn commit(dir: &Path, args: &[&str]) -> Result<String, String> {
+    match git(dir, args) {
+        Err(error) if error.contains("tell me who you are") || error.contains("empty ident") => {
+            let mut with = vec!["-c", "user.name=Loomfox", "-c", "user.email=loomfox@localhost"];
+            with.extend_from_slice(args);
+            git(dir, &with)
+        },
+        other => other,
+    }
+}
+
+/// `git init` in the new folder `dir` on branch `main`, with a README and a first commit.
+pub fn init_repo(dir: &Path, name: &str) -> Result<(), String> {
+    std::fs::create_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    git(dir, &["init", "-q", "-b", "main"])?;
+    std::fs::write(dir.join("README.md"), format!("# {name}\n")).map_err(|error| error.to_string())?;
+    git(dir, &["add", "README.md"])?;
+    commit(dir, &["commit", "-q", "-m", &format!("Start {name}")])?;
+    Ok(())
+}
+
+/// `git clone --progress url dir`, passing each progress line (git's `\r`-separated updates
+/// too) to `progress`. Returns git's last lines as the error.
+pub fn clone_repo(url: &str, dir: &Path, progress: &mut dyn FnMut(&str)) -> Result<(), String> {
+    use std::io::Read;
+    if url.trim().is_empty() || url.starts_with('-') {
+        return Err("Enter a repository URL.".into());
+    }
+    let mut child = Command::new("git")
+        .args(["clone", "--progress", "--", url])
+        .arg(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .spawn()
+        .map_err(|error| format!("could not run git: {error}"))?;
+    let mut stderr = child.stderr.take().ok_or("could not read git's output")?;
+    let mut line = Vec::new();
+    let mut tail: Vec<String> = Vec::new();
+    let mut byte = [0u8; 1];
+    while stderr.read(&mut byte).map_err(|error| error.to_string())? == 1 {
+        if byte[0] == b'\r' || byte[0] == b'\n' {
+            let text = String::from_utf8_lossy(&line).trim().to_string();
+            if !text.is_empty() {
+                progress(&text);
+                tail.push(text);
+                if tail.len() > 3 {
+                    tail.remove(0);
+                }
+            }
+            line.clear();
+        } else {
+            line.push(byte[0]);
+        }
+    }
+    let status = child.wait().map_err(|error| error.to_string())?;
+    if status.success() { Ok(()) } else { Err(tail.join(" ")) }
+}
+
+/// The top folder of the git repository containing `dir`, if any.
+pub fn top_level(dir: &Path) -> Option<PathBuf> {
+    let text = git(dir, &["rev-parse", "--show-toplevel"]).ok()?;
+    Some(PathBuf::from(text.trim()))
+}
+
+/// Whether `branch` exists in `repo`.
+pub fn has_branch(repo: &Path, branch: &str) -> bool {
+    git(repo, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]).is_ok()
+}
+
+/// Checks out `branch` in the new folder `dir`: created from `base` when it doesn't exist yet.
+pub fn add_branch_worktree(repo: &Path, dir: &Path, branch: &str, base: &str) -> Result<(), String> {
+    check_branch_name(repo, branch)?;
+    if dir.exists() {
+        return Err(format!("{} already exists", dir.display()));
+    }
+    git(repo, &["worktree", "prune"])?;
+    let dir_arg = dir.to_string_lossy().to_string();
+    if has_branch(repo, branch) {
+        git(repo, &["worktree", "add", &dir_arg, branch])?;
+    } else {
+        git(repo, &["worktree", "add", "-b", branch, &dir_arg, base])?;
+    }
+    Ok(())
+}
+
+/// Files with uncommitted changes in `dir` (untracked ones too), as git prints them.
+pub fn dirty_files(dir: &Path) -> Result<Vec<String>, String> {
+    let text = git(dir, &["status", "--porcelain=v1", "--untracked-files=all"])?;
+    Ok(text.lines().filter(|line| line.len() > 3).map(|line| line[3..].to_string()).collect())
+}
+
+/// Commits every change in `dir`, untracked files included.
+pub fn commit_all(dir: &Path, message: &str) -> Result<(), String> {
+    git(dir, &["add", "-A"])?;
+    commit(dir, &["commit", "-q", "-m", message]).map(|_| ())
+}
+
+/// Commits on `branch` not on `base`.
+pub fn ahead_of(repo: &Path, base: &str, branch: &str) -> Option<usize> {
+    git(repo, &["rev-list", "--count", &format!("{base}..{branch}")]).ok()?.trim().parse().ok()
+}
+
+/// One-line summaries of the commits `merge_branch` would bring in.
+pub fn commits_between(repo: &Path, base: &str, branch: &str) -> Result<Vec<String>, String> {
+    let text = git(repo, &["log", "--format=%h %s", &format!("{base}..{branch}")])?;
+    Ok(text.lines().map(str::to_string).collect())
+}
+
+/// Why a merge didn't happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MergeError {
+    /// These files changed on both sides.
+    Conflicts(Vec<String>),
+    Git(String),
+}
+
+/// Merges `branch` into `base` without touching any working tree until the result is known:
+/// the merge is computed with `git merge-tree`, committed with `commit-tree` (always a merge
+/// commit, like `--no-ff`), and `base` moves to it, by a fast-forward in the folder where it is
+/// checked out (which fails cleanly if local changes there would be overwritten) or by
+/// `update-ref`. Returns the new commit.
+pub fn merge_branch(repo: &Path, base: &str, branch: &str, message: &str) -> Result<String, MergeError> {
+    let rev = |name: &str| {
+        git(repo, &["rev-parse", "--verify", &format!("refs/heads/{name}")])
+            .map(|sha| sha.trim().to_string())
+            .map_err(MergeError::Git)
+    };
+    let (base_sha, branch_sha) = (rev(base)?, rev(branch)?);
+    let (ok, out, err) = git_output(repo, &["merge-tree", "--write-tree", "--name-only", &base_sha, &branch_sha])
+        .map_err(MergeError::Git)?;
+    let mut lines = out.lines();
+    let tree = lines.next().unwrap_or_default().trim().to_string();
+    if !ok {
+        if tree.is_empty() {
+            return Err(MergeError::Git(err));
+        }
+        let mut files: Vec<String> = lines.take_while(|line| !line.is_empty()).map(str::to_string).collect();
+        files.dedup();
+        return Err(MergeError::Conflicts(files));
+    }
+    let commit_sha = commit(repo, &["commit-tree", &tree, "-p", &base_sha, "-p", &branch_sha, "-m", message])
+        .map_err(MergeError::Git)?
+        .trim()
+        .to_string();
+    let checkout = list_worktrees(repo)
+        .map_err(MergeError::Git)?
+        .into_iter()
+        .find(|tree| tree.branch.as_deref() == Some(base) && tree.path.is_dir());
+    match checkout {
+        Some(tree) => git(&tree.path, &["merge", "-q", "--ff-only", &commit_sha]).map_err(|error| {
+            MergeError::Git(format!(
+                "{base} has local changes in {} that the merge would overwrite: {error}",
+                tree.path.display()
+            ))
+        })?,
+        None => git(repo, &["update-ref", &format!("refs/heads/{base}"), &commit_sha, &base_sha])
+            .map_err(MergeError::Git)?,
+    };
+    Ok(commit_sha)
+}
+
+/// Removes the worktree folder `dir` (`force`: even with changes) and prunes git's record of it.
+pub fn remove_worktree(repo: &Path, dir: &Path, force: bool) -> Result<(), String> {
+    let dir_arg = dir.to_string_lossy().to_string();
+    let mut args = vec!["worktree", "remove"];
+    if force {
+        args.push("--force");
+    }
+    args.push(&dir_arg);
+    git(repo, &args)?;
+    git(repo, &["worktree", "prune"]).map(|_| ())
+}
+
+/// Deletes `branch`, merged or not.
+pub fn delete_branch(repo: &Path, branch: &str) -> Result<(), String> {
+    git(repo, &["branch", "-q", "-D", branch]).map(|_| ())
+}
+
+/// One file's changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    /// Unified diff text, starting at its `diff --git` line.
+    pub text: String,
+}
+
+/// What the folder `dir` changed since it left `base`: committed and uncommitted changes to
+/// tracked files, and new untracked files, one entry per file.
+pub fn diff_from(dir: &Path, base: &str) -> Result<Vec<FileDiff>, String> {
+    let merge_base = git(dir, &["merge-base", base, "HEAD"])?.trim().to_string();
+    let mut text = git(dir, &["diff", "--no-color", "--no-ext-diff", &merge_base])?;
+    for file in git(dir, &["ls-files", "--others", "--exclude-standard"])?.lines() {
+        // `--no-index` exits 1 when the files differ, which is the point here.
+        let (_, out, _) = git_output(dir, &["diff", "--no-color", "--no-index", "--", "/dev/null", file])?;
+        text.push_str(&out);
+    }
+    let mut files: Vec<FileDiff> = Vec::new();
+    for chunk in text.split("diff --git ").filter(|chunk| !chunk.trim().is_empty()) {
+        let header = chunk.lines().next().unwrap_or_default();
+        let path = header.rsplit_once(" b/").map(|(_, path)| path).unwrap_or(header).to_string();
+        files.push(FileDiff { path, text: format!("diff --git {chunk}") });
+    }
+    Ok(files)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -272,6 +495,11 @@ prunable gitdir file points to non-existent location
         );
         assert_eq!(worktree_dir(project, Some("ren"), "hotfix"), PathBuf::from("/p/booking/worktrees/ren-hotfix"));
         assert_eq!(worktree_dir(project, None, "spike/a"), PathBuf::from("/p/booking/worktrees/spike-a"));
+    }
+
+    /// Runs git in `dir` for a test, panicking with its message on failure; returns stdout.
+    pub(crate) fn run(dir: &Path, args: &[&str]) -> String {
+        git(dir, args).unwrap_or_else(|error| panic!("git {args:?}: {error}"))
     }
 
     /// A project folder with a one-commit repo on `main`.

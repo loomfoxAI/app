@@ -1,0 +1,685 @@
+//! Tasks: `projects/{p}/tasks/{n}-{slug}.md`, one file per task.
+//!
+//! ```text
+//! +++
+//! title = "Fix the booking calendar"
+//! status = "doing"            # todo, doing, review, done or discarded
+//! fox = "ren"                 # a fox id; absent for none
+//! agent = "claude"            # an agent catalog id
+//! base = "main"               # the branch the task starts from and merges into
+//! branch = "task/3-fix-the-booking-calendar"
+//! created = "2026-12-04T09:12:00Z"
+//! updated = "2026-12-04T09:40:13Z"
+//! merged_commit = "…"         # once merged
+//! +++
+//!
+//! The description, in markdown.
+//! ```
+//!
+//! In a code project a started task has its own folder, `work/{n}-{slug}/`, a git worktree on
+//! the task's branch, so tasks don't step on each other; merging brings the branch into `base`
+//! and removes both. In a folder project tasks run in the project folder. Folders from before
+//! tasks (`worktrees/{fox}…`) are listed as tasks in Doing ([`Task::legacy`]) so nothing is lost;
+//! they merge and discard like any other, and are never made again.
+//!
+//! New task files are created exclusively (two writers can't take the same number); changes
+//! re-read the file and replace it atomically.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::project::ProjectKind;
+use crate::{Project, git, time};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatus {
+    #[default]
+    Todo,
+    Doing,
+    Review,
+    Done,
+    Discarded,
+}
+
+impl TaskStatus {
+    pub const ALL: [TaskStatus; 5] = [Self::Todo, Self::Doing, Self::Review, Self::Done, Self::Discarded];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Todo => "todo",
+            Self::Doing => "doing",
+            Self::Review => "review",
+            Self::Done => "done",
+            Self::Discarded => "discarded",
+        }
+    }
+
+    /// "To do", "Doing", …
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Todo => "To do",
+            Self::Doing => "Doing",
+            Self::Review => "Review",
+            Self::Done => "Done",
+            Self::Discarded => "Discarded",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == text)
+            .ok_or_else(|| format!("A task's status is todo, doing, review, done or discarded, not {text}."))
+    }
+}
+
+/// The front matter, as stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Meta {
+    title: String,
+    #[serde(default)]
+    status: TaskStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fox: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    branch: Option<String>,
+    #[serde(default)]
+    created: String,
+    #[serde(default)]
+    updated: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merged_commit: Option<String>,
+    /// A folder from before tasks this task took over, relative to the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<String>,
+}
+
+/// A task, from its file or from a folder made before tasks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    /// How commands name it: the number, or `old-{folder}` for a folder from before tasks.
+    pub key: String,
+    pub n: Option<u32>,
+    /// `{n}-{slug}`: the task folder and branch name.
+    pub stem: String,
+    pub title: String,
+    pub status: TaskStatus,
+    pub fox: Option<String>,
+    pub agent: Option<String>,
+    pub base: Option<String>,
+    pub branch: Option<String>,
+    pub created: String,
+    pub updated: String,
+    pub merged_commit: Option<String>,
+    /// The description.
+    pub body: String,
+    /// The folder the task runs in (it may not exist yet, or any more).
+    pub dir: PathBuf,
+    /// The task file; None for a folder from before tasks not yet taken over.
+    pub file: Option<PathBuf>,
+    /// A folder from before tasks (listed, or taken over by a task file).
+    pub legacy: bool,
+}
+
+impl Task {
+    /// Whether the task's folder is there.
+    pub fn started(&self) -> bool {
+        self.dir.is_dir()
+    }
+}
+
+/// Why a task change didn't happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TaskError {
+    /// The task folder has uncommitted changes in these files.
+    Dirty(Vec<String>),
+    /// These files changed on both the task's branch and its base.
+    Conflicts(Vec<String>),
+    Message(String),
+}
+
+impl std::fmt::Display for TaskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Dirty(files) => write!(f, "The task folder has uncommitted changes: {}", files.join(", ")),
+            Self::Conflicts(files) => write!(f, "These files changed on both sides: {}", files.join(", ")),
+            Self::Message(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for TaskError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+/// What a new task starts with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewTask {
+    pub title: String,
+    pub body: String,
+    pub fox: Option<String>,
+    pub agent: Option<String>,
+}
+
+fn tasks_dir(project: &Project) -> PathBuf {
+    project.path.join("tasks")
+}
+
+/// `{n}-{slug}.md` → (n, stem).
+fn parse_name(name: &str) -> Option<(u32, String)> {
+    let stem = name.strip_suffix(".md")?;
+    let (n, slug) = stem.split_once('-')?;
+    let n: u32 = n.parse().ok()?;
+    (!slug.is_empty() && n > 0).then(|| (n, stem.to_string()))
+}
+
+/// Splits `+++ toml +++ body`.
+fn parse_file(text: &str) -> Option<(Meta, String)> {
+    let rest = text.strip_prefix("+++\n").or_else(|| text.strip_prefix("+++\r\n"))?;
+    let end = rest.find("\n+++")?;
+    let meta: Meta = toml::from_str(&rest[..end]).ok()?;
+    let body = rest[end + 4..].trim_start_matches(['\r', '\n']).trim_end().to_string();
+    Some((meta, body))
+}
+
+fn render(meta: &Meta, body: &str) -> Result<String, String> {
+    let toml = toml::to_string(meta).map_err(|error| error.to_string())?;
+    let body = body.trim();
+    Ok(if body.is_empty() { format!("+++\n{toml}+++\n") } else { format!("+++\n{toml}+++\n\n{body}\n") })
+}
+
+fn task_from(project: &Project, n: u32, stem: String, meta: Meta, body: String, file: PathBuf) -> Task {
+    let dir = match (&meta.folder, project.kind) {
+        (Some(folder), _) => project.path.join(folder),
+        (None, ProjectKind::Code) => project.path.join("work").join(&stem),
+        (None, ProjectKind::Folder) => project.work_dir(),
+    };
+    Task {
+        key: n.to_string(),
+        n: Some(n),
+        stem,
+        legacy: meta.folder.is_some(),
+        title: meta.title,
+        status: meta.status,
+        fox: meta.fox,
+        agent: meta.agent,
+        base: meta.base,
+        branch: meta.branch,
+        created: meta.created,
+        updated: meta.updated,
+        merged_commit: meta.merged_commit,
+        body,
+        dir,
+        file: Some(file),
+    }
+}
+
+/// The project's tasks by number, then folders from before tasks (as tasks in Doing, titled
+/// with `fox_name` of the fox they belong to).
+pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> String) -> Vec<Task> {
+    let mut tasks: Vec<Task> = crate::list_dir(&tasks_dir(project))
+        .into_iter()
+        .filter(|entry| !entry.is_dir)
+        .filter_map(|entry| {
+            let (n, stem) = parse_name(&entry.name)?;
+            let (meta, body) = parse_file(&crate::read_regular(&entry.path)?)?;
+            Some(task_from(project, n, stem, meta, body, entry.path))
+        })
+        .collect();
+    tasks.sort_by_key(|task| task.n);
+    let taken: Vec<PathBuf> = tasks.iter().filter(|task| task.legacy).map(|task| canonical(&task.dir)).collect();
+    for tree in project.code_worktrees(foxes).unwrap_or_default() {
+        if tree.kind == crate::WorktreeKind::Main || !tree.exists {
+            continue;
+        }
+        // Only `worktrees/…`: task folders live in `work/`.
+        let Some(folder) = tree.path.parent().filter(|parent| parent.ends_with("worktrees")).and(tree.path.file_name())
+        else {
+            continue;
+        };
+        if taken.contains(&canonical(&tree.path)) {
+            continue;
+        }
+        let folder = folder.to_string_lossy().to_string();
+        // `worktrees/{fox}` is that fox's own folder.
+        let fox = tree.fox.clone().or_else(|| foxes.contains(&folder).then(|| folder.clone()));
+        let who = fox.as_deref().map(fox_name).unwrap_or_else(|| folder.clone());
+        tasks.push(Task {
+            key: format!("old-{folder}"),
+            n: None,
+            stem: folder.clone(),
+            title: format!("{who}'s work (from before tasks)"),
+            status: TaskStatus::Doing,
+            fox,
+            agent: None,
+            base: project.repo().as_deref().and_then(git::current_branch),
+            branch: tree.branch.clone(),
+            created: String::new(),
+            updated: String::new(),
+            merged_commit: None,
+            body: String::new(),
+            dir: tree.path.clone(),
+            file: None,
+            legacy: true,
+        });
+    }
+    tasks
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The task named `key` (a number, or `old-{folder}`).
+pub fn get(project: &Project, foxes: &[String], key: &str) -> Result<Task, String> {
+    let key = key.trim().trim_start_matches('#');
+    list(project, foxes, &|fox| fox.to_string())
+        .into_iter()
+        .find(|task| task.key == key)
+        .ok_or_else(|| format!("There is no task {key} in {}.", project.name))
+}
+
+/// Writes task `n`'s file `stem.md`, failing if it exists.
+fn create_file(dir: &Path, stem: &str, text: &str) -> std::io::Result<PathBuf> {
+    let path = dir.join(format!("{stem}.md"));
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(path)
+}
+
+/// Adds a task in To do, numbered one past the highest so far.
+pub fn create(project: &Project, new: &NewTask) -> Result<Task, String> {
+    let title = new.title.trim();
+    if title.is_empty() {
+        return Err("Give the task a title.".into());
+    }
+    if title.chars().any(char::is_control) {
+        return Err("The title can't have line breaks.".into());
+    }
+    let dir = tasks_dir(project);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let now = time::now();
+    let meta = Meta {
+        title: title.to_string(),
+        status: TaskStatus::Todo,
+        fox: new.fox.clone().filter(|fox| !fox.is_empty()),
+        agent: new.agent.clone().filter(|agent| !agent.is_empty()),
+        base: project.repo().as_deref().and_then(git::current_branch),
+        created: now.clone(),
+        updated: now,
+        ..Meta::default()
+    };
+    let text = render(&meta, &new.body)?;
+    let slug = crate::fox::slug_or(title, "task");
+    let slug: String = slug.chars().take(48).collect::<String>().trim_end_matches(['-', '_']).to_string();
+    let mut n =
+        crate::list_dir(&dir).iter().filter_map(|entry| parse_name(&entry.name)).map(|(n, _)| n).max().unwrap_or(0);
+    loop {
+        n += 1;
+        let stem = format!("{n}-{slug}");
+        match create_file(&dir, &stem, &text) {
+            Ok(file) => return Ok(task_from(project, n, stem, meta, new.body.trim().to_string(), file)),
+            // Someone else took this number a moment ago.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+}
+
+/// Changes a task's stored fields: re-reads its file, applies `change`, writes it back. A
+/// folder from before tasks gets a file first (taking it over, so it keeps its folder).
+fn update(project: &Project, task: &Task, change: impl FnOnce(&mut Meta)) -> Result<Task, String> {
+    let (n, stem, file, mut meta, body) = match &task.file {
+        Some(file) => {
+            let (meta, body) = crate::read_regular(file)
+                .as_deref()
+                .and_then(parse_file)
+                .ok_or_else(|| format!("{} can't be read as a task.", file.display()))?;
+            (task.n.unwrap_or(0), task.stem.clone(), file.clone(), meta, body)
+        },
+        None => {
+            let dir = canonical(&task.dir);
+            let folder = dir.strip_prefix(canonical(&project.path)).unwrap_or(&dir).to_string_lossy().to_string();
+            let made =
+                create(project, &NewTask { title: task.title.clone(), fox: task.fox.clone(), ..NewTask::default() })?;
+            let file = made.file.clone().unwrap_or_default();
+            let meta = Meta {
+                title: task.title.clone(),
+                status: task.status,
+                fox: task.fox.clone(),
+                base: task.base.clone(),
+                branch: task.branch.clone(),
+                created: made.created.clone(),
+                updated: made.updated.clone(),
+                folder: Some(folder),
+                ..Meta::default()
+            };
+            (made.n.unwrap_or(0), made.stem, file, meta, String::new())
+        },
+    };
+    change(&mut meta);
+    meta.updated = time::now();
+    crate::write_atomic(&file, render(&meta, &body)?.as_bytes())
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    Ok(task_from(project, n, stem, meta, body, file))
+}
+
+/// Moves a task to `status` (without merging or removing anything).
+pub fn set_status(project: &Project, task: &Task, status: TaskStatus) -> Result<Task, String> {
+    update(project, task, |meta| meta.status = status)
+}
+
+/// Gives the task to fox `fox` (an id), or to nobody.
+pub fn assign(project: &Project, task: &Task, fox: Option<&str>) -> Result<Task, String> {
+    update(project, task, |meta| meta.fox = fox.map(str::to_string).filter(|fox| !fox.is_empty()))
+}
+
+/// Sets the agent that works on the task.
+pub fn set_agent(project: &Project, task: &Task, agent: Option<&str>) -> Result<Task, String> {
+    update(project, task, |meta| meta.agent = agent.map(str::to_string).filter(|agent| !agent.is_empty()))
+}
+
+/// Starts a task: in a code project its folder `work/{n}-{slug}/` on branch `task/{n}-{slug}`
+/// from its base (the repo's current branch when it has none), then status Doing. Starting a
+/// started task only moves it to Doing.
+pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
+    let mut base = task.base.clone();
+    let mut branch = task.branch.clone();
+    if project.kind == ProjectKind::Code && !task.started() {
+        if task.legacy {
+            return Err(format!("{}'s folder is gone.", task.title));
+        }
+        let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
+        let from = base.clone().or_else(|| git::current_branch(&repo)).unwrap_or_else(|| "HEAD".into());
+        let name = branch.clone().unwrap_or_else(|| format!("task/{}", task.stem));
+        std::fs::create_dir_all(project.path.join("work")).map_err(|error| error.to_string())?;
+        git::add_branch_worktree(&repo, &task.dir, &name, &from)?;
+        base = Some(from);
+        branch = Some(name);
+    }
+    update(project, task, |meta| {
+        meta.status = TaskStatus::Doing;
+        meta.base = base;
+        meta.branch = branch;
+    })
+}
+
+/// What merging would bring in: commit summaries and changed files.
+pub fn merge_preview(project: &Project, task: &Task) -> Result<(Vec<String>, Vec<git::FileDiff>), String> {
+    let (repo, base, branch) = git_parts(project, task)?;
+    let commits = git::commits_between(&repo, &base, &branch)?;
+    let files = if task.started() { git::diff_from(&task.dir, &base)? } else { Vec::new() };
+    Ok((commits, files))
+}
+
+/// The task's changes against its base, one entry per file.
+pub fn diff(project: &Project, task: &Task) -> Result<Vec<git::FileDiff>, String> {
+    if project.kind != ProjectKind::Code {
+        return Err("Tasks in a folder project have no separate changes to review.".into());
+    }
+    if !task.started() {
+        return Ok(Vec::new());
+    }
+    let base = task.base.clone().ok_or("The task has no base branch.")?;
+    git::diff_from(&task.dir, &base)
+}
+
+fn git_parts(project: &Project, task: &Task) -> Result<(PathBuf, String, String), String> {
+    let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
+    let base = task.base.clone().or_else(|| git::current_branch(&repo)).ok_or("The task has no base branch.")?;
+    let branch = task.branch.clone().ok_or("The task has no branch of its own.")?;
+    Ok((repo, base, branch))
+}
+
+/// Merges the task into its base and tidies up: refuses while its folder has uncommitted
+/// changes (unless `commit_all`, which commits them with the task title as the message) or when
+/// its branch and base changed the same files; otherwise makes the merge commit "Merge task
+/// {n}: {title}", removes the folder and branch, and marks it Done with the merge commit. In a
+/// folder project it only marks the task Done.
+pub fn merge(project: &Project, task: &Task, commit_all: bool) -> Result<Task, TaskError> {
+    if project.kind != ProjectKind::Code {
+        return Ok(set_status(project, task, TaskStatus::Done)?);
+    }
+    let (repo, base, branch) = git_parts(project, task)?;
+    if task.started() {
+        let dirty = git::dirty_files(&task.dir)?;
+        if !dirty.is_empty() {
+            if !commit_all {
+                return Err(TaskError::Dirty(dirty));
+            }
+            git::commit_all(&task.dir, &task.title)?;
+        }
+    }
+    let label = task.n.map(|n| format!("task {n}")).unwrap_or_else(|| "task".into());
+    let commit = git::merge_branch(&repo, &base, &branch, &format!("Merge {label}: {}", task.title)).map_err(
+        |error| match error {
+            git::MergeError::Conflicts(files) => TaskError::Conflicts(files),
+            git::MergeError::Git(message) => TaskError::Message(message),
+        },
+    )?;
+    if task.started() {
+        git::remove_worktree(&repo, &task.dir, false)?;
+    }
+    git::delete_branch(&repo, &branch)?;
+    Ok(update(project, task, |meta| {
+        meta.status = TaskStatus::Done;
+        meta.merged_commit = Some(commit);
+    })?)
+}
+
+/// Throws the task's work away: removes its folder and branch (refusing while the folder has
+/// uncommitted changes, unless `force`) and marks it Discarded.
+pub fn discard(project: &Project, task: &Task, force: bool) -> Result<Task, TaskError> {
+    if project.kind == ProjectKind::Code {
+        let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
+        if task.started() {
+            let dirty = git::dirty_files(&task.dir).unwrap_or_default();
+            if !dirty.is_empty() && !force {
+                return Err(TaskError::Dirty(dirty));
+            }
+            if git::top_level(&task.dir).is_some() {
+                git::remove_worktree(&repo, &task.dir, force)?;
+            } else if force {
+                std::fs::remove_dir_all(&task.dir).map_err(|error| error.to_string())?;
+            } else {
+                return Err(TaskError::Message("That folder isn't a git worktree; discard it with force.".into()));
+            }
+        }
+        if let Some(branch) = task.branch.as_deref().filter(|branch| git::has_branch(&repo, branch)) {
+            git::delete_branch(&repo, branch)?;
+        }
+    }
+    Ok(set_status(project, task, TaskStatus::Discarded)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{NewProject, Source, create_project};
+
+    fn setup() -> (tempfile::TempDir, Project) {
+        let (dir, company) = crate::project::tests::company();
+        let new = NewProject { name: "Booking".into(), kind: ProjectKind::Code, source: Source::Init, lead: None };
+        let project = create_project(&company, &new, &mut |_| {}).unwrap();
+        let repo = project.path.join("repo");
+        for (key, value) in [("user.name", "Ren"), ("user.email", "ren@kitsune.studio"), ("commit.gpgsign", "false")] {
+            git::tests::run(&repo, &["config", key, value]);
+        }
+        (dir, project)
+    }
+
+    fn write(dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+    }
+
+    fn tasks(project: &Project) -> Vec<Task> {
+        list(project, &[], &|fox| fox.to_string())
+    }
+
+    #[test]
+    fn task_files_round_trip_and_number_up() {
+        let (_dir, project) = setup();
+        let first = create(
+            &project,
+            &NewTask {
+                title: "Fix the booking calendar".into(),
+                body: "Dates *off by one*.".into(),
+                fox: Some("ren".into()),
+                agent: Some("claude".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!((first.key.as_str(), first.stem.as_str()), ("1", "1-fix-the-booking-calendar"));
+        let text = std::fs::read_to_string(first.file.as_ref().unwrap()).unwrap();
+        assert!(
+            text.starts_with("+++\ntitle = \"Fix the booking calendar\"\nstatus = \"todo\"\nfox = \"ren\""),
+            "{text}"
+        );
+        assert!(text.ends_with("+++\n\nDates *off by one*.\n"));
+        let second = create(&project, &NewTask { title: "きつね".into(), ..NewTask::default() }).unwrap();
+        assert_eq!(second.stem, "2-task");
+        assert!(create(&project, &NewTask { title: " ".into(), ..NewTask::default() }).is_err());
+        let all = tasks(&project);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0], first);
+        assert_eq!(all[0].base.as_deref(), Some("main"));
+        let moved = set_status(&project, &all[1], TaskStatus::Review).unwrap();
+        assert_eq!(get(&project, &[], "2").unwrap().status, TaskStatus::Review);
+        assert_eq!(assign(&project, &moved, Some("kit")).unwrap().fox.as_deref(), Some("kit"));
+        assert!(get(&project, &[], "../1").is_err());
+    }
+
+    #[test]
+    fn tasks_work_in_their_own_folder_and_merge() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let task = create(&project, &NewTask { title: "Add terms page".into(), ..NewTask::default() }).unwrap();
+        let task = start(&project, &task).unwrap();
+        assert_eq!(task.status, TaskStatus::Doing);
+        assert!(task.dir.ends_with("work/1-add-terms-page"));
+        assert_eq!(git::current_branch(&task.dir).as_deref(), Some("task/1-add-terms-page"));
+
+        write(&task.dir, "terms.md", "# Terms\n");
+        // Uncommitted work is refused, then committed on request.
+        assert_eq!(merge(&project, &task, false), Err(TaskError::Dirty(vec!["terms.md".into()])));
+        let files = diff(&project, &task).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "terms.md");
+        assert!(files[0].text.contains("+# Terms"));
+        let done = merge(&project, &task, true).unwrap();
+        assert_eq!(done.status, TaskStatus::Done);
+        assert!(!task.dir.exists());
+        assert!(!git::has_branch(&repo, "task/1-add-terms-page"));
+        assert!(repo.join("terms.md").is_file(), "the checked-out base moved forward");
+        let log = git::tests::run(&repo, &["log", "-1", "--format=%s %P"]);
+        assert!(log.starts_with("Merge task 1: Add terms page "), "{log}");
+        assert_eq!(log.split_whitespace().count(), 8, "a merge commit with two parents: {log}");
+        assert_eq!(done.merged_commit.as_deref(), Some(git::tests::run(&repo, &["rev-parse", "HEAD"]).trim()));
+    }
+
+    #[test]
+    fn conflicts_are_reported_and_change_nothing() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let task =
+            start(&project, &create(&project, &NewTask { title: "Retitle".into(), ..NewTask::default() }).unwrap())
+                .unwrap();
+        write(&task.dir, "README.md", "# Booking, by the task\n");
+        git::commit_all(&task.dir, "Task readme").unwrap();
+        write(&repo, "README.md", "# Booking, on main\n");
+        git::commit_all(&repo, "Main readme").unwrap();
+        let head = git::tests::run(&repo, &["rev-parse", "HEAD"]);
+        assert_eq!(merge(&project, &task, false), Err(TaskError::Conflicts(vec!["README.md".into()])));
+        assert_eq!(git::tests::run(&repo, &["rev-parse", "HEAD"]), head);
+        assert!(git::dirty_files(&repo).unwrap().is_empty(), "the checkout was not touched");
+        assert!(task.dir.is_dir());
+        assert_eq!(get(&project, &[], "1").unwrap().status, TaskStatus::Doing);
+    }
+
+    #[test]
+    fn discarding_removes_the_folder_and_branch() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let task =
+            start(&project, &create(&project, &NewTask { title: "Spike".into(), ..NewTask::default() }).unwrap())
+                .unwrap();
+        write(&task.dir, "scratch.txt", "try this\n");
+        assert_eq!(discard(&project, &task, false), Err(TaskError::Dirty(vec!["scratch.txt".into()])));
+        assert!(task.dir.is_dir());
+        let gone = discard(&project, &task, true).unwrap();
+        assert_eq!(gone.status, TaskStatus::Discarded);
+        assert!(!task.dir.exists());
+        assert!(!git::has_branch(&repo, "task/1-spike"));
+        // A task never started discards too.
+        let idle = create(&project, &NewTask { title: "Later".into(), ..NewTask::default() }).unwrap();
+        assert_eq!(discard(&project, &idle, false).unwrap().status, TaskStatus::Discarded);
+    }
+
+    #[test]
+    fn folders_from_before_tasks_are_tasks_in_doing() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let foxes = vec!["ren".to_string(), "kit".to_string()];
+        project.ensure_fox_folder("ren", &foxes).unwrap();
+        let kit = project.path.join("worktrees/kit-booking-calendar");
+        git::tests::run(
+            &repo,
+            &["worktree", "add", "-q", "-b", "kit/booking-calendar", &kit.to_string_lossy(), "main"],
+        );
+        let names = |fox: &str| if fox == "ren" { "Ren".to_string() } else { fox.to_string() };
+        let listed = list(&project, &foxes, &names);
+        let keys: Vec<(&str, &str, TaskStatus)> =
+            listed.iter().map(|task| (task.key.as_str(), task.title.as_str(), task.status)).collect();
+        assert_eq!(
+            keys,
+            [
+                ("old-kit-booking-calendar", "kit's work (from before tasks)", TaskStatus::Doing),
+                ("old-ren", "Ren's work (from before tasks)", TaskStatus::Doing),
+            ]
+        );
+        // Moving one takes it over with a task file that keeps the folder.
+        let ren = listed[1].clone();
+        let review = set_status(&project, &ren, TaskStatus::Review).unwrap();
+        assert!(review.legacy && review.n.is_some());
+        assert_eq!(canonical(&review.dir), canonical(&project.path.join("worktrees/ren")));
+        let again = list(&project, &foxes, &names);
+        assert_eq!(again.len(), 2, "listed once, now from its file");
+        // It merges like any task.
+        write(&review.dir, "notes.md", "ren's notes\n");
+        git::commit_all(&review.dir, "Notes").unwrap();
+        let merged = merge(&project, &review, false).unwrap();
+        assert_eq!(merged.status, TaskStatus::Done);
+        assert!(repo.join("notes.md").is_file());
+        assert!(!project.path.join("worktrees/ren").exists());
+        // And the other discards.
+        let kit_task = get(&project, &foxes, "old-kit-booking-calendar").unwrap();
+        discard(&project, &kit_task, false).unwrap();
+        assert!(!kit.exists());
+    }
+
+    #[test]
+    fn folder_project_tasks_run_in_the_folder() {
+        let (_dir, company) = crate::project::tests::company();
+        let notes = create_project(
+            &company,
+            &NewProject { name: "Notes".into(), kind: ProjectKind::Folder, source: Source::Empty, lead: None },
+            &mut |_| {},
+        )
+        .unwrap();
+        let task = create(&notes, &NewTask { title: "Outline".into(), ..NewTask::default() }).unwrap();
+        assert_eq!(task.base, None);
+        let task = start(&notes, &task).unwrap();
+        assert_eq!(task.dir, notes.path);
+        assert_eq!(merge(&notes, &task, false).unwrap().status, TaskStatus::Done);
+    }
+}
