@@ -34,7 +34,7 @@ pub(super) struct CommandsUi {
     query: Entity<TextInput>,
     /// Each project folder's commands, read when first needed and again when the menu opens.
     cache: RefCell<HashMap<PathBuf, Vec<Command>>>,
-    /// The command last run, by project folder: its label and [`Command::hash`].
+    /// The command last run, by project folder: its label and [`Command::key`].
     last: HashMap<PathBuf, (String, String)>,
     pub form: CommandForm,
     /// A command waiting for the user to read it and confirm: one not run here before, or one
@@ -107,12 +107,12 @@ impl Shell {
 
     fn approved(&self, project: &std::path::Path, command: &Command) -> bool {
         let key = project.to_string_lossy();
-        self.projects.state.approved_commands.get(key.as_ref()).is_some_and(|hashes| hashes.contains(&command.hash()))
+        self.projects.state.approved_commands.get(key.as_ref()).is_some_and(|keys| keys.contains(&command.key()))
     }
 
     fn approve(&mut self, project: &std::path::Path, command: &Command) {
         let key = project.to_string_lossy().into_owned();
-        self.projects.state.approved_commands.entry(key).or_default().insert(command.hash());
+        self.projects.state.approved_commands.entry(key).or_default().insert(command.key());
         self.projects.state.save();
     }
 
@@ -133,7 +133,7 @@ impl Shell {
     /// command; only Enter, when it's on, runs it.
     fn run_approved(&mut self, pane: PaneId, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(project) = self.command_project() {
-            self.commands.last.insert(project, (command.label.clone(), command.hash()));
+            self.commands.last.insert(project, (command.label.clone(), command.key()));
         }
         self.commands.open = None;
         self.commands.confirm = None;
@@ -154,12 +154,12 @@ impl Shell {
     /// The play side: the last command again, unless it changed since (then it's shown first).
     fn run_last(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.command_project() else { return };
-        let Some((label, hash)) = self.commands.last.get(&project).cloned() else {
+        let Some((label, key)) = self.commands.last.get(&project).cloned() else {
             return self.open_commands(Some(pane), window, cx);
         };
         let now = self.commands.commands(&project).into_iter().find(|command| command.label == label);
         match now {
-            Some(command) if command.hash() == hash => self.run_quick(pane, command, window, cx),
+            Some(command) if command.key() == key => self.run_quick(pane, command, window, cx),
             Some(command) => {
                 self.commands.confirm = Some(Confirm { pane, command, changed: true });
                 cx.notify();
@@ -562,6 +562,13 @@ impl Shell {
             },
             None => ("Run this command?", String::new(), String::new(), true),
         };
+        // Lookalikes: letters outside ASCII that read as ASCII ones.
+        let unusual = confirm.map(|confirm| commands::non_ascii(&confirm.command.text())).unwrap_or_default();
+        let unusual = (!unusual.is_empty()).then(|| {
+            let list: Vec<String> =
+                unusual.iter().map(|c| format!("\u{201c}{c}\u{201d} U+{:04X}", *c as u32)).collect();
+            format!("Has characters outside ASCII, which can look like others: {}", list.join(", "))
+        });
         let footer = div()
             .flex()
             .gap_2()
@@ -604,6 +611,9 @@ impl Shell {
                             .text_sm()
                             .child(text),
                     )
+                    .when_some(unusual, |this, unusual| {
+                        this.child(div().text_xs().text_color(theme.destructive).child(unusual))
+                    })
                     .child(div().text_xs().text_color(theme.muted_foreground).child(if enter {
                         "It runs as soon as it's pasted (Enter is on)."
                     } else {

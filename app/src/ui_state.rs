@@ -52,8 +52,8 @@ pub struct UiState {
     /// How each row's tabs are split into panes, by the row's folder (one pane isn't kept).
     #[serde(default)]
     pub layouts: BTreeMap<String, crate::panes::Saved>,
-    /// Quick commands the user has seen and run, by project folder: each command's
-    /// [`crate::commands::Command::hash`]. Kept here, not in the project, so a changed
+    /// Quick commands the user has seen and run, by project folder: each command whole, as
+    /// [`crate::commands::Command::key`]. Kept here, not in the project, so a changed
     /// `commands.toml` can't approve itself.
     #[serde(default)]
     pub approved_commands: BTreeMap<String, std::collections::BTreeSet<String>>,

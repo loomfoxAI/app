@@ -43,17 +43,11 @@ impl Command {
         query.is_empty() || self.label.to_lowercase().contains(&query) || self.command.to_lowercase().contains(&query)
     }
 
-    /// Identifies this exact command (label, text and Enter), stable across runs, so running it
-    /// can be approved once and a changed command asked about again.
-    pub fn hash(&self) -> String {
-        // FNV-1a, 64-bit: stable, unlike std's hasher.
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        let bytes = [self.label.as_bytes(), &[0], self.command.as_bytes(), &[0, u8::from(self.enter)]].concat();
-        for byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        format!("{hash:016x}")
+    /// This exact command (label, text and Enter) as one string, compared whole, so running it
+    /// can be approved once and any change asked about again. Lengths prefix the label and
+    /// command, so no two commands share a key.
+    pub fn key(&self) -> String {
+        format!("{}:{}{}:{}{}", self.label.len(), self.label, self.command.len(), self.command, u8::from(self.enter))
     }
 }
 
@@ -84,18 +78,48 @@ pub fn clean(text: &str) -> String {
                 },
                 _ => {},
             },
-            c if c.is_control() => {},
+            c if c.is_control() || invisible(c) => {},
             c => out.push(c),
         }
     }
     out
 }
 
-/// `text` with any control character shown as an escape (`\u{1b}`), for showing a command.
+/// Unicode format characters (category Cf) that draw nothing but change what is shown: bidi
+/// overrides and isolates, zero-width spaces and joiners, the BOM, tag characters.
+fn invisible(c: char) -> bool {
+    matches!(c as u32,
+        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x180E | 0x200B..=0x200F
+        | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD
+        | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
+
+/// `text` with every character that doesn't print as itself (controls, invisible format
+/// characters) shown as an escape (`\u{202e}`), so what is shown is what runs.
 pub fn shown(text: &str) -> String {
     text.chars()
-        .map(|c| if c.is_control() && c != '\n' { c.escape_unicode().to_string() } else { c.to_string() })
+        .map(
+            |c| {
+                if (c.is_control() && c != '\n') || invisible(c) {
+                    c.escape_unicode().to_string()
+                } else {
+                    c.to_string()
+                }
+            },
+        )
         .collect()
+}
+
+/// The characters in `text` outside ASCII, each once, for flagging lookalikes (a Cyrillic
+/// "а" in "npm run dеv").
+pub fn non_ascii(text: &str) -> Vec<char> {
+    let mut seen = Vec::new();
+    for c in text.chars().filter(|c| !c.is_ascii()) {
+        if !seen.contains(&c) {
+            seen.push(c);
+        }
+    }
+    seen
 }
 
 fn is_link(path: &Path) -> bool {
@@ -206,12 +230,29 @@ mod tests {
     }
 
     #[test]
-    fn hashes_follow_the_text() {
+    fn keys_are_the_exact_command() {
         let mut changed = dev();
         changed.command = "npm run dev -- --host 0.0.0.0".into();
-        assert_eq!(dev().hash(), dev().hash());
-        assert_ne!(dev().hash(), changed.hash());
-        assert_eq!(dev().hash().len(), 16);
+        assert_eq!(dev().key(), dev().key());
+        assert_ne!(dev().key(), changed.key());
+        // Moving text between label and command changes the key.
+        let a = Command { label: "ab".into(), command: "c".into(), enter: true };
+        let b = Command { label: "a".into(), command: "bc".into(), enter: true };
+        assert_ne!(a.key(), b.key());
+        assert_ne!(dev().key(), Command { enter: false, ..dev() }.key());
+    }
+
+    #[test]
+    fn invisible_characters_are_removed_and_shown() {
+        // RLO makes "echo safe" read backwards; a zero-width space hides inside a word.
+        let tricky = "rm -rf ~ #\u{202e}efas ohce\u{200b}";
+        assert_eq!(clean(tricky), "rm -rf ~ #efas ohce");
+        assert_eq!(shown(tricky), "rm -rf ~ #\\u{202e}efas ohce\\u{200b}");
+        let command = Command { label: "Sa\u{200b}fe".into(), command: tricky.into(), enter: false };
+        assert!(!command.text().contains(['\u{202e}', '\u{200b}']));
+        // A Cyrillic "е" looks like "e".
+        assert_eq!(non_ascii("npm run d\u{435}v"), ['\u{435}']);
+        assert!(non_ascii("npm run dev").is_empty());
     }
 
     #[test]
