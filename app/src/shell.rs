@@ -1338,6 +1338,9 @@ impl Shell {
         } else {
             match self.git.get(&row.path) {
                 Some(status) => (status.summary(), theme.muted_foreground),
+                None if self.hooks_off_on_old_git(row.project) => {
+                    (loomfox_core::git::OLD_GIT_STATUS.to_string(), brand::apricot())
+                },
                 None => ("…".to_string(), theme.muted_foreground),
             }
         };
@@ -1653,7 +1656,30 @@ impl Shell {
             crate::files_panel::Known { repos, managed: mains }
         });
         self.files.update(cx, |files, cx| files.sync(company, code, active, known, cx));
-        self.files.clone().into_any_element()
+        let old_git = self.selected_row().is_some_and(|row| self.hooks_off_on_old_git(row.project));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(old_git, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .px_3()
+                        .py_2()
+                        .text_xs()
+                        .text_color(brand::apricot())
+                        .child(format!("{}.", loomfox_core::git::OLD_GIT_STATUS)),
+                )
+            })
+            .child(div().flex_1().min_h_0().child(self.files.clone()))
+            .into_any_element()
+    }
+
+    /// The project's repository isn't trusted and the installed git is too old to run there.
+    fn hooks_off_on_old_git(&self, project: usize) -> bool {
+        self.current_company().and_then(|company| company.projects.get(project)).is_some_and(|p| p.hooks_off)
+            && loomfox_core::git::too_old_for_untrusted()
     }
 
     fn footer(&self, theme: &Theme, cx: &App) -> Div {

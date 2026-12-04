@@ -182,6 +182,7 @@ const READS: [&str; 9] =
 pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Command, String> {
     let (ix, sub) = subcommand(args);
     let read = READS.contains(&sub) || (sub == "worktree" && args.get(ix + 1) == Some(&"list"));
+    let mut attr_tree = None;
     let drivers = match dir {
         // `init` makes the repository; there is no config to read yet.
         Some(_) if sub == "init" => Vec::new(),
@@ -191,7 +192,9 @@ pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Co
             }
             hooks = effective_hooks(dir, hooks);
             if !trusted(dir) {
-                untrusted_overrides(dir, read)?
+                let (overrides, attr_source) = untrusted_overrides(dir, read, git_version())?;
+                attr_tree = Some(attr_source);
+                overrides
             } else if hooks == Hooks::Off {
                 driver_overrides(dir)?
             } else {
@@ -200,7 +203,12 @@ pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Co
         },
         None => Vec::new(),
     };
-    Ok(command_in(dir, args, hooks, &drivers))
+    let mut command = command_in(dir, args, hooks, &drivers);
+    // The same as `--attr-source`, for anything git runs that reads attributes itself.
+    if let Some(tree) = attr_tree {
+        command.env("GIT_ATTR_SOURCE", tree);
+    }
+    Ok(command)
 }
 
 /// What a repository that isn't trusted contributes to a refusal: settings that include other
@@ -209,9 +217,18 @@ pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Co
 pub const INCLUDES: &str = "This repository's settings pull in other files, so Loomfox won't change anything here \
                             until you allow repository hooks (⋯ › Allow repository hooks…, or loomfox project trust).";
 
-/// Git older than 2.41 can't be told to read no attributes ([`untrusted_overrides`]).
-pub const OLD_GIT: &str = "Loomfox needs git 2.41 or later to change a repository whose hooks you haven't allowed. \
-                           Update git, or allow repository hooks (⋯ › Allow repository hooks…, or loomfox project trust).";
+/// Git older than 2.41 (or whose version can't be read) can't be told to read no attributes
+/// ([`untrusted_overrides`]), so runs nothing in a repository that isn't trusted.
+pub const OLD_GIT: &str = "Update git to 2.41 or later to see git status here, or allow repository hooks \
+                           (⋯ › Allow repository hooks…, or loomfox project trust).";
+
+/// Git can't run in a repository that isn't trusted ([`OLD_GIT`]): older than 2.41, or unknown.
+pub fn too_old_for_untrusted() -> bool {
+    !git_version().is_some_and(|version| version >= (2, 41))
+}
+
+/// What the app shows in place of git status for a repository that isn't trusted, on such git.
+pub const OLD_GIT_STATUS: &str = "Update git to 2.41 or later to see git status here";
 
 /// The installed git's (major, minor), read once.
 fn git_version() -> Option<(u32, u32)> {
@@ -230,18 +247,24 @@ fn parse_git_version(text: &str) -> Option<(u32, u32)> {
 
 /// Overrides for a repository that isn't trusted. Every call: every driver its config defines
 /// and every driver named in `info/attributes` or the top `.gitattributes` (defined or not) is
-/// switched off, `core.attributesFile` points at nothing, and `--attr-source` at the empty tree,
-/// so no `.gitattributes` in any tree, the index or the working tree picks a driver the overrides
-/// didn't see, such as one only on the branch being checked out or merged (git 2.41 or later).
+/// switched off, `core.attributesFile` points at nothing, and `--attr-source` (returned too, for
+/// `GIT_ATTR_SOURCE`) at the empty tree, so no `.gitattributes` in any tree, the index or the
+/// working tree picks a driver the overrides didn't see, such as one only on the branch being
+/// checked out or merged. Every call refuses ([`OLD_GIT`]) on git older than 2.41, or whose
+/// version can't be read.
 ///
 /// A call that changes anything also refuses ([`INCLUDES`]) when the local or worktree config
 /// includes other files, which can resolve differently (`includeIf "onbranch:…"`, `gitdir:`,
-/// `hasconfig:`) when the overrides are listed than when checkout, merge or commit run, and
-/// refuses on older git ([`OLD_GIT`]). Reads go on: they list drivers with includes followed,
-/// as they resolve at that moment.
-fn untrusted_overrides(dir: &Path, read: bool) -> Result<Vec<String>, String> {
-    let attr_source = git_version().is_some_and(|version| version >= (2, 41));
-    if !read && !attr_source {
+/// `hasconfig:`) when the overrides are listed than when checkout, merge or commit run. Reads go
+/// on: they list drivers with includes followed, as they resolve at that moment.
+fn untrusted_overrides(
+    dir: &Path,
+    read: bool,
+    version: Option<(u32, u32)>,
+) -> Result<(Vec<String>, &'static str), String> {
+    // `--attr-source` and `GIT_ATTR_SOURCE` came in git 2.41; older git would silently read the
+    // repository's attributes, so nothing runs, reads included. An unknown version is old.
+    if !version.is_some_and(|version| version >= (2, 41)) {
         return Err(OLD_GIT.into());
     }
     let listing = config_listing(dir, &["--no-includes", "--list", "--show-scope"])?;
@@ -276,12 +299,10 @@ fn untrusted_overrides(dir: &Path, read: bool) -> Result<Vec<String>, String> {
     for file in [common.join("info/attributes"), top.join(".gitattributes")] {
         keys.extend(attribute_drivers(&crate::read_regular(&file).unwrap_or_default()));
     }
+    let tree = if sha256 { EMPTY_TREE_SHA256 } else { EMPTY_TREE_SHA1 };
     let mut overrides = parse_driver_overrides(&keys.join("\0"))?;
-    overrides.extend(["-c".to_string(), "core.attributesFile=/dev/null".to_string()]);
-    if attr_source {
-        overrides.push(format!("--attr-source={}", if sha256 { EMPTY_TREE_SHA256 } else { EMPTY_TREE_SHA1 }));
-    }
-    Ok(overrides)
+    overrides.extend(["-c".to_string(), "core.attributesFile=/dev/null".to_string(), format!("--attr-source={tree}")]);
+    Ok((overrides, tree))
 }
 
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -1334,6 +1355,28 @@ prunable gitdir file points to non-existent location
         let merge = command(Some(&repo), &["merge", "--no-edit", "task/1-hours"], Hooks::User);
         with_global(merge.unwrap());
         assert!(!marker.exists(), "an untrusted repository's driver ran");
+    }
+
+    #[test]
+    fn untrusted_repositories_need_git_that_can_skip_attributes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, _, _) = driver_repo(dir.path());
+        for version in [None, Some((2, 39)), Some((2, 40))] {
+            assert_eq!(untrusted_overrides(&repo, true, version), Err(OLD_GIT.to_string()), "{version:?}");
+            assert_eq!(untrusted_overrides(&repo, false, version), Err(OLD_GIT.to_string()), "{version:?}");
+        }
+        let (overrides, tree) = untrusted_overrides(&repo, false, Some((2, 41))).unwrap();
+        assert_eq!(tree, EMPTY_TREE_SHA1);
+        assert!(overrides.contains(&format!("--attr-source={EMPTY_TREE_SHA1}")), "{overrides:?}");
+        // The real call: both the option and the variable.
+        let call = command(Some(&repo), &["status"], Hooks::Off).unwrap();
+        let args: Vec<String> = call.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert!(args.contains(&format!("--attr-source={EMPTY_TREE_SHA1}")), "{args:?}");
+        assert!(
+            call.get_envs()
+                .any(|(key, value)| key == "GIT_ATTR_SOURCE" && value == Some(std::ffi::OsStr::new(EMPTY_TREE_SHA1)))
+        );
+        assert_eq!(parse_git_version("garbled"), None, "unparsable output is an unknown version, so refused");
     }
 
     #[test]

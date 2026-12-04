@@ -215,9 +215,11 @@ Integration tests run `/bin/sh` and check:
     hooks and filters" when cloning or adding it, or allowed them from this menu. Background
     status never runs them. In a repository not trusted yet, no `.gitattributes` applies (so no eol,
     `text` or LFS conversion either) and every driver its config or `info/attributes` names is
-    switched off. Starting, committing or merging there needs git 2.41 or later, and is refused
-    while its settings include other files (`include`, `includeIf`) until its hooks are allowed;
-    reading status and diffs still works.
+    switched off. Any git there needs git 2.41 or later (with older git, or one whose version
+    can't be read, the sidebar and Files show "Update git to 2.41 or later to see git status
+    here"). Starting, committing or merging there is refused while its settings include other
+    files (`include`, `includeIf`) until its hooks are allowed; reading status and diffs still
+    works.
   - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
     portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
     line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row

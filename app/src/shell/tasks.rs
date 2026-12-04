@@ -324,7 +324,8 @@ impl Shell {
             .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
             .and_then(|row| self.git.get(&row.path))
             .map(|status| status.summary())
-            .filter(|summary| !summary.is_empty() && summary != "clean");
+            .filter(|summary| !summary.is_empty() && summary != "clean")
+            .or_else(|| self.hooks_off_on_old_git(project).then(|| loomfox_core::git::OLD_GIT_STATUS.to_string()));
         let probe = format!("hdr-project-{project}");
         div()
             .min_w_0()
