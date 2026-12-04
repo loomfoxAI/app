@@ -1,6 +1,6 @@
 //! The update card, bottom left above the footer (see [`crate::update`]): build progress while
 //! `scripts/bundle-macos.sh` runs, "Update Available" once a new build is in the bundle,
-//! "Restarting…" after Update, and an "Updated to …" toast in the relaunched app.
+//! "Restarting…" after Update.
 
 use std::time::Duration;
 
@@ -16,7 +16,6 @@ use crate::update::{self, Available, Stage, Status};
 
 /// The session host keeps the tabs' programs running while the app restarts.
 const RESTART_NOTE: &str = "Sessions won't be interrupted.";
-const TOAST: Duration = Duration::from_secs(4);
 /// The progress file is cheap to read; poll it often so the bar moves.
 const STATUS_POLL: Duration = Duration::from_millis(700);
 /// How long to wait for this process to quit after Update before saying it couldn't.
@@ -38,8 +37,6 @@ pub(super) struct UpdateState {
     pub watched: Option<(std::path::PathBuf, Option<update::ExeId>)>,
     pub restarting: bool,
     pub error: Option<String>,
-    /// "Updated to Loomfox {version}", for a few seconds after a relaunch.
-    pub toast: Option<String>,
     /// The bar's animation: from, to (overall 0.0 to 1.0, never lower than before for the same
     /// build) and a run number that restarts it.
     pub bar: (f32, f32, usize),
@@ -55,7 +52,6 @@ impl UpdateState {
             watched: None,
             restarting: false,
             error: None,
-            toast: None,
             bar: (0.0, 0.0, 0),
         }
     }
@@ -100,12 +96,8 @@ impl UpdateState {
 }
 
 impl Shell {
-    /// Polls the bundle this process runs from (when there is one) and the progress file, and
-    /// shows the "Updated to" toast after a relaunch.
+    /// Polls the bundle this process runs from (when there is one) and the progress file.
     pub(super) fn watch_for_updates(&mut self, cx: &mut Context<Self>) {
-        if update::updated_from().is_some() {
-            self.show_updated_toast(update::version(update::BUILD_ID).to_string(), cx);
-        }
         let Some(bundle) = update::bundle() else { return };
         let started = update::ExeId::of(&update::bundle_exe(&bundle));
         self.updates.watched = Some((bundle.clone(), started));
@@ -211,19 +203,6 @@ impl Shell {
     pub fn hide_update_card(&mut self, build_id: String, cx: &mut Context<Self>) {
         self.updates.hide(build_id);
         cx.notify();
-    }
-
-    pub fn show_updated_toast(&mut self, version: String, cx: &mut Context<Self>) {
-        self.updates.toast = Some(format!("Updated to Loomfox {version}"));
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(TOAST).await;
-            let _ = this.update(cx, |this, cx| {
-                this.updates.toast = None;
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     fn open_release_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,8 +359,7 @@ impl Shell {
                     .into_any_element(),
             );
         }
-        let toast = state.toast.as_ref().filter(|_| state.progress.is_none())?;
-        Some(card(theme).child(header(None, toast, None, theme, cx)).into_any_element())
+        None
     }
 
     /// "Updating 63%" in the footer while the card for a build in progress is closed; clicking it

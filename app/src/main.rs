@@ -225,7 +225,7 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_UPDATE_STAGE=building:63:100:Compiling loomfox-term` shows build progress
     ///   (`bundling`, `installing` and `failed` too), as the footer chip with
     ///   `LOOMFOX_SCREENSHOT_UPDATE_HIDDEN=1`; `LOOMFOX_SCREENSHOT_UPDATE_RESTARTING=1` the restarting
-    ///   card and `LOOMFOX_SCREENSHOT_UPDATED=0.1.0` the toast.
+    ///   card.
     /// - `LOOMFOX_SCREENSHOT_CLICKS=steps` clicks with real mouse events last (see [`clicks`]).
     pub fn schedule(window: WindowHandle<Shell>, cx: &mut App) {
         let Some(out) = std::env::var_os("LOOMFOX_SCREENSHOT") else {
@@ -269,9 +269,6 @@ mod screenshot {
             }
             if env("LOOMFOX_SCREENSHOT_UPDATE_RESTARTING").is_some() {
                 let _ = window.update(cx, |shell, _, cx| shell.show_restarting(cx));
-            }
-            if let Some(version) = env("LOOMFOX_SCREENSHOT_UPDATED") {
-                let _ = window.update(cx, |shell, _, cx| shell.show_updated_toast(version, cx));
             }
             if let Some(needle) = env("LOOMFOX_SCREENSHOT_NEEDS") {
                 let session = window

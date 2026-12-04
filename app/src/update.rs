@@ -267,11 +267,6 @@ fn parse_status(text: &str, bundle: &Path, now: u64) -> Option<Status> {
     Some(Status { stage, done, total, message, build_id: build_id.to_string() })
 }
 
-/// The build this app replaced, if it was just relaunched by Update.
-pub fn updated_from() -> Option<String> {
-    std::env::var("LOOMFOX_UPDATED_FROM").ok().filter(|from| from != BUILD_ID)
-}
-
 /// The version part of a build id.
 pub fn version(build_id: &str) -> &str {
     build_id.split('+').next().unwrap_or(build_id)
