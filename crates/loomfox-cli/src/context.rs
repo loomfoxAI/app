@@ -95,7 +95,12 @@ fn last_used(root: &Path) -> PathBuf {
 /// The company `wanted` names (id or name, ignoring case); else the only one; else the one used
 /// last. Naming one remembers it.
 pub fn company(global: &Global) -> Result<Here> {
-    company_named(global.company.as_deref())
+    let here = company_named(global.company.as_deref())?;
+    // Older versions made an empty "discovery" project in every company: gone if untouched.
+    if let Some(trash) = loomfox_core::project::trash_dir() {
+        let _ = loomfox_core::project::retire_discovery(&here.company.path, &trash);
+    }
+    Ok(here)
 }
 
 pub fn company_named(wanted: Option<&str>) -> Result<Here> {

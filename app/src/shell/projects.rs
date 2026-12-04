@@ -962,7 +962,7 @@ mod tests {
 
     #[test]
     fn projects_follow_the_manual_order_or_recent_activity() {
-        let projects = vec![project("booking"), project("discovery"), project("site")];
+        let projects = vec![project("booking"), project("research"), project("site")];
         let company = CompanyView {
             name: "Kitsune Studio".into(),
             initials: "KS".into(),

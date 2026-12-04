@@ -269,8 +269,8 @@ pub fn trash_dir() -> Option<PathBuf> {
     })
 }
 
-/// Makes `companies/{id}/` in `globe` with `company.toml`, `foxes/` and the `discovery` folder
-/// project every company starts with. Returns its folder.
+/// Makes `companies/{id}/` in `globe` with `company.toml`, `foxes/`, `skills/`, `memories/` and an
+/// empty `projects/`. Returns its folder.
 pub fn create_company(globe: &Path, name: &str) -> Result<PathBuf, String> {
     let companies = globe.join("companies");
     let existing = subdirs(&companies);
@@ -285,18 +285,58 @@ pub fn create_company(globe: &Path, name: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&companies).map_err(|error| error.to_string())?;
     let dir = companies.join(&id);
     std::fs::create_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    for sub in ["foxes", "skills", "memories", "projects/discovery/tasks", "projects/discovery/sessions"] {
+    for sub in ["foxes", "skills", "memories", "projects"] {
         std::fs::create_dir_all(dir.join(sub)).map_err(|error| error.to_string())?;
     }
     let quote = |value: &str| toml::Value::String(value.to_string()).to_string();
     crate::write_atomic(&dir.join("company.toml"), format!("name = {}\n", quote(&name)).as_bytes())
         .map_err(|error| error.to_string())?;
-    crate::write_atomic(
-        &dir.join("projects/discovery/project.toml"),
-        project_toml("Discovery", ProjectKind::Folder, None, None).as_bytes(),
-    )
-    .map_err(|error| error.to_string())?;
     Ok(dir)
+}
+
+/// The `projects/discovery` folder project older versions made in every company: moved to
+/// `trash` when it is exactly as made (its `project.toml`, empty `tasks/` and `sessions/`),
+/// else left as an ordinary project the user can remove. Returns where it went, if it moved.
+pub fn retire_discovery(company: &Path, trash: &Path) -> Result<Option<PathBuf>, String> {
+    let dir = company.join("projects/discovery");
+    if !discovery_untouched(&dir) {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(trash).map_err(|error| error.to_string())?;
+    let taken: Vec<String> = std::fs::read_dir(trash)
+        .map(|entries| {
+            entries.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().into()).collect()
+        })
+        .unwrap_or_default();
+    let target = trash.join(unique_id("discovery", &taken));
+    std::fs::rename(&dir, &target)
+        .map_err(|error| format!("Could not move {} to the Trash: {error}", dir.display()))?;
+    Ok(Some(target))
+}
+
+fn discovery_untouched(dir: &Path) -> bool {
+    let is_dir = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let empty = |path: &Path| {
+        std::fs::read_dir(path)
+            .is_ok_and(|mut entries| entries.all(|entry| entry.is_ok_and(|entry| entry.file_name() == ".DS_Store")))
+    };
+    // As made: name "Discovery", kind "folder", nothing else.
+    let made = crate::read_regular(&dir.join("project.toml"))
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|table| {
+            table.len() == 2
+                && table.get("name").and_then(|v| v.as_str()) == Some("Discovery")
+                && table.get("kind").and_then(|v| v.as_str()) == Some(ProjectKind::Folder.as_str())
+        });
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    let names: Vec<String> =
+        entries.filter_map(|entry| entry.ok()).map(|entry| entry.file_name().to_string_lossy().into()).collect();
+    names.iter().all(|name| ["project.toml", "tasks", "sessions", ".DS_Store"].contains(&name.as_str()))
+        && std::fs::symlink_metadata(dir.join("project.toml")).is_ok_and(|meta| meta.is_file())
+        && made
+        && ["tasks", "sessions"]
+            .iter()
+            .all(|sub| !dir.join(sub).exists() || (is_dir(&dir.join(sub)) && empty(&dir.join(sub))))
 }
 
 #[cfg(test)]
@@ -326,13 +366,44 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn new_companies_get_a_discovery_project() {
+    fn new_companies_start_with_no_projects() {
         let (_dir, company) = company();
         assert!(company.ends_with("companies/kitsune_studio"));
-        let discovery = Project::open(company.join("projects/discovery"));
-        assert_eq!((discovery.id.as_str(), discovery.name.as_str()), ("discovery", "Discovery"));
-        assert_eq!(discovery.kind, ProjectKind::Folder);
-        assert_eq!(discovery.repo(), None);
+        assert!(company.join("projects").is_dir());
+        assert_eq!(std::fs::read_dir(company.join("projects")).unwrap().count(), 0);
+    }
+
+    /// The discovery project as older versions made it.
+    fn old_discovery(company: &Path) -> PathBuf {
+        let dir = company.join("projects/discovery");
+        for sub in ["tasks", "sessions"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        std::fs::write(dir.join("project.toml"), project_toml("Discovery", ProjectKind::Folder, None, None)).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_untouched_discovery_project_goes_to_the_trash_and_a_used_one_stays() {
+        let (dir, company) = company();
+        let trash = dir.path().join("Trash");
+        let discovery = old_discovery(&company);
+        std::fs::write(discovery.join(".DS_Store"), "").unwrap();
+        let moved = retire_discovery(&company, &trash).unwrap().unwrap();
+        assert!(!discovery.exists() && moved.join("project.toml").is_file());
+        assert_eq!(retire_discovery(&company, &trash).unwrap(), None);
+        // Anything the user added keeps it.
+        for touch in ["notes.md", "tasks/1-research.md", "rename"] {
+            let discovery = old_discovery(&company);
+            match touch {
+                "rename" => {
+                    set_name(&company, "discovery", "Market research").unwrap();
+                },
+                file => std::fs::write(discovery.join(file), "Interview three clinics.\n").unwrap(),
+            }
+            assert_eq!(retire_discovery(&company, &trash).unwrap(), None, "{touch}");
+            std::fs::remove_dir_all(&discovery).unwrap();
+        }
     }
 
     #[test]
@@ -388,10 +459,7 @@ pub(crate) mod tests {
         std::fs::create_dir(repo.join("src")).unwrap();
         assert!(create_project(&company, &new(repo.join("src"), ProjectKind::Code), &mut progress).is_err());
         // Nothing inside the Loomfox folder, nor the folder holding it, nor relative paths.
-        assert!(
-            create_project(&company, &new(company.join("projects/discovery"), ProjectKind::Folder), &mut progress)
-                .is_err()
-        );
+        assert!(create_project(&company, &new(company.join("foxes"), ProjectKind::Folder), &mut progress).is_err());
         assert!(create_project(&company, &new(dir.path().to_path_buf(), ProjectKind::Folder), &mut progress).is_err());
         assert!(
             create_project(&company, &new(PathBuf::from("elsewhere/plain"), ProjectKind::Folder), &mut progress)
@@ -411,7 +479,7 @@ pub(crate) mod tests {
         assert!(!company.join("projects/gone").exists());
         // Ids can't climb out.
         assert!(project_dir(&company, "..").is_err());
-        assert!(project_dir(&company, "discovery").is_ok());
+        assert!(project_dir(&company, "x").is_ok());
         // A folder that already is a project is refused.
         let error = create_project(&company, &new(plain.clone(), ProjectKind::Folder), &mut progress).unwrap_err();
         assert!(error.contains("is already the project X"), "{error}");
@@ -444,7 +512,7 @@ pub(crate) mod tests {
             let company = crate::Company { id: String::new(), name: String::new(), path: company.to_path_buf() };
             company.projects().into_iter().map(|p| p.id).collect::<Vec<_>>()
         };
-        assert_eq!(ids(&company), ["booking", "discovery"]);
+        assert_eq!(ids(&company), ["booking"]);
         assert!(set_name(&company, "site", "Again").is_err());
         // The folder can be added again, under the same name.
         let again = create_project(&company, &new("Site", Source::Existing(outside.clone())), &mut progress).unwrap();

@@ -105,7 +105,8 @@ impl Company {
                     .map(|name| name.trim().to_string())
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| id.clone());
-                Fox { id, name: display, role, portrait, path }
+                let budget = read_budget(&toml);
+                Fox { id, name: display, role, portrait, path, budget }
             })
             .collect()
     }
@@ -136,6 +137,34 @@ pub struct Fox {
     /// `[portrait] file` from `fox.toml`, relative to the fox folder, when set.
     pub portrait: Option<PathBuf>,
     pub path: PathBuf,
+    /// `budget_tokens` (a week's allowance) and `budget_used` (this week's tokens) from
+    /// `fox.toml`, when an allowance is set.
+    pub budget: Option<Budget>,
+}
+
+/// A fox's weekly token allowance and what it has used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub limit: u64,
+    pub used: u64,
+}
+
+impl Budget {
+    /// Used, as a whole percentage of the allowance.
+    pub fn percent(&self) -> u64 {
+        self.used.saturating_mul(100).checked_div(self.limit).unwrap_or(100)
+    }
+
+    /// At 80% or more: warned about, as the footer does.
+    pub fn warns(&self) -> bool {
+        self.percent() >= 80
+    }
+}
+
+fn read_budget(toml: &Path) -> Option<Budget> {
+    let table: toml::Table = read_regular(toml).and_then(|text| text.parse().ok())?;
+    let number = |key: &str| table.get(key).and_then(|value| value.as_integer()).and_then(|n| u64::try_from(n).ok());
+    Some(Budget { limit: number("budget_tokens")?, used: number("budget_used").unwrap_or(0) })
 }
 
 /// `projects/{id}/`, described by its `project.toml`:

@@ -134,7 +134,22 @@ pub fn load(root: Option<PathBuf>) -> Vec<CompanyView> {
         .collect()
 }
 
+/// Where an untouched old "discovery" project goes: `LOOMFOX_TRASH_DIR`, else the user's Trash;
+/// checks and tests use only a folder they were given.
+fn trash_for_discovery() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("LOOMFOX_TRASH_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if cfg!(test) || cfg!(feature = "screenshot") {
+        return None;
+    }
+    loomfox_core::project::trash_dir()
+}
+
 fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
+    if let Some(trash) = trash_for_discovery() {
+        let _ = loomfox_core::project::retire_discovery(&company.path, &trash);
+    }
     let profiles: Vec<FoxView> = company
         .foxes()
         .into_iter()
