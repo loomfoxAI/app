@@ -178,8 +178,8 @@ impl ProfileForm {
         Self {
             open: false,
             fox: String::new(),
-            name: cx.new(|cx| TextInput::new(cx).placeholder("Bram")),
-            role: cx.new(|cx| TextInput::new(cx).placeholder("backend engineer")),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Any name, e.g. Bram")),
+            role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. writer, QA, designer")),
             picker: Picker::new(None, None),
             busy: false,
             error: None,

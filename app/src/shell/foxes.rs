@@ -44,8 +44,8 @@ impl NewFoxForm {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         Self {
             open: false,
-            name: cx.new(|cx| TextInput::new(cx).placeholder("Bram")),
-            role: cx.new(|cx| TextInput::new(cx).placeholder("backend engineer")),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Any name, e.g. Bram")),
+            role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. writer, QA, designer")),
             model: cx.new(|cx| TextInput::new(cx).placeholder("default")),
             memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this fox should always remember.")),
             reports_to: GOD.into(),
