@@ -9,6 +9,7 @@ mod fonts;
 mod icons;
 mod logos;
 mod markdown;
+mod panes;
 mod probe;
 mod search;
 mod shell;
@@ -122,6 +123,27 @@ mod screenshot {
         });
     }
 
+    /// Where a step points: `@x:y`, `name` (its center), `name>` (its right end) or
+    /// `name+x:y` (from its top left).
+    fn where_is(step: &str) -> Option<gpui::Point<gpui::Pixels>> {
+        use gpui::point;
+        match step.strip_prefix('@').and_then(|xy| xy.split_once(':')) {
+            Some((x, y)) => x.parse::<f32>().ok().zip(y.parse::<f32>().ok()).map(|(x, y)| point(px(x), px(y))),
+            None => match (step.strip_suffix('>'), step.split_once('+')) {
+                (Some(name), _) => {
+                    crate::probe::get(name).map(|bounds| point(bounds.right() - px(14.0), bounds.center().y))
+                },
+                (None, Some((name, offset))) => {
+                    crate::probe::get(name).zip(offset.split_once(':')).and_then(|(bounds, (x, y))| {
+                        let (x, y) = (x.parse::<f32>().ok()?, y.parse::<f32>().ok()?);
+                        Some(point(bounds.origin.x + px(x), bounds.origin.y + px(y)))
+                    })
+                },
+                (None, None) => crate::probe::get(step).map(|bounds| bounds.center()),
+            },
+        }
+    }
+
     async fn clicks(window: WindowHandle<Shell>, steps: &str, cx: &mut AsyncApp) -> bool {
         use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
         let any: gpui::AnyWindowHandle = window.into();
@@ -153,21 +175,50 @@ mod screenshot {
             // The window is hidden, so nothing draws on its own: draw now, so the element
             // positions are current.
             redraw(window, cx);
-            let position = match step.strip_prefix('@').and_then(|xy| xy.split_once(':')) {
-                Some((x, y)) => x.parse::<f32>().ok().zip(y.parse::<f32>().ok()).map(|(x, y)| point(px(x), px(y))),
-                None => match (step.strip_suffix('>'), step.split_once('+')) {
-                    (Some(name), _) => {
-                        crate::probe::get(name).map(|bounds| point(bounds.right() - px(14.0), bounds.center().y))
-                    },
-                    (None, Some((name, offset))) => {
-                        crate::probe::get(name).zip(offset.split_once(':')).and_then(|(bounds, (x, y))| {
-                            let (x, y) = (x.parse::<f32>().ok()?, y.parse::<f32>().ok()?);
-                            Some(point(bounds.origin.x + px(x), bounds.origin.y + px(y)))
-                        })
-                    },
-                    (None, None) => crate::probe::get(step).map(|bounds| bounds.center()),
-                },
+            // `drag:from>to` drags from one element to another (`hold:from>to` stops short of
+            // letting go, for a picture of the drag); both ends take the forms below.
+            let drag = step.strip_prefix("drag:").map(|rest| (rest, true)).or(step.strip_prefix("hold:").map(|rest| (rest, false)));
+            if let Some((rest, release)) = drag {
+                let ends = rest.split_once('>').map(|(from, to)| (where_is(from), where_is(to)));
+                let Some((Some(from), Some(to))) = ends else {
+                    eprintln!("loomfox: drag {rest}: no such element");
+                    failed = true;
+                    continue;
+                };
+                let modifiers = Modifiers::default();
+                let send = |event: PlatformInput, cx: &mut AsyncApp| {
+                    let _ = any.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+                };
+                let button = MouseButton::Left;
+                send(PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers }), cx);
+                send(
+                    PlatformInput::MouseDown(MouseDownEvent { button, position: from, modifiers, click_count: 1, first_mouse: false }),
+                    cx,
+                );
+                // Several moves: a drag only starts past a few pixels.
+                for n in 1..=12 {
+                    let t = n as f32 / 12.0;
+                    let position = point(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+                    send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: Some(button), modifiers }), cx);
+                    cx.background_executor().timer(Duration::from_millis(30)).await;
+                    redraw(window, cx);
+                }
+                if release {
+                    send(PlatformInput::MouseUp(MouseUpEvent { button, position: to, modifiers, click_count: 1 }), cx);
+                }
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                redraw(window, cx);
+                let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
+                eprintln!("loomfox: dragged {rest}: {state}");
+                continue;
+            }
+            // `mid:name` and `right:name` click with the middle or right button.
+            let (button, step) = match (step.strip_prefix("mid:"), step.strip_prefix("right:")) {
+                (Some(rest), _) => (MouseButton::Middle, rest),
+                (_, Some(rest)) => (MouseButton::Right, rest),
+                _ => (MouseButton::Left, step),
             };
+            let position = where_is(step);
             let Some(position) = position else {
                 eprintln!("loomfox: click {step}: no such element");
                 failed = true;
@@ -179,7 +230,6 @@ mod screenshot {
             };
             send(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }), cx);
             cx.background_executor().timer(Duration::from_millis(120)).await;
-            let button = MouseButton::Left;
             send(
                 PlatformInput::MouseDown(MouseDownEvent {
                     button,

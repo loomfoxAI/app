@@ -324,6 +324,34 @@ pub fn dirty_files(dir: &Path) -> Result<Vec<String>, String> {
     Ok(text.lines().filter(|line| line.len() > 3).map(|line| line[3..].to_string()).collect())
 }
 
+/// Each changed file in `dir` (relative to the repository's top) with its status letter, as
+/// editors show it: `M` modified, `A` added, `D` deleted, `R` renamed, `C` copied, `U`
+/// untracked.
+pub fn file_statuses(dir: &Path) -> Result<Vec<(char, String)>, String> {
+    let text = git(dir, &["status", "--porcelain=v1", "--untracked-files=all"])?;
+    Ok(parse_file_statuses(&text))
+}
+
+fn parse_file_statuses(text: &str) -> Vec<(char, String)> {
+    text.lines()
+        .filter(|line| line.len() > 3)
+        .filter_map(|line| {
+            let (code, path) = line.split_at(2);
+            let path = path[1..].rsplit(" -> ").next().unwrap_or_default().trim_matches('"').to_string();
+            let letter = if code == "??" {
+                'U'
+            } else {
+                // The working tree's state first, then the index's.
+                let pick = |c: char| matches!(c, 'M' | 'A' | 'D' | 'R' | 'C').then_some(c);
+                let mut chars = code.chars();
+                let (index, tree) = (chars.next()?, chars.next()?);
+                pick(tree).or(pick(index))?
+            };
+            Some((letter, path))
+        })
+        .collect()
+}
+
 /// Commits every change in `dir`, untracked files included.
 pub fn commit_all(dir: &Path, message: &str) -> Result<(), String> {
     git(dir, &["add", "-A"])?;
@@ -455,6 +483,21 @@ HEAD 2222222222222222222222222222222222222222
 detached
 prunable gitdir file points to non-existent location
 ";
+
+    #[test]
+    fn file_statuses_read_like_an_editor_shows_them() {
+        let text = " M src/calendar.js\nA  src/reminders.js\n D old.txt\nR  a.js -> b.js\n?? notes.md\n";
+        assert_eq!(
+            super::parse_file_statuses(text),
+            [
+                ('M', "src/calendar.js".to_string()),
+                ('A', "src/reminders.js".into()),
+                ('D', "old.txt".into()),
+                ('R', "b.js".into()),
+                ('U', "notes.md".into())
+            ]
+        );
+    }
 
     #[test]
     fn parses_worktree_porcelain() {

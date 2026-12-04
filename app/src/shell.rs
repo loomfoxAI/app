@@ -15,6 +15,7 @@ mod activity;
 mod foxes;
 mod live;
 mod menu;
+mod pane_view;
 mod portraits;
 mod projects;
 mod tasks;
@@ -37,7 +38,7 @@ use crate::data::{self, CompanyView, ProjectView, WorktreeRow};
 use crate::fonts;
 use crate::icons::{
     CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FILE_CODE, FILE_TEXT, FOLDER, FOLDER_OPEN, GIT_BRANCH,
-    GLOBE, PLUS, SMARTPHONE, SQUARE_TERMINAL, USERS, X, icon,
+    GLOBE, PLUS, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
 };
 use crate::markdown::MarkdownView;
 use crate::simulator::SimulatorView;
@@ -109,12 +110,11 @@ const REFRESH: Duration = Duration::from_secs(5);
 const RIGHT_TABS: [(&[u8], &str); 4] =
     [(FOLDER, "Files"), (USERS, "Agents"), (GIT_BRANCH, "Source control"), (CIRCLE_CHECK, "Checks")];
 
-/// A worktree's session tabs. Every worktree keeps its own, and switching worktrees only
-/// switches which set shows: the processes keep running.
-struct TabSet {
-    tabs: Vec<OpenTab>,
-    active: usize,
-}
+/// A worktree's session tabs, in panes. Every worktree keeps its own, and switching worktrees
+/// only switches which set shows: the processes keep running.
+type TabSet = crate::panes::Layout<OpenTab>;
+/// One pane's tabs.
+type TabPane = crate::panes::Pane<OpenTab>;
 
 pub struct Shell {
     root: Option<PathBuf>,
@@ -140,6 +140,11 @@ pub struct Shell {
     tasks: tasks::TaskUi,
     projects: projects::ProjectsUi,
     activity: activity::ActivityUi,
+    panes: pane_view::PanesUi,
+    /// Changed files' status letters in rows with a file tab open, by full path.
+    file_status: HashMap<PathBuf, char>,
+    /// Startup is putting tabs back (in their saved panes).
+    restoring_now: bool,
     refreshing: bool,
     /// Host sessions this app has shown (or closed): only others are picked up.
     seen_sessions: std::collections::HashSet<u64>,
@@ -214,6 +219,9 @@ impl Shell {
             tasks: tasks::TaskUi::new(cx),
             projects: projects::ProjectsUi::new(cx),
             activity: activity::ActivityUi::new(),
+            panes: pane_view::PanesUi::new(cx),
+            file_status: HashMap::new(),
+            restoring_now: false,
             refreshing: false,
             seen_sessions: Default::default(),
             _watcher: None,
@@ -221,12 +229,8 @@ impl Shell {
         };
         // Quitting hangs up on every tab's process: record it in their session files.
         let quit = cx.on_app_quit(|this, cx| {
-            let views: Vec<_> = this
-                .tab_sets
-                .values()
-                .flat_map(|set| set.tabs.iter())
-                .filter_map(|tab| tab.terminal().cloned())
-                .collect();
+            let views: Vec<_> =
+                this.tab_sets.values().flat_map(|set| set.tabs()).filter_map(|tab| tab.terminal().cloned()).collect();
             for view in views {
                 view.update(cx, |view, _| view.record_hangup());
             }
@@ -237,7 +241,10 @@ impl Shell {
             eprintln!("loomfox: started pid {} build {}", std::process::id(), crate::update::BUILD_ID);
         }
         shell.watch_for_updates(cx);
+        shell.restoring_now = true;
         shell.restore_tabs(cx);
+        shell.restoring_now = false;
+        shell.finish_restore();
         shell.follow_changes(cx);
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
@@ -255,15 +262,30 @@ impl Shell {
         }
         self.refreshing = true;
         let root = self.root.clone();
+        // File tabs show their file's git status.
+        let with_files: Vec<PathBuf> = self
+            .tab_sets
+            .iter()
+            .filter(|(_, set)| set.tabs().any(|tab| matches!(tab.tab, Tab::Viewer(_) | Tab::Markdown(_))))
+            .map(|(path, _)| path.clone())
+            .collect();
         let task = cx.background_executor().spawn(async move {
             let companies = data::load(root);
             let git = data::statuses(&companies);
-            (companies, git)
+            let files: HashMap<PathBuf, char> = with_files
+                .iter()
+                .flat_map(|dir| {
+                    let statuses = loomfox_core::git::file_statuses(dir).unwrap_or_default();
+                    statuses.into_iter().map(move |(letter, path)| (dir.join(path), letter))
+                })
+                .collect();
+            (companies, git, files)
         });
         cx.spawn(async move |this, cx| {
-            let (companies, git) = task.await;
+            let (companies, git, files) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
+                this.file_status = files;
                 this.apply(companies, git, cx);
             });
         })
@@ -412,7 +434,7 @@ impl Shell {
         if let Some(id) = view.read(cx).host_id() {
             self.seen_sessions.insert(id);
         }
-        self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox });
+        self.push_tab(path, OpenTab { tab: Tab::Terminal(view), fox, name: None }, cx);
     }
 
     /// Shows again the tabs whose programs the session host kept running (or that ended while
@@ -488,12 +510,6 @@ impl Shell {
         }
     }
 
-    fn push_tab(&mut self, path: &Path, tab: OpenTab) {
-        let set = self.tab_sets.entry(path.to_path_buf()).or_insert_with(|| TabSet { tabs: Vec::new(), active: 0 });
-        set.tabs.push(tab);
-        set.active = set.tabs.len() - 1;
-    }
-
     /// Opens a tab that isn't a terminal in the selected row, as its fox.
     pub(crate) fn open_view_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.selected.clone() else { return };
@@ -513,7 +529,7 @@ impl Shell {
             Tab::Diff(_) => {},
         }
         let fox = self.selected_row().and_then(|row| row.fox.clone());
-        self.push_tab(&path, OpenTab { tab, fox });
+        self.push_tab(&path, OpenTab { tab, fox, name: None }, cx);
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -578,26 +594,23 @@ impl Shell {
         self.open_view_tab(tab, window, cx);
     }
 
+    /// Closes tab `ix` of the focused pane.
     fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(set) = self.active_set_mut()
-            && ix < set.tabs.len()
-        {
-            let tab = set.tabs.remove(ix);
-            if let Some(view) = tab.terminal() {
-                view.update(cx, |view, _| view.close());
-            }
-            if set.active >= set.tabs.len() {
-                set.active = set.tabs.len().saturating_sub(1);
-            }
+        if let Some(pane) = self.layout().map(|layout| layout.focused) {
+            self.close_tab_in(pane, ix, window, cx);
         }
-        self.focus_active(window, cx);
-        cx.notify();
     }
 
     /// Web pages are native views over the window, so GPUI can't draw over them: every page but
     /// the showing one is hidden, and that one too while a menu or dialog is open.
     fn place_browsers(&self, cx: &App) {
-        let showing = self.active_tab().and_then(OpenTab::browser).map(|view| view.entity_id());
+        // Every pane's active page shows; none while a tab is dragged (nothing draws over them).
+        let showing: Vec<_> = self
+            .layout()
+            .into_iter()
+            .flat_map(|layout| layout.panes.values())
+            .filter_map(|pane| pane.active_tab().and_then(OpenTab::browser).map(|view| view.entity_id()))
+            .collect();
         let overlay = self.menu.open
             || self.agent_settings.open
             || self.new_fox.open
@@ -607,11 +620,15 @@ impl Shell {
             || self.tasks.merge.open
             || self.tasks.discard.open
             || self.tasks.status_open
-            || self.tasks.more_open;
+            || self.tasks.more_open
+            || self.panes.tab_menu.is_some()
+            || self.panes.pane_menu.is_some()
+            || self.panes.rename.open
+            || cx.has_active_drag();
         let code = self.mode == CODE_MODE;
-        for view in self.tab_sets.values().flat_map(|set| set.tabs.iter()).filter_map(OpenTab::browser) {
+        for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
             let browser = view.read(cx);
-            if code && Some(view.entity_id()) == showing {
+            if code && showing.contains(&view.entity_id()) {
                 browser.set_suppressed(overlay);
             } else {
                 browser.set_suppressed(true);
@@ -619,11 +636,22 @@ impl Shell {
         }
     }
 
-    fn active_set(&self) -> Option<&TabSet> {
+    /// The selected row's focused pane.
+    fn active_set(&self) -> Option<&TabPane> {
+        Some(self.tab_sets.get(self.selected.as_ref()?)?.focused())
+    }
+
+    fn active_set_mut(&mut self) -> Option<&mut TabPane> {
+        let path = self.selected.clone()?;
+        Some(self.tab_sets.get_mut(&path)?.focused_mut())
+    }
+
+    /// The selected row's panes.
+    fn layout(&self) -> Option<&TabSet> {
         self.tab_sets.get(self.selected.as_ref()?)
     }
 
-    fn active_set_mut(&mut self) -> Option<&mut TabSet> {
+    fn layout_mut(&mut self) -> Option<&mut TabSet> {
         let path = self.selected.clone()?;
         self.tab_sets.get_mut(&path)
     }
@@ -653,19 +681,18 @@ impl Shell {
     }
 
     fn worktree_status(&self, path: &Path, cx: &App) -> SessionStatus {
-        let statuses =
-            self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs.iter().filter_map(|tab| tab.status(cx)));
+        let statuses = self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs().filter_map(|tab| tab.status(cx)));
         SessionStatus::most_urgent(statuses)
     }
 
     /// The agent shown in a worktree's sidebar line: its first agent tab's, else the shell.
     fn worktree_agent(&self, path: &Path, cx: &App) -> Option<(String, String)> {
-        self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs.iter()).filter_map(OpenTab::terminal).find_map(
-            |tab| match tab.read(cx).launch() {
+        self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs()).filter_map(OpenTab::terminal).find_map(|tab| {
+            match tab.read(cx).launch() {
                 Launch::Agent(agent) => Some((agent.id.clone(), agent.name.clone())),
                 Launch::Shell => None,
-            },
-        )
+            }
+        })
     }
 }
 
@@ -707,7 +734,7 @@ impl Shell {
 
     /// The session file of the first tab in the worktree at `path`.
     pub fn session_of(&self, path: &Path, cx: &App) -> Option<PathBuf> {
-        self.tab_sets.get(path)?.tabs.iter().find_map(OpenTab::terminal)?.read(cx).session_path().map(Path::to_path_buf)
+        self.tab_sets.get(path)?.tabs().find_map(OpenTab::terminal)?.read(cx).session_path().map(Path::to_path_buf)
     }
 
     /// Opens `path` as the Files panel does.
@@ -836,7 +863,8 @@ impl Shell {
         format!(
             "menu={} submenu={:?} settings={} new_fox={} reports={} reports_to={} skills={:?} new_task={} \
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
-             add={} project_menu={:?} rename={} remove={} collapsed={} view={:?}",
+             add={} project_menu={:?} rename={} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
+             pane_menu={:?}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -865,6 +893,16 @@ impl Shell {
             self.projects.remove.open,
             self.company_ui().projects_collapsed,
             self.view_options(),
+            self.layout()
+                .map(|layout| layout
+                    .order()
+                    .into_iter()
+                    .map(|id| layout.panes[&id].tabs.iter().map(|tab| tab.title(cx)).collect::<Vec<_>>())
+                    .collect::<Vec<_>>())
+                .unwrap_or_default(),
+            self.layout().map(|layout| layout.focused).unwrap_or_default(),
+            self.panes.tab_menu,
+            self.panes.pane_menu,
         )
     }
 
@@ -878,6 +916,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.save_layouts(cx);
         self.place_browsers(cx);
         let body = if self.mode != CODE_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
@@ -1109,6 +1148,7 @@ impl Shell {
         worktrees.push(self.merge_dialog(theme, cx));
         worktrees.push(self.discard_dialog(theme, cx));
         worktrees.push(self.rename_project_dialog(theme, cx));
+        worktrees.push(self.rename_tab_dialog(cx));
         worktrees.push(self.remove_project_dialog(theme, cx));
 
         div()
@@ -1298,8 +1338,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .child(self.tab_bar(theme, cx))
-            .child(self.terminal(theme))
+            .child(div().flex_1().min_h_0().flex().child(self.panes_view(theme, cx)))
     }
 
     fn new_tab(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
@@ -1310,98 +1349,6 @@ impl Shell {
         }
         self.focus_active(window, cx);
         cx.notify();
-    }
-
-    fn tab_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let (views, active) = match self.active_set() {
-            Some(set) => (set.tabs.clone(), set.active),
-            None => (Vec::new(), 0),
-        };
-        let tabs: Vec<_> = views
-            .iter()
-            .enumerate()
-            .map(|(ix, view)| {
-                let selected = ix == active;
-                let (title, status, mark, fox) = (view.title(cx), view.status(cx), view.mark(cx), view.fox.clone());
-                div()
-                    .on_children_prepainted(move |bounds, _, _| {
-                        crate::probe::record_all(&format!("tab-{ix}-"), &bounds)
-                    })
-                    .id(("session-tab", ix))
-                    .flex_none()
-                    .max_w(px(240.0))
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .pl_3()
-                    .pr_2()
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .cursor_pointer()
-                    .when(selected, |this| this.bg(theme.background).border_t_2().border_color(brand::fox_orange()))
-                    .when(!selected, |this| {
-                        this.text_color(theme.muted_foreground).hover(|style| style.bg(brand::panel_raised()))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(set) = this.active_set_mut() {
-                            set.active = ix;
-                        }
-                        this.focus_active(window, cx);
-                        cx.notify();
-                    }))
-                    .when_some(status, |this, status| this.child(status_icon(status)))
-                    .child(tab_mark(&mark, theme))
-                    .when_some(fox, |this, fox| {
-                        let profile = self.current_company().and_then(|company| company.profile(&fox));
-                        let portrait = profile.and_then(|profile| profile.portrait.clone());
-                        this.child(foxes::fox_badge(&foxes::display(profile, &fox), portrait.as_ref(), 16.0))
-                    })
-                    .child(div().min_w_0().truncate().text_xs().child(title))
-                    .child(
-                        div()
-                            .id(("close-tab", ix))
-                            .flex_none()
-                            .size(px(18.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .hover(|style| style.bg(theme.accent))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(ix, window, cx);
-                            }))
-                            .child(icon(X).size(px(12.0)).text_color(theme.muted_foreground)),
-                    )
-            })
-            .collect();
-        div()
-            .flex_none()
-            .h(px(38.0))
-            .flex()
-            .items_center()
-            .bg(brand::panel())
-            .border_b_1()
-            .border_color(theme.border)
-            .child(div().flex_shrink(1.0).min_w_0().h_full().flex().overflow_hidden().children(tabs))
-            .child(self.new_tab_button(theme, cx))
-    }
-
-    fn terminal(&self, theme: &Theme) -> AnyElement {
-        match self.active_tab() {
-            Some(tab) => div().flex_1().min_h_0().min_w_0().flex().child(tab.view()).into_any_element(),
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.background)
-                .text_color(theme.muted_foreground)
-                .child("No tabs. Open one with +.")
-                .into_any_element(),
-        }
     }
 }
 

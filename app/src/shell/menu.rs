@@ -130,7 +130,8 @@ pub(super) struct AgentSettings {
 pub(super) enum Item {
     Agent(String),
     Settings,
-    Tab(PathBuf, usize),
+    /// A tab: its row, pane and index.
+    Tab(PathBuf, crate::panes::PaneId, usize),
     File(usize),
     Run(String),
 }
@@ -327,8 +328,8 @@ impl Shell {
             .into_iter()
             .map(|hit| match hit.group {
                 Group::Tabs => {
-                    let (path, ix) = tabs[hit.index].clone();
-                    Item::Tab(path, ix)
+                    let (path, pane, ix) = tabs[hit.index].clone();
+                    Item::Tab(path, pane, ix)
                 },
                 Group::Agents => Item::Agent(self.agents.available()[hit.index].id.clone()),
                 Group::Files => Item::File(hit.index),
@@ -339,19 +340,21 @@ impl Shell {
     }
 
     /// Search candidates, and the (worktree, tab index) behind each tab candidate.
-    fn candidates(&self, cx: &App) -> (Vec<Candidate>, Vec<(PathBuf, usize)>) {
+    fn candidates(&self, cx: &App) -> (Vec<Candidate>, Vec<(PathBuf, crate::panes::PaneId, usize)>) {
         let mut candidates = Vec::new();
         let mut tabs = Vec::new();
         for row in self.rows() {
             let Some(set) = self.tab_sets.get(&row.path) else { continue };
-            for (ix, tab) in set.tabs.iter().enumerate() {
-                candidates.push(Candidate {
-                    group: Group::Tabs,
-                    label: tab.title(cx),
-                    detail: self.row_name(row),
-                    index: tabs.len(),
-                });
-                tabs.push((row.path.clone(), ix));
+            for pane in set.order() {
+                for (ix, tab) in set.panes[&pane].tabs.iter().enumerate() {
+                    candidates.push(Candidate {
+                        group: Group::Tabs,
+                        label: tab.title(cx),
+                        detail: self.row_name(row),
+                        index: tabs.len(),
+                    });
+                    tabs.push((row.path.clone(), pane, ix));
+                }
             }
         }
         for (ix, spec) in self.agents.available().iter().enumerate() {
@@ -397,10 +400,13 @@ impl Shell {
                 self.start_agent(spec, fox, path, window, cx);
             },
             Item::Settings => self.open_agent_settings(cx),
-            Item::Tab(path, ix) => {
+            Item::Tab(path, pane, ix) => {
                 self.close_menu(cx);
-                if let Some(set) = self.tab_sets.get_mut(&path) {
-                    set.active = ix;
+                if let Some(set) = self.tab_sets.get_mut(&path)
+                    && let Some(tabs) = set.pane_mut(pane)
+                {
+                    tabs.active = ix;
+                    set.focused = pane;
                 }
                 self.select_worktree(Some(path), window, cx);
             },
@@ -466,7 +472,8 @@ impl Shell {
     }
 
     /// The `+` button with the menu anchored under it.
-    pub(super) fn new_tab_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// The + after a pane's tabs; its menu opens in the focused pane.
+    pub(super) fn new_tab_button(&self, focused: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let trigger = self.menu.trigger.clone();
         let button = Button::new("new-session", "")
             .variant(if self.menu.open { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
@@ -479,13 +486,16 @@ impl Shell {
             .px_1()
             .relative()
             .on_children_prepainted(move |bounds, _, _| {
+                if !focused {
+                    return;
+                }
                 if let Some(bounds) = bounds.first() {
                     crate::probe::record("plus", *bounds);
                 }
                 trigger.set(bounds.first().copied())
             })
             .child(button)
-            .when(self.menu.open, |this| {
+            .when(self.menu.open && focused, |this| {
                 this.child(
                     div().absolute().top_0().left_0().child(
                         deferred(
@@ -811,11 +821,11 @@ impl Shell {
                 .row_base(("menu-result", ix), highlighted, theme)
                 .on_click(cx.listener(move |this, _, window, cx| this.activate(item_click.clone(), window, cx)));
             let row = match item {
-                Item::Tab(path, tab) => {
+                Item::Tab(path, pane, tab) => {
                     let title = self
                         .tab_sets
                         .get(path)
-                        .and_then(|set| set.tabs.get(*tab))
+                        .and_then(|set| set.pane(*pane)?.tabs.get(*tab))
                         .map(|tab| tab.title(cx))
                         .unwrap_or_default();
                     let worktree = self.rows().iter().find(|row| &row.path == path).map(|row| self.row_name(row));

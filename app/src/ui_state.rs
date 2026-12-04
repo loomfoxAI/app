@@ -49,6 +49,9 @@ pub struct UiState {
     /// By company folder.
     #[serde(default)]
     pub companies: BTreeMap<String, CompanyUi>,
+    /// How each row's tabs are split into panes, by the row's folder (one pane isn't kept).
+    #[serde(default)]
+    pub layouts: BTreeMap<String, crate::panes::Saved>,
 }
 
 impl UiState {

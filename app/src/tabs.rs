@@ -26,6 +26,8 @@ pub enum Tab {
 pub struct OpenTab {
     pub tab: Tab,
     pub fox: Option<String>,
+    /// A title the user gave it, instead of the program's.
+    pub name: Option<String>,
 }
 
 /// The small mark before a tab's title.
@@ -41,6 +43,9 @@ pub enum Mark {
 
 impl OpenTab {
     pub fn title(&self, cx: &App) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
         match &self.tab {
             Tab::Terminal(view) => view.read(cx).title(),
             Tab::Markdown(view) => view.read(cx).title(cx),

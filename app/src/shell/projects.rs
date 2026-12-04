@@ -731,7 +731,7 @@ impl Shell {
             Ok(_) => {
                 for path in paths {
                     if let Some(set) = self.tab_sets.remove(&path) {
-                        for tab in set.tabs {
+                        for tab in set.panes.into_values().flat_map(|pane| pane.tabs) {
                             if let Some(view) = tab.terminal() {
                                 view.update(cx, |view, _| view.close());
                             }
@@ -821,6 +821,11 @@ impl Shell {
             .footer(footer)
             .into_any_element()
     }
+}
+
+/// Shows `path` selected in Finder.
+pub(super) fn reveal(path: &Path) {
+    run_open(&["-R".as_ref(), path.as_os_str()]);
 }
 
 /// `/usr/bin/open` with `args`, not waited for.

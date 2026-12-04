@@ -675,7 +675,7 @@ impl Shell {
                         this.tasks.discard.open = false;
                         // Only now: the programs in the removed folder have nothing left to do.
                         if let Some(set) = this.tab_sets.remove(&path) {
-                            for tab in set.tabs {
+                            for tab in set.panes.into_values().flat_map(|pane| pane.tabs) {
                                 if let Some(view) = tab.terminal() {
                                     view.update(cx, |view, _| view.close());
                                 }
@@ -784,7 +784,7 @@ impl Shell {
                         this.tasks.merge.open = false;
                         // The task's folder is gone: so are its tabs' programs' working folder.
                         if let Some(set) = this.tab_sets.remove(&path) {
-                            for tab in set.tabs {
+                            for tab in set.panes.into_values().flat_map(|pane| pane.tabs) {
                                 if let Some(view) = tab.terminal() {
                                     view.update(cx, |view, _| view.close());
                                 }

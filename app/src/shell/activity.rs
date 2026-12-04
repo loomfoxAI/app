@@ -81,7 +81,7 @@ impl Shell {
     pub(super) fn watch_sessions(&mut self, cx: &mut Context<Self>) {
         let mut found = Vec::new();
         for (path, set) in &self.tab_sets {
-            for tab in &set.tabs {
+            for tab in set.tabs() {
                 let Some(view) = tab.terminal() else { continue };
                 let view = view.read(cx);
                 let agent = match view.launch() {
