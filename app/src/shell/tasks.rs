@@ -11,7 +11,7 @@ use loomfox_core::project::{self, NewProject, ProjectKind, Source};
 use loomfox_core::task::{self, NewTask, TaskError, TaskStatus};
 
 use super::Shell;
-use super::foxes::{self, fox_badge};
+use super::foxes::{self, fox_badge, you_avatar};
 use crate::brand;
 use crate::data::{self, CompanyView, TaskRow, WorktreeRow};
 use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, GIT_BRANCH, PLUS, icon};
@@ -583,8 +583,9 @@ impl Shell {
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .hover(|style| style.text_color(theme.foreground))
-                    .when(row.fox.is_some(), |this| {
-                        this.child(fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 14.0))
+                    .child(match row.fox {
+                        Some(_) => fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 14.0),
+                        None => you_avatar(14.0, theme),
                     })
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -651,7 +652,7 @@ impl Shell {
             let current = row.fox == to;
             let badge = match &to {
                 Some(_) => fox_badge(&name, portrait.as_ref(), 16.0),
-                None => icon(crate::icons::USER).size(px(16.0)).text_color(theme.foreground).into_any_element(),
+                None => you_avatar(16.0, theme),
             };
             let path = row.path.clone();
             let label = name.clone();

@@ -211,6 +211,15 @@ pub(super) struct CompaniesUi {
     pub worker_tab: usize,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
+    /// The org chart hides live tasks (Show live tasks unchecked).
+    pub org_hide_tasks: bool,
+    /// The org chart's scale after Fit; None at actual size.
+    pub org_fit: Option<f32>,
+    /// The org chart canvas's last drawn size, for centering and Fit.
+    pub org_view: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    /// The org chart canvas's scroll, and the chart width it was last centered on You for.
+    pub org_scroll: gpui::ScrollHandle,
+    pub org_centered: std::rc::Rc<std::cell::Cell<f32>>,
     /// Hard stops already written (or tried) this month, by (month, company, worker): a write
     /// that fails isn't retried on every refresh.
     pub budget_tried: HashSet<(String, PathBuf, String)>,

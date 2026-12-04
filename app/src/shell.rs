@@ -20,6 +20,7 @@ mod live;
 mod menu;
 mod menu_bar;
 mod onboarding;
+mod org_chart;
 mod pane_view;
 mod plans;
 mod portraits;

@@ -3,7 +3,7 @@
 //! (Overview and Budget), the org chart with each worker's live task and a reporting-line
 //! picker, Spend, Skills & connectors, and Workflows.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
@@ -12,18 +12,15 @@ use loomfox_core::task::TaskStatus;
 
 use super::companies::{
     InboxFilter, Page, WorkerState, card, dollars, error_line, heading, limit_usd, list_row, manager_name, month_name,
-    needs, over_budget, page_scroll, plural, probed_wide, quiet, run_line, status_label, worker_state,
+    needs, over_budget, page_scroll, probed_wide, quiet, run_line, status_label, worker_state,
 };
-use super::foxes::fox_badge;
+use super::foxes::{fox_badge, you_avatar};
 use super::onboarding::probed;
 use super::{CODE_MODE, Shell};
 use crate::brand;
 use crate::data::{CompanyView, FoxView};
-use crate::icons::{CHEVRON_DOWN, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
-use crate::ui::popover::{Align, Side};
 use crate::ui::progress::Progress;
 use crate::ui::tabs::Tabs;
 
@@ -139,6 +136,8 @@ impl Shell {
                 .hover(|this| this.bg(theme.accent))
                 .child(
                     list_row(fox_badge(&who, portrait.as_ref(), 28.0), &item.title, &format!("{who} · {when}"), theme)
+                        // Who decided: always you.
+                        .child(you_avatar(18.0, theme))
                         .child(status_chip(item.status, theme)),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx))),
@@ -280,7 +279,14 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().child(format!("{} by you on {when}.", item.status.label())))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(you_avatar(20.0, theme))
+                        .child(format!("{} by you on {when}.", item.status.label())),
+                )
                 .when_some(item.decision_note.clone(), |this, note| {
                     this.child(div().text_color(theme.muted_foreground).child(format!("Your note: {note}")))
                 })
@@ -570,216 +576,6 @@ impl Shell {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.raise_and_resume(&id, raise, cx))),
             ))
-    }
-
-    /// The org chart: You at the top, each worker under who it reports to, with its status, its
-    /// live task and who it reports to (a picker).
-    pub(super) fn org_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let ids: Vec<&str> = company.profiles.iter().map(|fox| fox.id.as_str()).collect();
-        let mut children: BTreeMap<String, Vec<&FoxView>> = BTreeMap::new();
-        for fox in &company.profiles {
-            let parent = if ids.contains(&fox.reports_to.as_str()) && fox.reports_to != fox.id {
-                fox.reports_to.clone()
-            } else {
-                GOD.to_string()
-            };
-            children.entry(parent).or_default().push(fox);
-        }
-        // Depth-first, guarding against cycles.
-        let mut order: Vec<(usize, &FoxView)> = Vec::new();
-        let mut seen: HashMap<&str, ()> = HashMap::new();
-        fn walk<'a>(
-            parent: &str,
-            depth: usize,
-            children: &'a BTreeMap<String, Vec<&'a FoxView>>,
-            seen: &mut HashMap<&'a str, ()>,
-            order: &mut Vec<(usize, &'a FoxView)>,
-        ) {
-            for fox in children.get(parent).into_iter().flatten() {
-                if seen.insert(fox.id.as_str(), ()).is_some() {
-                    continue;
-                }
-                order.push((depth, fox));
-                walk(&fox.id, depth + 1, children, seen, order);
-            }
-        }
-        walk(GOD, 1, &children, &mut seen, &mut order);
-        // Workers in a reporting loop are left over: show them at the top level.
-        for fox in &company.profiles {
-            if !seen.contains_key(fox.id.as_str()) {
-                order.push((1, fox));
-            }
-        }
-        let now = loomfox_core::time::now_secs();
-        let you = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .p_3()
-            .w(px(360.0))
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(brand::panel_raised())
-            .child(fox_badge("You", None, 32.0))
-            .child(div().flex().flex_col().child(div().font_weight(FontWeight::SEMIBOLD).child("You")).child(
-                div().text_xs().text_color(theme.muted_foreground).child(format!("{} · the board", company.name)),
-            ));
-        let nodes = order.iter().enumerate().map(|(ix, (depth, fox))| {
-            let state = worker_state(fox, &company.home);
-            let live = company
-                .home
-                .runs
-                .iter()
-                .find(|run| run.fox.as_deref() == Some(&fox.id))
-                .map(|run| run_line(run, now))
-                .unwrap_or_else(|| "no live task".into());
-            let id = fox.id.clone();
-            let node = div()
-                .id(("org-node", ix))
-                .flex()
-                .items_center()
-                .gap_3()
-                .p_3()
-                .w(px(520.0))
-                .rounded_lg()
-                .border_1()
-                .when(fox.pending, |this| this.border_dashed())
-                .border_color(if state == WorkerState::NoManager { brand::fox_orange() } else { theme.border })
-                .bg(brand::panel_raised())
-                .cursor_pointer()
-                .child(fox_badge(&fox.name, fox.portrait.as_ref(), 32.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(fox.role.clone().unwrap_or_default()),
-                                ),
-                        )
-                        .child(status_label(state, theme))
-                        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(live)),
-                )
-                .child(self.reports_picker(ix, company, fox, theme, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.co.worker_tab = 0;
-                    this.go(Page::Worker(id.clone()), cx)
-                }));
-            div()
-                .flex()
-                .items_center()
-                .pl(px(28.0 * *depth as f32))
-                .child(div().w(px(16.0)).h(px(1.0)).mr_2().bg(theme.border))
-                .child(probed(format!("org-node-{ix}"), node))
-        });
-        let working = company
-            .profiles
-            .iter()
-            .filter(|fox| matches!(worker_state(fox, &company.home), WorkerState::Working | WorkerState::NeedsYou))
-            .count();
-        page_scroll(
-            "org-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(title("Org chart"))
-                .child(div().text_color(theme.muted_foreground).child(format!(
-                    "{} · {working} working. A worker takes tasks only with a manager; you're everyone's top.",
-                    plural(company.profiles.len(), "worker", "workers")
-                )))
-                .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
-                .child(you)
-                .children(nodes),
-        )
-    }
-
-    /// "Reports to {name} ⌄": You, then every worker that isn't this one or under it.
-    fn reports_picker(
-        &self,
-        ix: usize,
-        company: &CompanyView,
-        fox: &FoxView,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let open = self.co.reports_menu.as_deref() == Some(fox.id.as_str());
-        let trigger = probed(
-            format!("org-reports-{ix}"),
-            div()
-                .id(("org-reports", ix))
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
-                .child(format!("Reports to {}", manager_name(company, fox)))
-                .child(icon(CHEVRON_DOWN).size(px(12.0))),
-        );
-        // Workers under this one can't become its manager.
-        let mut under: Vec<String> = vec![fox.id.clone()];
-        loop {
-            let more: Vec<String> = company
-                .profiles
-                .iter()
-                .filter(|other| under.contains(&other.reports_to) && !under.contains(&other.id))
-                .map(|other| other.id.clone())
-                .collect();
-            if more.is_empty() {
-                break;
-            }
-            under.extend(more);
-        }
-        let id = fox.id.clone();
-        let mut menu = DropdownMenu::new(("org-reports-menu", ix), open)
-            .side(Side::Bottom)
-            .align(Align::End)
-            .width(px(220.0))
-            .trigger(trigger)
-            .on_open_change(cx.listener({
-                let id = id.clone();
-                move |this, open: &bool, _, cx| {
-                    this.co.reports_menu = open.then(|| id.clone());
-                    cx.notify();
-                }
-            }))
-            .label("Reports to");
-        let mut options: Vec<(String, String)> = vec![(GOD.to_string(), "You".to_string())];
-        options.extend(
-            company
-                .profiles
-                .iter()
-                .filter(|other| !under.contains(&other.id) && !other.pending)
-                .map(|other| (other.id.clone(), other.name.clone())),
-        );
-        for (to, name) in options {
-            let current = fox.reports_to == to || (to == GOD && fox.reports_to.is_empty());
-            let id = id.clone();
-            menu = menu.item(MenuItem::new(name).checked(current).on_select(cx.listener(move |this, _, _, cx| {
-                this.co.reports_menu = None;
-                let Some(company) = this.current_company().map(|company| company.path.clone()) else { return };
-                this.co.error = loomfox_core::fox::set_reports_to(&company, &id, &to).err();
-                this.reload(cx);
-                cx.notify();
-            })));
-        }
-        div().on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(menu).into_any_element()
     }
 
     pub(super) fn spend_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
