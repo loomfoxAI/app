@@ -461,17 +461,24 @@ impl Shell {
                 .child(row.label.clone()),
         );
 
-        let counts = profile.map(|profile| {
-            let id = profile.id.clone();
-            let label = if profile.skills.is_empty() && profile.memories.is_empty() {
-                "Add skills".to_string()
-            } else {
-                format!(
-                    "{} · {}",
-                    plural(profile.skills.len(), "skill", "skills"),
-                    plural(profile.memories.len(), "memory", "memories")
-                )
-            };
+        // A fox's own skills and memories; for You, the company's and globe's (an empty id).
+        let counts = match (&row.fox, profile) {
+            (Some(_), Some(profile)) => Some((
+                profile.id.clone(),
+                if profile.skills.is_empty() && profile.memories.is_empty() {
+                    "Add skills".to_string()
+                } else {
+                    format!(
+                        "{} · {}",
+                        plural(profile.skills.len(), "skill", "skills"),
+                        plural(profile.memories.len(), "memory", "memories")
+                    )
+                },
+            )),
+            (None, _) => company.map(|_| (String::new(), "Skills & memories".to_string())),
+            (Some(_), None) => None,
+        };
+        let counts = counts.map(|(id, label)| {
             Tooltip::new("fox-counts-tip", "Manage skills & memories").trigger(
                 div()
                     .on_children_prepainted(|bounds, _, _| {

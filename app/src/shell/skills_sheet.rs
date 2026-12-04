@@ -43,11 +43,20 @@ impl SheetData {
     fn dir(&self, level: Level) -> Option<&PathBuf> {
         self.levels.iter().find(|(l, _, _)| *l == level).map(|(_, dir, _)| dir)
     }
+
+    /// The level whose skills and memories the sheet edits: the fox's, or the company's for You.
+    fn own(&self) -> Option<(Level, &PathBuf)> {
+        self.levels.first().map(|(level, dir, _)| (*level, dir))
+    }
+
+    fn has_fox(&self) -> bool {
+        self.dir(Level::Fox).is_some()
+    }
 }
 
 pub(super) struct SkillsSheet {
     pub open: bool,
-    /// The fox's id.
+    /// The fox's id; empty for You (your own shell), whose sheet edits the company and globe.
     pub fox: String,
     /// 0 Skills, 1 Memories.
     pub tab: usize,
@@ -110,7 +119,7 @@ fn level_label(level: Level) -> &'static str {
 type Done = Result<(Option<String>, Vec<PathBuf>), String>;
 
 impl Shell {
-    /// Opens the sheet for the fox `id`.
+    /// Opens the sheet for the fox `id`, or for You when `id` is empty.
     pub(super) fn open_skills_sheet(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let sheet = &mut self.skills_sheet;
         sheet.open = true;
@@ -129,8 +138,11 @@ impl Shell {
     /// Reads the levels' folders again.
     fn reload_sheet(&mut self) {
         let Some(company) = self.current_company() else { return };
-        let Some(profile) = company.profile(&self.skills_sheet.fox) else { return };
-        let levels = [(Level::Fox, profile.path.clone()), (Level::Company, company.path.clone()), (Level::Globe, company.globe.clone())];
+        let mut levels = vec![(Level::Company, company.path.clone()), (Level::Globe, company.globe.clone())];
+        if !self.skills_sheet.fox.is_empty() {
+            let Some(profile) = company.profile(&self.skills_sheet.fox) else { return };
+            levels.insert(0, (Level::Fox, profile.path.clone()));
+        }
         let home = skills::home();
         self.skills_sheet.data = SheetData {
             levels: levels.iter().map(|(level, dir)| (*level, dir.clone(), skills::level_skills(dir))).collect(),
@@ -191,7 +203,7 @@ impl Shell {
     }
 
     fn remove_from_fox(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(fox) = self.skills_sheet.data.dir(Level::Fox).cloned() else { return };
+        let Some(fox) = self.skills_sheet.data.own().map(|(_, dir)| dir.clone()) else { return };
         self.sheet_work(window, cx, move || skills::remove_skill(&fox, &name).map(|_| (None, Vec::new())), |_, _, _| {});
     }
 
@@ -302,7 +314,7 @@ impl Shell {
     }
 
     fn remember(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(fox) = self.skills_sheet.data.dir(Level::Fox).cloned() else { return };
+        let Some(fox) = self.skills_sheet.data.own().map(|(_, dir)| dir.clone()) else { return };
         let text = self.skills_sheet.memory.read(cx).text().to_string();
         self.sheet_work(
             window,
@@ -316,11 +328,14 @@ impl Shell {
 
     pub(super) fn skills_sheet_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let sheet = &self.skills_sheet;
-        let fox_name = self
-            .current_company()
-            .and_then(|company| company.profile(&sheet.fox))
-            .map(|profile| profile.name.clone())
-            .unwrap_or_else(|| sheet.fox.clone());
+        let fox_name = if sheet.fox.is_empty() {
+            "You".to_string()
+        } else {
+            self.current_company()
+                .and_then(|company| company.profile(&sheet.fox))
+                .map(|profile| profile.name.clone())
+                .unwrap_or_else(|| sheet.fox.clone())
+        };
         let body = if !sheet.open {
             div().into_any_element()
         } else if sheet.adding {
@@ -378,6 +393,9 @@ impl Shell {
             .title(if sheet.adding { format!("Add skill · {fox_name}") } else { format!("{fox_name} · Skills & memories") })
             .description(if sheet.adding {
                 "Link a skill to follow its updates, or copy it to change it on its own."
+            } else if sheet.fox.is_empty() {
+                "What the company and the globe hand down to every fox. Agents in your own shell get \
+                 your library through ~/.agents/skills."
             } else {
                 "What this fox knows: its own, plus what the company and the globe hand down."
             })
@@ -467,7 +485,7 @@ impl Shell {
                                 sheet.add_tab = if sheet.data.library.is_empty() && sheet.data.levels.iter().skip(1).all(|(_, _, s)| s.is_empty()) { 2 } else { 0 };
                                 sheet.picked.clear();
                                 sheet.mode = Mode::Link;
-                                sheet.dest = Level::Fox;
+                                sheet.dest = sheet.data.own().map_or(Level::Fox, |(level, _)| level);
                                 sheet.error = None;
                                 sheet.note = None;
                                 cx.notify();
@@ -516,7 +534,11 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap_2()
-                        .child(Label::new(format!("Remember (added to {fox_name}'s MEMORY.md)")))
+                        .child(Label::new(if data.has_fox() {
+                            format!("Remember (added to {fox_name}'s MEMORY.md)")
+                        } else {
+                            format!("Remember (added to {company}'s MEMORY.md, for every fox in it)")
+                        }))
                         .child(sheet.memory.clone())
                         .child(
                             div().flex().justify_end().child(
@@ -550,6 +572,8 @@ impl Shell {
         let id = level_index(level) * 1000 + ix;
         let fox_has = self.skills_sheet.data.levels.first().is_some_and(|(_, _, own)| own.iter().any(|s| s.name == skill.name));
         let linked_from_fox = level != Level::Fox && fox_links_to(&self.skills_sheet.data, skill);
+        let own = self.skills_sheet.data.own().map(|(level, _)| level);
+        let has_fox = self.skills_sheet.data.has_fox();
         let badge = if linked_from_fox {
             Some(Badge::new("linked to fox").variant(BadgeVariant::Secondary))
         } else if skill.broken {
@@ -597,7 +621,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, window, cx| this.sheet_open_file(path.clone(), window, cx))),
                 )
             })
-            .when(level == Level::Fox, |this| {
+            .when(own == Some(level), |this| {
                 this.child(
                     Button::new(("ss-remove", id), if skill.link.is_some() { "Unlink" } else { "Remove" })
                         .variant(ButtonVariant::Ghost)
@@ -606,7 +630,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, window, cx| this.remove_from_fox(name.clone(), window, cx))),
                 )
             })
-            .when(level != Level::Fox && !fox_has && !skill.broken, |this| {
+            .when(has_fox && level != Level::Fox && !fox_has && !skill.broken, |this| {
                 this.child(
                     Button::new(("ss-link", id), "Link to fox")
                         .variant(ButtonVariant::Outline)
@@ -825,6 +849,8 @@ impl Shell {
             (Level::Company, "Company".to_string(), format!("Every fox in {company} gets it.")),
             (Level::Globe, "Globe".to_string(), "Every fox in every company gets it.".to_string()),
         ];
+        let options: Vec<_> =
+            options.into_iter().filter(|(level, _, _)| self.skills_sheet.data.dir(*level).is_some()).collect();
         let hint = options.iter().find(|(level, _, _)| *level == dest).map(|(_, _, hint)| hint.clone()).unwrap_or_default();
         div()
             .flex()
@@ -857,7 +883,7 @@ fn short(text: &str) -> String {
 /// Whether the fox's own skill of this name is a link to `skill`.
 fn fox_links_to(data: &SheetData, skill: &LevelSkill) -> bool {
     let canonical = |path: &PathBuf| path.canonicalize().ok();
-    data.levels.first().is_some_and(|(_, _, own)| {
+    data.levels.first().filter(|(level, _, _)| *level == Level::Fox).is_some_and(|(_, _, own)| {
         own.iter().any(|mine| mine.name == skill.name && mine.link.is_some() && canonical(&mine.entry).is_some() && canonical(&mine.entry) == canonical(&skill.entry))
     })
 }
