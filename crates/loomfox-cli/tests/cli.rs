@@ -68,7 +68,9 @@ impl Env {
             .env("LOOMFOX_BIN_DIR", self.home.join(".local/bin"))
             .env_remove("CLAUDE_CONFIG_DIR")
             .env_remove("ZDOTDIR")
-            .env_remove("LOOMFOX_COMPANY");
+            .env_remove("LOOMFOX_COMPANY")
+            .env_remove("LOOMFOX_SESSION")
+            .env_remove("LOOMFOX_FOX");
         command
     }
 
@@ -166,6 +168,15 @@ fn agent_context_is_json_covering_every_command() {
         "fox show",
         "fox create",
         "fox rename",
+        "fox set",
+        "approval request",
+        "approval list",
+        "approval show",
+        "approval approve",
+        "approval request-changes",
+        "approval decline",
+        "approval snooze",
+        "usage",
         "task list",
         "task show",
         "task create",
@@ -190,7 +201,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 38, "a command was added: list it above too");
+    assert_eq!(commands.len(), 47, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -676,4 +687,126 @@ fn skills_install_and_open() {
     let open = env.json(&["open", "--dry-run"]);
     assert_eq!(open["opened"], false);
     assert_eq!(open["command"][0], "open");
+}
+
+/// A session file as the host writes it, for a session running `agent` as `fox`.
+fn session_file(env: &Env, agent: &str, fox: &str) -> PathBuf {
+    let path = env.company().join(format!("projects/{agent}-{fox}.jsonl"));
+    std::fs::write(
+        &path,
+        format!(
+            "{{\"ts\":\"2026-12-04T09:00:00Z\",\"event\":\"start\",\"session\":\"s\",\"agent\":\"{agent}\",\"fox\":\"{fox}\",\"worktree\":\"/x\",\"cmd\":\"{agent}\"}}\n"
+        ),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn approvals_are_requested_by_agents_and_decided_only_by_you() {
+    let env = Env::new();
+    std::fs::write(env.company().join("script-ep15.md"), "# Episode 15\n").unwrap();
+    let agent = session_file(&env, "claude", "ren");
+    let as_agent = |args: &[&str]| {
+        let mut command = env.cmd(args);
+        command.env("LOOMFOX_SESSION", &agent).env("LOOMFOX_FOX", "ren");
+        command.output().unwrap()
+    };
+    // The agent files one; it names the fox it runs as.
+    let out = as_agent(&[
+        "--json",
+        "approval",
+        "request",
+        "--kind",
+        "publish",
+        "--title",
+        "Publish Episode 15 to YouTube",
+        "--summary",
+        "Eight-minute episode.",
+        "--on-approval",
+        "Uploaded as public.",
+        "--risks",
+        "A music clip.",
+        "--file",
+        "script-ep15.md",
+        "--decide-by",
+        "2026-12-11T18:00:00Z",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let filed: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((filed["number"].as_u64(), filed["requested_by"].as_str()), (Some(1), Some("ren")));
+    assert!(env.ok(&["approval", "list"]).contains("Publish Episode 15 to YouTube"));
+    // The agent can't decide it.
+    let refused = as_agent(&["approval", "approve", "1"]);
+    assert_eq!(refused.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("Only you can decide approvals."));
+    assert_eq!(env.json(&["approval", "show", "1"])["status"], "pending");
+    // Your own shell in Loomfox is not an agent.
+    let shell = session_file(&env, "shell", "");
+    let mut mine = env.cmd(&["approval", "request-changes", "1", "--note", "Swap the music clip."]);
+    mine.env("LOOMFOX_SESSION", &shell);
+    let out = mine.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("note is kept"));
+    let decided = env.json(&["approval", "show", "1"]);
+    assert_eq!(
+        (decided["status"].as_str(), decided["decision_note"].as_str()),
+        (Some("changes_requested"), Some("Swap the music clip."))
+    );
+    assert!(env.fails(&["approval", "approve", "1"], 1).contains("already decided"));
+
+    // A fox made by an agent is a hire to approve; it waits and can't take tasks.
+    let out = as_agent(&[
+        "fox",
+        "create",
+        "--name",
+        "Translator",
+        "--role",
+        "Translator",
+        "--reports-to",
+        "kit",
+        "--why",
+        "Episodes 16-20 need Japanese subtitles.",
+        "--budget-usd",
+        "40",
+        "--connector",
+        "Google Drive (read)",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("needs the user's approval"));
+    let pending = env.json(&["fox", "show", "translator"]);
+    assert_eq!(pending["pending"], true);
+    env.booking();
+    assert!(
+        env.fails(&["task", "create", "--project", "booking", "--title", "Subtitles", "--fox", "translator"], 1)
+            .contains("waiting for your approval")
+    );
+    let hire = env.json(&["approval", "show", "2"]);
+    assert_eq!((hire["kind"].as_str(), hire["title"].as_str()), (Some("hire"), Some("Hire a Translator fox")));
+    assert_eq!(hire["hire"]["budget_usd"], 40.0);
+    assert!(env.ok(&["approval", "approve", "2"]).contains("is hired"));
+    let hired = env.json(&["fox", "show", "translator"]);
+    assert_eq!((hired["pending"].as_bool(), hired["budget"]["monthly_usd"].as_f64()), (Some(false), Some(40.0)));
+    env.ok(&["task", "create", "--project", "booking", "--title", "Subtitles", "--fox", "translator"]);
+
+    // Declining a hire moves the waiting fox to the Trash.
+    as_agent(&["fox", "create", "--name", "Narrator", "--reports-to", "kit"]);
+    env.ok(&["approval", "decline", "3", "--note", "Not this month."]);
+    assert!(env.fails(&["fox", "show", "narrator"], 1).contains("No fox"));
+    assert!(env.home.join("Trash/fox-narrator").is_dir());
+
+    // A broken reporting line blocks tasks until fixed; only you fix it.
+    std::fs::write(env.company().join("foxes/sora/fox.toml"), "name = \"Sora\"\nreports_to = \"\"\n").unwrap();
+    assert!(
+        env.fails(&["task", "create", "--project", "booking", "--title", "Hero", "--fox", "sora"], 1)
+            .contains("Choose who Sora reports to first.")
+    );
+    assert_eq!(as_agent(&["fox", "set", "sora", "--reports-to", "kit"]).status.code(), Some(3));
+    env.ok(&["fox", "set", "sora", "--reports-to", "kit", "--monthly-usd", "60"]);
+    env.ok(&["task", "create", "--project", "booking", "--title", "Hero", "--fox", "sora"]);
+    // Snoozing is yours too.
+    as_agent(&["approval", "request", "--kind", "decision", "--title", "Pick a caption style"]);
+    assert!(env.ok(&["approval", "snooze", "4", "--until", "2099-01-01T09:00:00Z"]).contains("Snoozed #4"));
+    assert!(!env.ok(&["approval", "list"]).contains("caption"));
+    assert!(env.ok(&["approval", "list", "--all"]).contains("caption"));
 }

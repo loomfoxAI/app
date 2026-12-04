@@ -62,6 +62,8 @@ pub fn schema() -> Value {
             "LOOMFOX_AGENT_PATH": "Folders searched for agent commands before the login shell's PATH (for tests).",
             "LOOMFOX_TRASH_DIR": "Where `project remove --trash` moves folders (default ~/.Trash; for tests).",
             "LOOMFOX_STATE_DIR": "Where the app's own state is kept, including trusted-repos.toml from `project trust` (default ~/Library/Application Support/Loomfox).",
+            "LOOMFOX_SESSION": "Set in every Loomfox session: its session file. In an agent's session, deciding approvals and changing reporting lines or budgets is refused, and `fox create` files a hire approval instead.",
+            "LOOMFOX_FOX": "The fox a session runs as; `approval request` uses it as the asker.",
         },
         "output": "Text by default; --json prints one JSON document. Errors: exit code 1 with a message on stderr (and {\"error\": …} on stdout with --json); `agent wait` exits 2 on timeout.",
         "concepts": {
@@ -70,6 +72,9 @@ pub fn schema() -> Value {
             "task": "Work on a project, named by its number. In a code project a started task has its own folder and branch task/{n}-{slug}; merging brings it into its base.",
             "fox": "An agent profile (name, role, portrait); named by its id, which never changes.",
             "session": "A program running in the session host, named by its number; the app shows it as a tab in its task.",
+            "approval": "A decision only the user makes (publish, hire, budget, decision), named by its number. Agents file them with `approval request` and must not decide them; publishing waits for approval unless the fox's permissions allow publishing without asking.",
+            "budget": "A fox's monthly budget in API-equivalent US dollars ([budget] monthly_usd in fox.toml); at its hard stop the app pauses the fox's sessions and launching it is refused until the user raises it.",
+            "reports_to": "Who a fox reports to: GOD (the user) or another fox. A fox with no manager, a missing one or a circular line can't take tasks.",
         },
     })
 }

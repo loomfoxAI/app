@@ -10,6 +10,7 @@
 //! exits 2 when it times out.
 
 mod agent;
+mod approval;
 mod cli;
 mod context;
 mod data;
@@ -116,6 +117,8 @@ fn run(cli: Cli) -> Result<Out> {
         Command::Project { command } => data::project(&global, command),
         Command::Fox { command } => data::fox(&global, command),
         Command::Task { command } => data::task(&global, command),
+        Command::Approval { command } => approval::approval(&global, command),
+        Command::Usage { month } => approval::usage(&global, month),
         Command::Agent { command } => agent::agent(&global, command),
         Command::Skills { command } => context::skills(command),
         Command::Setup { command } => context::setup(command),

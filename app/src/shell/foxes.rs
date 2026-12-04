@@ -193,6 +193,7 @@ impl Shell {
             skills: company.skills.iter().filter(|skill| form.skills.contains(&skill.name)).cloned().collect(),
             memory: form.memory.read(cx).text().to_string(),
             portrait: form.portrait.portrait(),
+            ..NewFox::default()
         };
         let company_path = company.path.clone();
         let root = self.root.clone();

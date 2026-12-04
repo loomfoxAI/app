@@ -20,6 +20,8 @@ command for machine-readable output. Errors exit 1 with a message on stderr.
   todo, doing, review, done (after merge), discarded.
 - **Fox**: an agent profile (name, role, portrait), named by its id.
 - **Session**: a program in the session host, named by its number (`loomfox agent list`).
+- **Approval**: a decision only the user makes, named by its number (`loomfox approval list`):
+  publishing, hiring a fox, spending past a budget, or any other call that is theirs.
 
 ## The usual flow
 
@@ -34,6 +36,29 @@ loomfox task diff 5                                    # review the changes
 loomfox task move 5 --status review
 loomfox task merge 5 --commit-all                      # into its base; folder and branch removed
 ```
+
+## Asking the user to decide
+
+When you run as a fox (`LOOMFOX_FOX` is set), ask before anything that leaves the company or
+that the user must OK. The request lands in their Needs you inbox; the command returns at once.
+
+```sh
+loomfox approval request --kind publish --title "Publish Episode 15 to YouTube" \
+  --summary "Eight-minute episode, three acts." \
+  --on-approval "Bram uploads it as public and posts the link in #launch-plan." \
+  --risks "A music clip with an unconfirmed licence (0:42-1:10)." \
+  --file projects/episode-15/repo/script-ep15.md --decide-by 2026-12-11T18:00:00Z
+loomfox approval show 4                                # status: pending, approved, …
+```
+
+- Publish only after the user approved, unless your fox's Permissions say "Publish without
+  asking". If they request changes or decline, the note arrives in your session; do what it
+  says and request again if needed.
+- Hiring: `loomfox fox create --name … --role … --reports-to FOX --why "…"` from an agent files
+  a hire approval. The new fox waits ("pending") and can't take tasks until the user approves.
+- Never run `approval approve`, `decline`, `request-changes` or `snooze`: only the user decides
+  ("Only you can decide approvals." is the answer you get).
+- A fox paused at its monthly budget can't be launched; tell the user instead of retrying.
 
 ## Rules
 

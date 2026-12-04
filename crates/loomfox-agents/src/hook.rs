@@ -99,6 +99,16 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<(), String> {
         let mut input = String::new();
         let _ = stdin.take(1 << 20).read_to_string(&mut input);
         let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+        if let Some(path) = payload.get("transcript_path").and_then(Value::as_str).filter(|path| !path.is_empty()) {
+            let known = session::read(Path::new(&session))
+                .unwrap_or_default()
+                .iter()
+                .any(|record| matches!(&record.event, SessionEvent::Transcript { path: known } if known == path));
+            if !known {
+                session::append(Path::new(&session), SessionEvent::Transcript { path: path.to_string() })
+                    .map_err(|error| format!("{session}: {error}"))?;
+            }
+        }
         let detail = payload.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or(event);
         SessionEvent::Status { status, detail: Some(detail) }
     } else if let Some(payload) = codex {
@@ -164,6 +174,21 @@ mod tests {
             records[1].event,
             SessionEvent::Status { status: SessionStatus::Ready, detail: Some("Stop".into()) }
         );
+    }
+
+    #[test]
+    fn claude_hook_records_the_transcript_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let stdin = r#"{"hook_event_name":"Stop","transcript_path":"/h/.claude/projects/x/abc.jsonl"}"#;
+        for _ in 0..2 {
+            run(&args(&["--session", file.to_str().unwrap(), "--claude", "Stop"]), stdin.as_bytes()).unwrap();
+        }
+        let records = read(&file).unwrap();
+        let transcripts: Vec<_> =
+            records.iter().filter(|record| matches!(record.event, SessionEvent::Transcript { .. })).collect();
+        assert_eq!(transcripts.len(), 1);
+        assert_eq!(records.len(), 3);
     }
 
     #[test]

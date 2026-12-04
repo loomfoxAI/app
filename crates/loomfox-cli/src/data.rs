@@ -269,23 +269,34 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 // Foxes.
 
 /// A fox's `reports_to`, from its `fox.toml`.
-fn reports_to(fox: &loomfox_core::Fox) -> String {
-    std::fs::read_to_string(fox.path.join("fox.toml"))
-        .ok()
-        .and_then(|text| text.parse::<toml::Table>().ok())
-        .and_then(|table| table.get("reports_to").and_then(|value| value.as_str()).map(str::to_string))
-        .filter(|boss| !boss.is_empty())
-        .unwrap_or_else(|| fox::GOD.into())
-}
-
-fn fox_json(here: &Here, fox: &loomfox_core::Fox) -> Value {
-    let boss = reports_to(fox);
+pub fn fox_json(here: &Here, fox: &loomfox_core::Fox) -> Value {
+    let boss = fox.reports_to.trim().to_string();
+    let foxes = here.foxes();
+    let line = loomfox_core::org::lines(&foxes).remove(&fox.id).unwrap_or(loomfox_core::org::Line::Ok);
     json!({
         "id": fox.id,
         "name": fox.name,
         "role": fox.role,
         "reports_to": boss,
-        "reports_to_name": if boss == fox::GOD { "GOD (you)".to_string() } else { here.fox_name(&boss) },
+        "reports_to_name": match boss.as_str() {
+            fox::GOD => "GOD (you)".to_string(),
+            "" => "nobody".to_string(),
+            other => here.fox_name(other),
+        },
+        "reporting_line": if line.broken() { Value::from(line.label()) } else { Value::from("ok") },
+        "pending": fox.pending,
+        "paused_reason": fox.paused_reason,
+        "budget": fox.budget.map(|budget| json!({
+            "monthly_usd": budget.limit as f64 / 100.0,
+            "spent_usd": budget.used as f64 / 100.0,
+            "percent": budget.percent(),
+            "soft_alert_pct": budget.soft_pct,
+            "hard_stop": budget.hard_stop,
+        })),
+        "permissions": {
+            "may_propose_foxes": fox.may_propose_foxes,
+            "may_publish_without_asking": fox.may_publish_without_asking,
+        },
         "portrait": fox.portrait,
         "path": fox.path,
     })
@@ -386,10 +397,24 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 text.push_str(&format!("Role: {role}\n"));
             }
             text.push_str(&format!("Reports to: {}\n", value["reports_to_name"].as_str().unwrap_or_default()));
+            if let Some(why) = loomfox_core::org::blocked(&here.foxes(), &fox.id) {
+                text.push_str(&format!("Can't take tasks: {why}\n"));
+            }
+            if let Some(budget) = fox.budget {
+                text.push_str(&format!(
+                    "Budget: ${:.2} of ${:.2} this month ({}%)\n",
+                    budget.used as f64 / 100.0,
+                    budget.limit as f64 / 100.0,
+                    budget.percent()
+                ));
+            }
+            if fox.paused_reason.as_deref() == Some("budget") {
+                text.push_str("Paused: it reached its monthly budget.\n");
+            }
             text.push_str(&format!("Folder: {}\n", fox.path.display()));
             Ok(Out::new(text, value))
         },
-        FoxCommand::Create { name, role, reports_to, portrait } => {
+        FoxCommand::Create { name, role, reports_to, portrait, why, skills, connectors, budget_usd } => {
             let others: Vec<String> = here.foxes().into_iter().map(|fox| fox.name).collect();
             let name = fox::validate_display_name(&name, &others)?;
             if reports_to != fox::GOD {
@@ -410,11 +435,41 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 }),
             };
             let id = fox::unique_id(&fox::slug(&name), &here.fox_ids());
-            let new =
-                fox::NewFox { id: id.clone(), name: name.clone(), role, reports_to, portrait, ..Default::default() };
+            // An agent asking for a fox files a hire for the user to approve; the fox waits.
+            let session = crate::approval::agent_session();
+            let new = fox::NewFox {
+                id: id.clone(),
+                name: name.clone(),
+                role,
+                reports_to,
+                portrait,
+                pending: session.is_some(),
+                skills: here.skills_named(&skills)?,
+                connectors,
+                budget_usd,
+                ..Default::default()
+            };
+            if let Some(session) = session {
+                return crate::approval::request_hire(&here, &session, new, why, budget_usd);
+            }
             fox::create_fox(&here.company.path, &new)?;
             let made = here.fox(&id)?;
             Ok(Out::new(format!("Created fox {name} ({id})."), fox_json(&here, &made)))
+        },
+        FoxCommand::Set { fox, reports_to, monthly_usd } => {
+            crate::approval::refuse_agents("Only you can change reporting lines and budgets.")?;
+            let current = here.fox(&fox)?;
+            if reports_to.is_none() && monthly_usd.is_none() {
+                return Err("Give --reports-to or --monthly-usd.".into());
+            }
+            if let Some(to) = &reports_to {
+                fox::set_reports_to(&here.company.path, &current.id, to)?;
+            }
+            if let Some(usd) = monthly_usd {
+                fox::set_monthly_budget(&here.company.path, &current.id, usd)?;
+            }
+            let changed = here.fox(&current.id)?;
+            Ok(Out::new(format!("Updated {}.", changed.name), fox_json(&here, &changed)))
         },
         FoxCommand::Rename { fox, name } => {
             let current = here.fox(&fox)?;
@@ -621,7 +676,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
         TaskCommand::Create { project, title, body, body_file, fox, agent, start } => {
             let project = here.project(&project)?;
             if let Some(fox) = &fox {
-                here.fox(fox)?;
+                here.assignable(fox)?;
             }
             if let Some(agent) = &agent
                 && !here.agents().iter().any(|spec| &spec.id == agent)
@@ -674,7 +729,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             let fox = (fox != "none").then_some(fox);
             if let Some(fox) = &fox {
-                here.fox(fox)?;
+                here.assignable(fox)?;
             }
             let assigned = task::assign(&project, &item, fox.as_deref())?;
             let who = assigned.fox.as_deref().map(|fox| here.fox_name(fox)).unwrap_or_else(|| "nobody".into());

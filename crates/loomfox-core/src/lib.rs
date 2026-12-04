@@ -20,15 +20,18 @@
 
 pub mod agent_skill;
 pub mod agents;
+pub mod approval;
 pub mod fox;
 pub mod fs;
 pub mod git;
+pub mod org;
 pub mod project;
-pub mod setup;
 mod resolve;
+pub mod setup;
 pub mod skills;
 pub mod task;
 pub mod time;
+pub mod usage;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -97,6 +100,7 @@ pub struct Company {
 
 impl Company {
     pub fn foxes(&self) -> Vec<Fox> {
+        let spend = usage::spend_by_fox(&self.path, &usage::this_month());
         subdirs(&self.path.join("foxes"))
             .into_iter()
             .map(|(id, path)| {
@@ -107,8 +111,36 @@ impl Company {
                     .map(|name| name.trim().to_string())
                     .filter(|name| !name.is_empty())
                     .unwrap_or_else(|| id.clone());
-                let budget = read_budget(&toml);
-                Fox { id, name: display, role, portrait, path, budget }
+                let table: toml::Table = read_regular(&toml).and_then(|text| text.parse().ok()).unwrap_or_default();
+                let text = |key: &str| table.get(key).and_then(|v| v.as_str()).map(str::to_string);
+                let flag = |key: &str, default: bool| {
+                    table.get("permissions").and_then(|p| p.get(key)).and_then(|v| v.as_bool()).unwrap_or(default)
+                };
+                let budget = usage::budget_settings(&toml).map(|settings| Budget {
+                    limit: (settings.monthly_usd * 100.0).round() as u64,
+                    used: (spend.get(&id).copied().unwrap_or(0.0) * 100.0).round() as u64,
+                    soft_pct: settings.soft_alert_pct,
+                    hard_stop: settings.hard_stop,
+                });
+                Fox {
+                    reports_to: text("reports_to").unwrap_or_default(),
+                    model: text("model").unwrap_or_default(),
+                    pending: text("status").as_deref() == Some("pending"),
+                    paused_reason: text("paused_reason").filter(|reason| !reason.is_empty()),
+                    connectors: table
+                        .get("connectors")
+                        .and_then(|v| v.as_array())
+                        .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+                        .unwrap_or_default(),
+                    may_propose_foxes: flag("may_propose_foxes", true),
+                    may_publish_without_asking: flag("may_publish_without_asking", false),
+                    id,
+                    name: display,
+                    role,
+                    portrait,
+                    path,
+                    budget,
+                }
             })
             .collect()
     }
@@ -129,7 +161,7 @@ impl Company {
 }
 
 /// `foxes/{fox}/`: an agent's profile.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Fox {
     /// The folder name: what worktrees, branches, sessions and `reports_to` use. Never changes.
     pub id: String,
@@ -139,34 +171,49 @@ pub struct Fox {
     /// `[portrait] file` from `fox.toml`, relative to the fox folder, when set.
     pub portrait: Option<PathBuf>,
     pub path: PathBuf,
-    /// `budget_tokens` (a week's allowance) and `budget_used` (this week's tokens) from
-    /// `fox.toml`, when an allowance is set.
+    /// `[budget]` from `fox.toml` (when `monthly_usd` is set), with this month's spend from
+    /// `usage/{yyyy-mm}.jsonl` (see [`usage`]).
     pub budget: Option<Budget>,
+    /// [`fox::GOD`], another fox's id, or empty (no manager): see [`org`].
+    pub reports_to: String,
+    pub model: String,
+    /// A hire waiting for your approval (`status = "pending"`).
+    pub pending: bool,
+    /// Why its sessions are paused (`"budget"`), when Loomfox paused them.
+    pub paused_reason: Option<String>,
+    pub connectors: Vec<String>,
+    /// `[permissions]`: may ask you to hire foxes (default true).
+    pub may_propose_foxes: bool,
+    /// `[permissions]`: may publish without `loomfox approval request` (default false).
+    pub may_publish_without_asking: bool,
 }
 
-/// A fox's weekly token allowance and what it has used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A fox's monthly budget and this month's spend, in cents of API-equivalent dollars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Budget {
     pub limit: u64,
     pub used: u64,
+    /// The soft alert, as a percentage of the limit.
+    pub soft_pct: u64,
+    /// Pause the fox's sessions at the limit.
+    pub hard_stop: bool,
 }
 
 impl Budget {
-    /// Used, as a whole percentage of the allowance.
+    /// Used, as a whole percentage of the limit.
     pub fn percent(&self) -> u64 {
         self.used.saturating_mul(100).checked_div(self.limit).unwrap_or(100)
     }
 
-    /// At 80% or more: warned about, as the footer does.
+    /// At the soft alert or past it.
     pub fn warns(&self) -> bool {
-        self.percent() >= 80
+        self.percent() >= self.soft_pct
     }
-}
 
-fn read_budget(toml: &Path) -> Option<Budget> {
-    let table: toml::Table = read_regular(toml).and_then(|text| text.parse().ok())?;
-    let number = |key: &str| table.get(key).and_then(|value| value.as_integer()).and_then(|n| u64::try_from(n).ok());
-    Some(Budget { limit: number("budget_tokens")?, used: number("budget_used").unwrap_or(0) })
+    /// At the limit or past it.
+    pub fn over(&self) -> bool {
+        self.used >= self.limit
+    }
 }
 
 /// `projects/{id}/`, described by its `project.toml`:

@@ -1,0 +1,569 @@
+//! What foxes' agent sessions cost: tokens from Claude Code's transcripts, priced with
+//! `pricing.toml`, filed in `companies/{c}/usage/{yyyy-mm}.jsonl`.
+//!
+//! A session file (`projects/{p}/sessions/{id}.jsonl`) starts with who runs it (the fox and the
+//! agent); Claude Code's hook adds a `transcript` record naming its transcript. Each assistant
+//! message in a transcript carries `message.usage` and `message.model`. Claude Code writes several
+//! lines for one message, each with the same usage, so messages are counted once by
+//! `message.id`. A subagent's transcript (`{transcript}/subagents/*.jsonl`) counts toward the
+//! session that started it.
+//!
+//! The month file has one line per session and model:
+//!
+//! ```text
+//! {"fox":"wren","session":"1764…","agent":"claude","model":"claude-opus-5-5",
+//!  "input":1200,"output":5400,"cache_write":30000,"cache_read":410000,"usd":0.31}
+//! ```
+//!
+//! `usd` is null for a model `pricing.toml` doesn't list (unpriced). The file is rebuilt from the
+//! transcripts, so it is the same however often it is written; [`Scanner`] re-reads only
+//! transcripts that changed and writes only a month whose lines changed.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::time;
+
+const PRICING: &str = include_str!("../pricing.toml");
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+pub struct Rates {
+    pub input: f64,
+    pub cache_write_5m: f64,
+    pub cache_write_1h: f64,
+    pub cache_read: f64,
+    pub output: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+pub struct LongRates {
+    /// Prompt tokens above which these rates apply.
+    pub over: u64,
+    #[serde(flatten)]
+    pub rates: Rates,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct ModelPrice {
+    pub name: String,
+    #[serde(rename = "match")]
+    pub ids: Vec<String>,
+    pub since: String,
+    #[serde(flatten)]
+    pub rates: Rates,
+    #[serde(default)]
+    pub long: Option<LongRates>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PricingFile {
+    model: Vec<ModelPrice>,
+}
+
+/// The prices in `pricing.toml`.
+pub fn prices() -> &'static [ModelPrice] {
+    static PRICES: std::sync::OnceLock<Vec<ModelPrice>> = std::sync::OnceLock::new();
+    PRICES.get_or_init(|| toml::from_str::<PricingFile>(PRICING).map(|file| file.model).unwrap_or_default())
+}
+
+/// Whether `id` is `entry`, or `entry` plus a `-YYYYMMDD` snapshot date or a `[…]` suffix.
+fn id_matches(id: &str, entry: &str) -> bool {
+    let Some(rest) = id.strip_prefix(entry) else { return false };
+    let rest = rest.split('[').next().unwrap_or("");
+    rest.is_empty() || (rest.len() == 9 && rest.starts_with('-') && rest[1..].chars().all(|ch| ch.is_ascii_digit()))
+}
+
+/// The price of `model`, if `pricing.toml` lists it.
+pub fn price(model: &str) -> Option<&'static ModelPrice> {
+    prices().iter().find(|price| price.ids.iter().any(|entry| id_matches(model, entry)))
+}
+
+/// Tokens of one message, or summed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tokens {
+    pub input: u64,
+    pub output: u64,
+    pub cache_write_5m: u64,
+    pub cache_write_1h: u64,
+    pub cache_read: u64,
+}
+
+impl Tokens {
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_write_5m + self.cache_write_1h + self.cache_read
+    }
+
+    fn add(&mut self, other: &Tokens) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_write_5m += other.cache_write_5m;
+        self.cache_write_1h += other.cache_write_1h;
+        self.cache_read += other.cache_read;
+    }
+
+    fn prompt(&self) -> u64 {
+        self.input + self.cache_write_5m + self.cache_write_1h + self.cache_read
+    }
+}
+
+/// Dollars for one message's tokens, or None when the model is unpriced.
+pub fn cost(model: &str, tokens: &Tokens) -> Option<f64> {
+    let price = price(model)?;
+    let rates = match price.long {
+        Some(long) if tokens.prompt() > long.over => long.rates,
+        _ => price.rates,
+    };
+    let per = |count: u64, rate: f64| count as f64 * rate / 1_000_000.0;
+    Some(
+        per(tokens.input, rates.input)
+            + per(tokens.cache_write_5m, rates.cache_write_5m)
+            + per(tokens.cache_write_1h, rates.cache_write_1h)
+            + per(tokens.cache_read, rates.cache_read)
+            + per(tokens.output, rates.output),
+    )
+}
+
+/// One assistant message from a transcript.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub id: String,
+    pub model: String,
+    pub at: u64,
+    pub tokens: Tokens,
+}
+
+fn number(value: &Value, key: &str) -> u64 {
+    value.get(key).and_then(Value::as_u64).unwrap_or(0)
+}
+
+/// The assistant messages of a Claude Code transcript, each once (the last line for an id wins).
+pub fn read_transcript(text: &str) -> Vec<Message> {
+    let mut by_id: BTreeMap<String, Message> = BTreeMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(message) = value.get("message") else { continue };
+        let Some(usage) = message.get("usage") else { continue };
+        let model = message.get("model").and_then(Value::as_str).unwrap_or("");
+        // Claude Code's own placeholder for messages it made up, not a model.
+        if model.is_empty() || model == "<synthetic>" {
+            continue;
+        }
+        let id = message
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| value.get("uuid").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_else(|| format!("line-{}", order.len()));
+        let (write_5m, write_1h) = match usage.get("cache_creation") {
+            Some(split) if split.is_object() => {
+                (number(split, "ephemeral_5m_input_tokens"), number(split, "ephemeral_1h_input_tokens"))
+            },
+            _ => (number(usage, "cache_creation_input_tokens"), 0),
+        };
+        let tokens = Tokens {
+            input: number(usage, "input_tokens"),
+            output: number(usage, "output_tokens"),
+            cache_write_5m: write_5m,
+            cache_write_1h: write_1h,
+            cache_read: number(usage, "cache_read_input_tokens"),
+        };
+        let at = value.get("timestamp").and_then(Value::as_str).and_then(time::parse_rfc3339).unwrap_or(0);
+        if !by_id.contains_key(&id) {
+            order.push(id.clone());
+        }
+        by_id.insert(id.clone(), Message { id, model: model.to_string(), at, tokens });
+    }
+    order.into_iter().filter_map(|id| by_id.remove(&id)).collect()
+}
+
+/// A Loomfox session, from its session file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    /// The session file's name without `.jsonl`.
+    pub id: String,
+    pub file: PathBuf,
+    pub project: String,
+    pub fox: Option<String>,
+    /// `claude`, `codex`, `shell`, …
+    pub agent: String,
+    pub task: Option<String>,
+    pub started: u64,
+    /// When it last reported anything.
+    pub last: u64,
+    pub exited: bool,
+    /// The last status its hooks reported (`working`, `needs_you`, …).
+    pub status: Option<String>,
+    pub detail: Option<String>,
+    pub transcripts: Vec<PathBuf>,
+}
+
+/// Reads a session file.
+pub fn read_session(file: &Path, project: &str) -> Option<Session> {
+    let text = crate::read_regular(file)?;
+    let mut session = Session {
+        id: file.file_stem()?.to_string_lossy().to_string(),
+        file: file.to_path_buf(),
+        project: project.to_string(),
+        ..Session::default()
+    };
+    let mut started = false;
+    for line in text.lines() {
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        let at = value.get("ts").and_then(Value::as_str).and_then(time::parse_rfc3339).unwrap_or(0);
+        session.last = session.last.max(at);
+        let str_of = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_string);
+        match value.get("event").and_then(Value::as_str) {
+            Some("start") => {
+                started = true;
+                session.started = at;
+                session.fox = str_of("fox");
+                session.agent = str_of("agent").unwrap_or_default();
+                session.task = str_of("task");
+            },
+            Some("status") => {
+                session.status = str_of("status");
+                session.detail = str_of("detail");
+            },
+            Some("transcript") => {
+                if let Some(path) = str_of("path").map(PathBuf::from)
+                    && !session.transcripts.contains(&path)
+                {
+                    session.transcripts.push(path);
+                }
+            },
+            Some("exit") => session.exited = true,
+            _ => {},
+        }
+    }
+    started.then_some(session)
+}
+
+/// Every session of the company's projects.
+pub fn sessions(company: &Path) -> Vec<Session> {
+    let mut out = Vec::new();
+    for (project, path) in crate::subdirs(&company.join("projects")) {
+        for entry in crate::list_dir(&path.join("sessions")) {
+            if !entry.is_dir
+                && entry.name.ends_with(".jsonl")
+                && let Some(session) = read_session(&entry.path, &project)
+            {
+                out.push(session);
+            }
+        }
+    }
+    out.sort_by_key(|session| session.started);
+    out
+}
+
+/// One line of a month file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    #[serde(default)]
+    pub fox: Option<String>,
+    pub session: String,
+    #[serde(default)]
+    pub project: String,
+    #[serde(default)]
+    pub agent: String,
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_write: u64,
+    pub cache_read: u64,
+    /// None: the model is unpriced.
+    pub usd: Option<f64>,
+}
+
+impl Line {
+    pub fn tokens(&self) -> u64 {
+        self.input + self.output + self.cache_write + self.cache_read
+    }
+}
+
+pub fn dir(company: &Path) -> PathBuf {
+    company.join("usage")
+}
+
+pub fn month_file(company: &Path, month: &str) -> PathBuf {
+    dir(company).join(format!("{month}.jsonl"))
+}
+
+/// A month file's lines (none when it is missing).
+pub fn read_month(company: &Path, month: &str) -> Vec<Line> {
+    crate::read_regular(&month_file(company, month))
+        .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// This month, as the files name it.
+pub fn this_month() -> String {
+    time::month_of(time::now_secs())
+}
+
+/// Each fox's dollars in `month`, from the month file.
+pub fn spend_by_fox(company: &Path, month: &str) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for line in read_month(company, month) {
+        if let (Some(fox), Some(usd)) = (line.fox, line.usd) {
+            *out.entry(fox).or_insert(0.0) += usd;
+        }
+    }
+    out
+}
+
+/// Each session's dollars in `month`.
+pub fn spend_by_session(company: &Path, month: &str) -> HashMap<String, f64> {
+    let mut out = HashMap::new();
+    for line in read_month(company, month) {
+        *out.entry(line.session).or_insert(0.0) += line.usd.unwrap_or(0.0);
+    }
+    out
+}
+
+/// Re-reads transcripts only when their size or time changed.
+#[derive(Default)]
+pub struct Scanner {
+    cache: HashMap<PathBuf, (u64, Option<SystemTime>, Vec<Message>)>,
+}
+
+impl Scanner {
+    fn messages(&mut self, path: &Path) -> Vec<Message> {
+        let Ok(meta) = std::fs::metadata(path) else { return Vec::new() };
+        let key = (meta.len(), meta.modified().ok());
+        if let Some((len, modified, messages)) = self.cache.get(path)
+            && (*len, *modified) == key
+        {
+            return messages.clone();
+        }
+        let messages = std::fs::read_to_string(path).map(|text| read_transcript(&text)).unwrap_or_default();
+        self.cache.insert(path.to_path_buf(), (key.0, key.1, messages.clone()));
+        messages
+    }
+
+    /// A transcript and its subagents' transcripts.
+    fn session_messages(&mut self, session: &Session) -> Vec<Message> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for transcript in &session.transcripts {
+            let mut files = vec![transcript.clone()];
+            let subagents = transcript.with_extension("").join("subagents");
+            files.extend(
+                crate::list_dir(&subagents)
+                    .into_iter()
+                    .filter(|entry| !entry.is_dir && entry.name.ends_with(".jsonl"))
+                    .map(|entry| entry.path),
+            );
+            for file in files {
+                for message in self.messages(&file) {
+                    if seen.insert(message.id.clone()) {
+                        out.push(message);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Every month's lines, from the company's sessions.
+    pub fn scan(&mut self, company: &Path) -> BTreeMap<String, Vec<Line>> {
+        let mut months: BTreeMap<String, BTreeMap<(String, String), Line>> = BTreeMap::new();
+        for session in sessions(company) {
+            for message in self.session_messages(&session) {
+                let at = if message.at == 0 { session.started } else { message.at };
+                let month = time::month_of(at);
+                let line =
+                    months.entry(month).or_default().entry((session.id.clone(), message.model.clone())).or_insert(
+                        Line {
+                            fox: session.fox.clone(),
+                            session: session.id.clone(),
+                            project: session.project.clone(),
+                            agent: session.agent.clone(),
+                            model: message.model.clone(),
+                            usd: Some(0.0),
+                            ..Line::default()
+                        },
+                    );
+                let mut tokens = Tokens {
+                    input: line.input,
+                    output: line.output,
+                    cache_write_5m: line.cache_write,
+                    cache_write_1h: 0,
+                    cache_read: line.cache_read,
+                };
+                tokens.add(&message.tokens);
+                line.input = tokens.input;
+                line.output = tokens.output;
+                line.cache_write = tokens.cache_write_5m + tokens.cache_write_1h;
+                line.cache_read = tokens.cache_read;
+                line.usd = match (line.usd, cost(&message.model, &message.tokens)) {
+                    (Some(sum), Some(usd)) => Some(sum + usd),
+                    _ => None,
+                };
+            }
+        }
+        months
+            .into_iter()
+            .map(|(month, lines)| {
+                let lines = lines
+                    .into_values()
+                    .map(|mut line| {
+                        // Cents are enough, and keep the file the same between scans.
+                        line.usd = line.usd.map(|usd| (usd * 10_000.0).round() / 10_000.0);
+                        line
+                    })
+                    .collect();
+                (month, lines)
+            })
+            .collect()
+    }
+
+    /// Scans and writes the month files that changed. Returns the months written.
+    pub fn update(&mut self, company: &Path) -> Vec<String> {
+        let mut written = Vec::new();
+        for (month, lines) in self.scan(company) {
+            let mut text = String::new();
+            for line in &lines {
+                text.push_str(&serde_json::to_string(line).unwrap_or_default());
+                text.push('\n');
+            }
+            let path = month_file(company, &month);
+            if crate::read_regular(&path).as_deref() == Some(text.as_str()) {
+                continue;
+            }
+            if std::fs::create_dir_all(dir(company)).is_ok() && crate::write_atomic(&path, text.as_bytes()).is_ok() {
+                written.push(month);
+            }
+        }
+        written
+    }
+}
+
+/// A fox's or the company's monthly budget, from `fox.toml` / `company.toml` `[budget]`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BudgetSettings {
+    pub monthly_usd: f64,
+    pub soft_alert_pct: u64,
+    pub hard_stop: bool,
+}
+
+/// `[budget]` of a TOML file, when `monthly_usd` is set.
+pub fn budget_settings(path: &Path) -> Option<BudgetSettings> {
+    let table: toml::Table = crate::read_regular(path)?.parse().ok()?;
+    let budget = table.get("budget")?;
+    let monthly_usd =
+        budget.get("monthly_usd").and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)))?;
+    let soft_alert_pct = budget
+        .get("soft_alert_pct")
+        .and_then(|v| v.as_integer())
+        .and_then(|n| u64::try_from(n).ok())
+        .filter(|n| (1..=100).contains(n))
+        .unwrap_or(80);
+    let hard_stop = budget.get("hard_stop").and_then(|v| v.as_bool()).unwrap_or(true);
+    (monthly_usd > 0.0).then_some(BudgetSettings { monthly_usd, soft_alert_pct, hard_stop })
+}
+
+/// The "Raise to X" a hard stop suggests: half again the limit, rounded to whole dollars (to
+/// tens above $100).
+pub fn suggested_raise(limit: f64) -> f64 {
+    let raised = limit * 1.5;
+    if raised >= 100.0 { (raised / 10.0).round() * 10.0 } else { raised.round() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prices_parse_and_match() {
+        assert!(prices().len() >= 15, "pricing.toml should parse");
+        assert_eq!(price("claude-opus-5-5").unwrap().rates.output, 20.0);
+        assert_eq!(price("claude-opus-5").unwrap().rates.input, 5.0);
+        assert_eq!(price("claude-haiku-4-5-20251001").unwrap().name, "Claude Haiku 4.5");
+        assert_eq!(price("claude-opus-5-5[1m]").unwrap().name, "Claude Opus 5.5");
+        assert!(price("claude-opus-4-9").is_none());
+        assert!(price("gpt-5-codex").is_none());
+        let one = Tokens { input: 1_000_000, ..Tokens::default() };
+        assert_eq!(cost("claude-opus-5-5", &one), Some(4.0));
+        assert_eq!(cost("mystery-model", &one), None);
+        // Haiku 5.5: over 100,000 prompt tokens, the long prices.
+        let short = Tokens { input: 100_000, ..Tokens::default() };
+        let long = Tokens { input: 100_001, ..Tokens::default() };
+        assert!((cost("claude-haiku-5-5", &short).unwrap() - 0.01).abs() < 1e-9);
+        assert!((cost("claude-haiku-5-5", &long).unwrap() - 0.0500005).abs() < 1e-9);
+    }
+
+    #[test]
+    fn transcripts_count_each_message_once() {
+        let text = [
+            r#"{"type":"user","message":{"role":"user","content":"hi"}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-04T10:00:00Z","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-04T10:00:01Z","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":5,"cache_creation_input_tokens":100,"cache_read_input_tokens":1000}}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-04T10:01:00Z","message":{"id":"msg_2","model":"claude-opus-5-5","usage":{"input_tokens":1,"output_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4},"cache_creation_input_tokens":7}}}"#,
+            r#"{"type":"assistant","message":{"id":"msg_3","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}}"#,
+            "not json",
+        ]
+        .join("\n");
+        let messages = read_transcript(&text);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(
+            messages[0].tokens,
+            Tokens { input: 10, output: 5, cache_write_5m: 100, cache_write_1h: 0, cache_read: 1000 }
+        );
+        assert_eq!(
+            messages[1].tokens,
+            Tokens { input: 1, output: 2, cache_write_5m: 3, cache_write_1h: 4, cache_read: 0 }
+        );
+    }
+
+    #[test]
+    fn scan_files_months_and_writes_only_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("kitsune");
+        let sessions = company.join("projects/booking/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let transcript = dir.path().join("t.jsonl");
+        let message = |id: &str, out: u64| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"2026-12-04T10:00:00Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":1000000,"output_tokens":{out}}}}}}}"#
+            )
+        };
+        std::fs::write(&transcript, message("m1", 1_000_000) + "\n").unwrap();
+        let session = format!(
+            "{}\n{}\n",
+            r#"{"ts":"2026-12-04T09:59:00Z","event":"start","session":"s1","agent":"claude","fox":"wren","worktree":"/x","cmd":"claude"}"#,
+            serde_json::json!({"ts":"2026-12-04T09:59:01Z","event":"transcript","path":transcript})
+        );
+        std::fs::write(sessions.join("s1.jsonl"), session).unwrap();
+        let mut scanner = Scanner::default();
+        assert_eq!(scanner.update(&company), vec!["2026-12".to_string()]);
+        assert!(scanner.update(&company).is_empty(), "nothing changed, nothing written");
+        let lines = read_month(&company, "2026-12");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].fox.as_deref(), Some("wren"));
+        assert_eq!(lines[0].usd, Some(24.0));
+        std::fs::write(&transcript, message("m1", 1_000_000) + "\n" + &message("m2", 0) + "\n").unwrap();
+        assert_eq!(scanner.update(&company).len(), 1);
+        assert_eq!(spend_by_fox(&company, "2026-12")["wren"], 28.0);
+    }
+
+    #[test]
+    fn budget_settings_and_raise() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fox.toml");
+        std::fs::write(&path, "name = \"Wren\"\n[budget]\nmonthly_usd = 60\n").unwrap();
+        assert_eq!(
+            budget_settings(&path),
+            Some(BudgetSettings { monthly_usd: 60.0, soft_alert_pct: 80, hard_stop: true })
+        );
+        std::fs::write(&path, "[budget]\nmonthly_usd = 0\n").unwrap();
+        assert_eq!(budget_settings(&path), None);
+        assert_eq!(suggested_raise(60.0), 90.0);
+        assert_eq!(suggested_raise(300.0), 450.0);
+        assert_eq!(suggested_raise(75.0), 110.0);
+    }
+}

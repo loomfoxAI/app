@@ -168,7 +168,7 @@ mod tests {
             role: None,
             portrait: None,
             path: dir.path().join("nowhere"),
-            budget: None,
+            ..Fox::default()
         };
         let scope = Scope::new(globe, Some(&bare), Some(&fox));
         assert!(scope.skills().iter().all(|skill| skill.level == Level::Globe));

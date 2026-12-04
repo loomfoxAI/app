@@ -20,6 +20,22 @@
 //! [portrait]
 //! file = ""
 //! ```
+//!
+//! and, when set, the fields Companies mode uses:
+//!
+//! ```toml
+//! status = "pending"          # a hire waiting for your approval: can't take tasks or start
+//! paused_reason = "budget"    # paused at its monthly budget's hard stop
+//!
+//! [budget]
+//! monthly_usd = 60            # API-equivalent dollars a month
+//! soft_alert_pct = 80         # Needs you tells you once a month at this share (default 80)
+//! hard_stop = true            # pause its sessions at the limit (default true)
+//!
+//! [permissions]
+//! may_propose_foxes = true            # may ask you to hire (always your approval; default true)
+//! may_publish_without_asking = false  # else `loomfox approval request` first (default false)
+//! ```
 
 use std::path::{Path, PathBuf};
 
@@ -45,6 +61,11 @@ pub struct NewFox {
     pub memory: String,
     /// Saved as `portrait.{ext}` and named in `fox.toml`.
     pub portrait: Option<Portrait>,
+    /// A hire waiting for your approval (`status = "pending"`).
+    pub pending: bool,
+    pub connectors: Vec<String>,
+    /// `[budget] monthly_usd`, whole dollars.
+    pub budget_usd: Option<u32>,
 }
 
 /// Largest portrait file accepted.
@@ -282,14 +303,138 @@ pub fn set_name(company: &Path, id: &str, name: &str) -> Result<(), String> {
 pub fn fox_toml(fox: &NewFox) -> String {
     let quote = |value: &str| toml::Value::String(value.to_string()).to_string();
     let reports_to = if fox.reports_to.is_empty() { GOD } else { fox.reports_to.as_str() };
-    format!(
-        "name = {}\nrole = {}\nreports_to = {}\nmodel = {}\n\
-         # Connectors this fox may use, from the company or the globe.\nconnectors = []\n\n[portrait]\nfile = \"\"\n",
+    let connectors: Vec<String> = fox.connectors.iter().map(|c| quote(c)).collect();
+    let mut out = format!(
+        "name = {}\nrole = {}\nreports_to = {}\nmodel = {}\n{}\
+         # Connectors this fox may use, from the company or the globe.\nconnectors = [{}]\n\n[portrait]\nfile = \"\"\n",
         quote(&fox.name),
         quote(&fox.role),
         quote(reports_to),
         quote(&fox.model),
-    )
+        if fox.pending { "status = \"pending\"\n" } else { "" },
+        connectors.join(", "),
+    );
+    if let Some(usd) = fox.budget_usd {
+        out.push_str(&format!("\n[budget]\nmonthly_usd = {usd}\n"));
+    }
+    out
+}
+
+/// Marks fox `id` as a hire waiting for approval, or clears that.
+pub fn set_pending(company: &Path, id: &str, pending: bool) -> Result<(), String> {
+    let path = fox_dir(company, id)?.join("fox.toml");
+    if pending { set_top_level(&path, "status", "pending") } else { remove_top_level(&path, "status") }
+}
+
+/// Moves the folder of a fox still waiting for approval to `trash` (a declined hire). Refuses a
+/// fox that is not pending, so a decline can't remove a working fox.
+pub fn trash_pending(company: &Path, id: &str, trash: &Path) -> Result<(), String> {
+    let dir = fox_dir(company, id)?;
+    if crate::read_toml_str(&dir.join("fox.toml"), "status").as_deref() != Some("pending") {
+        return Err(format!("{id} is not waiting for approval; it was left alone."));
+    }
+    std::fs::create_dir_all(trash).map_err(|error| format!("{}: {error}", trash.display()))?;
+    let taken: Vec<String> = crate::list_dir(trash).into_iter().map(|entry| entry.name).collect();
+    let target = trash.join(unique_id(&format!("fox-{id}"), &taken));
+    std::fs::rename(&dir, &target).map_err(|error| format!("Could not move {} to the Trash: {error}", dir.display()))
+}
+
+/// Sets who fox `id` reports to: [`GOD`] (you) or another fox's id.
+pub fn set_reports_to(company: &Path, id: &str, to: &str) -> Result<(), String> {
+    if to != GOD {
+        fox_dir(company, to).map_err(|_| format!("There is no fox {to} to report to."))?;
+        if to == id {
+            return Err("A fox can't report to itself.".into());
+        }
+    }
+    set_top_level(&fox_dir(company, id)?.join("fox.toml"), "reports_to", to)
+}
+
+/// Sets or clears `paused_reason` (`"budget"`).
+pub fn set_paused_reason(company: &Path, id: &str, reason: Option<&str>) -> Result<(), String> {
+    let path = fox_dir(company, id)?.join("fox.toml");
+    match reason {
+        Some(reason) => set_top_level(&path, "paused_reason", reason),
+        None => remove_top_level(&path, "paused_reason"),
+    }
+}
+
+/// Sets `[budget] monthly_usd`.
+pub fn set_monthly_budget(company: &Path, id: &str, usd: f64) -> Result<(), String> {
+    if !(usd.is_finite() && usd > 0.0) {
+        return Err("A budget is a number of dollars above 0.".into());
+    }
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "monthly_usd", toml::Value::Float(usd))
+}
+
+/// Sets a `[permissions]` switch.
+pub fn set_permission(company: &Path, id: &str, key: &str, on: bool) -> Result<(), String> {
+    if !matches!(key, "may_propose_foxes" | "may_publish_without_asking") {
+        return Err(format!("Unknown permission {key}."));
+    }
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "permissions", key, toml::Value::Boolean(on))
+}
+
+/// Removes the top-level `key` line (before the first table), if there is one.
+pub(crate) fn remove_top_level(path: &Path, key: &str) -> Result<(), String> {
+    let text = crate::read_regular(path).unwrap_or_default();
+    let mut lines: Vec<&str> = text.lines().collect();
+    let end = lines.iter().position(|l| l.trim_start().starts_with('[')).unwrap_or(lines.len());
+    let Some(i) = lines[..end].iter().position(|l| l.contains('=') && l.split('=').next().unwrap_or("").trim() == key)
+    else {
+        return Ok(());
+    };
+    lines.remove(i);
+    let mut out = lines.join("\n");
+    out.push('\n');
+    crate::write_atomic(path, out.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Writes `key = value` inside `[table]` of a TOML file, adding the table at the end if it is
+/// missing; the other lines and comments are kept.
+pub(crate) fn set_table_value(path: &Path, table: &str, key: &str, value: toml::Value) -> Result<(), String> {
+    let text = crate::read_regular(path).unwrap_or_default();
+    crate::write_atomic(path, with_table_value(&text, table, key, value).as_bytes())
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn with_table_value(text: &str, table: &str, key: &str, value: toml::Value) -> String {
+    let line = format!("{key} = {value}");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let header = format!("[{table}]");
+    match lines.iter().position(|l| l.trim() == header) {
+        Some(start) => {
+            let end = lines[start + 1..]
+                .iter()
+                .position(|l| l.trim_start().starts_with('['))
+                .map(|i| start + 1 + i)
+                .unwrap_or(lines.len());
+            match lines[start + 1..end]
+                .iter()
+                .position(|l| l.contains('=') && l.split('=').next().unwrap_or("").trim() == key)
+            {
+                Some(i) => lines[start + 1 + i] = line,
+                None => {
+                    // After the table's last non-blank line.
+                    let mut at = end;
+                    while at > start + 1 && lines[at - 1].trim().is_empty() {
+                        at -= 1;
+                    }
+                    lines.insert(at, line);
+                },
+            }
+        },
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(header);
+            lines.push(line);
+        },
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 /// Creates `foxes/{name}/` in the company folder. Fails without writing anything if the name is
@@ -335,6 +480,65 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
         crate::fs::copy_fresh(&source, &target).map_err(|error| format!("copying skill {}: {error}", skill.name))?;
     }
     Ok(dir)
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    #[test]
+    fn table_values_are_set_in_place() {
+        let text = "name = \"Wren\"\n\n[portrait]\nfile = \"\"\n";
+        let once = with_table_value(text, "budget", "monthly_usd", toml::Value::Float(60.0));
+        assert!(once.ends_with("[budget]\nmonthly_usd = 60.0\n"), "{once}");
+        let twice = with_table_value(&once, "budget", "monthly_usd", toml::Value::Float(90.0));
+        assert_eq!(twice.matches("monthly_usd").count(), 1);
+        let more = with_table_value(&twice, "budget", "hard_stop", toml::Value::Boolean(false));
+        let table: toml::Table = more.parse().unwrap();
+        assert_eq!(table["budget"]["monthly_usd"].as_float(), Some(90.0));
+        assert_eq!(table["budget"]["hard_stop"].as_bool(), Some(false));
+        assert_eq!(table["portrait"]["file"].as_str(), Some(""));
+    }
+
+    #[test]
+    fn pending_hires_and_reporting_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("kitsune");
+        std::fs::create_dir_all(&company).unwrap();
+        create_fox(&company, &NewFox { name: "Piper".into(), ..NewFox::default() }).unwrap();
+        let new = NewFox {
+            name: "Translator".into(),
+            reports_to: "piper".into(),
+            pending: true,
+            budget_usd: Some(40),
+            connectors: vec!["Google Drive (read)".into()],
+            ..NewFox::default()
+        };
+        let made = create_fox(&company, &new).unwrap();
+        let toml = made.join("fox.toml");
+        assert_eq!(crate::read_toml_str(&toml, "status").as_deref(), Some("pending"));
+        set_pending(&company, "translator", false).unwrap();
+        assert_eq!(crate::read_toml_str(&toml, "status"), None);
+        let text = std::fs::read_to_string(&toml).unwrap();
+        assert!(
+            text.contains("connectors = [\"Google Drive (read)\"]") && text.contains("monthly_usd = 40\n"),
+            "{text}"
+        );
+        // Only a pending fox goes to the Trash on decline.
+        let trash = dir.path().join("trash");
+        assert!(trash_pending(&company, "piper", &trash).is_err());
+        set_pending(&company, "translator", true).unwrap();
+        trash_pending(&company, "translator", &trash).unwrap();
+        assert!(!made.exists() && trash.join("fox-translator").is_dir());
+        assert!(set_reports_to(&company, "piper", "piper").is_err());
+        assert!(set_reports_to(&company, "piper", "nobody").is_err());
+        set_reports_to(&company, "piper", GOD).unwrap();
+        set_paused_reason(&company, "piper", Some("budget")).unwrap();
+        let piper = company.join("foxes/piper/fox.toml");
+        assert_eq!(crate::read_toml_str(&piper, "paused_reason").as_deref(), Some("budget"));
+        set_paused_reason(&company, "piper", None).unwrap();
+        assert_eq!(crate::read_toml_str(&piper, "paused_reason"), None);
+    }
 }
 
 #[cfg(test)]
@@ -578,6 +782,7 @@ mod tests {
             skills,
             memory: "Likes small diffs.".into(),
             portrait: None,
+            ..NewFox::default()
         };
         let created = create_fox(&company.path, &fox).unwrap();
 

@@ -48,6 +48,11 @@ pub enum SessionEvent {
     Exit {
         code: Option<i32>,
     },
+    /// The agent's own transcript (Claude Code's `transcript_path`), where its token usage is
+    /// read from. Written once per path.
+    Transcript {
+        path: String,
+    },
 }
 
 /// One line of a session file.

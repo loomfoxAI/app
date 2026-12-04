@@ -1,0 +1,554 @@
+//! Approvals: `companies/{c}/approvals/{n}-{slug}.md`, one file per decision a fox asks you to make.
+//!
+//! ```text
+//! +++
+//! kind = "publish"                    # publish, hire, budget or decision
+//! title = "Publish Episode 15 to YouTube"
+//! summary = "Eight-minute episode, three acts."
+//! on_approval = "Bram uploads it as public and posts the link."
+//! risks = "Uses a music clip with an unconfirmed licence."
+//! requested_by = "piper"              # a fox id
+//! channel = "episode-15"              # optional links
+//! project = "booking"
+//! task = "3"
+//! files = ["script-ep15.md"]          # relative to the company folder
+//! decide_by = "2026-12-11T18:00:00Z"  # optional
+//! status = "pending"                  # pending, approved, changes_requested, declined or snoozed
+//! snoozed_until = "…"                 # with snoozed
+//! asked = "piper"                     # a fox asked to recommend
+//! decision_note = "…"
+//! decided_at = "…"
+//! created = "…"
+//!
+//! [hire]                              # kind = "hire" only: the proposed fox
+//! fox = "translator"                  # its id; the folder exists with status = "pending"
+//! name = "Translator"
+//! role = "Translator"
+//! reports_to = "piper"
+//! skills = ["subtitles", "glossary"]
+//! connectors = ["Google Drive (read)"]
+//! budget_usd = 40
+//! why = "Episodes 16–20 need Japanese and Korean subtitles."
+//! +++
+//!
+//! Anything else the fox wants you to read, in markdown.
+//! ```
+//!
+//! Like tasks, new files are created exclusively and changes re-read the file and replace it
+//! atomically ([`crate::write_atomic`]: a symlink in the folder is replaced, never written
+//! through).
+//!
+//! Hiring: when a fox asks for a new fox, the fox's folder is made at once with
+//! `status = "pending"` (it shows in the org chart as waiting for you, and can't be given tasks
+//! or started). Approving clears the status; declining moves the folder to the Trash.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::time;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Publish,
+    Hire,
+    Budget,
+    #[default]
+    Decision,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Self::Publish, Self::Hire, Self::Budget, Self::Decision];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Publish => "publish",
+            Self::Hire => "hire",
+            Self::Budget => "budget",
+            Self::Decision => "decision",
+        }
+    }
+
+    /// The verb on the approve button: "Approve and publish", "Approve hire", …
+    pub fn approve_label(self) -> &'static str {
+        match self {
+            Self::Publish => "Approve and publish",
+            Self::Hire => "Approve hire",
+            Self::Budget => "Approve and raise",
+            Self::Decision => "Approve",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+            .ok_or_else(|| format!("An approval's kind is publish, hire, budget or decision, not {text}."))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    #[default]
+    Pending,
+    Approved,
+    ChangesRequested,
+    Declined,
+    Snoozed,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::ChangesRequested => "changes_requested",
+            Self::Declined => "declined",
+            Self::Snoozed => "snoozed",
+        }
+    }
+
+    /// "Waiting for you", "Approved", …
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Waiting for you",
+            Self::Approved => "Approved",
+            Self::ChangesRequested => "Changes requested",
+            Self::Declined => "Declined",
+            Self::Snoozed => "Snoozed",
+        }
+    }
+
+    /// Decided: nothing more to do.
+    pub fn decided(self) -> bool {
+        matches!(self, Self::Approved | Self::ChangesRequested | Self::Declined)
+    }
+}
+
+/// The fox a hire approval proposes.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Hire {
+    pub fox: String,
+    pub name: String,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default)]
+    pub reports_to: String,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub connectors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<f64>,
+    #[serde(default)]
+    pub why: String,
+}
+
+/// The front matter, as stored.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Meta {
+    kind: Kind,
+    title: String,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    on_approval: String,
+    #[serde(default)]
+    risks: String,
+    #[serde(default)]
+    requested_by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decide_by: Option<String>,
+    #[serde(default)]
+    status: Status,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snoozed_until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decision_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    decided_at: Option<String>,
+    #[serde(default)]
+    created: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hire: Option<Hire>,
+}
+
+/// An approval, read from its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Approval {
+    pub n: u32,
+    /// `{n}-{slug}`.
+    pub stem: String,
+    pub kind: Kind,
+    pub title: String,
+    pub summary: String,
+    pub on_approval: String,
+    pub risks: String,
+    pub requested_by: String,
+    pub channel: Option<String>,
+    pub project: Option<String>,
+    pub task: Option<String>,
+    pub files: Vec<String>,
+    pub decide_by: Option<String>,
+    pub status: Status,
+    pub snoozed_until: Option<String>,
+    pub asked: Option<String>,
+    pub decision_note: Option<String>,
+    pub decided_at: Option<String>,
+    pub created: String,
+    pub hire: Option<Hire>,
+    pub body: String,
+    pub file: PathBuf,
+}
+
+impl Approval {
+    /// Waiting on you now: pending, or snoozed until a time that has passed.
+    pub fn waiting(&self, now: u64) -> bool {
+        match self.status {
+            Status::Pending => true,
+            Status::Snoozed => !self.snoozed(now),
+            _ => false,
+        }
+    }
+
+    /// Snoozed and not due yet.
+    pub fn snoozed(&self, now: u64) -> bool {
+        self.status == Status::Snoozed
+            && self.snoozed_until.as_deref().and_then(time::parse_rfc3339).is_some_and(|until| until > now)
+    }
+}
+
+/// What a new approval starts with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewApproval {
+    pub kind: Kind,
+    pub title: String,
+    pub summary: String,
+    pub on_approval: String,
+    pub risks: String,
+    pub requested_by: String,
+    pub channel: Option<String>,
+    pub project: Option<String>,
+    pub task: Option<String>,
+    pub files: Vec<String>,
+    pub decide_by: Option<String>,
+    pub hire: Option<Hire>,
+    pub body: String,
+}
+
+pub fn dir(company: &Path) -> PathBuf {
+    company.join("approvals")
+}
+
+fn parse_name(name: &str) -> Option<(u32, String)> {
+    let stem = name.strip_suffix(".md")?;
+    let (n, slug) = stem.split_once('-')?;
+    let n: u32 = n.parse().ok()?;
+    (!slug.is_empty() && n > 0).then(|| (n, stem.to_string()))
+}
+
+fn parse_file(text: &str) -> Option<(Meta, String)> {
+    let rest = text.strip_prefix("+++\n").or_else(|| text.strip_prefix("+++\r\n"))?;
+    let end = rest.find("\n+++")?;
+    let meta: Meta = toml::from_str(&rest[..end]).ok()?;
+    let body = rest[end + 4..].trim_start_matches(['\r', '\n']).trim_end().to_string();
+    Some((meta, body))
+}
+
+fn render(meta: &Meta, body: &str) -> Result<String, String> {
+    let toml = toml::to_string(meta).map_err(|error| error.to_string())?;
+    let body = body.trim();
+    Ok(if body.is_empty() { format!("+++\n{toml}+++\n") } else { format!("+++\n{toml}+++\n\n{body}\n") })
+}
+
+fn from(n: u32, stem: String, meta: Meta, body: String, file: PathBuf) -> Approval {
+    Approval {
+        n,
+        stem,
+        kind: meta.kind,
+        title: meta.title,
+        summary: meta.summary,
+        on_approval: meta.on_approval,
+        risks: meta.risks,
+        requested_by: meta.requested_by,
+        channel: meta.channel,
+        project: meta.project,
+        task: meta.task,
+        files: meta.files,
+        decide_by: meta.decide_by,
+        status: meta.status,
+        snoozed_until: meta.snoozed_until,
+        asked: meta.asked,
+        decision_note: meta.decision_note,
+        decided_at: meta.decided_at,
+        created: meta.created,
+        hire: meta.hire,
+        body,
+        file,
+    }
+}
+
+/// The company's approvals by number. Files that don't parse (or are symlinks) are skipped.
+pub fn list(company: &Path) -> Vec<Approval> {
+    let mut out: Vec<Approval> = crate::list_dir(&dir(company))
+        .into_iter()
+        .filter(|entry| !entry.is_dir)
+        .filter_map(|entry| {
+            let (n, stem) = parse_name(&entry.name)?;
+            let (meta, body) = crate::read_regular(&entry.path).as_deref().and_then(parse_file)?;
+            Some(from(n, stem, meta, body, entry.path))
+        })
+        .collect();
+    out.sort_by_key(|approval| approval.n);
+    out
+}
+
+/// One approval by number (`3`) or stem (`3-publish-episode-15`).
+pub fn get(company: &Path, key: &str) -> Result<Approval, String> {
+    let key = key.trim().trim_start_matches('#');
+    list(company)
+        .into_iter()
+        .find(|approval| approval.n.to_string() == key || approval.stem == key)
+        .ok_or_else(|| format!("No approval {key}; see `loomfox approval list`."))
+}
+
+fn one_line(label: &str, text: &str) -> Result<(), String> {
+    if text.chars().any(char::is_control) {
+        return Err(format!("The {label} can't have line breaks."));
+    }
+    Ok(())
+}
+
+/// Files a new approval as pending, numbered one past the highest so far.
+pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
+    let title = new.title.trim();
+    if title.is_empty() {
+        return Err("Give the approval a title.".into());
+    }
+    one_line("title", title)?;
+    if let Some(decide_by) = &new.decide_by
+        && time::parse_rfc3339(decide_by).is_none()
+    {
+        return Err(format!("--decide-by takes a date and time like 2026-12-11T18:00:00Z, not {decide_by}."));
+    }
+    for file in &new.files {
+        let path = Path::new(file);
+        if path.is_absolute() || path.components().any(|part| matches!(part, std::path::Component::ParentDir)) {
+            return Err(format!("Name files relative to the company folder, without `..`: {file}"));
+        }
+    }
+    if new.kind == Kind::Hire && new.hire.is_none() {
+        return Err("A hire approval needs the proposed fox.".into());
+    }
+    let dir = dir(company);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let clean = |text: &str| text.trim().to_string();
+    let some = |value: &Option<String>| value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let meta = Meta {
+        kind: new.kind,
+        title: title.to_string(),
+        summary: clean(&new.summary),
+        on_approval: clean(&new.on_approval),
+        risks: clean(&new.risks),
+        requested_by: clean(&new.requested_by),
+        channel: some(&new.channel),
+        project: some(&new.project),
+        task: some(&new.task),
+        files: new.files.clone(),
+        decide_by: some(&new.decide_by),
+        status: Status::Pending,
+        created: time::now(),
+        hire: new.hire.clone(),
+        ..Meta::default()
+    };
+    let text = render(&meta, &new.body)?;
+    let slug = crate::fox::slug_or(title, "approval");
+    let slug: String = slug.chars().take(48).collect::<String>().trim_end_matches(['-', '_']).to_string();
+    let mut n =
+        crate::list_dir(&dir).iter().filter_map(|entry| parse_name(&entry.name)).map(|(n, _)| n).max().unwrap_or(0);
+    loop {
+        n += 1;
+        let stem = format!("{n}-{slug}");
+        let path = dir.join(format!("{stem}.md"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(text.as_bytes()).and_then(|_| file.sync_all()).map_err(|error| error.to_string())?;
+                return Ok(from(n, stem, meta, new.body.trim().to_string(), path));
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+}
+
+/// Re-reads the approval's file, applies `change`, and writes it back atomically.
+fn update(approval: &Approval, change: impl FnOnce(&mut Meta)) -> Result<Approval, String> {
+    let (mut meta, body) = crate::read_regular(&approval.file)
+        .as_deref()
+        .and_then(parse_file)
+        .ok_or_else(|| format!("{} can't be read as an approval.", approval.file.display()))?;
+    change(&mut meta);
+    crate::write_atomic(&approval.file, render(&meta, &body)?.as_bytes())
+        .map_err(|error| format!("{}: {error}", approval.file.display()))?;
+    Ok(from(approval.n, approval.stem.clone(), meta, body, approval.file.clone()))
+}
+
+/// Records your decision. `Approved`, `ChangesRequested` or `Declined`; a decided approval
+/// can't be decided again. For a hire, approving makes the pending fox a normal one and
+/// declining moves its folder to the Trash (`trash`).
+pub fn decide(
+    company: &Path,
+    approval: &Approval,
+    status: Status,
+    note: Option<&str>,
+    trash: Option<&Path>,
+) -> Result<Approval, String> {
+    if !status.decided() {
+        return Err("Decide with approve, request-changes or decline.".into());
+    }
+    let current = get(company, &approval.n.to_string())?;
+    if current.status.decided() {
+        return Err(format!("Approval {} was already decided: {}.", current.n, current.status.label().to_lowercase()));
+    }
+    if let (Kind::Hire, Some(hire)) = (current.kind, &current.hire) {
+        match status {
+            Status::Approved => crate::fox::set_pending(company, &hire.fox, false)?,
+            Status::Declined => {
+                if let Some(trash) = trash {
+                    crate::fox::trash_pending(company, &hire.fox, trash)?;
+                }
+            },
+            _ => {},
+        }
+    }
+    let note = note.map(str::trim).filter(|note| !note.is_empty()).map(str::to_string);
+    update(&current, |meta| {
+        meta.status = status;
+        meta.decision_note = note;
+        meta.decided_at = Some(time::now());
+        meta.snoozed_until = None;
+    })
+}
+
+/// Puts the approval aside until `until` (RFC 3339); it comes back by itself then.
+pub fn snooze(approval: &Approval, until: &str) -> Result<Approval, String> {
+    if approval.status.decided() {
+        return Err(format!("Approval {} is already decided.", approval.n));
+    }
+    if time::parse_rfc3339(until).is_none() {
+        return Err(format!("Snooze until a date and time like 2026-12-11T09:00:00Z, not {until}."));
+    }
+    update(approval, |meta| {
+        meta.status = Status::Snoozed;
+        meta.snoozed_until = Some(until.to_string());
+    })
+}
+
+/// Notes that `fox` was asked to recommend.
+pub fn mark_asked(approval: &Approval, fox: &str) -> Result<Approval, String> {
+    update(approval, |meta| meta.asked = Some(fox.to_string()))
+}
+
+/// The pending hire approval for `fox`, if one is open.
+pub fn hire_for(company: &Path, fox: &str) -> Option<Approval> {
+    list(company).into_iter().find(|approval| {
+        approval.kind == Kind::Hire
+            && !approval.status.decided()
+            && approval.hire.as_ref().is_some_and(|hire| hire.fox == fox)
+    })
+}
+
+/// Changes the proposed fox of an open hire approval (Edit before hiring).
+pub fn edit_hire(approval: &Approval, hire: Hire) -> Result<Approval, String> {
+    if approval.status.decided() {
+        return Err(format!("Approval {} is already decided.", approval.n));
+    }
+    update(approval, |meta| meta.hire = Some(hire))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn new(title: &str) -> NewApproval {
+        NewApproval {
+            kind: Kind::Publish,
+            title: title.into(),
+            summary: "Eight-minute episode.".into(),
+            on_approval: "Bram uploads it.".into(),
+            risks: "A music clip.".into(),
+            requested_by: "piper".into(),
+            files: vec!["script-ep15.md".into()],
+            decide_by: Some("2026-12-11T18:00:00Z".into()),
+            ..NewApproval::default()
+        }
+    }
+
+    #[test]
+    fn create_list_decide() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        let first = create(company, &new("Publish Episode 15 to YouTube")).unwrap();
+        let second = create(company, &new("Publish Episode 16")).unwrap();
+        assert_eq!((first.n, second.n), (1, 2));
+        assert_eq!(first.stem, "1-publish-episode-15-to-youtube");
+        let all = list(company);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].files, vec!["script-ep15.md".to_string()]);
+        assert!(all[0].waiting(0));
+        let done = decide(company, &first, Status::Approved, Some("Go."), None).unwrap();
+        assert_eq!(done.status, Status::Approved);
+        assert_eq!(done.decision_note.as_deref(), Some("Go."));
+        assert!(decide(company, &first, Status::Declined, None, None).unwrap_err().contains("already decided"));
+        assert_eq!(get(company, "1").unwrap().status, Status::Approved);
+    }
+
+    #[test]
+    fn snoozed_returns_when_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = create(dir.path(), &new("Publish")).unwrap();
+        let snoozed = snooze(&made, "2026-12-05T09:00:00Z").unwrap();
+        let before = time::parse_rfc3339("2026-12-05T08:00:00Z").unwrap();
+        let after = time::parse_rfc3339("2026-12-05T10:00:00Z").unwrap();
+        assert!(snoozed.snoozed(before) && !snoozed.waiting(before));
+        assert!(!snoozed.snoozed(after) && snoozed.waiting(after));
+        assert!(snooze(&made, "tomorrow").is_err());
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(create(dir.path(), &new("")).is_err());
+        assert!(create(dir.path(), &NewApproval { files: vec!["../secret".into()], ..new("x") }).is_err());
+        assert!(create(dir.path(), &NewApproval { decide_by: Some("Friday".into()), ..new("x") }).is_err());
+        assert!(create(dir.path(), &NewApproval { kind: Kind::Hire, ..new("x") }).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_file_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let made = create(dir.path(), &new("Publish")).unwrap();
+        let outside = dir.path().join("outside.md");
+        std::fs::write(&outside, std::fs::read_to_string(&made.file).unwrap()).unwrap();
+        std::fs::remove_file(&made.file).unwrap();
+        std::os::unix::fs::symlink(&outside, &made.file).unwrap();
+        // A symlink is not listed, so it can't be decided through.
+        assert!(list(dir.path()).is_empty());
+        assert!(decide(dir.path(), &made, Status::Approved, None, None).is_err());
+        assert!(std::fs::read_to_string(&outside).unwrap().contains("status = \"pending\""));
+    }
+}

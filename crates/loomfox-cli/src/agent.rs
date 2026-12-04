@@ -158,6 +158,27 @@ fn type_into(host: &Arc<Host>, info: &Info, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Types `text` and Enter into the live sessions running as `fox` (agents, not shells), from a
+/// host already running. Returns the sessions it reached.
+pub fn send_to_fox(fox: &str, text: &str) -> Vec<u64> {
+    let Some(host) = running_host() else { return Vec::new() };
+    let mut reached = Vec::new();
+    for info in host.list().unwrap_or_default() {
+        if info.exited.is_none()
+            && info.meta["fox"].as_str() == Some(fox)
+            && info.meta["launch"].as_str().is_some_and(|launch| launch != "shell")
+        {
+            let mut bytes = text.replace(['\n', '\r'], " ").into_bytes();
+            bytes.push(b'\r');
+            if type_into(&host, &info, &bytes).is_ok() {
+                reached.push(info.id);
+            }
+        }
+    }
+    host.close();
+    reached
+}
+
 /// Ends the running sessions in `folder` (a task's, just merged or discarded: their programs'
 /// folder is gone), as the app closes their tabs. Returns how many.
 pub fn end_sessions_in(folder: &std::path::Path) -> usize {
@@ -367,7 +388,14 @@ fn launch_agent(
         .ok_or_else(|| Fail::from(format!("No agent \"{agent_id}\"; see `loomfox agent installed`.")))?;
     let fox = fox.or_else(|| task.as_ref().and_then(|item| item.fox.clone()));
     if let Some(fox) = &fox {
-        here.fox(fox)?;
+        let found = here.assignable(fox)?;
+        if found.paused_reason.as_deref() == Some("budget") {
+            return Err(format!(
+                "{} is paused at its monthly budget; raise the budget in Loomfox (or `loomfox fox set {} --monthly-usd N`) first.",
+                found.name, found.id
+            )
+            .into());
+        }
     }
     let prompt = prompt.or_else(|| {
         task.as_ref().map(|item| {

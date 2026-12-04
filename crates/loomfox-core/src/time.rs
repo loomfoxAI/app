@@ -30,3 +30,81 @@ pub fn civil(secs: u64) -> (String, String) {
 pub fn now() -> String {
     rfc3339(SystemTime::now())
 }
+
+/// Seconds since the Unix epoch for `YYYY-MM-DDTHH:MM:SS` followed by `Z` or `±HH:MM`
+/// (fractions of a second are ignored), or a bare `YYYY-MM-DD` (midnight UTC).
+pub fn parse_rfc3339(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let date = text.get(..10)?;
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (mut secs, rest) = match text.get(10..) {
+        None | Some("") => (0, ""),
+        Some(rest) => {
+            let rest = rest.strip_prefix(['T', 't', ' '])?;
+            let hms = rest.get(..8)?;
+            let mut hms = hms.split(':').map(|part| part.parse::<i64>().ok());
+            let (h, m, s) = (hms.next()??, hms.next()??, hms.next()??);
+            let mut rest = &rest[8..];
+            if let Some(frac) = rest.strip_prefix('.') {
+                rest = frac.trim_start_matches(|ch: char| ch.is_ascii_digit());
+            }
+            (h * 3600 + m * 60 + s, rest)
+        },
+    };
+    match rest {
+        "" | "Z" | "z" => {},
+        offset => {
+            let sign = match offset.chars().next()? {
+                '+' => 1,
+                '-' => -1,
+                _ => return None,
+            };
+            let h: i64 = offset.get(1..3)?.parse().ok()?;
+            let m: i64 = offset.get(4..6)?.parse().ok()?;
+            secs -= sign * (h * 3600 + m * 60);
+        },
+    }
+    // Days from civil, the inverse of [`civil`].
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + secs).ok()
+}
+
+/// Seconds since the Unix epoch, now.
+pub fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// `2026-12` for seconds since the Unix epoch: the month usage is filed under.
+pub fn month_of(secs: u64) -> String {
+    civil(secs).0[..7].to_string()
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_and_offsets() {
+        for secs in [0, 1_764_806_400, 1_798_000_123] {
+            let text = rfc3339(UNIX_EPOCH + std::time::Duration::from_secs(secs));
+            assert_eq!(parse_rfc3339(&text), Some(secs), "{text}");
+        }
+        assert_eq!(parse_rfc3339("2026-12-04T18:00:00+09:00"), parse_rfc3339("2026-12-04T09:00:00Z"));
+        assert_eq!(parse_rfc3339("2026-12-04T09:00:00.123Z"), parse_rfc3339("2026-12-04T09:00:00Z"));
+        assert_eq!(parse_rfc3339("2026-12-04"), parse_rfc3339("2026-12-04T00:00:00Z"));
+        assert_eq!(parse_rfc3339("Friday"), None);
+        assert_eq!(month_of(parse_rfc3339("2026-12-31T23:59:59Z").unwrap()), "2026-12");
+    }
+}

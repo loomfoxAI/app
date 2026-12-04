@@ -57,6 +57,37 @@ impl Here {
         })
     }
 
+    /// The fox `id`, if it can be given tasks: not a hire waiting for approval, and with a whole
+    /// reporting line (see `loomfox_core::org`).
+    pub fn assignable(&self, id: &str) -> Result<Fox> {
+        let fox = self.fox(id)?;
+        match loomfox_core::org::blocked(&self.foxes(), id) {
+            Some(why) => Err(why.into()),
+            None => Ok(fox),
+        }
+    }
+
+    /// The company's and its globe's skills called `names`, for a new fox to copy.
+    pub fn skills_named(&self, names: &[String]) -> Result<Vec<loomfox_core::SkillEntry>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let globe = loomfox_core::Globe {
+            account: self.globe.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default(),
+            path: self.globe.clone(),
+        };
+        let all = loomfox_core::Scope::new(&globe, Some(&self.company), None).skills();
+        names
+            .iter()
+            .map(|name| {
+                all.iter().find(|skill| &skill.name == name).cloned().ok_or_else(|| {
+                    let known: Vec<String> = all.iter().map(|skill| skill.name.clone()).collect();
+                    Fail::from(format!("No skill \"{name}\". Skills: {}.", known.join(", ")))
+                })
+            })
+            .collect()
+    }
+
     /// The project with id `id`.
     pub fn project(&self, id: &str) -> Result<Project> {
         let dir = loomfox_core::project::project_dir(&self.company.path, id)?;
