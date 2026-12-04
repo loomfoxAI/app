@@ -38,8 +38,8 @@ use crate::browser::BrowserView;
 use crate::data::{self, CompanyView, ProjectView, WorktreeRow};
 use crate::fonts;
 use crate::icons::{
-    CHECK, CHEVRON_DOWN, CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH,
-    GLOBE, PLUS, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
+    CHECK, CHEVRON_DOWN, CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, PLUS, SMARTPHONE,
+    SQUARE_TERMINAL, USERS, icon,
 };
 use crate::markdown::MarkdownView;
 use crate::simulator::SimulatorView;
@@ -1498,7 +1498,17 @@ impl Shell {
             Tab::Markdown(view) => Some(view.read(cx).path().to_path_buf()),
             _ => None,
         });
-        self.files.update(cx, |files, cx| files.sync(company, code, active, cx));
+        let known = self.current_company().map_or_else(Default::default, |company| {
+            let mut repos: Vec<PathBuf> = company.rows.iter().map(|row| row.path.clone()).collect();
+            repos.extend(company.projects.iter().filter_map(|project| project.repo.clone()));
+            let managed = company
+                .projects
+                .iter()
+                .flat_map(|project| [Some(project.path.clone()), project.external.clone()])
+                .flatten();
+            crate::files_panel::Known { repos, managed: managed.collect() }
+        });
+        self.files.update(cx, |files, cx| files.sync(company, code, active, known, cx));
         self.files.clone().into_any_element()
     }
 

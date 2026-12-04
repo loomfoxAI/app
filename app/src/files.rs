@@ -180,14 +180,50 @@ pub struct RepoStatus {
     pub ignored: Vec<PathBuf>,
 }
 
-/// The status of the repository holding `dir`, if it is in one.
-pub fn repo_status(dir: &Path) -> Option<RepoStatus> {
-    let top = loomfox_core::git::toplevel(dir).ok()?;
-    let (changes, ignored) = loomfox_core::git::statuses_with_ignored(&top).ok()?;
+/// The status of the known repository at `top` (never one merely found while browsing: a
+/// repository's own config could run programs).
+pub fn repo_status(top: &Path) -> Option<RepoStatus> {
+    let (changes, ignored) = loomfox_core::git::statuses_with_ignored(top).ok()?;
     Some(RepoStatus {
         changes: changes.into_iter().map(|(letter, path)| (letter, top.join(path))).collect(),
         ignored: ignored.into_iter().map(|path| top.join(path.trim_end_matches('/'))).collect(),
     })
+}
+
+/// The known repositories (project code and task folders) to read statuses for: the one holding
+/// `root`, and those inside it whose folder is shown (`root` or open). Any other repository in
+/// the tree is shown without letters.
+pub fn status_targets(root: &Path, known: &[PathBuf], open: &HashSet<PathBuf>) -> Vec<PathBuf> {
+    let mut targets: Vec<PathBuf> = known
+        .iter()
+        .filter(|repo| {
+            root.starts_with(repo)
+                || (repo.starts_with(root)
+                    && repo.parent().is_some_and(|parent| parent == root || open.contains(parent)))
+        })
+        .cloned()
+        .collect();
+    targets.sort();
+    targets.dedup();
+    targets
+}
+
+/// Whether `repo`'s `.git` is a real folder, or a file (a task checkout's) pointing inside one
+/// of `managed`. A symlinked `.git`, or one pointing elsewhere, isn't read.
+pub fn git_dir_ok(repo: &Path, managed: &[PathBuf]) -> bool {
+    let dot_git = repo.join(".git");
+    let Ok(meta) = std::fs::symlink_metadata(&dot_git) else { return false };
+    if meta.is_dir() {
+        return true;
+    }
+    if !meta.is_file() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&dot_git) else { return false };
+    let Some(target) = text.lines().next().and_then(|line| line.strip_prefix("gitdir: ")) else { return false };
+    let target = repo.join(target.trim());
+    let Ok(target) = target.canonicalize() else { return false };
+    managed.iter().filter_map(|root| root.canonicalize().ok()).any(|root| target.starts_with(root))
 }
 
 /// Type-ahead: the first row after `from` (wrapping) whose name starts with `prefix`, ignoring
@@ -556,6 +592,46 @@ mod tests {
         assert_eq!(letters[Path::new("/r/src")], 'M');
         assert_eq!(letters[Path::new("/r/src/z.js")], 'A');
         assert!(!letters.contains_key(Path::new("/")));
+    }
+
+    #[test]
+    fn statuses_only_for_known_repositories() {
+        let root = Path::new("/c");
+        let known =
+            [PathBuf::from("/c/projects/booking/repo"), "/c/projects/booking/work/1-fix".into(), "/elsewhere".into()];
+        // Nothing open: none of them is in view.
+        assert!(status_targets(root, &known, &HashSet::new()).is_empty());
+        let open = HashSet::from([PathBuf::from("/c/projects"), "/c/projects/booking".into()]);
+        assert_eq!(status_targets(root, &known, &open), [PathBuf::from("/c/projects/booking/repo")]);
+        // Inside a known repository, it's read whatever is open.
+        assert_eq!(
+            status_targets(Path::new("/c/projects/booking/repo/src"), &known, &HashSet::new()),
+            [known[0].clone()]
+        );
+    }
+
+    #[test]
+    fn odd_git_folders_are_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed = [dir.path().join("booking")];
+        let repo = dir.path().join("booking/repo");
+        std::fs::create_dir_all(repo.join(".git/worktrees/fix")).unwrap();
+        assert!(git_dir_ok(&repo, &managed));
+        // A task checkout points into the project's repository.
+        let task = dir.path().join("booking/work/fix");
+        std::fs::create_dir_all(&task).unwrap();
+        std::fs::write(task.join(".git"), format!("gitdir: {}\n", repo.join(".git/worktrees/fix").display())).unwrap();
+        assert!(git_dir_ok(&task, &managed));
+        // Pointing outside, a symlink, or nothing at all: not read.
+        let outside = dir.path().join("downloads/tool");
+        std::fs::create_dir_all(outside.join("real.git")).unwrap();
+        std::fs::write(task.join(".git"), format!("gitdir: {}\n", outside.join("real.git").display())).unwrap();
+        assert!(!git_dir_ok(&task, &managed));
+        let linked = dir.path().join("booking/linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(repo.join(".git"), linked.join(".git")).unwrap();
+        assert!(!git_dir_ok(&linked, &managed));
+        assert!(!git_dir_ok(&outside, &managed));
     }
 
     #[test]

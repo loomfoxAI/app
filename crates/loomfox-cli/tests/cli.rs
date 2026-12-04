@@ -369,6 +369,21 @@ fn tasks_from_creation_to_merge_and_discard() {
     assert!(env.fails(&["task", "show", "1;rm"], 1).contains("isn't a task number"));
     assert!(env.ok(&["task", "diff", "1"]).contains("+export const zone = \"UTC\";"));
 
+    // A repository's config can't make `task diff` run a program.
+    let marker = env.home.join("pwned");
+    let script = env.home.join("hook.sh");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let script = script.to_str().unwrap();
+    for (key, value) in [("core.fsmonitor", script), ("diff.external", script), ("core.pager", script)] {
+        git(&folder, &["config", key, value]);
+    }
+    assert!(env.ok(&["task", "diff", "1"]).contains("+export const zone = \"UTC\";"));
+    assert!(!marker.exists(), "the repository's config ran a program");
+    for key in ["core.fsmonitor", "diff.external", "core.pager"] {
+        git(&folder, &["config", "--unset", key]);
+    }
+
     // Uncommitted work: merge refuses, then commits it with --commit-all.
     assert!(env.fails(&["task", "merge", "1"], 1).contains("uncommitted changes: time.js"));
     let merged = env.json(&["task", "merge", "1", "--commit-all"]);

@@ -122,14 +122,74 @@ pub fn parse_status(text: &str) -> GitStatus {
     status
 }
 
+/// Whether a repository's hooks may run: only for what the user started themselves (a merge,
+/// its commit); never for the app's own background calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hooks {
+    Off,
+    User,
+}
+
+/// Settings that would let a repository's own config run a program: they are overridden on
+/// every call, so browsing into a downloaded repository can't run code.
+const HARDENED: [&str; 8] =
+    ["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "protocol.ext.allow=never"];
+/// Subcommands that only read, so take no optional locks.
+const READS: [&str; 9] =
+    ["status", "rev-parse", "log", "diff", "show", "rev-list", "merge-base", "ls-files", "check-ref-format"];
+
+/// The one way Loomfox runs git (app and CLI): hardened config overrides (and hooks off unless
+/// [`Hooks::User`]), no system config, no prompts, no optional locks for reads, and no external
+/// diff programs or text conversions for `diff`, `log` and `show`.
+pub fn command(dir: Option<&Path>, args: &[&str], hooks: Hooks) -> Command {
+    let mut command = Command::new("git");
+    if let Some(dir) = dir {
+        command.arg("-C").arg(dir);
+    }
+    // The subcommand: the first argument not part of a leading `-c key=value`.
+    let mut ix = 0;
+    while ix < args.len() && args[ix] == "-c" {
+        ix += 2;
+    }
+    let sub = args.get(ix).copied().unwrap_or_default();
+    command.args(HARDENED);
+    // A clone has no repository config yet; it keeps the user's helper, so private repositories
+    // over HTTPS still clone.
+    if sub != "clone" {
+        command.args(["-c", "credential.helper="]);
+    }
+    if hooks == Hooks::Off {
+        command.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    let read = READS.contains(&sub) || (sub == "worktree" && args.get(ix + 1) == Some(&"list"));
+    if read {
+        command.arg("--no-optional-locks");
+    }
+    command.args(&args[..(ix + 1).min(args.len())]);
+    if matches!(sub, "diff" | "log" | "show") {
+        command.args(["--no-ext-diff", "--no-textconv"]);
+    }
+    command.args(args.get(ix + 1..).unwrap_or_default());
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(std::process::Stdio::null());
+    command
+}
+
 /// Runs git in `dir` and returns stdout, or stderr (trimmed) as the error.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|error| format!("could not run git: {error}"))?;
+    run(dir, args, Hooks::Off)
+}
+
+/// Like [`git`], with the repository's hooks, for what the user started.
+fn git_user(dir: &Path, args: &[&str]) -> Result<String, String> {
+    run(dir, args, Hooks::User)
+}
+
+fn run(dir: &Path, args: &[&str], hooks: Hooks) -> Result<String, String> {
+    let output = command(Some(dir), args, hooks).output().map_err(|error| format!("could not run git: {error}"))?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
@@ -217,12 +277,8 @@ pub fn add_fox_worktree(project: &Path, fox: &str) -> Result<PathBuf, String> {
 
 /// Runs git in `dir`: whether it succeeded, stdout, and stderr (trimmed).
 fn git_output(dir: &Path, args: &[&str]) -> Result<(bool, String, String), String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|error| format!("could not run git: {error}"))?;
+    let output =
+        command(Some(dir), args, Hooks::Off).output().map_err(|error| format!("could not run git: {error}"))?;
     Ok((
         output.status.success(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -230,13 +286,14 @@ fn git_output(dir: &Path, args: &[&str]) -> Result<(bool, String, String), Strin
     ))
 }
 
-/// Commits with the user's git identity, or Loomfox's when git has none configured.
+/// Commits with the user's git identity, or Loomfox's when git has none configured. The
+/// repository's hooks run: commits are made when the user asks.
 fn commit(dir: &Path, args: &[&str]) -> Result<String, String> {
-    match git(dir, args) {
+    match git_user(dir, args) {
         Err(error) if error.contains("tell me who you are") || error.contains("empty ident") => {
             let mut with = vec!["-c", "user.name=Loomfox", "-c", "user.email=loomfox@localhost"];
             with.extend_from_slice(args);
-            git(dir, &with)
+            git_user(dir, &with)
         },
         other => other,
     }
@@ -259,13 +316,10 @@ pub fn clone_repo(url: &str, dir: &Path, progress: &mut dyn FnMut(&str)) -> Resu
     if url.trim().is_empty() || url.starts_with('-') {
         return Err("Enter a repository URL.".into());
     }
-    let mut child = Command::new("git")
-        .args(["clone", "--progress", "--", url])
+    let mut child = command(None, &["clone", "--progress", "--", url], Hooks::Off)
         .arg(dir)
-        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
-        .env("GIT_TERMINAL_PROMPT", "0")
         .spawn()
         .map_err(|error| format!("could not run git: {error}"))?;
     let mut stderr = child.stderr.take().ok_or("could not read git's output")?;
@@ -350,11 +404,6 @@ fn parse_file_statuses(text: &str) -> Vec<(char, String)> {
             Some((letter, path))
         })
         .collect()
-}
-
-/// The top folder of the repository holding `dir`.
-pub fn toplevel(dir: &Path) -> Result<std::path::PathBuf, String> {
-    Ok(std::path::PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n')))
 }
 
 /// Changed files with their letters, and ignored paths.
@@ -454,7 +503,7 @@ pub fn merge_branch(repo: &Path, base: &str, branch: &str, message: &str) -> Res
         .into_iter()
         .find(|tree| tree.branch.as_deref() == Some(base) && tree.path.is_dir());
     match checkout {
-        Some(tree) => git(&tree.path, &["merge", "-q", "--ff-only", &commit_sha]).map_err(|error| {
+        Some(tree) => git_user(&tree.path, &["merge", "-q", "--ff-only", &commit_sha]).map_err(|error| {
             MergeError::Git(format!(
                 "{base} has local changes in {} that the merge would overwrite: {error}",
                 tree.path.display()
@@ -660,5 +709,91 @@ prunable gitdir file points to non-existent location
             ]
         );
         assert_eq!(ignored, ["node_modules/"]);
+    }
+
+    /// A repository whose config would run `script` (which creates `marker`) from status,
+    /// diff and log, as a downloaded one could.
+    fn hostile_repo() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let marker = dir.path().join("pwned");
+        let script = dir.path().join("hook.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::fs::create_dir(&repo).unwrap();
+        let raw = |args: &[&str]| {
+            let out = Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        raw(&["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("calendar.js"), "export const zone = 'UTC';\n").unwrap();
+        raw(&["add", "."]);
+        raw(&["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-qm", "Calendar"]);
+        let script = script.to_string_lossy().into_owned();
+        for (key, value) in [
+            ("core.fsmonitor", script.as_str()),
+            ("diff.external", script.as_str()),
+            ("core.pager", script.as_str()),
+            ("diff.js.textconv", script.as_str()),
+            ("core.hooksPath", dir.path().to_str().unwrap()),
+        ] {
+            raw(&["config", key, value]);
+        }
+        std::fs::write(repo.join(".gitattributes"), "*.js diff=js\n").unwrap();
+        std::fs::write(repo.join("calendar.js"), "export const zone = 'Asia/Tokyo';\n").unwrap();
+        (dir, repo, marker)
+    }
+
+    #[test]
+    fn a_repositorys_config_never_runs_programs() {
+        let (_dir, repo, marker) = hostile_repo();
+        // The trap works on plain git...
+        let out = Command::new("git").arg("-C").arg(&repo).args(["diff"]).output().unwrap();
+        assert!(out.status.success());
+        assert!(marker.exists(), "the fixture should run its script on a plain git diff");
+        std::fs::remove_file(&marker).unwrap();
+        // ...and never through Loomfox's calls.
+        assert!(!file_statuses(&repo).unwrap().is_empty());
+        statuses_with_ignored(&repo).unwrap();
+        status(&repo).unwrap();
+        let diff = diff_from(&repo, "main").unwrap();
+        assert!(diff.iter().any(|file| file.path.contains("calendar.js")), "{diff:?}");
+        commits_between(&repo, "main~0", "main").unwrap();
+        assert!(!marker.exists(), "a repository's config ran a program");
+    }
+
+    #[test]
+    fn the_runner_hardens_every_call() {
+        let args =
+            |command: &Command| command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let diff = args(&command(None, &["diff", "--no-color", "HEAD"], Hooks::Off));
+        let at = |name: &str, list: &[String]| list.iter().position(|arg| arg == name).unwrap();
+        for setting in [
+            "core.fsmonitor=false",
+            "diff.external=",
+            "core.pager=cat",
+            "credential.helper=",
+            "protocol.ext.allow=never",
+            "core.hooksPath=/dev/null",
+        ] {
+            assert!(diff.iter().any(|arg| arg == setting), "{setting}: {diff:?}");
+        }
+        // Global options before the subcommand, diff options after it.
+        assert!(at("--no-optional-locks", &diff) < at("diff", &diff) && at("diff", &diff) < at("--no-ext-diff", &diff));
+        assert!(diff.contains(&"--no-textconv".to_string()));
+        // A merge the user starts keeps their hooks; writes take locks.
+        let merge = args(&command(None, &["merge", "--ff-only", "abc"], Hooks::User));
+        assert!(!merge.iter().any(|arg| arg.starts_with("core.hooksPath") || arg == "--no-optional-locks"));
+        let with_identity = args(&command(None, &["-c", "user.name=Loomfox", "commit", "-q"], Hooks::User));
+        assert_eq!(with_identity[with_identity.len() - 4..], ["-c", "user.name=Loomfox", "commit", "-q"]);
+        let envs: Vec<_> = command(None, &["status"], Hooks::Off)
+            .get_envs()
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            ["GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"]
+                .iter()
+                .all(|key| envs.contains(&key.to_string()))
+        );
     }
 }

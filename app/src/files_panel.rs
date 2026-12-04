@@ -63,12 +63,21 @@ enum Line {
     Input(usize),
 }
 
+/// The repositories the panel may read git statuses for (project code and task folders), and
+/// the folders their `.git` may point into.
+#[derive(Clone, Default, PartialEq)]
+pub struct Known {
+    pub repos: Vec<PathBuf>,
+    pub managed: Vec<PathBuf>,
+}
+
 pub struct FilesPanel {
     company: Option<PathBuf>,
     /// The selected row's code folder, and whether the panel shows it instead of the company.
     code: Option<PathBuf>,
     on_code: bool,
     expanded: HashSet<PathBuf>,
+    known: Known,
     listings: HashMap<PathBuf, Vec<Entry>>,
     dotfiles: bool,
     show_ignored: bool,
@@ -148,6 +157,7 @@ impl FilesPanel {
             code: None,
             on_code: false,
             expanded: HashSet::new(),
+            known: Known::default(),
             listings: HashMap::new(),
             dotfiles: false,
             show_ignored: true,
@@ -198,8 +208,13 @@ impl FilesPanel {
         company: Option<PathBuf>,
         code: Option<PathBuf>,
         active: Option<PathBuf>,
+        known: Known,
         cx: &mut Context<Self>,
     ) {
+        if known != self.known {
+            self.known = known;
+            self.refresh_status(cx);
+        }
         let before = self.root();
         if company != self.company {
             self.company = company;
@@ -299,15 +314,16 @@ impl FilesPanel {
     /// open folders, read in the background.
     fn refresh_status(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root() else { return };
-        let mut repos: Vec<PathBuf> = vec![root.clone()];
-        repos.extend(self.listings.values().flatten().filter(|entry| entry.is_dir).map(|entry| entry.path.clone()));
+        // Only repositories Loomfox made or was given: a repository found while browsing could
+        // run programs from its own config, so its files are shown without letters.
+        let repos = files::status_targets(&root, &self.known.repos, &self.expanded);
+        let managed = self.known.managed.clone();
         let task = cx.background_executor().spawn(async move {
             let mut changes = Vec::new();
             let mut ignored = Vec::new();
             let mut seen = HashSet::new();
             for dir in repos {
-                // The root's own repository, and any folder that is a repository's top.
-                if dir != root && !dir.join(".git").exists() {
+                if !files::git_dir_ok(&dir, &managed) {
                     continue;
                 }
                 let Some(status) = files::repo_status(&dir) else { continue };
