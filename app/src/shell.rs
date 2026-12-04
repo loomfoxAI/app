@@ -1502,8 +1502,18 @@ impl Shell {
             _ => None,
         });
         let known = self.current_company().map_or_else(Default::default, |company| {
-            let mut repos: Vec<PathBuf> = company.rows.iter().map(|row| row.path.clone()).collect();
-            let mains: Vec<PathBuf> = company.projects.iter().filter_map(|project| project.repo.clone()).collect();
+            // Untrusted projects are left out, so trusting one changes this and recolours.
+            let trusted = |path: &PathBuf| {
+                company.projects.iter().any(|project| !project.needs_trust && project.repo.as_ref() == Some(path))
+            };
+            let mut repos: Vec<PathBuf> = company
+                .rows
+                .iter()
+                .filter(|row| company.projects.get(row.project).is_some_and(|project| !project.needs_trust))
+                .map(|row| row.path.clone())
+                .collect();
+            let mains: Vec<PathBuf> =
+                company.projects.iter().filter_map(|project| project.repo.clone()).filter(trusted).collect();
             repos.extend(mains.iter().cloned());
             crate::files_panel::Known { repos, managed: mains }
         });

@@ -318,23 +318,61 @@ fn git_runs_in_a_folder_of_your_own_only_once_trusted_and_never_runs_its_program
     let env = Env::new();
     let (repo, markers) = hostile_folder(&env);
     let fired = || std::fs::read_dir(&markers).unwrap().count();
-    // Adding it runs no git there.
-    let site = env.json(&["project", "create", "--name", "Scheduler", "--path", repo.to_str().unwrap()]);
-    assert_eq!(site["git_trusted"], false);
-    assert!(env.ok(&["project", "show", "scheduler"]).contains("loomfox project trust scheduler"));
-    env.ok(&["task", "create", "--project", "scheduler", "--title", "Longer slots"]);
-    assert!(env.fails(&["task", "start", "1"], 1).contains("loomfox project trust"));
-    env.ok(&["status"]);
+    // A `git` first on PATH that logs where and how it runs, then runs the real one.
+    let real = Process::new("sh").args(["-c", "command -v git"]).output().unwrap();
+    let real = String::from_utf8(real.stdout).unwrap().trim().to_string();
+    let shim = env.home.join("gitshim");
+    let log = env.home.join("git.log");
+    std::fs::create_dir_all(&shim).unwrap();
+    std::fs::write(
+        shim.join("git"),
+        format!("#!/bin/sh\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(shim.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", shim.display(), std::env::var("PATH").unwrap());
+    let run = |args: &[&str]| {
+        let output = env.cmd(args).env("PATH", &path).output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr),
+        )
+    };
+    let canonical = repo.canonicalize().unwrap();
+    let ran_in_repo = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .any(|line| line.contains(repo.to_str().unwrap()) || line.contains(canonical.to_str().unwrap()))
+    };
+
+    // Untrusted: adding it, reading it and its tasks run no git there at all.
+    let (ok, out) = run(&["--json", "project", "create", "--name", "Scheduler", "--path", repo.to_str().unwrap()]);
+    assert!(ok && out.contains("\"git_trusted\": false"), "{out}");
+    let (_, out) = run(&["project", "show", "scheduler"]);
+    assert!(out.contains("loomfox project trust scheduler"), "{out}");
+    assert!(run(&["task", "create", "--project", "scheduler", "--title", "Longer slots"]).0);
+    let (ok, out) = run(&["task", "start", "1"]);
+    assert!(!ok && out.contains("Run `loomfox project trust scheduler`"), "{out}");
+    assert!(run(&["status"]).0 && run(&["project", "list"]).0 && run(&["task", "list"]).0);
+    assert!(!ran_in_repo(), "git ran in an untrusted folder:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
     assert_eq!(fired(), 0);
-    // Trusted: git runs, the repository's programs still don't.
-    assert!(env.ok(&["project", "trust", "scheduler"]).contains("Loomfox will run git there"));
+
+    // Trusted: git runs; background reads still run none of its programs.
+    let (_, out) = run(&["project", "trust", "scheduler"]);
+    assert!(out.contains("including the repo's own hooks and filters"), "{out}");
     assert_eq!(env.json(&["project", "show", "scheduler"])["git_trusted"], true);
     let started = env.json(&["task", "start", "1"]);
     let folder = PathBuf::from(started["folder"].as_str().unwrap());
+    // Starting checks out with the repository's filters, as git would (here its clean filter).
+    for entry in std::fs::read_dir(&markers).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
     std::fs::write(folder.join("slots.js"), "export const slot = 60;\n").unwrap();
-    assert!(env.ok(&["task", "diff", "1"]).contains("+export const slot = 60;"));
-    env.ok(&["status"]);
-    assert_eq!(fired(), 0, "the repository's config ran a program");
+    assert!(run(&["task", "diff", "1"]).1.contains("+export const slot = 60;"));
+    assert!(run(&["status"]).0);
+    assert!(ran_in_repo(), "the shim should see git once trusted");
+    assert_eq!(fired(), 0, "a background read ran the repository's config");
     // Trust is kept in Loomfox's own folder, never the company's.
     assert!(env.home.join("Library/Application Support/Loomfox/trusted-repos.toml").is_file());
 }

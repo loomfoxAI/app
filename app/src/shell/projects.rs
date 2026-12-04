@@ -576,11 +576,10 @@ impl Shell {
                 .gap_1p5()
                 .text_xs()
                 .child(div().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child("Trust this repo?"))
-                .child(
-                    div()
-                        .text_color(theme.muted_foreground)
-                        .child("Loomfox will run git here in the background. Until then it shows no git status."),
-                )
+                .child(div().text_color(theme.muted_foreground).child(
+                    "Loomfox will run git here, including the repo's own hooks and filters when you start, \
+                     commit or merge tasks. Until then it shows no git status and tasks can't start.",
+                ))
                 .children(error.map(|error| error_box(error, theme)))
                 .child(
                     div()

@@ -266,6 +266,9 @@ mod tests {
         std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
         git(&repo, &["add", "README.md"]);
         git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        // As if Loomfox made it; trust kept in the test's folder.
+        loomfox_core::git::use_trust_file_on_this_thread(dir.path().join("trusted-repos.toml"));
+        loomfox_core::git::trust(&repo).unwrap();
         let new = |id: &str, name: &str, reports_to: &str| NewFox {
             id: id.into(),
             name: name.into(),
@@ -326,6 +329,9 @@ mod tests {
         std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
         git(&repo, &["add", "README.md"]);
         git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        // As if Loomfox made it; trust kept in the test's folder.
+        loomfox_core::git::use_trust_file_on_this_thread(dir.path().join("trusted-repos.toml"));
+        loomfox_core::git::trust(&repo).unwrap();
         let project = loomfox_core::Project::open(company.join("projects/booking"));
         let new = |title: &str| NewTask { title: title.into(), body: String::new(), fox: None, agent: None };
         let started = task::create(&project, &new("Fix the booking calendar")).unwrap();
