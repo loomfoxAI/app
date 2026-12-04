@@ -14,6 +14,7 @@ use std::time::Duration;
 mod foxes;
 mod menu;
 mod portraits;
+mod tasks;
 mod update_card;
 
 use foxes::NewFoxForm;
@@ -133,10 +134,7 @@ pub struct Shell {
     new_fox: NewFoxForm,
     profile: portraits::ProfileForm,
     updates: update_card::UpdateState,
-    /// Why the last "Add fox to project" (or Run as a fox) failed, by project index.
-    fox_error: Option<(usize, String)>,
-    /// The project whose "+ Add fox to project" menu is open.
-    add_fox_open: Option<usize>,
+    tasks: tasks::TaskUi,
     refreshing: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -204,8 +202,7 @@ impl Shell {
             new_fox: NewFoxForm::new(cx),
             updates: update_card::UpdateState::new(),
             profile: portraits::ProfileForm::new(cx),
-            fox_error: None,
-            add_fox_open: None,
+            tasks: tasks::TaskUi::new(cx),
             refreshing: false,
             _subscriptions: vec![activation, search_events],
         };
@@ -299,7 +296,12 @@ impl Shell {
         if let Some(path) = self.selected.clone()
             && !self.tab_sets.contains_key(&path)
         {
-            let fox = self.rows().iter().find(|row| row.path == path).and_then(|row| row.fox.clone());
+            let Some(row) = self.rows().iter().find(|row| row.path == path) else { return };
+            // A task not started (or done) has no folder to run in yet.
+            if row.task.is_some() && !row.exists {
+                return;
+            }
+            let fox = row.fox.clone();
             self.open_tab(&path, Launch::Shell, fox, cx);
         }
     }
@@ -358,10 +360,18 @@ impl Shell {
             env.insert("LOOMFOX_FOX".to_string(), fox.clone());
         }
         let tab_fox = fox.clone();
+        let task_key = row.task.as_ref().map(|task| task.key.clone());
+        if let Some(key) = &task_key {
+            env.insert("LOOMFOX_TASK".to_string(), key.clone());
+        }
         let record = match SessionFile::new(&project.path.join("sessions")) {
-            Ok(file) => {
-                Some(Record { file, fox, company: Some(company.name.clone()), project: Some(project.id.clone()) })
-            },
+            Ok(file) => Some(Record {
+                file,
+                fox,
+                company: Some(company.name.clone()),
+                project: Some(project.id.clone()),
+                task: task_key.clone(),
+            }),
             Err(error) => {
                 eprintln!("loomfox: no session record for {}: {error}", project.path.display());
                 None
@@ -369,7 +379,7 @@ impl Shell {
         };
         let mono = self.mono.clone();
         // How a later app (after a quit or an update) puts the tab back: see `restore_tabs`.
-        let meta = serde_json::json!({ "worktree": path.to_string_lossy(), "fox": tab_fox });
+        let meta = serde_json::json!({ "worktree": path.to_string_lossy(), "fox": tab_fox, "task": task_key });
         let view = cx.new(|cx| TerminalView::new(launch, cwd, env, record, meta, mono, cx));
         self.add_terminal_tab(path, view, tab_fox, cx);
     }
@@ -472,6 +482,7 @@ impl Shell {
             Tab::Viewer(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
             Tab::Simulator(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
             Tab::Browser(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
+            Tab::Diff(_) => {},
         }
         let fox = self.selected_row().and_then(|row| row.fox.clone());
         self.push_tab(&path, OpenTab { tab, fox });
@@ -563,7 +574,11 @@ impl Shell {
             || self.agent_settings.open
             || self.new_fox.open
             || self.profile.open
-            || self.add_fox_open.is_some();
+            || self.tasks.new_task.open
+            || self.tasks.new_project.open
+            || self.tasks.merge.open
+            || self.tasks.status_open
+            || self.tasks.more_open;
         let code = self.mode == CODE_MODE;
         for view in self.tab_sets.values().flat_map(|set| set.tabs.iter()).filter_map(OpenTab::browser) {
             let browser = view.read(cx);
@@ -708,7 +723,7 @@ impl Shell {
     /// Opens New fox. With `name`, fills it in (role "tester", the first skill ticked) and
     /// presses Create.
     pub fn show_new_fox(&mut self, name: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_fox(None, window, cx);
+        self.open_new_fox(window, cx);
         let handle = gpui::Focusable::focus_handle(self.new_fox.name.read(cx), cx);
         window.focus(&handle, cx);
         if let Some(name) = name {
@@ -724,10 +739,19 @@ impl Shell {
     }
 
     /// Adds `fox` to the selected project, as "+ Add fox to project" does.
-    pub fn add_fox_here(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.selected_row().map(|row| row.project) {
-            self.add_fox_to_project(project, fox.to_string(), window, cx);
+    /// Opens New task for the selected row's project (else the first code project).
+    pub fn show_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self
+            .selected_row()
+            .map(|row| row.project)
+            .or_else(|| self.current_company().and_then(|company| company.code_projects().next().map(|(ix, _)| ix)));
+        if let Some(project) = project {
+            self.open_new_task(project, window, cx);
         }
+    }
+
+    pub fn show_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_project(window, cx);
     }
 
     /// Opens the + menu, typing `query` into its search when given.
@@ -755,18 +779,25 @@ impl Shell {
     pub fn ui_state(&self, cx: &App) -> String {
         let selected = self.rows().iter().find(|row| Some(&row.path) == self.selected.as_ref());
         format!(
-            "menu={} submenu={:?} settings={} new_fox={} reports={} add_fox={:?} reports_to={} skills={:?} \
-             add_to={:?} row={} active={} tabs={:?}",
+            "menu={} submenu={:?} settings={} new_fox={} reports={} reports_to={} skills={:?} new_task={} \
+             new_project={} merge={} status_menu={} row={} active={} tabs={:?}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
             self.new_fox.open,
             self.new_fox.reports_open,
-            self.add_fox_open,
             self.new_fox.reports_to,
             self.new_fox.skills.iter().collect::<std::collections::BTreeSet<_>>(),
-            self.new_fox.add_to,
-            selected.map(|row| row.fox.clone().unwrap_or_else(|| "you".into())).unwrap_or_default(),
+            self.tasks.new_task.open,
+            self.tasks.new_project.open,
+            self.tasks.merge.open,
+            self.tasks.status_open,
+            selected
+                .map(|row| match &row.task {
+                    Some(task) => format!("task-{}", task.key),
+                    None => row.fox.clone().unwrap_or_else(|| "you".into()),
+                })
+                .unwrap_or_default(),
             self.active_set().map(|set| set.active).unwrap_or_default(),
             self.tab_summary(cx),
         )
@@ -992,27 +1023,14 @@ impl Shell {
         }
         for (project_ix, project) in company.code_projects() {
             worktrees.push(self.project_header(project_ix, &project.name, theme, cx));
-            for (ix, row) in company.rows.iter().enumerate().filter(|(_, row)| row.project == project_ix) {
-                worktrees.push(self.worktree_row(ix, row, theme, cx).into_any_element());
-            }
-            if let Some((_, error)) = self.fox_error.as_ref().filter(|(ix, _)| *ix == project_ix) {
-                worktrees.push(
-                    div()
-                        .mx_2()
-                        .p_2()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.destructive)
-                        .text_xs()
-                        .text_color(theme.destructive)
-                        .child(error.clone())
-                        .into_any_element(),
-                );
-            }
+            worktrees.extend(self.project_rows(project_ix, theme, cx));
         }
         worktrees.push(div().h(px(4.0)).into_any_element());
         worktrees.push(self.new_fox_dialog(theme, cx));
         worktrees.push(self.profile_dialog(theme, cx));
+        worktrees.push(self.new_task_dialog(theme, cx));
+        worktrees.push(self.new_project_dialog(theme, cx));
+        worktrees.push(self.merge_dialog(theme, cx));
 
         let projects = company.projects.iter().map(|project| {
             div()
@@ -1060,7 +1078,7 @@ impl Shell {
                         .pb_3()
                         .children(worktrees)
                         .child(div().h(px(8.0)))
-                        .child(section_label("Projects", theme))
+                        .child(self.projects_header(theme, cx))
                         .children(projects),
                 ),
             )
@@ -1195,17 +1213,6 @@ fn profile_target(
         .into_any_element()
 }
 
-fn section_label(label: &str, theme: &Theme) -> Div {
-    div()
-        .px_2()
-        .pt_2()
-        .pb_1()
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.muted_foreground)
-        .child(label.to_uppercase())
-}
-
 fn status_color(status: SessionStatus) -> Hsla {
     match status {
         SessionStatus::NeedsYou => brand::fox_orange(),
@@ -1225,7 +1232,11 @@ impl Shell {
                 theme,
             ));
         };
-        let header = self.fox_header(&row.clone(), theme, cx);
+        let row = row.clone();
+        let header = match &row.task {
+            Some(task) => self.task_header(&row, task, theme, cx),
+            None => self.fox_header(&row, theme, cx),
+        };
 
         div()
             .flex_1()

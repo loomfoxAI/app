@@ -1,0 +1,1434 @@
+//! Code mode's projects and tasks: the project headers and task rows in the sidebar, the task
+//! header above the tabs, and the New task, New project and Merge dialogs.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, Window, div, prelude::*, px};
+use loomfox_agents::SessionStatus;
+use loomfox_agents::catalog::AgentSpec;
+use loomfox_core::project::{self, NewProject, ProjectKind, Source};
+use loomfox_core::task::{self, NewTask, TaskError, TaskStatus};
+
+use super::Shell;
+use super::foxes::{self, fox_badge};
+use crate::brand;
+use crate::data::{self, CompanyView, TaskRow, WorktreeRow};
+use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, GIT_BRANCH, PLUS, USER_PLUS, icon};
+use crate::tabs::Tab;
+use crate::terminal_view::Launch;
+use crate::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::checkbox::Checkbox;
+use crate::ui::dialog::Dialog;
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::input::TextInput;
+use crate::ui::label::Label;
+use crate::ui::popover::{Align, Side};
+use crate::ui::textarea::Textarea;
+use crate::ui::tooltip::Tooltip;
+
+/// The statuses a task can be moved to from its header (Done and Discarded come from Merge and
+/// Discard).
+const MOVABLE: [TaskStatus; 3] = [TaskStatus::Todo, TaskStatus::Doing, TaskStatus::Review];
+
+pub(super) struct NewTaskForm {
+    pub open: bool,
+    pub project: usize,
+    pub title: Entity<TextInput>,
+    pub body: Entity<TextInput>,
+    /// A fox id; None for nobody.
+    pub fox: Option<String>,
+    pub fox_open: bool,
+    pub agent: Option<String>,
+    pub agent_open: bool,
+    /// Create the folder and launch the agent right away.
+    pub start: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+/// Where a new project's files come from, as the dialog offers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SourceChoice {
+    NewRepo,
+    Clone,
+    Existing,
+    Plain,
+}
+
+pub(super) struct NewProjectForm {
+    pub open: bool,
+    pub name: Entity<TextInput>,
+    pub url: Entity<TextInput>,
+    pub source: SourceChoice,
+    /// For an existing folder: code (a git repository) or folder.
+    pub kind: ProjectKind,
+    pub folder: Option<PathBuf>,
+    pub busy: bool,
+    /// The last clone progress line.
+    pub progress: Option<String>,
+    pub error: Option<String>,
+}
+
+pub(super) struct MergeForm {
+    pub open: bool,
+    /// The task row's folder, which names the row.
+    pub path: PathBuf,
+    pub commits: Vec<String>,
+    pub files: Vec<String>,
+    pub dirty: Vec<String>,
+    pub commit_all: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+}
+
+pub(super) struct TaskUi {
+    pub new_task: NewTaskForm,
+    pub new_project: NewProjectForm,
+    pub merge: MergeForm,
+    /// The task header's status menu and overflow menu.
+    pub status_open: bool,
+    pub more_open: bool,
+    /// Projects whose Done group is expanded.
+    pub done_open: HashSet<usize>,
+    /// Why the last task action failed, shown in the task header.
+    pub error: Option<String>,
+    /// "Copied" after Copy branch.
+    pub copied: bool,
+}
+
+impl TaskUi {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        Self {
+            new_task: NewTaskForm {
+                open: false,
+                project: 0,
+                title: cx.new(|cx| TextInput::new(cx).placeholder("Fix the booking calendar's time zones")),
+                body: cx.new(|cx| Textarea::new(cx).placeholder("What should be done, and how to tell it's done.")),
+                fox: None,
+                fox_open: false,
+                agent: None,
+                agent_open: false,
+                start: true,
+                busy: false,
+                error: None,
+            },
+            new_project: NewProjectForm {
+                open: false,
+                name: cx.new(|cx| TextInput::new(cx).placeholder("Booking")),
+                url: cx.new(|cx| TextInput::new(cx).placeholder("https://github.com/kitsune/booking.git")),
+                source: SourceChoice::NewRepo,
+                kind: ProjectKind::Code,
+                folder: None,
+                busy: false,
+                progress: None,
+                error: None,
+            },
+            merge: MergeForm {
+                open: false,
+                path: PathBuf::new(),
+                commits: Vec::new(),
+                files: Vec::new(),
+                dirty: Vec::new(),
+                commit_all: false,
+                busy: false,
+                error: None,
+            },
+            status_open: false,
+            more_open: false,
+            done_open: HashSet::new(),
+            error: None,
+            copied: false,
+        }
+    }
+}
+
+/// A small muted icon button with a tooltip, as in the project headers. `probe` names it for
+/// the click checks.
+pub(super) fn icon_button(
+    id: impl Into<gpui::ElementId>,
+    probe: String,
+    glyph: &'static [u8],
+    tip: String,
+    theme: &Theme,
+) -> AnyElement {
+    let id = id.into();
+    let group = gpui::SharedString::from(probe.clone());
+    let button = div()
+        .on_children_prepainted(move |bounds, _, _| {
+            if let Some(bounds) = bounds.last() {
+                crate::probe::record(probe.clone(), *bounds);
+            }
+        })
+        .child(
+            div()
+                .id(id.clone())
+                .group(group.clone())
+                .flex_none()
+                .size(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(brand::panel_raised()))
+                .child(
+                    icon(glyph)
+                        .size(px(14.0))
+                        .text_color(theme.muted_foreground)
+                        .group_hover(group, |style| style.text_color(brand::apricot())),
+                ),
+        );
+    Tooltip::new(gpui::ElementId::Name(format!("{id}-tip").into()), tip).trigger(button).into_any_element()
+}
+
+fn error_box(error: String, theme: &Theme) -> Div {
+    div()
+        .p_2()
+        .rounded(px(6.0))
+        .border_1()
+        .border_color(theme.destructive)
+        .text_xs()
+        .text_color(theme.destructive)
+        .child(error)
+}
+
+fn group_label(label: String, theme: &Theme) -> Div {
+    div()
+        .px_2()
+        .pt_2()
+        .text_size(px(11.0))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(label)
+}
+
+/// "↑2 · 3 changed", "clean", or why there is no git line.
+fn git_line(shell: &Shell, row: &WorktreeRow) -> String {
+    let task = row.task.as_ref();
+    if !row.exists {
+        return match task.map(|task| task.status) {
+            Some(TaskStatus::Done) => "merged".into(),
+            Some(_) => "not started".into(),
+            None => "folder missing".into(),
+        };
+    }
+    if row.kind == loomfox_core::WorktreeKind::NotGit {
+        return "not a git folder".into();
+    }
+    let changed = shell.git.get(&row.path).map(|status| status.changed).unwrap_or(0);
+    let ahead = task.and_then(|task| task.ahead).unwrap_or(0);
+    match (ahead, changed) {
+        (0, 0) => "clean".into(),
+        (0, changed) => format!("{changed} changed"),
+        (ahead, 0) => format!("↑{ahead}"),
+        (ahead, changed) => format!("↑{ahead} · {changed} changed"),
+    }
+}
+
+impl Shell {
+    fn company_view(&self) -> Option<&CompanyView> {
+        self.current_company()
+    }
+
+    /// A code project's heading: its name, then New task and New fox.
+    pub(super) fn project_header(
+        &self,
+        project: usize,
+        name: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let new_task = div()
+            .id(("new-task-trigger", project))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_new_task(project, window, cx)))
+            .child(icon_button(
+                ("new-task-button", project),
+                format!("hdr-newtask-{project}"),
+                PLUS,
+                format!("New task in {name}"),
+                theme,
+            ));
+        let new_fox = div()
+            .id(("new-fox-trigger", project))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_new_fox(window, cx)))
+            .child(icon_button(
+                ("new-fox-button", project),
+                format!("hdr-newfox-{project}"),
+                USER_PLUS,
+                "New fox".to_string(),
+                theme,
+            ));
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl_2()
+            .pt_2()
+            .pb_1()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted_foreground)
+                    .child(name.to_uppercase()),
+            )
+            .child(div().flex().items_center().gap_1().child(new_task).child(new_fox))
+            .into_any_element()
+    }
+
+    /// A code project's rows: You first, then its tasks in Doing, Review and To do, then Done
+    /// (folded, with a count).
+    pub(super) fn project_rows(&self, project: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(company) = self.company_view() else { return Vec::new() };
+        let rows: Vec<(usize, &WorktreeRow)> =
+            company.rows.iter().enumerate().filter(|(_, row)| row.project == project).collect();
+        let mut out = Vec::new();
+        for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none()) {
+            out.push(self.worktree_row(*ix, row, theme, cx).into_any_element());
+        }
+        for status in [TaskStatus::Doing, TaskStatus::Review, TaskStatus::Todo] {
+            let group: Vec<&(usize, &WorktreeRow)> =
+                rows.iter().filter(|(_, row)| row.task.as_ref().is_some_and(|task| task.status == status)).collect();
+            if group.is_empty() {
+                continue;
+            }
+            out.push(group_label(status.label().to_string(), theme).into_any_element());
+            for (ix, row) in group {
+                out.push(self.task_row(*ix, row, theme, cx).into_any_element());
+            }
+        }
+        let done: Vec<&(usize, &WorktreeRow)> = rows
+            .iter()
+            .filter(|(_, row)| row.task.as_ref().is_some_and(|task| task.status == TaskStatus::Done))
+            .collect();
+        if !done.is_empty() {
+            let open = self.tasks.done_open.contains(&project);
+            out.push(
+                div()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(bounds) = bounds.first() {
+                            crate::probe::record(format!("done-{project}"), *bounds);
+                        }
+                    })
+                    .id(("done-toggle", project))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .pt_2()
+                    .cursor_pointer()
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.muted_foreground)
+                    .hover(|style| style.text_color(brand::apricot()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.tasks.done_open.remove(&project) {
+                            this.tasks.done_open.insert(project);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT })
+                            .size(px(12.0))
+                            .text_color(theme.muted_foreground),
+                    )
+                    .child(format!("Done · {}", done.len()))
+                    .into_any_element(),
+            );
+            if open {
+                for (ix, row) in done {
+                    out.push(self.task_row(*ix, row, theme, cx).into_any_element());
+                }
+            }
+        }
+        out
+    }
+
+    /// A task in the sidebar: its title, its fox, the agent and status, the git line and the
+    /// status dot.
+    fn task_row(&self, ix: usize, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let Some(task) = row.task.as_ref() else { return div().id(("task", ix)) };
+        let selected = self.selected.as_ref() == Some(&row.path);
+        let status = self.worktree_status(&row.path, cx);
+        let agent = self.worktree_agent(&row.path, cx);
+        let company = self.company_view();
+        let profile = row.fox.as_deref().and_then(|fox| company?.profile(fox));
+        let who = row.fox.as_deref().map(|fox| foxes::display(profile, fox));
+        let agent_name = agent
+            .as_ref()
+            .map(|(_, name)| name.clone())
+            .or_else(|| task.agent.as_ref().map(|id| self.agent_label(id)))
+            .unwrap_or_else(|| "no agent".into());
+        let line = if row.exists { format!("{agent_name} · {}", status.label()) } else { agent_name };
+        let git = git_line(self, row);
+        let path = row.path.clone();
+        let probe = format!("task-{}", task.key);
+        let needs = status == SessionStatus::NeedsYou;
+        div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
+            .id(("task", ix))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .border_1()
+            .when(selected, |this| this.bg(brand::panel_raised()).border_color(theme.border))
+            .when(!selected && needs, |this| this.border_color(brand::fox_orange()))
+            .when(!selected && !needs, |this| this.border_color(gpui::transparent_black()))
+            .hover(|style| style.bg(brand::panel_raised()))
+            .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(task.title.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .when_some(row.fox.clone().zip(who.clone()), |this, (_, name)| {
+                                this.child(fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 14.0))
+                                    .child(div().flex_none().child(name))
+                                    .child("·")
+                            })
+                            .when(row.fox.is_none(), |this| {
+                                this.child(div().flex_none().child("unassigned")).child("·")
+                            })
+                            .child(div().truncate().child(line)),
+                    )
+                    .child(div().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(git)),
+            )
+            .child(div().flex_none().size(px(8.0)).rounded_full().bg(super::status_color(status)))
+    }
+
+    /// An agent's display name from its catalog id.
+    pub(super) fn agent_label(&self, id: &str) -> String {
+        self.agents.specs.iter().find(|spec| spec.id == id).map(|spec| spec.name.clone()).unwrap_or_else(|| id.into())
+    }
+
+    /// The agents found on this machine, in catalog order.
+    fn installed_agents(&self) -> Vec<AgentSpec> {
+        self.agents
+            .specs
+            .iter()
+            .filter(|spec| self.agents.found.get(&spec.command).is_some_and(Option::is_some))
+            .cloned()
+            .collect()
+    }
+
+    /// The project (its core view) and task of a row.
+    fn task_parts(&self, path: &PathBuf) -> Option<(loomfox_core::Project, WorktreeRow, Vec<String>)> {
+        let company = self.company_view()?;
+        let row = company.rows.iter().find(|row| &row.path == path)?.clone();
+        let project = company.projects.get(row.project)?;
+        Some((loomfox_core::Project::open(project.path.clone()), row, company.foxes.clone()))
+    }
+
+    // Actions.
+
+    pub(super) fn open_new_task(&mut self, project: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let agent = self
+            .agents
+            .default_agent()
+            .map(|spec| spec.id)
+            .or_else(|| self.installed_agents().first().map(|spec| spec.id.clone()));
+        let form = &mut self.tasks.new_task;
+        form.open = true;
+        form.project = project;
+        form.fox = None;
+        form.agent = agent;
+        form.start = true;
+        form.busy = false;
+        form.error = None;
+        for input in [&form.title, &form.body] {
+            input.update(cx, |input, cx| input.set_text("", window, cx));
+        }
+        let handle = self.tasks.new_task.title.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn create_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(company) = self.company_view() else { return };
+        let form = &self.tasks.new_task;
+        let Some(project) = company.projects.get(form.project) else { return };
+        let project = loomfox_core::Project::open(project.path.clone());
+        let new = NewTask {
+            title: form.title.read(cx).text().trim().to_string(),
+            body: form.body.read(cx).text().trim().to_string(),
+            fox: form.fox.clone(),
+            agent: form.agent.clone(),
+        };
+        if new.title.is_empty() {
+            self.tasks.new_task.error = Some("Give the task a title.".into());
+            cx.notify();
+            return;
+        }
+        let start = form.start;
+        let spec = form.agent.as_deref().and_then(|id| self.agents.specs.iter().find(|spec| spec.id == id).cloned());
+        let root = self.root.clone();
+        self.tasks.new_task.busy = true;
+        self.tasks.new_task.error = None;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let made = task::create(&project, &new)?;
+            let made = if start { task::start(&project, &made)? } else { made };
+            let companies = data::load(root);
+            let git = data::statuses(&companies);
+            Ok::<_, String>((made, companies, git))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.tasks.new_task.busy = false;
+                match result {
+                    Ok((made, companies, git)) => {
+                        this.tasks.new_task.open = false;
+                        this.apply(companies, git, cx);
+                        let path = this.row_path(&made.dir).unwrap_or(made.dir.clone());
+                        if start && let Some(spec) = spec {
+                            let spec = with_prompt(spec, &made.title, &made.body);
+                            this.open_tab(&path, Launch::Agent(spec), made.fox.clone(), cx);
+                        }
+                        this.select_worktree(Some(path), window, cx);
+                    },
+                    Err(error) => this.tasks.new_task.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Runs a task action off the UI thread, then reloads; errors show in the task header.
+    fn task_action(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&loomfox_core::Project, &task::Task) -> Result<task::Task, String> + Send + 'static,
+    ) {
+        let Some((project, row, foxes)) = self.task_parts(&path) else { return };
+        let Some(key) = row.task.map(|task| task.key) else { return };
+        let root = self.root.clone();
+        self.tasks.error = None;
+        self.tasks.status_open = false;
+        self.tasks.more_open = false;
+        let job = cx.background_executor().spawn(async move {
+            let item = task::get(&project, &foxes, &key)?;
+            let done = action(&project, &item)?;
+            let companies = data::load(root);
+            let git = data::statuses(&companies);
+            Ok::<_, String>((done, companies, git))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok((done, companies, git)) => {
+                        this.apply(companies, git, cx);
+                        let path = this.row_path(&done.dir).unwrap_or(done.dir);
+                        this.select_worktree(Some(path), window, cx);
+                    },
+                    Err(error) => this.tasks.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.task_action(path, window, cx, task::start);
+    }
+
+    fn move_task(&mut self, path: PathBuf, status: TaskStatus, window: &mut Window, cx: &mut Context<Self>) {
+        self.task_action(path, window, cx, move |project, item| task::set_status(project, item, status));
+    }
+
+    fn discard_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // Closing the task's tabs first: their programs run in the folder being removed.
+        if let Some(set) = self.tab_sets.remove(&path) {
+            for tab in set.tabs {
+                if let Some(view) = tab.terminal() {
+                    view.update(cx, |view, _| view.close());
+                }
+            }
+        }
+        self.task_action(path, window, cx, |project, item| {
+            task::discard(project, item, true).map_err(|e| e.to_string())
+        });
+    }
+
+    /// Review changes: a diff tab with the task's changes against its base.
+    fn review_changes(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, row, _)) = self.task_parts(&path) else { return };
+        let Some(info) = row.task.clone() else { return };
+        let item = task_of(&row, &info);
+        let mono = self.mono.clone();
+        let job = cx.background_executor().spawn(async move { task::diff(&project, &item) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(files) => {
+                        let title = format!("Changes · {}", files.len());
+                        let view = cx.new(|cx| crate::diff_view::DiffView::new(title, &files, mono, cx));
+                        this.open_view_tab(Tab::Diff(view), window, cx);
+                    },
+                    Err(error) => this.tasks.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Merge…: what would be merged, in a confirm dialog.
+    fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, row, _)) = self.task_parts(&path) else { return };
+        let Some(info) = row.task.clone() else { return };
+        let item = task_of(&row, &info);
+        let dir = row.path.clone();
+        let form = &mut self.tasks.merge;
+        form.open = true;
+        form.path = path;
+        form.commits.clear();
+        form.files.clear();
+        form.dirty.clear();
+        form.commit_all = false;
+        form.busy = true;
+        form.error = None;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let (commits, files) = task::merge_preview(&project, &item)?;
+            let dirty = if dir.is_dir() { loomfox_core::git::dirty_files(&dir)? } else { Vec::new() };
+            Ok::<_, String>((commits, files.into_iter().map(|file| file.path).collect::<Vec<_>>(), dirty))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                let form = &mut this.tasks.merge;
+                form.busy = false;
+                match result {
+                    Ok((commits, files, dirty)) => {
+                        form.commits = commits;
+                        form.files = files;
+                        form.commit_all = !dirty.is_empty();
+                        form.dirty = dirty;
+                    },
+                    Err(error) => form.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.tasks.merge.path.clone();
+        let commit_all = self.tasks.merge.commit_all;
+        let Some((project, row, foxes)) = self.task_parts(&path) else { return };
+        let Some(key) = row.task.map(|task| task.key) else { return };
+        let root = self.root.clone();
+        self.tasks.merge.busy = true;
+        self.tasks.merge.error = None;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let item = task::get(&project, &foxes, &key).map_err(TaskError::Message)?;
+            let done = task::merge(&project, &item, commit_all)?;
+            let companies = data::load(root);
+            let git = data::statuses(&companies);
+            Ok::<_, TaskError>((done, companies, git))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.tasks.merge.busy = false;
+                match result {
+                    Ok((done, companies, git)) => {
+                        this.tasks.merge.open = false;
+                        // The task's folder is gone: so are its tabs' programs' working folder.
+                        if let Some(set) = this.tab_sets.remove(&path) {
+                            for tab in set.tabs {
+                                if let Some(view) = tab.terminal() {
+                                    view.update(cx, |view, _| view.close());
+                                }
+                            }
+                        }
+                        this.apply(companies, git, cx);
+                        let path = this.row_path(&done.dir).unwrap_or(done.dir);
+                        this.select_worktree(Some(path), window, cx);
+                    },
+                    Err(TaskError::Dirty(files)) => {
+                        this.tasks.merge.dirty = files;
+                        this.tasks.merge.error =
+                            Some("The task folder has uncommitted changes. Tick Commit all to include them.".into());
+                    },
+                    Err(error) => this.tasks.merge.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = &mut self.tasks.new_project;
+        form.open = true;
+        form.source = SourceChoice::NewRepo;
+        form.kind = ProjectKind::Code;
+        form.folder = None;
+        form.busy = false;
+        form.progress = None;
+        form.error = None;
+        for input in [&form.name, &form.url] {
+            input.update(cx, |input, cx| input.set_text("", window, cx));
+        }
+        let handle = self.tasks.new_project.name.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn choose_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this folder".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                let form = &mut this.tasks.new_project;
+                form.kind = if path.join(".git").exists() { ProjectKind::Code } else { ProjectKind::Folder };
+                form.folder = Some(path);
+                form.error = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(company) = self.company_view() else { return };
+        let company_path = company.path.clone();
+        let form = &self.tasks.new_project;
+        let name = form.name.read(cx).text().trim().to_string();
+        let source = match form.source {
+            SourceChoice::NewRepo => Source::Init,
+            SourceChoice::Clone => Source::Clone(form.url.read(cx).text().trim().to_string()),
+            SourceChoice::Existing => match &form.folder {
+                Some(folder) => Source::Existing(folder.clone()),
+                None => {
+                    self.tasks.new_project.error = Some("Choose a folder.".into());
+                    cx.notify();
+                    return;
+                },
+            },
+            SourceChoice::Plain => Source::Empty,
+        };
+        let new = NewProject { name, kind: form.kind, source, lead: None };
+        let root = self.root.clone();
+        self.tasks.new_project.busy = true;
+        self.tasks.new_project.error = None;
+        self.tasks.new_project.progress = None;
+        cx.notify();
+        let (sender, receiver) = std::sync::mpsc::channel::<String>();
+        let job = cx.background_executor().spawn(async move {
+            let made = project::create_project(&company_path, &new, &mut |line| {
+                let _ = sender.send(line.to_string());
+            })?;
+            let companies = data::load(root);
+            let git = data::statuses(&companies);
+            Ok::<_, String>((made, companies, git))
+        });
+        // Clone progress: the latest line, a few times a second.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                let mut last = None;
+                loop {
+                    match receiver.try_recv() {
+                        Ok(line) => last = Some(line),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                    }
+                }
+                if let Some(line) = last
+                    && this
+                        .update(cx, |this, cx| {
+                            this.tasks.new_project.progress = Some(line);
+                            cx.notify();
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.tasks.new_project.busy = false;
+                match result {
+                    Ok((made, companies, git)) => {
+                        this.tasks.new_project.open = false;
+                        this.apply(companies, git, cx);
+                        if let Some(repo) = made.repo() {
+                            let path = this.row_path(&repo).unwrap_or(repo);
+                            this.select_worktree(Some(path), window, cx);
+                        }
+                    },
+                    Err(error) => this.tasks.new_project.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // The task header.
+
+    /// Above the tabs when a task is selected: its title and status, its fox, branch and git
+    /// line, and what can be done with it.
+    pub(super) fn task_header(&self, row: &WorktreeRow, task: &TaskRow, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let company = self.company_view();
+        let profile = row.fox.as_deref().and_then(|fox| company?.profile(fox));
+        let path = row.path.clone();
+        let started = row.exists;
+        let changed = self.git.get(&row.path).map(|status| status.changed).unwrap_or(0);
+        let has_changes = changed > 0 || task.ahead.unwrap_or(0) > 0;
+        let turn_over = matches!(self.worktree_status(&row.path, cx), SessionStatus::Ready | SessionStatus::Idle)
+            && self.worktree_agent(&row.path, cx).is_some();
+        let pill_color = match task.status {
+            TaskStatus::Doing => brand::success(),
+            TaskStatus::Review => brand::apricot(),
+            TaskStatus::Todo | TaskStatus::Done | TaskStatus::Discarded => theme.muted_foreground,
+        };
+        let mut status_menu = DropdownMenu::new("task-status", self.tasks.status_open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .width(px(160.0))
+            .trigger(
+                div()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("th-status-", &bounds))
+                    .id("task-status-pill")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .h(px(22.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(pill_color)
+                            .text_xs()
+                            .text_color(pill_color)
+                            .cursor_pointer()
+                            .child(task.status.label())
+                            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(pill_color)),
+                    ),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.status_open = *open;
+                cx.notify();
+            }));
+        for status in MOVABLE {
+            let path = path.clone();
+            status_menu =
+                status_menu.item(MenuItem::new(status.label()).checked(task.status == status).on_select(
+                    cx.listener(move |this, _, window, cx| this.move_task(path.clone(), status, window, cx)),
+                ));
+        }
+        let branch = task.branch.clone();
+        let mut more = DropdownMenu::new("task-more", self.tasks.more_open)
+            .side(Side::Bottom)
+            .align(Align::End)
+            .width(px(180.0))
+            .trigger(
+                Button::new("task-more-trigger", "")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .icon_only()
+                    .leading(icon(ELLIPSIS).size(px(14.0)).text_color(theme.foreground)),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.more_open = *open;
+                cx.notify();
+            }));
+        if let Some(branch) = branch.clone() {
+            more = more.item(MenuItem::new(if self.tasks.copied { "Copied" } else { "Copy branch" }).on_select(
+                cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(branch.clone()));
+                    this.tasks.copied = true;
+                    this.tasks.more_open = false;
+                    cx.notify();
+                }),
+            ));
+        }
+        {
+            let path = path.clone();
+            more = more.item(
+                MenuItem::new("Discard task…")
+                    .on_select(cx.listener(move |this, _, window, cx| this.discard_task(path.clone(), window, cx))),
+            );
+        }
+        let active = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded);
+        let buttons = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("th-button-", &bounds))
+            .when(active && task.status == TaskStatus::Doing && started && has_changes && turn_over, |this| {
+                let path = path.clone();
+                this.child(
+                    Button::new("task-to-review", "Move to review")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.move_task(path.clone(), TaskStatus::Review, window, cx)
+                        })),
+                )
+            })
+            .when(active && !started, |this| {
+                let path = path.clone();
+                this.child(
+                    Button::new("task-start", "Start")
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| this.start_task(path.clone(), window, cx))),
+                )
+            })
+            .when(active && started, |this| {
+                let (review, merge) = (path.clone(), path.clone());
+                this.child(
+                    Button::new("task-review", "Review changes")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.review_changes(review.clone(), window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("task-merge", "Merge…")
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_merge(merge.clone(), window, cx))),
+                )
+            })
+            .when(active, |this| this.child(more));
+        let who = row.fox.as_deref().map(|fox| foxes::display(profile, fox));
+        let mono = self.mono.clone();
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .h(px(52.0))
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(task.title.clone()),
+                            )
+                            .child(status_menu)
+                            .when_some(who.clone(), |this, name| {
+                                let fox = row.fox.clone().unwrap_or_default();
+                                this.child(
+                                    div()
+                                        .id("task-fox")
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .cursor_pointer()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .hover(|style| style.text_color(brand::apricot()))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_profile(fox.clone(), window, cx)
+                                        }))
+                                        .child(fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 18.0))
+                                        .child(name),
+                                )
+                            })
+                            .when_some(branch, |this, branch| {
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .min_w_0()
+                                        .child(icon(GIT_BRANCH).size(px(13.0)).text_color(theme.muted_foreground))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_family(mono)
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(branch),
+                                        ),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(git_line(self, row)),
+                            ),
+                    )
+                    .child(buttons),
+            )
+            .when_some(self.tasks.error.clone(), |this, error| {
+                this.child(div().px_4().pb_2().child(error_box(error, theme)))
+            })
+    }
+
+    // Dialogs.
+
+    pub(super) fn new_task_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(company) = self.company_view() else { return div().into_any_element() };
+        let form = &self.tasks.new_task;
+        let field = |label: &'static str, input: AnyElement| {
+            div().flex_1().min_w_0().flex().flex_col().gap_2().child(Label::new(label)).child(input)
+        };
+        let fox_label = form.fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "Nobody".into());
+        let mut foxes_menu = DropdownMenu::new("nt-fox", form.fox_open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .width(px(220.0))
+            .trigger(
+                Button::new("nt-fox-trigger", fox_label)
+                    .variant(ButtonVariant::Outline)
+                    .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.new_task.fox_open = *open;
+                cx.notify();
+            }));
+        let mut choices: Vec<Option<String>> = vec![None];
+        choices.extend(company.foxes.iter().cloned().map(Some));
+        for fox in choices {
+            let label = fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "Nobody".into());
+            foxes_menu = foxes_menu.item(MenuItem::new(label).checked(form.fox == fox).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    this.tasks.new_task.fox = fox.clone();
+                    this.tasks.new_task.fox_open = false;
+                    cx.notify();
+                },
+            )));
+        }
+        let installed = self.installed_agents();
+        let agent_label = form.agent.as_deref().map(|id| self.agent_label(id)).unwrap_or_else(|| "None".into());
+        let mut agents_menu = DropdownMenu::new("nt-agent", form.agent_open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .width(px(220.0))
+            .trigger(
+                Button::new("nt-agent-trigger", agent_label)
+                    .variant(ButtonVariant::Outline)
+                    .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.new_task.agent_open = *open;
+                cx.notify();
+            }));
+        if installed.is_empty() {
+            agents_menu = agents_menu.item(MenuItem::new("No agents found on this Mac").disabled(true));
+        }
+        for spec in installed {
+            let id = spec.id.clone();
+            agents_menu = agents_menu.item(
+                MenuItem::new(spec.name.clone()).checked(form.agent.as_deref() == Some(&id)).on_select(cx.listener(
+                    move |this, _, _, cx| {
+                        this.tasks.new_task.agent = Some(id.clone());
+                        this.tasks.new_task.agent_open = false;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        let project_name = company.projects.get(form.project).map(|p| p.name.clone()).unwrap_or_default();
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-section-", &bounds))
+            .child(field("Title", form.title.clone().into_any_element()))
+            .child(field("Description", form.body.clone().into_any_element()))
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(field("Fox", foxes_menu.into_any_element()))
+                    .child(field("Agent", agents_menu.into_any_element())),
+            )
+            .child(
+                Checkbox::new("nt-start", form.start)
+                    .label("Start now")
+                    .description("Makes the task's folder and branch, and gives the agent the title and description.")
+                    .on_toggle({
+                        let this = cx.entity().downgrade();
+                        move |on, _, cx| {
+                            let on = *on;
+                            let _ = this.update(cx, |this, cx| {
+                                this.tasks.new_task.start = on;
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-footer-", &bounds))
+            .child(Button::new("nt-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.tasks.new_task.open = false;
+                    cx.notify();
+                },
+            )))
+            .child(
+                Button::new("nt-create", if form.busy { "Creating…" } else { "Create task" })
+                    .disabled(form.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx))),
+            );
+        Dialog::new("new-task", form.open)
+            .width(px(520.0))
+            .initial_focus(form.title.read(cx).focus_handle(cx))
+            .title("New task")
+            .description(format!("Work in {project_name}, on its own branch until you merge it."))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.tasks.new_task.open = false;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .footer(footer)
+            .into_any_element()
+    }
+
+    pub(super) fn new_project_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let form = &self.tasks.new_project;
+        let field = |label: &'static str, input: AnyElement| {
+            div().flex_1().min_w_0().flex().flex_col().gap_2().child(Label::new(label)).child(input)
+        };
+        let sources = [
+            (SourceChoice::NewRepo, "New repository", "An empty git repository with a README."),
+            (SourceChoice::Clone, "Clone", "A copy of a repository from a URL."),
+            (SourceChoice::Existing, "Existing folder", "A folder on this Mac, used where it is."),
+            (SourceChoice::Plain, "Plain folder", "Files without git: notes, research, designs."),
+        ];
+        let options = sources.into_iter().enumerate().map(|(ix, (choice, label, hint))| {
+            let on = form.source == choice;
+            div()
+                .id(("np-source", ix))
+                .flex()
+                .items_start()
+                .gap_2()
+                .p_2()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(if on { brand::fox_orange() } else { theme.border })
+                .cursor_pointer()
+                .hover(|style| style.bg(brand::panel_raised()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let form = &mut this.tasks.new_project;
+                    form.source = choice;
+                    form.kind = if choice == SourceChoice::Plain { ProjectKind::Folder } else { ProjectKind::Code };
+                    form.error = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .mt(px(3.0))
+                        .flex_none()
+                        .size(px(12.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if on { brand::fox_orange() } else { theme.muted_foreground })
+                        .when(on, |this| this.bg(brand::fox_orange())),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_sm().child(label))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(hint)),
+                )
+        });
+        let source_detail: Option<AnyElement> = match form.source {
+            SourceChoice::Clone => {
+                Some(field("Repository URL", form.url.clone().into_any_element()).into_any_element())
+            },
+            SourceChoice::Existing => Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("np-choose", "Choose folder…")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_project_folder(window, cx))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(self.mono.clone())
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                form.folder
+                                    .as_ref()
+                                    .map(|folder| super::display_path(folder))
+                                    .unwrap_or_else(|| "No folder chosen".into()),
+                            ),
+                    )
+                    .when(form.folder.is_some(), |this| {
+                        this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(
+                            if form.kind == ProjectKind::Code { "· git repository" } else { "· plain folder" },
+                        ))
+                    })
+                    .into_any_element(),
+            ),
+            SourceChoice::NewRepo | SourceChoice::Plain => None,
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-section-", &bounds))
+            .child(field("Name", form.name.clone().into_any_element()))
+            .child(field(
+                "Start from",
+                div()
+                    .grid()
+                    .grid_cols(2)
+                    .gap_2()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-option-", &bounds))
+                    .children(options)
+                    .into_any_element(),
+            ))
+            .children(source_detail)
+            .when_some(form.progress.clone().filter(|_| form.busy), |this, line| {
+                this.child(
+                    div()
+                        .truncate()
+                        .font_family(self.mono.clone())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(line),
+                )
+            })
+            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-footer-", &bounds))
+            .child(Button::new("np-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.tasks.new_project.open = false;
+                    cx.notify();
+                },
+            )))
+            .child(
+                Button::new("np-create", if form.busy { "Creating…" } else { "Create project" })
+                    .disabled(form.busy)
+                    .on_click(cx.listener(|this, _, window, cx| this.create_project(window, cx))),
+            );
+        let company = self.company_view().map(|c| c.name.clone()).unwrap_or_default();
+        Dialog::new("new-project", form.open)
+            .width(px(560.0))
+            .initial_focus(form.name.read(cx).focus_handle(cx))
+            .title("New project")
+            .description(format!("A project in {company}: code to work on in tasks, or a plain folder."))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.tasks.new_project.open = false;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .footer(footer)
+            .into_any_element()
+    }
+
+    pub(super) fn merge_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let form = &self.tasks.merge;
+        let row = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == form.path));
+        let title = row.and_then(|row| row.task.as_ref()).map(|task| task.title.clone()).unwrap_or_default();
+        let base =
+            row.and_then(|row| row.task.as_ref()).and_then(|task| task.base.clone()).unwrap_or_else(|| "main".into());
+        let mono = self.mono.clone();
+        let list = |items: &[String], empty: &'static str| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .max_h(px(140.0))
+                .overflow_hidden()
+                .font_family(mono.clone())
+                .text_xs()
+                .when(items.is_empty(), |this| this.text_color(theme.muted_foreground).child(empty))
+                .children(items.iter().take(12).map(|item| div().truncate().child(item.clone())))
+                .when(items.len() > 12, |this| {
+                    this.child(div().text_color(theme.muted_foreground).child(format!("and {} more", items.len() - 12)))
+                })
+        };
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(Label::new("Commits"))
+                    .child(list(&form.commits, "No commits yet")),
+            )
+            .child(
+                div().flex().flex_col().gap_2().child(Label::new("Files")).child(list(&form.files, "No changed files")),
+            )
+            .when(!form.dirty.is_empty(), |this| {
+                this.child(
+                    Checkbox::new("merge-commit-all", form.commit_all)
+                        .label(format!("Commit all ({} uncommitted)", form.dirty.len()))
+                        .description(format!("Commits them first with the message \"{title}\"."))
+                        .on_toggle({
+                            let this = cx.entity().downgrade();
+                            move |on, _, cx| {
+                                let on = *on;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.tasks.merge.commit_all = on;
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                )
+            })
+            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
+        let blocked = form.busy || (!form.dirty.is_empty() && !form.commit_all);
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("merge-footer-", &bounds))
+            .child(Button::new("merge-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.tasks.merge.open = false;
+                    cx.notify();
+                },
+            )))
+            .child(
+                Button::new("merge-confirm", if form.busy { "Merging…" } else { "Merge" })
+                    .disabled(blocked)
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_merge(window, cx))),
+            );
+        Dialog::new("merge-task", form.open)
+            .width(px(520.0))
+            .title(format!("Merge into {base}"))
+            .description(format!("\"{title}\" joins {base}; its folder and branch are removed."))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.tasks.merge.open = false;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .footer(footer)
+            .into_any_element()
+    }
+
+    /// "+ New project" beside the PROJECTS heading.
+    pub(super) fn projects_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pl_2()
+            .pt_2()
+            .pb_1()
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child("PROJECTS"))
+            .child(
+                div()
+                    .id("new-project-trigger")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx)))
+                    .child(icon_button(
+                        "new-project-button",
+                        "hdr-newproject".into(),
+                        PLUS,
+                        "New project".into(),
+                        theme,
+                    )),
+            )
+            .into_any_element()
+    }
+}
+
+/// The core task a row stands for, as far as diff and merge preview need it.
+fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
+    task::Task {
+        key: info.key.clone(),
+        n: info.n,
+        stem: String::new(),
+        title: info.title.clone(),
+        status: info.status,
+        fox: row.fox.clone(),
+        agent: info.agent.clone(),
+        base: info.base.clone(),
+        branch: info.branch.clone(),
+        created: String::new(),
+        updated: String::new(),
+        merged_commit: None,
+        body: info.body.clone(),
+        dir: row.path.clone(),
+        file: None,
+        legacy: info.legacy,
+    }
+}
+
+/// `spec` with the task as its first prompt, for agents that take one as an argument.
+pub(super) fn with_prompt(mut spec: AgentSpec, title: &str, body: &str) -> AgentSpec {
+    if matches!(spec.id.as_str(), "claude" | "codex") {
+        let prompt = if body.trim().is_empty() { title.to_string() } else { format!("{title}\n\n{}", body.trim()) };
+        spec.args.push(prompt);
+    }
+    spec
+}

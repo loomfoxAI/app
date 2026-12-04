@@ -60,6 +60,8 @@ pub struct Record {
     pub fox: Option<String>,
     pub company: Option<String>,
     pub project: Option<String>,
+    /// The task the tab works on: its number, or `old-{folder}`.
+    pub task: Option<String>,
 }
 
 /// A tab's session file, followed for the statuses the agent's hooks append.
@@ -170,7 +172,7 @@ impl TerminalView {
                 company: record.company,
                 project: record.project,
                 worktree: cwd.to_string_lossy().to_string(),
-                task: None,
+                task: record.task,
                 cmd: cmd.clone(),
             };
             if let Err(error) = session::append(&record.file.path, start) {

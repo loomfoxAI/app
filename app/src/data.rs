@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use loomfox_core::git::{self, GitStatus};
+use loomfox_core::task::{self, TaskStatus};
 use loomfox_core::{Globe, Level, Loomfox, Scope, SkillEntry, WorktreeKind};
 
 /// `LOOMFOX_ROOT` if set, else `~/loomfox`.
@@ -56,16 +57,38 @@ pub struct ProjectView {
     pub repo: Option<PathBuf>,
 }
 
+/// A row of a code project in the sidebar: "You" (the repo checkout) or a task.
 #[derive(Clone)]
 pub struct WorktreeRow {
     /// Index into the company's `projects`.
     pub project: usize,
     pub kind: WorktreeKind,
+    /// The fox the task is assigned to.
     pub fox: Option<String>,
-    /// The fox's hidden branch (or `main` for You), else the folder name.
+    /// The branch checked out (the task's own, or the repo's for You), else the folder name.
     pub label: String,
+    /// The folder the row's tabs run in: the repo for You, the task's folder for a task.
     pub path: PathBuf,
     pub exists: bool,
+    pub task: Option<TaskRow>,
+}
+
+/// What a task row shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRow {
+    /// How the task is named: its number, or `old-{folder}`.
+    pub key: String,
+    pub n: Option<u32>,
+    pub title: String,
+    pub body: String,
+    pub status: TaskStatus,
+    pub agent: Option<String>,
+    pub base: Option<String>,
+    pub branch: Option<String>,
+    /// Commits on the task's branch not on its base.
+    pub ahead: Option<usize>,
+    /// A folder from before tasks.
+    pub legacy: bool,
 }
 
 impl CompanyView {
@@ -132,15 +155,42 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 label: current_branch.clone().unwrap_or_else(|| "main".into()),
                 path: repo.clone(),
                 exists: true,
+                task: None,
             });
-            for fox in &foxes {
-                let Some(folder) = project.fox_folder(fox, &foxes) else { continue };
-                let branch = git::current_branch(&folder);
-                let kind = if folder.join(".git").exists() { WorktreeKind::Linked } else { WorktreeKind::NotGit };
-                let label = branch.unwrap_or_else(|| {
-                    folder.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default()
+            let names =
+                |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or(id.to_string());
+            for item in task::list(&project, &foxes, &names) {
+                if item.status == TaskStatus::Discarded {
+                    continue;
+                }
+                let exists = item.dir.is_dir();
+                let kind =
+                    if !exists || item.dir.join(".git").exists() { WorktreeKind::Linked } else { WorktreeKind::NotGit };
+                let label = item.branch.clone().unwrap_or_else(|| "not started".into());
+                let ahead = match (&item.base, &item.branch) {
+                    (Some(base), Some(branch)) if exists => git::ahead_of(repo, base, branch),
+                    _ => None,
+                };
+                rows.push(WorktreeRow {
+                    project: ix,
+                    kind,
+                    fox: item.fox.clone(),
+                    label,
+                    path: item.dir.clone(),
+                    exists,
+                    task: Some(TaskRow {
+                        key: item.key,
+                        n: item.n,
+                        title: item.title,
+                        body: item.body,
+                        status: item.status,
+                        agent: item.agent,
+                        base: item.base,
+                        branch: item.branch,
+                        ahead,
+                        legacy: item.legacy,
+                    }),
                 });
-                rows.push(WorktreeRow { project: ix, kind, fox: Some(fox.clone()), label, path: folder, exists: true });
             }
         }
         projects.push(ProjectView { id: project.id.clone(), name: project.name.clone(), repo, path: project.path });
@@ -240,6 +290,45 @@ mod tests {
         // The next fox called Bram gets its own id; "bram stoker" is taken, ignoring case.
         assert_eq!(view.new_fox_id("Bram"), "bram");
         assert!(fox::create_fox(&company, &new("", "bram stoker", fox::GOD)).is_err());
+    }
+
+    /// A code project's rows: You first, then one per task (not started ones without a folder),
+    /// and nothing for discarded tasks.
+    #[test]
+    fn tasks_become_rows_after_you() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let repo = company.join("projects/booking/repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        let project = loomfox_core::Project::open(company.join("projects/booking"));
+        let new = |title: &str| NewTask { title: title.into(), body: String::new(), fox: None, agent: None };
+        let started = task::create(&project, &new("Fix the booking calendar")).unwrap();
+        let started = task::start(&project, &started).unwrap();
+        task::create(&project, &new("Rewrite the onboarding copy")).unwrap();
+        let gone = task::create(&project, &new("Try a dark theme")).unwrap();
+        task::discard(&project, &gone, true).unwrap();
+
+        let companies = super::load(Some(root));
+        let rows: Vec<_> = companies[0].rows.iter().collect();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].task.is_none());
+        assert_eq!(rows[0].label, "main");
+        let first = rows[1].task.as_ref().unwrap();
+        assert_eq!((first.key.as_str(), first.title.as_str()), ("1", "Fix the booking calendar"));
+        assert_eq!(rows[1].label, "task/1-fix-the-booking-calendar");
+        assert!(rows[1].exists);
+        assert_eq!(rows[1].path.canonicalize().unwrap(), started.dir.canonicalize().unwrap());
+        assert_eq!(first.ahead, Some(0));
+        let second = rows[2].task.as_ref().unwrap();
+        assert_eq!(second.title, "Rewrite the onboarding copy");
+        assert!(!rows[2].exists);
+        assert_eq!(rows[2].label, "not started");
     }
 
     /// A `fox.toml` without a name shows the id.

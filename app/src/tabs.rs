@@ -5,6 +5,7 @@ use gpui::{AnyView, App, Entity, FocusHandle, Focusable};
 use loomfox_agents::SessionStatus;
 
 use crate::browser::BrowserView;
+use crate::diff_view::DiffView;
 use crate::markdown::MarkdownView;
 use crate::simulator::SimulatorView;
 use crate::terminal_view::{Launch, TerminalView};
@@ -17,6 +18,7 @@ pub enum Tab {
     Viewer(Entity<FileViewer>),
     Simulator(Entity<SimulatorView>),
     Browser(Entity<BrowserView>),
+    Diff(Entity<DiffView>),
 }
 
 /// A tab and the fox it was opened as.
@@ -45,6 +47,7 @@ impl OpenTab {
             Tab::Viewer(view) => view.read(cx).title(),
             Tab::Simulator(view) => view.read(cx).title(),
             Tab::Browser(view) => view.read(cx).title(),
+            Tab::Diff(view) => view.read(cx).title(),
         }
     }
 
@@ -74,7 +77,7 @@ impl OpenTab {
                 Launch::Agent(agent) => Mark::Agent { id: agent.id.clone(), name: agent.name.clone() },
             },
             Tab::Markdown(_) => Mark::Markdown,
-            Tab::Viewer(_) => Mark::File,
+            Tab::Viewer(_) | Tab::Diff(_) => Mark::File,
             Tab::Simulator(_) => Mark::Mobile,
             Tab::Browser(_) => Mark::Browser,
         }
@@ -87,6 +90,7 @@ impl OpenTab {
             Tab::Viewer(view) => view.read(cx).focus_handle(cx),
             Tab::Simulator(view) => view.read(cx).focus_handle(cx),
             Tab::Browser(view) => view.read(cx).focus_handle(cx),
+            Tab::Diff(view) => view.read(cx).focus_handle(cx),
         }
     }
 
@@ -97,6 +101,7 @@ impl OpenTab {
             Tab::Viewer(view) => view.clone().into(),
             Tab::Simulator(view) => view.clone().into(),
             Tab::Browser(view) => view.clone().into(),
+            Tab::Diff(view) => view.clone().into(),
         }
     }
 }
