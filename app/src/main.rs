@@ -217,7 +217,8 @@ mod screenshot {
     ///   `LOOMFOX_SCREENSHOT_PICK_FOLDER` instead of the folder picker (which a check can't use;
     ///   Browse folder… clicked in a check uses it too).
     /// - `LOOMFOX_SCREENSHOT_PROJECT_MENU=N` opens the menu of the Nth project (by folder order);
-    ///   `LOOMFOX_SCREENSHOT_REMOVE_PROJECT=N` opens its Remove dialog.
+    ///   `LOOMFOX_SCREENSHOT_REMOVE_PROJECT=N` / `_RENAME_PROJECT=N` open its Remove / Rename dialog,
+    ///   and `LOOMFOX_SCREENSHOT_MOVE_DOWN=N` moves it down.
     /// - `LOOMFOX_STATE_DIR` gives a check its own ui.json and activity.json (else it keeps none).
     /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens the New fox dialog (with `LOOMFOX_SCREENSHOT_REPORTS=1`,
     ///   its Reports to menu too); any other value creates a fox of that name through it.
@@ -318,6 +319,12 @@ mod screenshot {
             }
             if env("LOOMFOX_SCREENSHOT_PICK_FOLDER").is_some() && env("LOOMFOX_SCREENSHOT_ADD_FOLDER").is_some() {
                 let _ = window.update(cx, |shell, window, cx| shell.show_add_folder(window, cx));
+            }
+            if let Some(ix) = env("LOOMFOX_SCREENSHOT_MOVE_DOWN").and_then(|ix| ix.parse().ok()) {
+                let _ = window.update(cx, |shell, _, cx| shell.move_project_down(ix, cx));
+            }
+            if let Some(ix) = env("LOOMFOX_SCREENSHOT_RENAME_PROJECT").and_then(|ix| ix.parse().ok()) {
+                let _ = window.update(cx, |shell, window, cx| shell.show_rename_project(ix, window, cx));
             }
             if let Some(ix) = env("LOOMFOX_SCREENSHOT_REMOVE_PROJECT").and_then(|ix| ix.parse().ok()) {
                 let _ = window.update(cx, |shell, window, cx| shell.show_remove_project(ix, window, cx));

@@ -26,7 +26,7 @@ pub(super) struct ActivityUi {
     pub filter: Filter,
     /// Each tab's last seen status; a tab seen for the first time only seeds it, so sessions
     /// restored at startup don't fill the inbox.
-    pub seen: HashMap<EntityId, SessionStatus>,
+    pub seen: HashMap<EntityId, (SessionStatus, bool)>,
 }
 
 impl ActivityUi {
@@ -51,7 +51,9 @@ impl Shell {
 
     /// Logs an event for the row at `path` in the current company.
     pub(super) fn log_activity(&mut self, path: &Path, kind: Kind, text: String, agent: Option<String>) {
-        let Some(company) = self.current_company() else { return };
+        // The company the folder is in: tabs of every company are watched, not only the one shown.
+        let company = self.companies.iter().find(|company| company.rows.iter().any(|row| row.path == path));
+        let Some(company) = company.or_else(|| self.current_company()) else { return };
         let row = company.rows.iter().find(|row| row.path == path);
         let project = row
             .and_then(|row| company.projects.get(row.project))
@@ -101,13 +103,14 @@ impl Shell {
         for (id, path, status, exit, agent, detail) in found {
             let Some(id) = id else { continue };
             live.insert(id);
-            let Some(before) = self.activity.seen.insert(id, status) else { continue };
-            if before == status {
+            let Some((before, exited)) = self.activity.seen.insert(id, (status, exit.is_some())) else { continue };
+            if before == status && exited == exit.is_some() {
                 continue;
             }
             let who = agent.clone().unwrap_or_else(|| "The shell".into());
             match (status, exit) {
-                (SessionStatus::NeedsYou, Some(code)) => {
+                // Exit 0 reads as Ready, any other end as NeedsYou (even one already waiting).
+                (SessionStatus::NeedsYou, Some(code)) if !exited => {
                     let how = code.map(|code| format!("code {code}")).unwrap_or_else(|| "a signal".into());
                     events.push((path, Kind::Failed, format!("{who} ended with {how}."), agent));
                 },
@@ -115,7 +118,7 @@ impl Shell {
                     let text = detail.filter(|detail| !detail.trim().is_empty()).unwrap_or(format!("{who} needs you."));
                     events.push((path, Kind::NeedsYou, text, agent));
                 },
-                (SessionStatus::Ready, _) if agent.is_some() && before == SessionStatus::Working => {
+                (SessionStatus::Ready, None) if agent.is_some() && before == SessionStatus::Working => {
                     let changes = self.git.get(&path).map(|status| status.changed).unwrap_or(0);
                     let text = match changes {
                         0 => format!("{who} finished its turn."),

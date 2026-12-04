@@ -80,6 +80,9 @@ pub(super) fn ordered(projects: &[ProjectView], company: &crate::data::CompanyVi
     let mut ixs: Vec<usize> = (0..projects.len()).collect();
     let manual = |ix: &usize| ui.order.iter().position(|id| *id == projects[*ix].id).unwrap_or(usize::MAX);
     ixs.sort_by_key(manual);
+    if ui.view.project_order == ProjectOrder::Name {
+        ixs.sort_by_key(|ix| projects[*ix].name.to_lowercase());
+    }
     if ui.view.project_order == ProjectOrder::Recent {
         let latest = |ix: usize| {
             company
@@ -520,7 +523,7 @@ impl Shell {
     }
 
     /// Moves project `ix` one place up (`-1`) or down (`1`) in the manual order.
-    fn move_project(&mut self, ix: usize, by: isize, cx: &mut Context<Self>) {
+    pub(super) fn move_project(&mut self, ix: usize, by: isize, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let mut ids: Vec<String> = ordered(&company.projects, company, &self.company_ui())
             .into_iter()
@@ -613,7 +616,7 @@ impl Shell {
 
     // Rename.
 
-    fn open_rename_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_rename_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(name) = self.current_company().and_then(|company| company.projects.get(ix)).map(|p| p.name.clone())
         else {
             return;
@@ -916,6 +919,8 @@ mod tests {
         assert_eq!(ordered(&projects, &company, &ui), [0, 1, 2]);
         ui.order = vec!["site".into(), "booking".into()];
         assert_eq!(ordered(&projects, &company, &ui), [2, 0, 1], "unknown ids follow in folder order");
+        ui.view.project_order = ProjectOrder::Name;
+        assert_eq!(ordered(&projects, &company, &ui), [0, 1, 2]);
         ui.view.project_order = ProjectOrder::Recent;
         ui.order.clear();
         assert_eq!(ordered(&projects, &company, &ui), [2, 0, 1], "newest activity first; none last");

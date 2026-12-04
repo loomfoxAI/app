@@ -789,6 +789,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// Rename… and Move down for project `ix`, as its menu would (the checks can't click
+    /// menu items in the sidebar).
+    pub fn show_rename_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_rename_project(ix, window, cx);
+    }
+
+    pub fn move_project_down(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.move_project(ix, 1, cx);
+    }
+
     /// Remove Project… for project `ix`, as its menu would.
     pub fn show_remove_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open_remove_project(ix, window, cx);

@@ -98,15 +98,17 @@ impl GroupBy {
 pub enum ProjectOrder {
     #[default]
     Manual,
+    Name,
     Recent,
 }
 
 impl ProjectOrder {
-    pub const ALL: [ProjectOrder; 2] = [ProjectOrder::Manual, ProjectOrder::Recent];
+    pub const ALL: [ProjectOrder; 3] = [ProjectOrder::Manual, ProjectOrder::Name, ProjectOrder::Recent];
 
     pub fn label(self) -> &'static str {
         match self {
             ProjectOrder::Manual => "Manual",
+            ProjectOrder::Name => "Name",
             ProjectOrder::Recent => "Recent",
         }
     }
@@ -114,6 +116,7 @@ impl ProjectOrder {
     pub fn description(self) -> &'static str {
         match self {
             ProjectOrder::Manual => "Arrange projects with Move up and Move down",
+            ProjectOrder::Name => "A to Z",
             ProjectOrder::Recent => "Most recent task activity",
         }
     }
