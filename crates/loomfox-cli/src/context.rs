@@ -161,7 +161,8 @@ pub fn status(global: &Global) -> Result<Out> {
 
 /// The Loomfox app: the bundle this CLI is inside, else the installed one.
 pub fn open(dry_run: bool) -> Result<Out> {
-    let exe = std::env::current_exe().ok();
+    // Through ~/.local/bin/loomfox, a link into the bundle: follow it.
+    let exe = std::env::current_exe().ok().map(|exe| exe.canonicalize().unwrap_or(exe));
     let bundle = exe
         .as_deref()
         .and_then(|exe| exe.ancestors().find(|dir| dir.extension().is_some_and(|ext| ext == "app")))
