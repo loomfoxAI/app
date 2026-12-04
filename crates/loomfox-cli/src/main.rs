@@ -118,5 +118,6 @@ fn run(cli: Cli) -> Result<Out> {
         Command::Task { command } => data::task(&global, command),
         Command::Agent { command } => agent::agent(&global, command),
         Command::Skills { command } => context::skills(command),
+        Command::Setup { command } => context::setup(command),
     }
 }

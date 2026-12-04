@@ -16,7 +16,7 @@ use loomfox_core::agents::{AgentEntry, AgentsFile, agent_id};
 use super::{NewTabKind, Shell};
 use crate::brand;
 use crate::icons::{
-    CHEVRON_RIGHT, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, SMARTPHONE, TERMINAL, TRASH, icon,
+    CHEVRON_RIGHT, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, SMARTPHONE, SPARKLES, TERMINAL, TRASH, icon,
 };
 use crate::search::{self, Candidate, Group};
 use crate::terminal_view::Launch;
@@ -130,10 +130,19 @@ pub(super) struct AgentSettings {
 pub(super) enum Item {
     Agent(String),
     Settings,
+    /// Set up Loomfox…: the first-run setup flow.
+    Setup,
     /// A tab: its row, pane and index.
     Tab(PathBuf, crate::panes::PaneId, usize),
     File(usize),
     Run(String),
+}
+
+/// Whether a search is looking for setup ("setup", "onboarding", "skill", "install", ...).
+fn matches_setup(query: &str) -> bool {
+    const WORDS: [&str; 8] = ["set up", "setup", "onboarding", "skill", "install", "loomfox", "command line", "path"];
+    let query = query.trim().to_lowercase();
+    query.chars().count() >= 3 && WORDS.iter().any(|word| word.starts_with(&query) || query.starts_with(word))
 }
 
 /// Lists the company folder for search, skipping hidden entries, code checkouts and sessions.
@@ -326,6 +335,9 @@ impl Shell {
                 Group::Files => Item::File(hit.index),
             })
             .collect();
+        if matches_setup(&query) {
+            items.push(Item::Setup);
+        }
         items.push(Item::Run(query));
         items
     }
@@ -379,7 +391,7 @@ impl Shell {
         format!("{} · {who}", project.map(|p| p.name.as_str()).unwrap_or(""))
     }
 
-    fn agent(&self, id: &str) -> Option<AgentSpec> {
+    pub(super) fn agent(&self, id: &str) -> Option<AgentSpec> {
         self.agents.specs.iter().find(|spec| spec.id == id).cloned()
     }
 
@@ -391,6 +403,7 @@ impl Shell {
                 self.start_agent(spec, fox, path, window, cx);
             },
             Item::Settings => self.open_agent_settings(cx),
+            Item::Setup => self.open_setup(0, window, cx),
             Item::Tab(path, pane, ix) => {
                 self.close_menu(cx);
                 if let Some(set) = self.tab_sets.get_mut(&path)
@@ -703,6 +716,13 @@ impl Shell {
                             .child(div().flex_1().text_color(theme.muted_foreground).child("Agent settings…"))
                             .into_any_element(),
                     );
+                    rows.push(
+                        self.row_base("setup-row", false, theme)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_setup(0, window, cx)))
+                            .child(icon(SPARKLES).size(px(15.0)).text_color(theme.muted_foreground))
+                            .child(div().flex_1().text_color(theme.muted_foreground).child("Set up Loomfox…"))
+                            .into_any_element(),
+                    );
                 },
                 _ => {},
             }
@@ -856,6 +876,10 @@ impl Shell {
                     .child(icon(TERMINAL).size(px(14.0)).text_color(brand::apricot()))
                     .child(div().flex_1().min_w_0().truncate().child(format!("Run `{text}` in a new terminal"))),
                 Item::Settings => row,
+                Item::Setup => row
+                    .child(icon(SPARKLES).size(px(14.0)).text_color(brand::apricot()))
+                    .child(div().flex_1().child("Set up Loomfox…"))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("command line, skills")),
             };
             rows.push(row.into_any_element());
         }
@@ -930,6 +954,7 @@ impl Shell {
         self.close_menu(cx);
         self.agent_settings.open = true;
         self.agent_settings.error = None;
+        self.onboarding.settings_page = false;
         // Pick up agents installed since the PATH was read.
         self.agents.path = None;
         self.detect_agents(cx);
@@ -1129,25 +1154,54 @@ impl Shell {
             .as_deref()
             .map(|globe| super::display_path(&AgentsFile::path(globe)))
             .unwrap_or_else(|| "agents.toml".into());
+        let rows: Vec<_> = rows.collect();
+        let setup = self.onboarding.settings_page;
+        let page_tab = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
+            Button::new(id, label)
+                .variant(if on { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.onboarding.settings_page = id == "settings-tab-setup";
+                    if this.onboarding.settings_page {
+                        this.check_setup(cx);
+                    }
+                    cx.notify();
+                }))
+        };
+        let tabs = div()
+            .flex()
+            .gap_1()
+            .pb_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("settings-tab-", &bounds))
+            .child(page_tab("settings-tab-agents", "Agents", !setup, cx))
+            .child(page_tab("settings-tab-setup", "Setup", setup, cx));
+        let page = if setup {
+            self.setup_page(theme, cx)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .child(
+                    ScrollArea::new("agent-settings-list")
+                        .max_h(px(360.0))
+                        .child(div().flex().flex_col().children(rows)),
+                )
+                .child(form)
+                .into_any_element()
+        };
         Dialog::new("agent-settings", settings.open)
             .width(px(620.0))
-            .title("Agent settings")
-            .description(format!("Agents the + menu can start. Saved in {file}."))
+            .title("Settings")
+            .description(if setup {
+                "The loomfox command, the Loomfox skill and the rest of first-run setup.".to_string()
+            } else {
+                format!("Agents the + menu can start. Saved in {file}.")
+            })
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.agent_settings.open = *open;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        ScrollArea::new("agent-settings-list")
-                            .max_h(px(360.0))
-                            .child(div().flex().flex_col().children(rows)),
-                    )
-                    .child(form),
-            )
+            .child(div().flex().flex_col().child(tabs).child(page))
             .into_any_element()
     }
 }

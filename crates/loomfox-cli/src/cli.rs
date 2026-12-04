@@ -67,6 +67,11 @@ pub enum Command {
         #[command(subcommand)]
         command: SkillsCommand,
     },
+    /// The `loomfox` command on the PATH, and the setup the app's onboarding does.
+    Setup {
+        #[command(subcommand)]
+        command: SetupCommand,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -355,6 +360,30 @@ pub enum AgentCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
-    /// Write the Loomfox skill to ~/.claude/skills/loomfox-cli/SKILL.md.
-    Install,
+    /// Install (or update) the Loomfox skill for agents: ~/.claude/skills/loomfox-cli for Claude
+    /// Code, ~/.agents/skills/loomfox-cli for Codex and other agents, and Cursor's, Droid's, Grok's
+    /// and Kiro's own folders. Without --agent, for each agent found on the PATH (Claude Code
+    /// when none is). An edited copy is left alone unless --force.
+    Install {
+        /// claude, codex, cursor, droid, grok, kiro or all.
+        #[arg(long)]
+        agent: Option<String>,
+        /// Also replace a copy that was edited (its changes are lost).
+        #[arg(long)]
+        force: bool,
+    },
+    /// Where the skill is installed, and whether it is this version.
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SetupCommand {
+    /// Link ~/.local/bin/loomfox (LOOMFOX_BIN_DIR) to this command, or to --target. Repairs a
+    /// stale link; never replaces a file that isn't a link.
+    Cli {
+        #[arg(long)]
+        target: Option<std::path::PathBuf>,
+    },
+    /// Whether the command is linked, on the login shell's PATH, and the skills installed.
+    Status,
 }

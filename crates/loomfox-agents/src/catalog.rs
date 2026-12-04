@@ -156,6 +156,64 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
+/// Where each built-in agent's own docs say how to install it, for "How to install" links. From
+/// Orca's agent catalog (`homepageUrl`), except Gemini CLI, which Orca doesn't list.
+pub fn docs_url(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "claude" => "https://code.claude.com/docs",
+        "claude-teams" => "https://code.claude.com/docs/en/agent-teams",
+        "codex" => "https://github.com/openai/codex",
+        "gemini" => "https://github.com/google-gemini/gemini-cli",
+        "cursor-agent" => "https://cursor.com/cli",
+        "grok" => "https://x.ai/cli",
+        "opencode" => "https://opencode.ai/docs/cli/",
+        "amp" => "https://ampcode.com/manual#install",
+        "aider" => "https://aider.chat/docs/",
+        "droid" => "https://docs.factory.ai/cli/getting-started/quickstart",
+        "qwen" => "https://github.com/QwenLM/qwen-code",
+        "goose" => "https://goose-docs.ai/docs/quickstart/",
+        "copilot" => "https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli",
+        "crush" => "https://github.com/charmbracelet/crush",
+        "kiro" => "https://kiro.dev/docs/cli/",
+        _ => return None,
+    })
+}
+
+/// The version an agent's program reports for `--version` (its first `1.2.3`-like word), or
+/// `None` when it prints none within `timeout`. The program is ended if it takes longer.
+pub fn version(program: &Path, timeout: std::time::Duration) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let mut text = String::new();
+    child.stdout.take()?.read_to_string(&mut text).ok()?;
+    parse_version(&text)
+}
+
+fn parse_version(text: &str) -> Option<String> {
+    text.split(|ch: char| ch.is_whitespace() || ch == ',' || ch == '(' || ch == ')').find_map(|word| {
+        let word = word.trim_start_matches('v');
+        let mut parts = word.split('.');
+        let numeric = |part: Option<&str>| part.is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+        (numeric(parts.next()) && numeric(parts.next())).then(|| word.to_string())
+    })
+}
+
 /// Resolves every agent's command on `path`. Commands shared by several agents are looked up once.
 pub fn detect(agents: &[AgentSpec], path: &str) -> HashMap<String, Option<PathBuf>> {
     let mut found: HashMap<String, Option<PathBuf>> = HashMap::new();
@@ -168,6 +226,15 @@ pub fn detect(agents: &[AgentSpec], path: &str) -> HashMap<String, Option<PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_are_read_from_what_agents_print() {
+        assert_eq!(parse_version("2.1.4 (Claude Code)\n").as_deref(), Some("2.1.4"));
+        assert_eq!(parse_version("codex-cli 0.98.0").as_deref(), Some("0.98.0"));
+        assert_eq!(parse_version("goose v1.12.1").as_deref(), Some("1.12.1"));
+        assert_eq!(parse_version("no version here 7"), None);
+        assert!(builtins().iter().all(|agent| docs_url(&agent.id).is_some()), "every built-in has docs");
+    }
     use loomfox_core::agents::AgentEntry;
 
     fn stub(dir: &Path, name: &str, mode: u32) {

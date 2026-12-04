@@ -268,6 +268,34 @@ Integration tests run `/bin/sh` and check:
   tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
   are placeholders.
 
+## First-run setup
+
+On first launch the window shows setup, one step at a time: **Welcome** (the company, or a name
+for a new one), **Agents** (the agent CLIs on the login shell's PATH with their versions; missing
+ones get "How to install", which only opens the vendor's docs), **Command line** ("Install
+command" links `~/.local/bin/loomfox` to the bundle's CLI; the login shell, `$SHELL -lic`, is
+asked for its PATH with a 10 s timeout; if `~/.local/bin` is missing, "Add to ~/.zshrc" (or
+`~/.bash_profile`, fish's `config.fish`) appends one `# Added by Loomfox` block after a confirm,
+and "Copy line" copies it; then `loomfox status` runs in a new login shell), **Skills** (the
+Loomfox skill for each agent found: `~/.claude/skills/loomfox-cli/SKILL.md` for Claude Code,
+`~/.agents/skills/loomfox-cli/SKILL.md` for Codex and the agents that share it, and Cursor's,
+Droid's, Grok's and Kiro's own folders when they exist) and **Done** (a summary, Open Loomfox,
+and Try it: Claude Code asked to use the CLI).
+
+- **Keys**: ⌘↵ continues; Escape asks "Skip setup?" (Skip / No, keep going). "Set up later"
+  finishes setup as it is. Each step shows Done, Needs action or Skipped and why.
+- **The skill's version**: the installed copy has a `<!-- loomfox-skill version=… sha=… -->` line.
+  A copy from another build is updated as is; a copy you edited is only replaced from its
+  Replace… confirm, which says how many lines differ. A skill folder that is a link is left alone.
+- **Afterwards**: while the command or the skill is missing, a Finish setup card (bottom left,
+  closable) and a "Setup incomplete · Finish" footer chip open setup at the missing step; when a
+  new build brings a new skill, they say "Update Loomfox skill". Setup opens again from Settings ›
+  Setup and from the + menu's search ("setup"). Someone who used Loomfox before setup existed
+  sees the card, not the full flow.
+- The same code runs `loomfox setup` and `loomfox skills`. Setup state is in `ui.json`
+  (`setup`). Agents are never installed, and `/usr/local/bin` isn't offered (Orca installs
+  there with an admin prompt; Loomfox keeps to `~/.local/bin`).
+
 ## Tab kinds
 
 Each row's tab bar can hold five kinds of tab. Only terminals run a process, show a status and
@@ -527,9 +555,10 @@ address and title).
 ## The `loomfox` command
 
 `crates/loomfox-cli` builds `loomfox`, for people and agents to drive Loomfox from a shell. The
-bundle ships it at `Loomfox.app/Contents/Resources/bin/loomfox`;
-`scripts/bundle-macos.sh --install` links it as `~/.local/bin/loomfox` (it never replaces a file
-there that isn't a link). In this repo: `cargo run -p loomfox-cli -- <command>`.
+bundle ships it at `Loomfox.app/Contents/Resources/bin/loomfox`; first-run setup in the app (or
+`loomfox setup cli`, which `scripts/bundle-macos.sh --install` runs) links it as
+`~/.local/bin/loomfox` (`LOOMFOX_BIN_DIR`). A stale link is repaired; a file there that isn't a
+link is never replaced. In this repo: `cargo run -p loomfox-cli -- <command>`.
 
 ```sh
 loomfox status                                   # folder, company, session host
@@ -559,7 +588,10 @@ loomfox agent send SESSION TEXT [--enter]
 loomfox agent keys SESSION ctrl-c|esc|enter|...
 loomfox agent wait SESSION --until idle|needs-you|exit [--timeout S]
 loomfox agent kill SESSION
-loomfox skills install                           # ~/.claude/skills/loomfox-cli/SKILL.md
+loomfox skills install [--agent claude|codex|cursor|droid|grok|kiro|all] [--force]
+loomfox skills status                            # where the skill is, and whether it is this version
+loomfox setup cli [--target PATH]                # link ~/.local/bin/loomfox
+loomfox setup status                             # the link, the login shell's PATH, the skills
 ```
 
 - **Output.** Text by default; `--json` on any command prints one JSON document. Failures exit 1

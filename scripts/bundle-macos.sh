@@ -94,16 +94,11 @@ if [[ -n "$INSTALL" ]]; then
   rm -rf "$DEST"
   mv "$DEST.new" "$DEST"
   echo "Installed $DEST"
-  # The CLI on the PATH: a link into the installed bundle, so updates carry it along. Only
-  # here (never from tests), and never over a file that isn't already a link.
-  BIN="${LOOMFOX_BIN_DIR:-$HOME/.local/bin}"
-  mkdir -p "$BIN"
-  if [[ -L "$BIN/loomfox" || ! -e "$BIN/loomfox" ]]; then
-    ln -sfn "$DEST/Contents/Resources/bin/loomfox" "$BIN/loomfox"
-    echo "Linked $BIN/loomfox"
-  else
-    echo "Left $BIN/loomfox alone: it isn't a link. Remove it to use the bundled CLI."
-  fi
+  # The CLI on the PATH: a link into the installed bundle, so updates carry it along. Made by
+  # the CLI itself (`loomfox setup cli`, the same code as the app's setup), which honours
+  # LOOMFOX_BIN_DIR, repairs a stale link and never replaces a file that isn't a link.
+  "$DEST/Contents/Resources/bin/loomfox" setup cli --target "$DEST/Contents/Resources/bin/loomfox" \
+    || echo "Left the loomfox command alone (see above)."
 fi
 status ready 1 1 ""
 

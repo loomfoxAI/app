@@ -63,6 +63,11 @@ impl Env {
             .env("LOOMFOX_TRASH_DIR", self.home.join("Trash"))
             .env("LOOMFOX_TEST_CLI", assert_cmd::cargo::cargo_bin("loomfox"))
             .env("SHELL", "/bin/sh")
+            // Skills, the command link and rc files: only ever in the test's home.
+            .env("LOOMFOX_SKILLS_HOME", &self.home)
+            .env("LOOMFOX_BIN_DIR", self.home.join(".local/bin"))
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("ZDOTDIR")
             .env_remove("LOOMFOX_COMPANY");
         command
     }
@@ -179,10 +184,13 @@ fn agent_context_is_json_covering_every_command() {
         "agent wait",
         "agent kill",
         "skills install",
+        "skills status",
+        "setup cli",
+        "setup status",
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 35, "a command was added: list it above too");
+    assert_eq!(commands.len(), 38, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -640,10 +648,31 @@ fn a_killed_session_ends() {
 #[test]
 fn skills_install_and_open() {
     let env = Env::new();
+    env.stub("claude", "echo 2.1.4");
+    env.stub("codex", "echo codex-cli 0.98.0");
+    // Claude Code and Codex are on the PATH: both folders.
     let out = env.json(&["skills", "install"]);
-    let path = PathBuf::from(out["path"].as_str().unwrap());
+    let ids: Vec<&str> = out.as_array().unwrap().iter().map(|item| item["agent"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["claude", "codex"]);
+    let path = PathBuf::from(out[0]["path"].as_str().unwrap());
     assert_eq!(path, env.home.join(".claude/skills/loomfox-cli/SKILL.md"));
-    assert!(std::fs::read_to_string(path).unwrap().starts_with("---\nname: loomfox-cli\n"));
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("---\nname: loomfox-cli\n"));
+    assert!(env.home.join(".agents/skills/loomfox-cli/SKILL.md").is_file());
+    // An edit is kept until --force, and status says so.
+    std::fs::write(&path, "my own notes\n").unwrap();
+    assert_eq!(env.json(&["skills", "status"])["agents"][0]["state"], "edited");
+    env.cmd(&["skills", "install", "--agent", "claude"]).assert().failure();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "my own notes\n");
+    env.json(&["skills", "install", "--agent", "claude", "--force"]);
+    assert_eq!(env.json(&["skills", "status"])["agents"][0]["state"], "current");
+    // The command link goes in the test's bin folder, and is repaired, not doubled.
+    let bundled = env.home.join("Loomfox.app/Contents/Resources/bin/loomfox");
+    std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+    std::fs::write(&bundled, "#!/bin/sh\n").unwrap();
+    for _ in 0..2 {
+        env.json(&["setup", "cli", "--target", bundled.to_str().unwrap()]);
+    }
+    assert_eq!(std::fs::read_link(env.home.join(".local/bin/loomfox")).unwrap(), bundled);
     let open = env.json(&["open", "--dry-run"]);
     assert_eq!(open["opened"], false);
     assert_eq!(open["command"][0], "open");

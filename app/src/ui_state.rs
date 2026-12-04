@@ -57,6 +57,21 @@ pub struct UiState {
     /// `commands.toml` can't approve itself.
     #[serde(default)]
     pub approved_commands: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// First-run setup, once it has been finished or skipped. None: never; the full-window setup
+    /// shows (or, for someone who used Loomfox before setup existed, the Finish setup card).
+    #[serde(default)]
+    pub setup: Option<SetupRecord>,
+}
+
+/// How first-run setup ended.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetupRecord {
+    /// `completed`, `skipped` (Skip setup, after its confirm) or `existing` (set by Loomfox for
+    /// someone who used it before setup existed).
+    pub outcome: String,
+    /// Steps passed over without finishing them, by name.
+    pub skipped: Vec<String>,
 }
 
 impl UiState {

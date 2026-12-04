@@ -4,11 +4,12 @@
 use std::path::{Path, PathBuf};
 
 use loomfox_agents::catalog::{self, AgentSpec};
+use loomfox_core::agent_skill;
 use loomfox_core::agents::AgentsFile;
 use loomfox_core::{Company, Fox, Loomfox, Project};
 use serde_json::json;
 
-use crate::cli::SkillsCommand;
+use crate::cli::{SetupCommand, SkillsCommand};
 use crate::{Fail, Out, Result};
 
 /// Options every command takes.
@@ -16,9 +17,6 @@ pub struct Global {
     pub company: Option<String>,
     pub json: bool,
 }
-
-/// The skill `skills install` writes, from the repo's `skills/loomfox-cli/SKILL.md`.
-const SKILL: &str = include_str!("../../../skills/loomfox-cli/SKILL.md");
 
 /// `LOOMFOX_ROOT`, else `~/loomfox`.
 pub fn root() -> Result<PathBuf> {
@@ -142,7 +140,7 @@ pub fn status(global: &Global) -> Result<Out> {
         list
     });
     let running = sessions.as_ref().map(|list| list.iter().filter(|info| info.exited.is_none()).count());
-    let mut text = format!("Loomfox folder: {}\n", root.display());
+    let mut text = format!("Loomfox {}\nLoomfox folder: {}\n", env!("CARGO_PKG_VERSION"), root.display());
     text.push_str(&format!("Companies: {}\n", all.len()));
     match &current {
         Some(here) => text.push_str(&format!("Company: {} ({})\n", here.company.name, here.company.id)),
@@ -156,6 +154,7 @@ pub fn status(global: &Global) -> Result<Out> {
     Ok(Out::new(
         text,
         json!({
+            "version": env!("CARGO_PKG_VERSION"),
             "root": root,
             "companies": all.len(),
             "company": current.as_ref().map(|here| json!({ "id": here.company.id, "name": here.company.name })),
@@ -191,16 +190,135 @@ pub fn open(dry_run: bool) -> Result<Out> {
     Ok(Out::new("Opened Loomfox.", json!({ "opened": true })))
 }
 
+/// The home folder skills go under: `LOOMFOX_SKILLS_HOME` (tests) or `HOME`.
+fn skills_home() -> Result<PathBuf> {
+    loomfox_core::skills::home().filter(|home| !home.as_os_str().is_empty()).ok_or_else(|| "No HOME.".into())
+}
+
+/// The login shell's PATH, with the stub agents of tests and screenshots first.
+fn agent_path() -> String {
+    let mut path = catalog::login_path().unwrap_or_else(|| std::env::var("PATH").unwrap_or_default());
+    if let Ok(stubs) = std::env::var("LOOMFOX_AGENT_PATH")
+        && !stubs.is_empty()
+    {
+        path = format!("{stubs}:{path}");
+    }
+    path
+}
+
+fn skill_json(home: &Path, target: agent_skill::Target) -> serde_json::Value {
+    let state = agent_skill::state(home, target);
+    let word = match &state {
+        agent_skill::State::Missing => "missing",
+        agent_skill::State::Current => "current",
+        agent_skill::State::Outdated(_) => "outdated",
+        agent_skill::State::Edited => "edited",
+        agent_skill::State::Linked => "linked",
+    };
+    json!({ "agent": target.id, "name": target.name, "path": target.file(home), "state": word, "detail": state.label() })
+}
+
 pub fn skills(command: SkillsCommand) -> Result<Out> {
+    let home = skills_home()?;
     match command {
-        SkillsCommand::Install => {
-            let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).ok_or("No HOME.")?;
-            let dir = PathBuf::from(home).join(".claude/skills/loomfox-cli");
-            std::fs::create_dir_all(&dir).map_err(|error| format!("Could not make {}: {error}", dir.display()))?;
-            let file = dir.join("SKILL.md");
-            loomfox_core::fs::write_atomic(&file, SKILL.as_bytes())
-                .map_err(|error| format!("Could not write {}: {error}", file.display()))?;
-            Ok(Out::new(format!("Wrote {}", file.display()), json!({ "path": file })))
+        SkillsCommand::Install { agent, force } => {
+            let targets: Vec<agent_skill::Target> = match agent.as_deref() {
+                Some("all") => agent_skill::TARGETS.to_vec(),
+                Some(id) => vec![agent_skill::Target::by_agent(id).ok_or_else(|| {
+                    let ids: Vec<&str> = agent_skill::TARGETS.iter().map(|target| target.id).collect();
+                    Fail::from(format!("No skill folder for \"{id}\": use {} or all.", ids.join(", ")))
+                })?],
+                None => {
+                    let specs = catalog::builtins();
+                    let found = catalog::detect(&specs, &agent_path());
+                    agent_skill::applicable(&home, |agent| {
+                        specs
+                            .iter()
+                            .any(|spec| spec.id == agent && found.get(&spec.command).is_some_and(Option::is_some))
+                    })
+                },
+            };
+            let mut text = String::new();
+            let mut items = Vec::new();
+            let mut failed = Vec::new();
+            for target in targets {
+                match agent_skill::install(&home, target, force) {
+                    Ok(file) => {
+                        text.push_str(&format!("{}: {} ({})\n", target.name, file.display(), agent_skill::version()))
+                    },
+                    Err(error) => failed.push(format!("{}: {error}", target.name)),
+                }
+                items.push(skill_json(&home, target));
+            }
+            if !failed.is_empty() {
+                return Err(failed.join("\n").into());
+            }
+            Ok(Out::new(text, json!(items)))
+        },
+        SkillsCommand::Status => {
+            let items: Vec<_> = agent_skill::TARGETS.into_iter().map(|target| skill_json(&home, target)).collect();
+            let mut text = format!("Loomfox skill {}\n", agent_skill::version());
+            for item in &items {
+                text.push_str(&format!(
+                    "{:<24} {:<40} {}\n",
+                    item["name"].as_str().unwrap_or_default(),
+                    item["detail"].as_str().unwrap_or_default(),
+                    item["path"].as_str().unwrap_or_default()
+                ));
+            }
+            Ok(Out::new(text, json!({ "version": agent_skill::version(), "agents": items })))
+        },
+    }
+}
+
+pub fn setup(command: SetupCommand) -> Result<Out> {
+    use loomfox_core::setup;
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).ok_or("No HOME.")?;
+    let bin = setup::bin_dir(&home);
+    let this = || std::env::current_exe().map(|exe| exe.canonicalize().unwrap_or(exe)).map_err(|e| e.to_string());
+    match command {
+        SetupCommand::Cli { target } => {
+            let target = match target {
+                Some(target) => target,
+                None => this()?,
+            };
+            let link = setup::link_cli(&bin, &target)?;
+            Ok(Out::new(
+                format!("Linked {} → {}", link.display(), target.display()),
+                json!({ "link": link, "target": target }),
+            ))
+        },
+        SetupCommand::Status => {
+            let target = this()?;
+            let link = match setup::cli_link(&bin, &target) {
+                setup::CliLink::Missing => "missing".to_string(),
+                setup::CliLink::Linked => "linked".to_string(),
+                setup::CliLink::Stale(to) => format!("stale (→ {})", to.display()),
+                setup::CliLink::Blocked => "a file that isn't Loomfox's".to_string(),
+            };
+            let shell = setup::login_shell();
+            let path = setup::login_path(&shell, setup::SHELL_TIMEOUT);
+            let on_path = path.as_deref().map(|path| setup::path_has(path, &bin));
+            let skills_home = skills_home()?;
+            let skills: Vec<_> =
+                agent_skill::TARGETS.into_iter().map(|target| skill_json(&skills_home, target)).collect();
+            let mut text = format!("Command: {}/loomfox: {link}\n", bin.display());
+            text.push_str(&match on_path {
+                Some(true) => format!("PATH: {} is on {shell}'s PATH\n", bin.display()),
+                Some(false) => format!("PATH: {} is not on {shell}'s PATH\n", bin.display()),
+                None => format!("PATH: {shell} didn't answer\n"),
+            });
+            for skill in &skills {
+                text.push_str(&format!(
+                    "Skill for {}: {}\n",
+                    skill["name"].as_str().unwrap_or_default(),
+                    skill["detail"].as_str().unwrap_or_default()
+                ));
+            }
+            Ok(Out::new(
+                text,
+                json!({ "bin": bin, "link": link, "shell": shell, "on_path": on_path, "skills": skills }),
+            ))
         },
     }
 }

@@ -16,6 +16,7 @@ mod commands_menu;
 mod foxes;
 mod live;
 mod menu;
+mod onboarding;
 mod pane_view;
 mod portraits;
 mod projects;
@@ -145,6 +146,7 @@ pub struct Shell {
     activity: activity::ActivityUi,
     panes: pane_view::PanesUi,
     commands: commands_menu::CommandsUi,
+    onboarding: onboarding::OnboardingUi,
     /// Changed files' status letters in rows with a file tab open, by full path.
     file_status: HashMap<PathBuf, char>,
     /// Startup is putting tabs back (in their saved panes).
@@ -243,6 +245,7 @@ impl Shell {
             activity: activity::ActivityUi::new(),
             panes: pane_view::PanesUi::new(cx),
             commands: commands_menu::CommandsUi::new(cx),
+            onboarding: onboarding::OnboardingUi::new(cx),
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
@@ -279,6 +282,7 @@ impl Shell {
                 shell.companies.iter().position(|company| company.code_projects().next().is_some()).unwrap_or(0);
             shell.select_company(first, window, cx);
         }
+        shell.check_setup(cx);
         shell
     }
 
@@ -894,6 +898,17 @@ impl Shell {
         self.open_agent_settings(cx);
     }
 
+    /// Settings › Setup.
+    pub fn show_setup_settings(&mut self, cx: &mut Context<Self>) {
+        self.open_agent_settings(cx);
+        self.onboarding.settings_page = true;
+    }
+
+    /// The setup flow at `step` (0 to 4).
+    pub fn show_setup(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_setup(step, window, cx);
+    }
+
     /// Tabs in the selected worktree: (title, fox).
     /// One line of what is open, for the click checks.
     pub fn ui_state(&self, cx: &App) -> String {
@@ -902,7 +917,8 @@ impl Shell {
             "menu={} submenu={:?} settings={} new_fox={} reports={} reports_to={} skills={:?} new_task={} \
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} rename={} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
-             pane_menu={:?}",
+             pane_menu={:?} setup={} step={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
+             setup_done={:?}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -941,6 +957,13 @@ impl Shell {
             self.layout().map(|layout| layout.focused).unwrap_or_default(),
             self.panes.tab_menu,
             self.panes.pane_menu,
+            self.onboarding.open,
+            self.onboarding.step,
+            self.onboarding.skip_confirm,
+            self.onboarding.rc_confirm,
+            self.onboarding.replace_confirm.is_some(),
+            self.onboarding.settings_page && self.agent_settings.open,
+            self.projects.state.setup.as_ref().map(|record| record.outcome.as_str()),
         )
     }
 
@@ -952,8 +975,11 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        if self.onboarding.open && std::mem::take(&mut self.onboarding.needs_focus) {
+            window.focus(&self.onboarding.focus, cx);
+        }
         self.save_layouts(cx);
         self.place_browsers(cx);
         let body = if self.mode != CODE_MODE {
@@ -1012,10 +1038,19 @@ impl Render for Shell {
             .child(body)
             .when(code, |this| {
                 let chip = self.update_chip(&theme, cx);
-                this.child(self.footer(&theme, cx).when_some(chip, |footer, chip| footer.child(chip)))
-                    .child(self.agent_settings_dialog(&theme, cx))
+                let setup = self.setup_chip(&theme, cx);
+                this.child(
+                    self.footer(&theme, cx)
+                        .when_some(setup, |footer, chip| footer.child(chip))
+                        .when_some(chip, |footer, chip| footer.child(chip)),
+                )
+                .child(self.agent_settings_dialog(&theme, cx))
             })
-            .when_some(self.update_card(&theme, cx), |this, card| this.child(card))
+            .map(|this| match self.update_card(&theme, cx) {
+                Some(card) => this.child(card),
+                None => this.when_some(self.setup_card(&theme, cx).filter(|_| code), |this, card| this.child(card)),
+            })
+            .when_some(self.setup_overlay(&theme, cx), |this, overlay| this.child(overlay))
     }
 }
 
