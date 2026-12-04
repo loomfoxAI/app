@@ -622,7 +622,8 @@ impl Shell {
             .flex_none()
             .min_w(px(TAB_MIN))
             .max_w(px(TAB_MAX))
-            .h_full()
+            // Fixed, not full: inside a menu's trigger the tab has no full height to fill.
+            .h(px(STRIP - 1.0))
             .flex()
             .items_center()
             .gap_2()
@@ -1056,8 +1057,9 @@ impl Render for TabCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let app: &App = cx;
         let theme = crate::theme::ActiveTheme::theme(app).clone();
+        // A set width: text only wraps (and is measured wrapped) inside a definite width.
         div()
-            .max_w(px(320.0))
+            .w(px(320.0))
             .flex()
             .flex_col()
             .gap_1()

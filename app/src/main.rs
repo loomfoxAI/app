@@ -212,6 +212,17 @@ mod screenshot {
                 eprintln!("loomfox: dragged {rest}: {state}");
                 continue;
             }
+            // `hover:name` only moves the pointer there, for hover cards and tooltips.
+            if let Some(name) = step.strip_prefix("hover:") {
+                let Some(position) = where_is(name) else {
+                    eprintln!("loomfox: hover {name}: no such element");
+                    failed = true;
+                    continue;
+                };
+                let event = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() };
+                let _ = any.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(event), cx));
+                continue;
+            }
             // `mid:name` and `right:name` click with the middle or right button.
             let (button, step) = match (step.strip_prefix("mid:"), step.strip_prefix("right:")) {
                 (Some(rest), _) => (MouseButton::Middle, rest),
