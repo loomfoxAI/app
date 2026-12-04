@@ -228,7 +228,10 @@ mod screenshot {
                 continue;
             }
             if let Some(key) = step.strip_prefix("key:") {
-                let keystroke = gpui::Keystroke { key: key.to_string(), ..Default::default() };
+                // "cmd-backspace": modifiers and the key, as GPUI writes keystrokes.
+                let keystroke = gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Mac)
+                    .ok()
+                    .unwrap_or_else(|| gpui::Keystroke { key: key.to_string(), ..Default::default() });
                 let _ = any.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx));
                 redraw(window, cx);
                 continue;
