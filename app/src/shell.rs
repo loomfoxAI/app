@@ -13,6 +13,8 @@ use std::time::Duration;
 
 mod activity;
 mod commands_menu;
+mod companies;
+mod companies_pages;
 mod foxes;
 mod live;
 mod menu;
@@ -101,7 +103,9 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 const MODES: [&str; 3] = ["Companies", "Code", "Market"];
+const COMPANIES_MODE: usize = 0;
 const CODE_MODE: usize = 1;
+const MARKET_MODE: usize = 2;
 const TOP_BAR: f32 = 44.0;
 const RAIL: f32 = 64.0;
 const SIDEBAR: f32 = 260.0;
@@ -127,6 +131,8 @@ pub struct Shell {
     mono: SharedString,
     mode: usize,
     company: usize,
+    /// Companies mode: its page and what its dialogs hold.
+    co: companies::CompaniesUi,
     /// The selected worktree's folder.
     selected: Option<PathBuf>,
     right_tab: usize,
@@ -212,6 +218,7 @@ impl Shell {
             mono,
             mode: CODE_MODE,
             company: 0,
+            co: Default::default(),
             selected: None,
             right_tab: 0,
             files,
@@ -303,6 +310,7 @@ impl Shell {
             .map(|(path, _)| path.clone())
             .collect();
         let task = cx.background_executor().spawn(async move {
+            data::scan_usage(root.clone());
             let companies = data::load(root);
             let git = data::statuses(&companies);
             let files: HashMap<PathBuf, char> = with_files
@@ -342,6 +350,7 @@ impl Shell {
             self.selected = self.rows().first().map(|row| row.path.clone());
             self.ensure_tabs(cx);
         }
+        self.enforce_budgets(cx);
         cx.notify();
     }
 
@@ -370,7 +379,7 @@ impl Shell {
         self.tab_sets.retain(|path, _| rows.contains(path) || path.exists());
     }
 
-        fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.company = ix;
         self.sync_agents(cx);
         let first = self.rows().first().map(|row| row.path.clone());
@@ -1028,7 +1037,7 @@ impl Render for Shell {
         }
         self.save_layouts(cx);
         self.place_browsers(cx);
-        let body = if self.mode != CODE_MODE {
+        let body = if self.mode == MARKET_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
         } else if self.companies.is_empty() {
             let root = self.root.as_deref().map(display_path).unwrap_or_else(|| "~/loomfox".into());
@@ -1038,6 +1047,8 @@ impl Render for Shell {
                 &theme,
             )
             .into_any_element()
+        } else if self.mode == COMPANIES_MODE {
+            self.companies_mode(&theme, window, cx)
         } else {
             div()
                 .flex_1()
@@ -1133,7 +1144,7 @@ impl Shell {
             .border_b_1()
             .border_color(theme.border)
             .bg(brand::panel())
-            .child(switcher)
+            .child(onboarding::probed("top-modes", switcher))
             .child(
                 div()
                     .absolute()
@@ -1152,10 +1163,7 @@ impl Shell {
 }
 
 fn placeholder_mode(name: &str, theme: &Theme) -> Div {
-    let line = match name {
-        "Companies" => "Slack-like AI companies of workers: channels, workers and workflows. Coming after Code mode.",
-        _ => "Publish and buy company snapshots. Coming after Companies mode.",
-    };
+    let line = "Publish and buy company snapshots. Coming after Companies mode.";
     div()
         .flex_1()
         .min_h_0()

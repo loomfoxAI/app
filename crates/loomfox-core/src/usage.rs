@@ -189,6 +189,8 @@ pub struct Session {
     pub file: PathBuf,
     pub project: String,
     pub fox: Option<String>,
+    /// The folder it runs in.
+    pub worktree: Option<PathBuf>,
     /// `claude`, `codex`, `shell`, …
     pub agent: String,
     pub task: Option<String>,
@@ -224,6 +226,7 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
                 session.fox = str_of("fox");
                 session.agent = str_of("agent").unwrap_or_default();
                 session.task = str_of("task");
+                session.worktree = str_of("worktree").map(PathBuf::from);
             },
             Some("status") => {
                 session.status = str_of("status");

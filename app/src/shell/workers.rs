@@ -666,7 +666,7 @@ impl Shell {
     }
 
     /// Stops (or continues) every agent running in the fox's task rows.
-    fn set_worker_paused(&mut self, id: &str, paused: bool, cx: &mut Context<Self>) {
+    pub(super) fn set_worker_paused(&mut self, id: &str, paused: bool, cx: &mut Context<Self>) {
         let rows: Vec<PathBuf> =
             self.rows().iter().filter(|row| belongs_to(id, row)).map(|row| row.path.clone()).collect();
         for path in rows {

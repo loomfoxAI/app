@@ -572,7 +572,7 @@ impl Shell {
     }
 
     /// Reads the Loomfox folder again now (after a change the app made).
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn reload(&mut self, cx: &mut Context<Self>) {
         let companies = data::load(self.root.clone());
         let git = data::statuses(&companies);
         self.apply(companies, git, cx);
@@ -998,6 +998,7 @@ mod tests {
             skills: Vec::new(),
             projects: projects.clone(),
             rows: vec![task(0, "2026-12-01T10:00:00Z"), task(2, "2026-12-03T09:00:00Z")],
+            home: Default::default(),
         };
         let mut ui = CompanyUi::default();
         assert_eq!(ordered(&projects, &company, &ui), [0, 1, 2]);

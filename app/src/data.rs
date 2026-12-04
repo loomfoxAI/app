@@ -5,8 +5,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use loomfox_core::approval::{self, Approval};
 use loomfox_core::git::{self, GitStatus};
 use loomfox_core::task::{self, TaskStatus};
+use loomfox_core::usage::{self, BudgetSettings};
 use loomfox_core::{Globe, Level, Loomfox, Scope, SkillEntry, WorktreeKind};
 
 /// `LOOMFOX_ROOT` if set, else `~/loomfox`.
@@ -31,6 +33,46 @@ pub struct CompanyView {
     /// Every code project's rows, project by project: "You" (`repo/`) first, then each fox
     /// that has a folder in the project.
     pub rows: Vec<WorktreeRow>,
+    /// What Companies mode's Home and Needs you show.
+    pub home: HomeView,
+}
+
+/// A company at a glance: this month's spend, what waits on you, what runs now.
+#[derive(Clone, Default)]
+pub struct HomeView {
+    /// `yyyy-mm`.
+    pub month: String,
+    /// The company's dollars this month, and each worker's.
+    pub spend: f64,
+    pub spend_by_fox: HashMap<String, f64>,
+    /// `company.toml` `[budget]`.
+    pub budget: Option<BudgetSettings>,
+    /// Every approval, newest first ([`Approval::waiting`] for those waiting on you).
+    pub approvals: Vec<Approval>,
+    /// Live agent sessions: working, or asking you something.
+    pub runs: Vec<RunView>,
+    /// Tasks in progress (Doing) and waiting for review, over all projects.
+    pub doing: usize,
+    pub review: usize,
+}
+
+/// A live agent session, from its session file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunView {
+    /// Its session file: what the session host knows it by.
+    pub file: PathBuf,
+    /// The folder it runs in: a task's or the project's checkout.
+    pub worktree: Option<PathBuf>,
+    pub fox: Option<String>,
+    /// The project's folder name.
+    pub project: String,
+    pub task: Option<String>,
+    pub agent: String,
+    pub started: u64,
+    pub needs_you: bool,
+    /// What its hooks last said it was doing or asking.
+    pub detail: Option<String>,
+    pub usd: f64,
 }
 
 #[derive(Clone)]
@@ -49,6 +91,13 @@ pub struct FoxView {
     pub memories: Vec<(String, Level)>,
     /// Why it can't take tasks now, in a few words: a hire not approved yet, or no manager.
     pub blocked: Option<&'static str>,
+    /// A hire waiting for your approval.
+    pub pending: bool,
+    /// Who it reports to: a worker id, or `GOD` (you).
+    pub reports_to: String,
+    pub connectors: Vec<String>,
+    /// Why its agent sessions are paused (`paused_reason` in `fox.toml`), if they are.
+    pub paused_reason: Option<String>,
 }
 
 #[derive(Clone)]
@@ -140,7 +189,7 @@ pub fn load(root: Option<PathBuf>) -> Vec<CompanyView> {
 
 /// Where an untouched old "discovery" project goes: `LOOMFOX_TRASH_DIR`, else the user's Trash;
 /// checks and tests use only a folder they were given.
-fn trash_for_discovery() -> Option<PathBuf> {
+pub fn trash_for_discovery() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LOOMFOX_TRASH_DIR").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
@@ -169,6 +218,10 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             };
             FoxView {
                 blocked,
+                pending: fox.pending,
+                reports_to: fox.reports_to.clone(),
+                connectors: fox.connectors.clone(),
+                paused_reason: fox.paused_reason.clone(),
                 skills: scope.skills().into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
                 id: fox.id,
@@ -245,6 +298,14 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             hidden: project.hidden,
         });
     }
+    let titles: HashMap<(String, String), String> = rows
+        .iter()
+        .filter_map(|row| {
+            let task = row.task.as_ref()?;
+            Some(((projects.get(row.project)?.id.clone(), task.key.clone()), task.title.clone()))
+        })
+        .collect();
+    let home = home(&company.path, &rows, &titles);
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
     CompanyView {
@@ -255,8 +316,73 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         foxes,
         profiles,
         skills,
+        home,
         projects,
         rows,
+    }
+}
+
+/// A session counts as live while it last reported within this long: working within minutes,
+/// a question for a day (the host may have gone away without saying so).
+const WORKING_FRESH: u64 = 30 * 60;
+const QUESTION_FRESH: u64 = 24 * 60 * 60;
+
+/// `titles`: each task's title by (project id, task key), for what a session works on.
+fn home(company: &std::path::Path, rows: &[WorktreeRow], titles: &HashMap<(String, String), String>) -> HomeView {
+    let month = usage::this_month();
+    let spend_by_fox = usage::spend_by_fox(company, &month);
+    let by_session = usage::spend_by_session(company, &month);
+    let now = loomfox_core::time::now_secs();
+    let runs = usage::sessions(company)
+        .into_iter()
+        .filter(|session| !session.exited && session.agent != "shell")
+        .filter_map(|session| {
+            let needs_you = session.status.as_deref() == Some("needs_you");
+            let working = session.status.as_deref() == Some("working");
+            let age = now.saturating_sub(session.last);
+            let live = (needs_you && age < QUESTION_FRESH) || (working && age < WORKING_FRESH);
+            live.then(|| RunView {
+                file: session.file,
+                worktree: session.worktree,
+                usd: by_session.get(&session.id).copied().unwrap_or(0.0),
+                fox: session.fox,
+                task: session
+                    .task
+                    .map(|task| titles.get(&(session.project.clone(), task.clone())).cloned().unwrap_or(task)),
+                project: session.project,
+
+                agent: session.agent,
+                started: session.started,
+                needs_you,
+                detail: session.detail,
+            })
+        })
+        .collect();
+    let tasks = || rows.iter().filter_map(|row| row.task.as_ref());
+    HomeView {
+        spend: usage::read_month(company, &month).iter().filter_map(|line| line.usd).sum(),
+        budget: usage::budget_settings(&company.join("company.toml")),
+        approvals: approval::list(company).into_iter().rev().collect(),
+        spend_by_fox,
+        runs,
+        doing: tasks().filter(|task| task.status == TaskStatus::Doing).count(),
+        review: tasks().filter(|task| task.status == TaskStatus::Review).count(),
+        month,
+    }
+}
+
+/// Records new usage from the companies' agent transcripts into their month files, so spend and
+/// budgets are current. Reads transcripts, so runs off the UI thread; transcripts that haven't
+/// changed since the last call aren't read again.
+pub fn scan_usage(root: Option<PathBuf>) {
+    static SCANNER: std::sync::Mutex<Option<usage::Scanner>> = std::sync::Mutex::new(None);
+    let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else { return };
+    let Ok(mut scanner) = SCANNER.lock() else { return };
+    let scanner = scanner.get_or_insert_with(usage::Scanner::default);
+    for globe in loomfox.globes() {
+        for company in globe.companies() {
+            scanner.update(&company.path);
+        }
     }
 }
 
