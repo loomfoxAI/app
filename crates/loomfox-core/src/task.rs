@@ -509,7 +509,13 @@ mod tests {
 
     fn setup() -> (tempfile::TempDir, Project) {
         let (dir, company) = crate::project::tests::company();
-        let new = NewProject { name: "Booking".into(), kind: ProjectKind::Code, source: Source::Init, lead: None };
+        let new = NewProject {
+            name: "Booking".into(),
+            kind: ProjectKind::Code,
+            source: Source::Init,
+            lead: None,
+            trust_hooks: false,
+        };
         let project = create_project(&company, &new, &mut |_| {}).unwrap();
         let repo = project.path.join("repo");
         for (key, value) in [("user.name", "Ren"), ("user.email", "ren@kitsune.studio"), ("commit.gpgsign", "false")] {
@@ -672,7 +678,13 @@ mod tests {
         let (_dir, company) = crate::project::tests::company();
         let notes = create_project(
             &company,
-            &NewProject { name: "Notes".into(), kind: ProjectKind::Folder, source: Source::Empty, lead: None },
+            &NewProject {
+                name: "Notes".into(),
+                kind: ProjectKind::Folder,
+                source: Source::Empty,
+                lead: None,
+                trust_hooks: false,
+            },
             &mut |_| {},
         )
         .unwrap();

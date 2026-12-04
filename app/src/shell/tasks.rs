@@ -14,7 +14,7 @@ use super::Shell;
 use super::foxes::{self, fox_badge};
 use crate::brand;
 use crate::data::{self, CompanyView, TaskRow, WorktreeRow};
-use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, GIT_BRANCH, PLUS, USER_PLUS, icon};
+use crate::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, GIT_BRANCH, PLUS, icon};
 use crate::tabs::Tab;
 use crate::terminal_view::Launch;
 use crate::theme::Theme;
@@ -45,7 +45,6 @@ pub(super) struct NewTaskForm {
     pub body: Entity<TextInput>,
     /// A fox id; None for nobody.
     pub fox: Option<String>,
-    pub fox_open: bool,
     pub agent: Option<String>,
     pub agent_open: bool,
     /// Create the folder and launch the agent right away.
@@ -71,6 +70,8 @@ pub(super) struct NewProjectForm {
     /// For an existing folder: code (a git repository) or folder.
     pub kind: ProjectKind,
     pub folder: Option<PathBuf>,
+    /// For a clone or an existing git folder: let the repository's own hooks and filters run.
+    pub trust_hooks: bool,
     pub busy: bool,
     /// The last clone progress line.
     pub progress: Option<String>,
@@ -98,6 +99,18 @@ pub(super) struct DiscardForm {
     pub error: Option<String>,
 }
 
+/// Someone a task can go to: a worker id (None for You), name, portrait, and why not, if not.
+type Assignee = (Option<String>, String, Option<PathBuf>, Option<&'static str>);
+
+/// Handing a task with a live agent session to someone else: the confirm.
+pub(super) struct AssignConfirm {
+    pub path: PathBuf,
+    /// A worker id, or None for You.
+    pub to: Option<String>,
+    pub name: String,
+    pub task: String,
+}
+
 pub(super) struct TaskUi {
     pub new_task: NewTaskForm,
     pub new_project: NewProjectForm,
@@ -112,6 +125,9 @@ pub(super) struct TaskUi {
     pub error: Option<String>,
     /// "Copied" after Copy branch.
     pub copied: bool,
+    /// The task row (by folder) whose Assign menu is open.
+    pub assign_menu: Option<PathBuf>,
+    pub assign_confirm: Option<AssignConfirm>,
 }
 
 impl TaskUi {
@@ -120,10 +136,9 @@ impl TaskUi {
             new_task: NewTaskForm {
                 open: false,
                 project: 0,
-                title: cx.new(|cx| TextInput::new(cx).placeholder("Fix the booking calendar's time zones")),
+                title: cx.new(|cx| TextInput::new(cx).placeholder("What needs doing")),
                 body: cx.new(|cx| Textarea::new(cx).placeholder("What should be done, and how to tell it's done.")),
                 fox: None,
-                fox_open: false,
                 agent: None,
                 agent_open: false,
                 start: true,
@@ -132,11 +147,12 @@ impl TaskUi {
             },
             new_project: NewProjectForm {
                 open: false,
-                name: cx.new(|cx| TextInput::new(cx).placeholder("Booking")),
-                url: cx.new(|cx| TextInput::new(cx).placeholder("https://github.com/kitsune/booking.git")),
+                name: cx.new(|cx| TextInput::new(cx).placeholder("Project name")),
+                url: cx.new(|cx| TextInput::new(cx).placeholder("Repository URL, e.g. https://github.com/you/app.git")),
                 source: SourceChoice::NewRepo,
                 kind: ProjectKind::Code,
                 folder: None,
+                trust_hooks: false,
                 busy: false,
                 progress: None,
                 error: None,
@@ -157,6 +173,8 @@ impl TaskUi {
             done_open: HashSet::new(),
             error: None,
             copied: false,
+            assign_menu: None,
+            assign_confirm: None,
         }
     }
 }
@@ -245,11 +263,11 @@ fn git_line(shell: &Shell, row: &WorktreeRow) -> String {
 }
 
 impl Shell {
-    fn company_view(&self) -> Option<&CompanyView> {
+    pub(super) fn company_view(&self) -> Option<&CompanyView> {
         self.current_company()
     }
 
-    /// A project's heading: its name, New task and New fox (code projects), and its menu ("⋯"
+    /// A project's heading: its name, New task (code projects), and its menu ("⋯"
     /// on hover; a right-click opens it too).
     pub(super) fn project_header(
         &self,
@@ -269,16 +287,6 @@ impl Shell {
                 format!("New task in {name}"),
                 theme,
             ));
-        let new_fox = div()
-            .id(("new-fox-trigger", project))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_new_fox(window, cx)))
-            .child(icon_button(
-                ("new-fox-button", project),
-                format!("hdr-newfox-{project}"),
-                USER_PLUS,
-                "New worker".to_string(),
-                theme,
-            ));
         div()
             .id(("project-header", project))
             .group(format!("project-header-{project}"))
@@ -296,7 +304,7 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .child(self.project_menu(project, theme, cx))
-                    .when(code, |this| this.child(new_task).child(new_fox)),
+                    .when(code, |this| this.child(new_task)),
             )
             .into_any_element()
     }
@@ -366,7 +374,7 @@ impl Shell {
             .filter(|(_, row)| super::workers::shown(&view, row))
             .filter(|(_, row)| !row.task.as_ref().is_some_and(|task| view.hide_legacy && task.legacy))
             .collect();
-        let mut out: Vec<AnyElement> = self.trust_card(project, theme, cx).into_iter().collect();
+        let mut out: Vec<AnyElement> = Vec::new();
         // Your own shell in the project is its header's name now (and Workers › You).
         for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none() && row.fox.is_some()) {
             out.push(self.worktree_row(*ix, row, theme, cx).into_any_element());
@@ -396,7 +404,7 @@ impl Shell {
                 keys.push(None);
                 keys.into_iter()
                     .map(|fox| {
-                        let label = fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "Nobody".into());
+                        let label = fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "You".into());
                         let group = open.iter().copied().filter(|(_, row)| row.fox == fox);
                         (Some(label), group.collect())
                     })
@@ -493,6 +501,7 @@ impl Shell {
                 }
             })
             .id(("task", ix))
+            .group(format!("task-row-{ix}"))
             .flex()
             .items_center()
             .gap_2()
@@ -527,19 +536,203 @@ impl Shell {
                             .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .when_some(row.fox.clone().zip(who.clone()), |this, (_, name)| {
-                                this.child(fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 14.0))
-                                    .child(div().flex_none().child(name))
-                                    .child("·")
-                            })
-                            .when(row.fox.is_none(), |this| {
-                                this.child(div().flex_none().child("unassigned")).child("·")
-                            })
+                            .child(self.assignee_chip(row, task.key.clone(), who.clone(), profile, theme, cx))
+                            .child("·")
                             .child(div().truncate().child(line)),
                     )
                     .child(div().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(git)),
             )
+            .on_mouse_down(gpui::MouseButton::Right, {
+                let path = row.path.clone();
+                cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
+                    this.tasks.assign_menu = Some(path.clone());
+                    cx.notify();
+                })
+            })
+            .child(self.assign_menu(ix, row, &task.key, theme, cx))
             .child(div().flex_none().size(px(8.0)).rounded_full().bg(super::status_color(status)))
+    }
+
+    /// "You" or the worker's portrait and name on a task row: clicking it opens Assign to.
+    fn assignee_chip(
+        &self,
+        row: &WorktreeRow,
+        key: String,
+        who: Option<String>,
+        profile: Option<&crate::data::FoxView>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let path = row.path.clone();
+        let probe = format!("task-chip-{key}");
+        let name = who.unwrap_or_else(|| "You".into());
+        div()
+            .flex_none()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
+            .child(
+                div()
+                    .id(gpui::SharedString::from(format!("task-chip-{key}")))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(theme.foreground))
+                    .when(row.fox.is_some(), |this| {
+                        this.child(fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 14.0))
+                    })
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.tasks.assign_menu = Some(path.clone());
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// ⋯ on a task row (shown on hover, or while open): Assign to You or a worker.
+    fn assign_menu(
+        &self,
+        ix: usize,
+        row: &WorktreeRow,
+        key: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = self.tasks.assign_menu.as_ref() == Some(&row.path);
+        let probe = format!("task-menu-{key}");
+        let trigger = div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
+            .child(
+                div()
+                    .id(("task-menu-trigger", ix))
+                    .size(px(20.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(brand::panel()))
+                    .when(!open, |this| this.invisible().group_hover(format!("task-row-{ix}"), |s| s.visible()))
+                    .child(icon(ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
+            );
+        let mut menu = DropdownMenu::new(("task-menu", ix), open)
+            .side(Side::Bottom)
+            .align(Align::End)
+            .width(px(240.0))
+            .trigger(trigger)
+            .on_open_change(cx.listener({
+                let path = row.path.clone();
+                move |this, open: &bool, _, cx| {
+                    this.tasks.assign_menu = open.then(|| path.clone());
+                    cx.notify();
+                }
+            }))
+            .label("Assign to");
+        let Some(company) = self.company_view() else { return menu.into_any_element() };
+        let mut people: Vec<Assignee> = vec![(None, "You".into(), None, None)];
+        people.extend(
+            company
+                .profiles
+                .iter()
+                .map(|fox| (Some(fox.id.clone()), fox.name.clone(), fox.portrait.clone(), fox.blocked)),
+        );
+        for (to, name, portrait, blocked) in people {
+            let current = row.fox == to;
+            let badge = match &to {
+                Some(_) => fox_badge(&name, portrait.as_ref(), 16.0),
+                None => icon(crate::icons::USER).size(px(16.0)).text_color(theme.foreground).into_any_element(),
+            };
+            let path = row.path.clone();
+            let label = name.clone();
+            // The reason it can't take tasks, in the row itself.
+            let shown = match blocked {
+                Some(reason) => format!("{name} · {reason}"),
+                None => name,
+            };
+            let item = MenuItem::new(shown).icon(badge).checked(current).disabled(blocked.is_some());
+            menu = menu.item(item.on_select(cx.listener(move |this, _, window, cx| {
+                this.tasks.assign_menu = None;
+                this.assign_task(path.clone(), to.clone(), label.clone(), window, cx);
+            })));
+        }
+        menu.into_any_element()
+    }
+
+    /// Assigns the task at `path` to `to` (None: You). A started task with a live agent asks
+    /// first; its session is never stopped here.
+    pub(super) fn assign_task(
+        &mut self,
+        path: PathBuf,
+        to: Option<String>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == path)) else {
+            return;
+        };
+        if row.fox == to {
+            cx.notify();
+            return;
+        }
+        let task = row.task.as_ref().map(|task| task.title.clone()).unwrap_or_default();
+        if row.exists && self.worktree_agent(&path, cx).is_some() {
+            self.tasks.assign_confirm = Some(AssignConfirm { path, to, name, task });
+            cx.notify();
+            return;
+        }
+        self.task_action(path, window, cx, move |project, item| task::assign(project, item, to.as_deref()));
+    }
+
+    pub(super) fn assign_confirm_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let confirm = self.tasks.assign_confirm.as_ref();
+        let name = confirm.map(|confirm| confirm.name.clone()).unwrap_or_default();
+        let task = confirm.map(|confirm| confirm.task.clone()).unwrap_or_default();
+        let who = if confirm.is_some_and(|confirm| confirm.to.is_none()) { "You".to_string() } else { name.clone() };
+        let body = div().text_sm().text_color(theme.muted_foreground).child(format!(
+            "{who} will take over \u{201c}{task}\u{201d}. The current session keeps running until you stop it."
+        ));
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("assign-footer-", &bounds))
+            .child(Button::new("assign-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.tasks.assign_confirm = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("assign-confirm", format!("Assign to {who}")).on_click(cx.listener(
+                |this, _, window, cx| {
+                    let Some(confirm) = this.tasks.assign_confirm.take() else { return };
+                    let to = confirm.to;
+                    this.task_action(confirm.path, window, cx, move |project, item| {
+                        task::assign(project, item, to.as_deref())
+                    });
+                },
+            )));
+        Dialog::new("assign-confirm", confirm.is_some())
+            .width(px(460.0))
+            .title(format!("Hand this task to {who}?"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.tasks.assign_confirm = None;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .footer(footer)
+            .into_any_element()
     }
 
     /// An agent's display name from its catalog id.
@@ -862,6 +1055,7 @@ impl Shell {
         form.source = SourceChoice::NewRepo;
         form.kind = ProjectKind::Code;
         form.folder = None;
+        form.trust_hooks = false;
         form.busy = false;
         form.progress = None;
         form.error = None;
@@ -912,7 +1106,14 @@ impl Shell {
             },
             SourceChoice::Plain => Source::Empty,
         };
-        let new = NewProject { name, kind: form.kind, source, lead: None };
+        // Only where the box showed: a clone, or an existing folder that is a repository.
+        let trust_hooks = form.trust_hooks
+            && match form.source {
+                SourceChoice::Clone => true,
+                SourceChoice::Existing => form.kind == ProjectKind::Code,
+                SourceChoice::NewRepo | SourceChoice::Plain => false,
+            };
+        let new = NewProject { name, kind: form.kind, source, lead: None, trust_hooks };
         let root = self.root.clone();
         self.tasks.new_project.busy = true;
         self.tasks.new_project.error = None;
@@ -1189,32 +1390,6 @@ impl Shell {
         let field = |label: &'static str, input: AnyElement| {
             div().flex_1().min_w_0().flex().flex_col().gap_2().child(Label::new(label)).child(input)
         };
-        let fox_label = form.fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "Nobody".into());
-        let mut foxes_menu = DropdownMenu::new("nt-fox", form.fox_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(220.0))
-            .trigger(
-                Button::new("nt-fox-trigger", fox_label)
-                    .variant(ButtonVariant::Outline)
-                    .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
-            )
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.tasks.new_task.fox_open = *open;
-                cx.notify();
-            }));
-        let mut choices: Vec<Option<String>> = vec![None];
-        choices.extend(company.foxes.iter().cloned().map(Some));
-        for fox in choices {
-            let label = fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "Nobody".into());
-            foxes_menu = foxes_menu.item(MenuItem::new(label).checked(form.fox == fox).on_select(cx.listener(
-                move |this, _, _, cx| {
-                    this.tasks.new_task.fox = fox.clone();
-                    this.tasks.new_task.fox_open = false;
-                    cx.notify();
-                },
-            )));
-        }
         let installed = self.installed_agents();
         let agent_label = form.agent.as_deref().map(|id| self.agent_label(id)).unwrap_or_else(|| "None".into());
         let mut agents_menu = DropdownMenu::new("nt-agent", form.agent_open)
@@ -1253,13 +1428,7 @@ impl Shell {
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-section-", &bounds))
             .child(field("Title", form.title.clone().into_any_element()))
             .child(field("Description", form.body.clone().into_any_element()))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(field("Worker", foxes_menu.into_any_element()))
-                    .child(field("Agent", agents_menu.into_any_element())),
-            )
+            .child(div().flex().gap_3().child(field("Agent", agents_menu.into_any_element())))
             .child(
                 Checkbox::new("nt-start", form.start)
                     .label("Start now")
@@ -1318,19 +1487,27 @@ impl Shell {
             (SourceChoice::Existing, "Existing folder", "A folder on this Mac, used where it is."),
             (SourceChoice::Plain, "Plain folder", "Files without git: notes, research, designs."),
         ];
-        let options = sources.into_iter().enumerate().map(|(ix, (choice, label, hint))| {
+        let hint = sources.iter().find(|(choice, ..)| *choice == form.source).map(|(_, _, hint)| *hint).unwrap_or("");
+        let tabs = sources.into_iter().enumerate().map(|(ix, (choice, label, _))| {
             let on = form.source == choice;
             div()
                 .id(("np-source", ix))
+                .flex_1()
+                .min_w_0()
+                .h(px(30.0))
                 .flex()
-                .items_start()
-                .gap_2()
-                .p_2()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if on { brand::fox_orange() } else { theme.border })
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .text_sm()
+                .truncate()
                 .cursor_pointer()
-                .hover(|style| style.bg(brand::panel_raised()))
+                .when(on, |this| {
+                    this.bg(brand::panel_raised()).text_color(theme.foreground).font_weight(FontWeight::MEDIUM)
+                })
+                .when(!on, |this| {
+                    this.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let form = &mut this.tasks.new_project;
                     form.source = choice;
@@ -1338,59 +1515,81 @@ impl Shell {
                     form.error = None;
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .mt(px(3.0))
-                        .flex_none()
-                        .size(px(12.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(if on { brand::fox_orange() } else { theme.muted_foreground })
-                        .when(on, |this| this.bg(brand::fox_orange())),
-                )
-                .child(
-                    div()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_sm().child(label))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(hint)),
-                )
+                .child(label)
         });
+        let hooks = Checkbox::new("np-trust-hooks", form.trust_hooks)
+            .label("Run this repository's own git hooks and filters")
+            .description("Leave this off for code you don't know. Git still works; tasks just skip the repository's hooks and filters.")
+            .on_toggle({
+                let this = cx.entity().downgrade();
+                move |on, _, cx| {
+                    let on = *on;
+                    let _ = this.update(cx, |this, cx| {
+                        this.tasks.new_project.trust_hooks = on;
+                        cx.notify();
+                    });
+                }
+            });
+        let hooks = div()
+            .on_children_prepainted(|bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record("np-trust-hooks", *bounds);
+                }
+            })
+            .child(hooks);
         let source_detail: Option<AnyElement> = match form.source {
-            SourceChoice::Clone => {
-                Some(field("Repository URL", form.url.clone().into_any_element()).into_any_element())
-            },
+            SourceChoice::Clone => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(field("Repository URL", form.url.clone().into_any_element()))
+                    .child(hooks)
+                    .into_any_element(),
+            ),
             SourceChoice::Existing => Some(
                 div()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("np-choose", "Choose folder…")
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| this.choose_project_folder(window, cx))),
-                    )
+                    .flex_col()
+                    .gap_3()
                     .child(
                         div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(self.mono.clone())
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .child(
-                                form.folder
-                                    .as_ref()
-                                    .map(|folder| super::display_path(folder))
-                                    .unwrap_or_else(|| "No folder chosen".into()),
-                            ),
+                                Button::new("np-choose", "Choose folder…")
+                                    .variant(ButtonVariant::Outline)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| this.choose_project_folder(window, cx)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(self.mono.clone())
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(
+                                        form.folder
+                                            .as_ref()
+                                            .map(|folder| super::display_path(folder))
+                                            .unwrap_or_else(|| "No folder chosen".into()),
+                                    ),
+                            )
+                            .when(form.folder.is_some(), |this| {
+                                this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(
+                                    if form.kind == ProjectKind::Code {
+                                        "· git repository"
+                                    } else {
+                                        "· plain folder"
+                                    },
+                                ))
+                            }),
                     )
-                    .when(form.folder.is_some(), |this| {
-                        this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(
-                            if form.kind == ProjectKind::Code { "· git repository" } else { "· plain folder" },
-                        ))
-                    })
+                    .when(form.folder.is_some() && form.kind == ProjectKind::Code, |this| this.child(hooks))
                     .into_any_element(),
             ),
             SourceChoice::NewRepo | SourceChoice::Plain => None,
@@ -1400,17 +1599,26 @@ impl Shell {
             .flex_col()
             .gap_4()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-section-", &bounds))
-            .child(field("Name", form.name.clone().into_any_element()))
-            .child(field(
-                "Start from",
+            .child(
                 div()
-                    .grid()
-                    .grid_cols(2)
+                    .flex()
+                    .flex_col()
                     .gap_2()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-option-", &bounds))
-                    .children(options)
-                    .into_any_element(),
-            ))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .p(px(3.0))
+                            .rounded(px(8.0))
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border)
+                            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-option-", &bounds))
+                            .children(tabs),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(hint)),
+            )
+            .child(field("Name", form.name.clone().into_any_element()))
             .children(source_detail)
             .when_some(form.progress.clone().filter(|_| form.busy), |this, line| {
                 this.child(

@@ -131,6 +131,11 @@ pub enum ProjectCommand {
         /// Use this existing folder where it is.
         #[arg(long, value_name = "DIR")]
         path: Option<PathBuf>,
+        /// Let the repository's own git hooks and filters run when tasks start, commit or merge
+        /// (with --clone or --path). Leave it off for code you don't know: git still works, with
+        /// them switched off.
+        #[arg(long)]
+        trust_hooks: bool,
     },
     /// Change a project's display name (its id and folder stay).
     Rename {
@@ -150,8 +155,8 @@ pub enum ProjectCommand {
         /// The project's id.
         project: String,
     },
-    /// Let Loomfox run git in the background in a project's own folder (`--path`). Until then it
-    /// shows no git status there and runs no git in it.
+    /// Let a project's repository run its own git hooks and filters when tasks start, commit or
+    /// merge. Until then git runs there with them switched off; background reads never run them.
     Trust {
         /// The project's id.
         project: String,
@@ -349,7 +354,8 @@ pub enum TaskCommand {
         /// Read the description from this file (`-` for stdin).
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
-        /// Assign it to this worker (an id).
+        /// Assign it to this worker (an id). Without it the task is yours; hand it over later
+        /// with `task assign`.
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
         /// The agent to work on it (a catalog id, e.g. claude).
@@ -373,11 +379,15 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Assign the task to a worker (`none` for nobody).
+    /// Hand the task to a worker (--worker ID), or take it back yourself (--you).
+    #[command(group(clap::ArgGroup::new("to").required(true).args(["fox", "you"])))]
     Assign {
         task: String,
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
-        fox: String,
+        fox: Option<String>,
+        /// The task is yours again.
+        #[arg(long)]
+        you: bool,
         #[arg(long)]
         project: Option<String>,
     },

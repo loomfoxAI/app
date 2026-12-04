@@ -109,6 +109,21 @@ impl Log {
         }
     }
 
+    /// Drops events of projects whose folder is gone. Returns whether any were dropped.
+    pub fn prune_missing_projects(&mut self) -> bool {
+        let before = self.events.len();
+        self.events.retain(|event| {
+            // `project` is the display name; the folder comes from the row's path. A folder of the
+            // user's own outside the company is kept while it is there.
+            let projects = std::path::Path::new(&event.company).join("projects");
+            match event.path.strip_prefix(&projects).ok().and_then(|rest| rest.components().next()) {
+                Some(id) => projects.join(id).is_dir(),
+                None => event.path.exists(),
+            }
+        });
+        before != self.events.len()
+    }
+
     pub fn unread(&self, company: &str) -> usize {
         self.events.iter().filter(|event| event.company == company && !event.read).count()
     }
@@ -148,6 +163,32 @@ pub fn ago(at: i64, now: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn events_of_a_gone_project_are_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().to_string_lossy().to_string();
+        std::fs::create_dir_all(dir.path().join("projects/booking")).unwrap();
+        let mut log = Log::default();
+        // Display names differ from the folders: the folder decides.
+        for (id, name) in [("booking", "Clinic bookings"), ("clinic-portal", "Clinic portal")] {
+            log.push(Event {
+                company: company.clone(),
+                project: name.into(),
+                path: dir.path().join("projects").join(id).join("repo"),
+                ..event(&company, Kind::Finished)
+            });
+        }
+        let outside = dir.path().join("own-folder");
+        std::fs::create_dir(&outside).unwrap();
+        log.push(Event { company: company.clone(), path: outside, ..event(&company, Kind::Finished) });
+        log.push(Event { company: company.clone(), path: dir.path().join("gone"), ..event(&company, Kind::Finished) });
+        assert!(log.prune_missing_projects());
+        assert_eq!(log.events.len(), 2);
+        assert_eq!(log.events[0].project, "Clinic bookings");
+        assert!(log.events[1].path.ends_with("own-folder"));
+        assert!(!dir.path().join("projects/clinic-portal").exists());
+    }
 
     fn event(company: &str, kind: Kind) -> Event {
         Event {

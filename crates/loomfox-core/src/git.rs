@@ -132,8 +132,9 @@ pub enum Hooks {
     User,
 }
 
-/// What git tells a repository Loomfox may not run git in yet.
-pub const UNTRUSTED: &str = "Loomfox doesn't run git in this repository until you trust it.";
+/// What a folder that isn't a git repository Loomfox can read (no `.git`, or a symlinked one)
+/// gets: no git runs there, so git can't wander up to a repository holding it.
+pub const NOT_A_REPO: &str = "This folder isn't a git repository Loomfox can use.";
 
 /// Settings that would let a repository's own config run a program, overridden on every call.
 const HARDENED: [&str; 12] = [
@@ -172,25 +173,32 @@ const BACKGROUND: [&str; 12] = [
 const READS: [&str; 9] =
     ["status", "rev-parse", "log", "diff", "show", "rev-list", "merge-base", "ls-files", "check-ref-format"];
 
-/// The one way Loomfox runs git (app and CLI). Refuses a repository that isn't trusted (see
-/// [`trusted`]) without running anything. Otherwise: hardened config overrides, no system config,
+/// The one way Loomfox runs git (app and CLI). Refuses a folder that isn't a repository's
+/// ([`locate`]) without running anything. Always: hardened config overrides, no system config,
 /// no prompts, no optional locks for reads, no external diff programs or text conversions for
-/// `diff`, `log` and `show`; for [`Hooks::Off`] also no hooks and none of the repository's
-/// filter, diff or merge drivers.
-pub fn command(dir: Option<&Path>, args: &[&str], hooks: Hooks) -> Result<Command, String> {
+/// `diff`, `log` and `show`. For [`Hooks::Off`], and for every call in a repository that isn't
+/// trusted ([`trusted`]) whatever was asked, also no hooks and none of the repository's filter,
+/// diff or merge drivers: the repository's own programs run only where the user allowed them.
+pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Command, String> {
     let sub = subcommand(args).1;
     let drivers = match dir {
         // `init` makes the repository; there is no config to read yet.
         Some(_) if sub == "init" => Vec::new(),
         Some(dir) => {
-            if !trusted(dir) {
-                return Err(UNTRUSTED.into());
+            if locate(dir).is_none() {
+                return Err(NOT_A_REPO.into());
             }
+            hooks = effective_hooks(dir, hooks);
             if hooks == Hooks::Off { driver_overrides(dir)? } else { Vec::new() }
         },
         None => Vec::new(),
     };
     Ok(command_in(dir, args, hooks, &drivers))
+}
+
+/// `hooks`, or [`Hooks::Off`] in a repository that isn't trusted.
+pub fn effective_hooks(dir: &Path, hooks: Hooks) -> Hooks {
+    if hooks == Hooks::User && trusted(dir) { Hooks::User } else { Hooks::Off }
 }
 
 /// [`command`] for Loomfox's own source checkout (the release notes of an update), which is
@@ -366,8 +374,10 @@ pub fn gitdir_file(dot_git: &Path) -> Option<PathBuf> {
     dot_git.parent()?.join(target).canonicalize().ok()
 }
 
-/// Whether Loomfox may run git for `dir`'s repository: only one recorded as trusted ([`trust`]):
-/// one Loomfox made or cloned, or one the user trusted. Never decided from the folder layout.
+/// Whether `dir`'s repository may run its own hooks and filters when the user starts, commits or
+/// merges a task: only one recorded as trusted ([`trust`]): one Loomfox made, or one the user
+/// allowed (ticked when cloning or adding it, or later from the project's menu). Never decided
+/// from the folder layout. Untrusted repositories still get git, with those switched off.
 pub fn trusted(dir: &Path) -> bool {
     let Some((_, common)) = locate(dir) else { return false };
     trust_key(&common).is_some_and(|key| read_trusted().contains(&key))
@@ -383,17 +393,35 @@ pub fn trust(dir: &Path) -> Result<PathBuf, String> {
     let mut keys = read_trusted();
     if !keys.contains(&key) {
         keys.push(key);
-        let file = trust_file().ok_or("No folder for Loomfox's settings: set HOME.")?;
-        let mut text = String::new();
-        for (path, inode) in &keys {
-            text.push_str(&format!("[[repo]]\npath = {}\ninode = {inode}\n\n", toml::Value::String(path.clone())));
-        }
-        if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        crate::write_atomic(&file, text.as_bytes()).map_err(|error| error.to_string())?;
+        write_trusted(&keys)?;
     }
     Ok(top)
+}
+
+/// Drops trusted repositories whose folder is gone (a project removed or moved to the Trash).
+/// Returns how many. The inode check already keeps a new repository in the same place from
+/// being trusted; this keeps the file from growing stale.
+pub fn prune_trusted() -> usize {
+    let keys = read_trusted();
+    let kept: Vec<(String, i64)> =
+        keys.iter().filter(|(path, _)| Path::new(path).join(".git").exists()).cloned().collect();
+    let dropped = keys.len() - kept.len();
+    if dropped > 0 && write_trusted(&kept).is_err() {
+        return 0;
+    }
+    dropped
+}
+
+fn write_trusted(keys: &[(String, i64)]) -> Result<(), String> {
+    let file = trust_file().ok_or("No folder for Loomfox's settings: set HOME.")?;
+    let mut text = String::new();
+    for (path, inode) in keys {
+        text.push_str(&format!("[[repo]]\npath = {}\ninode = {inode}\n\n", toml::Value::String(path.clone())));
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    crate::write_atomic(&file, text.as_bytes()).map_err(|error| error.to_string())
 }
 
 fn trust_key(common: &Path) -> Option<(String, i64)> {
@@ -610,12 +638,13 @@ pub fn clone_repo(url: &str, dir: &Path, progress: &mut dyn FnMut(&str)) -> Resu
     if !status.success() {
         return Err(tail.join(" "));
     }
-    // Cloned by Loomfox (its config written by git itself): recorded as trusted.
-    trust(dir).map(|_| ())
+    // Not trusted by itself: a repository from a URL runs its hooks only if the user says so
+    // (`NewProject::trust_hooks`).
+    Ok(())
 }
 
 /// The top folder of the git repository containing `dir`, if any.
-/// Read from the files: no git runs in a folder that isn't trusted yet.
+/// Read from the files, without running git.
 pub fn top_level(dir: &Path) -> Option<PathBuf> {
     // A folder that's gone isn't in the repository of whatever holds it.
     if !dir.exists() {
@@ -839,6 +868,21 @@ pub(crate) mod tests {
     thread_local! {
         /// Each test thread's own trust file, never the user's.
         pub(crate) static TRUST_FILE: PathBuf = tempfile::tempdir().unwrap().keep().join("trusted-repos.toml");
+    }
+
+    #[test]
+    fn trust_of_a_removed_repository_is_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (kept, gone) = (dir.path().join("kept"), dir.path().join("gone"));
+        for repo in [&kept, &gone] {
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            trust(repo).unwrap();
+        }
+        std::fs::remove_dir_all(&gone).unwrap();
+        assert_eq!(prune_trusted(), 1);
+        assert!(trusted(&kept));
+        assert_eq!(prune_trusted(), 0);
+        assert!(!gone.exists(), "pruning never makes a folder");
     }
 
     const PORCELAIN: &str = "worktree /p/booking/repo
@@ -1099,18 +1143,18 @@ prunable gitdir file points to non-existent location
             std::fs::remove_file(markers.join(name)).unwrap();
         }
 
-        // Untrusted: no git at all, reads or the user's actions.
+        // Untrusted: git runs, reads and the user's actions alike, with the repository's own
+        // hooks, filters and drivers off.
         assert!(!trusted(&repo));
-        assert!(
-            read_everything(&repo).iter().all(|result| result.as_ref().err().map(String::as_str) == Some(UNTRUSTED))
-        );
+        for result in read_everything(&repo) {
+            result.unwrap();
+        }
+        let first = dir.path().join("work/0-look");
+        add_branch_worktree(&repo, &first, "task/0-look", "main").unwrap();
+        std::fs::write(first.join("notes.md"), "Times are stored in UTC.\n").unwrap();
+        commit_all(&first, "Note the time zone rule").unwrap();
+        assert!(fired(&markers).is_empty(), "an untrusted repository ran its own programs: {:?}", fired(&markers));
         let task = dir.path().join("work/1-fix");
-        assert_eq!(add_branch_worktree(&repo, &task, "task/1-fix", "main").unwrap_err(), UNTRUSTED);
-        assert_eq!(commit_all(&repo, "Tokyo").unwrap_err(), UNTRUSTED);
-        assert!(
-            matches!(merge_branch(&repo, "main", "main", "Merge"), Err(MergeError::Git(error)) if error == UNTRUSTED)
-        );
-        assert!(fired(&markers).is_empty(), "git ran in an untrusted repository");
 
         // Trusted: background reads still run none of its programs...
         trust(&repo).unwrap();
@@ -1168,7 +1212,8 @@ prunable gitdir file points to non-existent location
         let repo = dir.path().join("site");
         std::fs::create_dir(&repo).unwrap();
         tests::run(&repo, &["init", "-q", "-b", "main"]);
-        assert_eq!(status(&repo).unwrap_err(), UNTRUSTED);
+        assert!(!trusted(&repo));
+        assert_eq!(status(&repo).unwrap().branch.as_deref(), Some("main"));
         assert_eq!(trust(&repo.join(".")).unwrap(), repo.canonicalize().unwrap());
         assert!(trusted(&repo) && trusted(&repo.join("src")));
         assert_eq!(status(&repo).unwrap().branch.as_deref(), Some("main"));

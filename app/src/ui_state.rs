@@ -63,6 +63,17 @@ pub struct UiState {
     pub setup: Option<SetupRecord>,
 }
 
+impl UiState {
+    /// Forgets pane layouts and quick-command approvals for folders that are gone (a removed
+    /// or trashed project, a merged task). Returns whether anything changed.
+    pub fn prune_missing(&mut self) -> bool {
+        let before = (self.layouts.len(), self.approved_commands.len());
+        self.layouts.retain(|path, _| std::path::Path::new(path).exists());
+        self.approved_commands.retain(|path, _| std::path::Path::new(path).exists());
+        before != (self.layouts.len(), self.approved_commands.len())
+    }
+}
+
 /// How first-run setup ended.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -199,6 +210,20 @@ impl ViewOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layouts_and_approvals_of_gone_folders_are_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().to_string_lossy().to_string();
+        let gone = dir.path().join("booking").to_string_lossy().to_string();
+        let mut state = UiState::default();
+        state.approved_commands.insert(here.clone(), ["npm test".to_string()].into());
+        state.approved_commands.insert(gone.clone(), ["npm test".to_string()].into());
+        assert!(state.prune_missing());
+        assert_eq!(state.approved_commands.keys().collect::<Vec<_>>(), vec![&here]);
+        assert!(!state.prune_missing());
+        assert!(!dir.path().join("booking").exists());
+    }
 
     #[test]
     fn options_round_trip_and_count_filters() {

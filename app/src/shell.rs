@@ -152,8 +152,8 @@ pub struct Shell {
     /// Startup is putting tabs back (in their saved panes).
     restoring_now: bool,
     refreshing: bool,
-    /// Why trusting a project's folder failed, under that project's heading.
-    trust_error: Option<(usize, String)>,
+    /// Stale references were looked for once, on the first load.
+    pruned_once: bool,
     /// Host sessions this app has shown (or closed): only others are picked up.
     seen_sessions: std::collections::HashSet<u64>,
     /// Watches the Loomfox folder for changes made outside the app (the CLI, an agent).
@@ -249,7 +249,7 @@ impl Shell {
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
-            trust_error: None,
+            pruned_once: false,
             seen_sessions: Default::default(),
             _watcher: None,
             _subscriptions: vec![activation, search_events, file_events],
@@ -271,6 +271,8 @@ impl Shell {
             eprintln!("loomfox: started pid {} build {}", std::process::id(), crate::update::BUILD_ID);
         }
         shell.watch_for_updates(cx);
+        // References left from an earlier run to a project folder that is gone now.
+        shell.forget_missing_projects(&[]);
         shell.restoring_now = true;
         shell.restore_tabs(cx);
         shell.restoring_now = false;
@@ -334,6 +336,7 @@ impl Shell {
             .min(self.companies.len().saturating_sub(1));
         self.sync_agents(cx);
         self.note_reviews(&before);
+        self.forget_missing_projects(&before);
         let still_there = self.selected.as_ref().is_some_and(|path| self.rows().iter().any(|row| &row.path == path));
         if !still_there {
             self.selected = self.rows().first().map(|row| row.path.clone());
@@ -342,7 +345,32 @@ impl Shell {
         cx.notify();
     }
 
-    fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// When a project folder went away (removed, trashed, moved by hand): forgets what points at
+    /// it (layouts, quick-command approvals, trusted repositories, Activity), quietly. Nothing
+    /// is made again; its sessions in the host are not shown as tabs.
+    fn forget_missing_projects(&mut self, before: &[CompanyView]) {
+        let paths = |companies: &[CompanyView]| -> std::collections::BTreeSet<PathBuf> {
+            companies.iter().flat_map(|company| company.projects.iter().map(|project| project.path.clone())).collect()
+        };
+        let (old, now) = (paths(before), paths(&self.companies));
+        // On the first load, too: references left from a run before the folder went away.
+        let first = !std::mem::replace(&mut self.pruned_once, true);
+        if !first && old.iter().all(|path| now.contains(path)) {
+            return;
+        }
+        if self.projects.state.prune_missing() {
+            self.projects.state.save();
+        }
+        loomfox_core::git::prune_trusted();
+        if self.activity.log.prune_missing_projects() {
+            self.activity.log.save();
+        }
+        // Tab sets of rows that are gone and whose folder is gone too.
+        let rows: std::collections::BTreeSet<PathBuf> = self.rows().iter().map(|row| row.path.clone()).collect();
+        self.tab_sets.retain(|path, _| rows.contains(path) || path.exists());
+    }
+
+        fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.company = ix;
         self.sync_agents(cx);
         let first = self.rows().first().map(|row| row.path.clone());
@@ -493,6 +521,10 @@ impl Shell {
                 continue;
             }
             let Some(path) = info.meta["worktree"].as_str().map(PathBuf::from) else { continue };
+            // A session whose folder is gone (its project was removed or trashed): not a tab.
+            if !path.is_dir() {
+                continue;
+            }
             let fox = info.meta["fox"].as_str().map(str::to_string);
             let launch = match info.meta["launch"].as_str() {
                 None | Some("shell") => Launch::Shell,
@@ -918,7 +950,8 @@ impl Shell {
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} rename={} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
-             setup_done={:?}",
+             setup_done={:?} projects={} tab_sets={} allow_hooks={} np_source={:?} np_trust={} assign_menu={} \
+             assign_confirm={}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -964,7 +997,20 @@ impl Shell {
             self.onboarding.replace_confirm.is_some(),
             self.onboarding.settings_page && self.agent_settings.open,
             self.projects.state.setup.as_ref().map(|record| record.outcome.as_str()),
+            self.company_view().map(|company| company.projects.len()).unwrap_or_default(),
+            self.tab_sets.len(),
+            self.projects.allow_hooks.open,
+            self.tasks.new_project.source,
+            self.tasks.new_project.trust_hooks,
+            self.tasks.assign_menu.is_some(),
+            self.tasks.assign_confirm.is_some(),
         )
+    }
+
+    /// Reads the folders again now (the screenshot harness's `refresh` step).
+    #[cfg(feature = "screenshot")]
+    pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
+        self.refresh(cx);
     }
 
     pub fn tab_summary(&self, cx: &App) -> Vec<(String, Option<String>)> {
@@ -1218,12 +1264,7 @@ impl Shell {
                             .flex_col()
                             .gap_1()
                             .child(div().text_color(theme.foreground).child("No projects yet"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Add a folder or a repository with the folder button above."),
-                            )
+                            .child(self.first_project_actions("sidebar", cx))
                             .into_any_element(),
                     );
                 }
@@ -1248,6 +1289,8 @@ impl Shell {
         worktrees.push(self.command_dialog(theme, cx));
         worktrees.push(self.command_confirm_dialog(theme, cx));
         worktrees.push(self.remove_project_dialog(theme, cx));
+        worktrees.push(self.allow_hooks_dialog(theme, cx));
+        worktrees.push(self.assign_confirm_dialog(theme, cx));
 
         div()
             .flex_none()
@@ -1415,7 +1458,37 @@ fn status_color(status: SessionStatus) -> Hsla {
 
 // Main column: header, session tabs, terminal.
 impl Shell {
+    /// New project and Add folder: what to do first in a company with no projects.
+    fn first_project_actions(&self, place: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let new_probe = format!("{place}-new-project");
+        let add_probe = format!("{place}-add-folder");
+        div()
+            .flex()
+            .gap_2()
+            .pt_1()
+            .child(onboarding::probed(
+                new_probe.clone(),
+                Button::new(SharedString::from(new_probe.clone()), "New project")
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
+            ))
+            .child(onboarding::probed(
+                add_probe.clone(),
+                Button::new(SharedString::from(add_probe.clone()), "Add folder")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| this.browse_for_project(window, cx))),
+            ))
+            .into_any_element()
+    }
+
     fn main(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        if self.company_view().is_some_and(|company| company.projects.is_empty()) {
+            return div().flex_1().min_w_0().h_full().flex().flex_col().child(
+                empty_state("No projects yet", "Start a new project, or add a folder you already have.", theme)
+                    .child(self.first_project_actions("center", cx)),
+            );
+        }
         let Some(row) = self.selected_row() else {
             return div().flex_1().min_w_0().h_full().flex().flex_col().child(empty_state(
                 "No code projects yet",
@@ -1574,18 +1647,8 @@ impl Shell {
             _ => None,
         });
         let known = self.current_company().map_or_else(Default::default, |company| {
-            // Untrusted projects are left out, so trusting one changes this and recolours.
-            let trusted = |path: &PathBuf| {
-                company.projects.iter().any(|project| !project.needs_trust && project.repo.as_ref() == Some(path))
-            };
-            let mut repos: Vec<PathBuf> = company
-                .rows
-                .iter()
-                .filter(|row| company.projects.get(row.project).is_some_and(|project| !project.needs_trust))
-                .map(|row| row.path.clone())
-                .collect();
-            let mains: Vec<PathBuf> =
-                company.projects.iter().filter_map(|project| project.repo.clone()).filter(trusted).collect();
+            let mut repos: Vec<PathBuf> = company.rows.iter().map(|row| row.path.clone()).collect();
+            let mains: Vec<PathBuf> = company.projects.iter().filter_map(|project| project.repo.clone()).collect();
             repos.extend(mains.iter().cloned());
             crate::files_panel::Known { repos, managed: mains }
         });

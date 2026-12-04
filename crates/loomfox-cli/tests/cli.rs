@@ -333,7 +333,7 @@ fn hostile_folder(env: &Env) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn git_runs_in_a_folder_of_your_own_only_once_trusted_and_never_runs_its_programs() {
+fn a_folder_of_your_own_runs_its_hooks_only_once_trusted_and_background_reads_never_do() {
     let env = Env::new();
     let (repo, markers) = hostile_folder(&env);
     let fired = || std::fs::read_dir(&markers).unwrap().count();
@@ -365,33 +365,37 @@ fn git_runs_in_a_folder_of_your_own_only_once_trusted_and_never_runs_its_program
             .any(|line| line.contains(repo.to_str().unwrap()) || line.contains(canonical.to_str().unwrap()))
     };
 
-    // Untrusted: adding it, reading it and its tasks run no git there at all.
+    // Untrusted: git runs (tasks start, diffs show), with the repository's own programs off.
     let (ok, out) = run(&["--json", "project", "create", "--name", "Scheduler", "--path", repo.to_str().unwrap()]);
     assert!(ok && out.contains("\"git_trusted\": false"), "{out}");
     let (_, out) = run(&["project", "show", "scheduler"]);
     assert!(out.contains("loomfox project trust scheduler"), "{out}");
     assert!(run(&["task", "create", "--project", "scheduler", "--title", "Longer slots"]).0);
-    let (ok, out) = run(&["task", "start", "1"]);
-    assert!(!ok && out.contains("Run `loomfox project trust scheduler`"), "{out}");
-    assert!(run(&["status"]).0 && run(&["project", "list"]).0 && run(&["task", "list"]).0);
-    assert!(!ran_in_repo(), "git ran in an untrusted folder:\n{}", std::fs::read_to_string(&log).unwrap_or_default());
-    assert_eq!(fired(), 0);
-
-    // Trusted: git runs; background reads still run none of its programs.
-    let (_, out) = run(&["project", "trust", "scheduler"]);
-    assert!(out.contains("including the repo's own hooks and filters"), "{out}");
-    assert_eq!(env.json(&["project", "show", "scheduler"])["git_trusted"], true);
     let started = env.json(&["task", "start", "1"]);
     let folder = PathBuf::from(started["folder"].as_str().unwrap());
-    // Starting checks out with the repository's filters, as git would (here its clean filter).
+    std::fs::write(folder.join("slots.js"), "export const slot = 60;\n").unwrap();
+    assert!(run(&["task", "diff", "1"]).1.contains("+export const slot = 60;"));
+    assert!(run(&["status"]).0 && run(&["project", "list"]).0 && run(&["task", "list"]).0);
+    assert!(ran_in_repo(), "git should run in an untrusted folder, hooks off");
+    assert_eq!(fired(), 0, "an untrusted folder ran its own programs");
+
+    // Trusted: the user's actions run its hooks and filters; background reads still don't.
+    let (_, out) = run(&["project", "trust", "scheduler"]);
+    assert!(out.contains("hooks and filters"), "{out}");
+    assert_eq!(env.json(&["project", "show", "scheduler"])["git_trusted"], true);
+    assert!(run(&["task", "create", "--project", "scheduler", "--title", "Shorter breaks"]).0);
+    let started = env.json(&["task", "start", "2"]);
+    let folder = PathBuf::from(started["folder"].as_str().unwrap());
     for entry in std::fs::read_dir(&markers).unwrap() {
         std::fs::remove_file(entry.unwrap().path()).unwrap();
     }
-    std::fs::write(folder.join("slots.js"), "export const slot = 60;\n").unwrap();
-    assert!(run(&["task", "diff", "1"]).1.contains("+export const slot = 60;"));
+    std::fs::write(folder.join("slots.js"), "export const slot = 30; // minutes\n").unwrap();
+    let (_, out) = run(&["task", "diff", "2"]);
+    assert!(out.contains("+export const slot = 30; // minutes"), "{out}");
     assert!(run(&["status"]).0);
-    assert!(ran_in_repo(), "the shim should see git once trusted");
     assert_eq!(fired(), 0, "a background read ran the repository's config");
+    // Asking for hooks needs a repository that isn't Loomfox's own.
+    assert!(!run(&["project", "create", "--name", "Notes", "--trust-hooks"]).0);
     // Trust is kept in Loomfox's own folder, never the company's.
     assert!(env.home.join("Library/Application Support/Loomfox/trusted-repos.toml").is_file());
 }
@@ -484,6 +488,9 @@ fn tasks_from_creation_to_merge_and_discard() {
     assert_eq!(env.json(&["task", "list", "--status", "doing"]).as_array().unwrap().len(), 2);
     assert_eq!(env.json(&["task", "assign", "1", "--fox", "kit"])["fox"], "kit");
     assert_eq!(env.json(&["task", "assign", "1", "--fox", "none"])["fox"], Value::Null);
+    assert_eq!(env.json(&["task", "assign", "1", "--worker", "kit"])["fox"], "kit");
+    assert_eq!(env.json(&["task", "assign", "1", "--you"])["fox"], Value::Null);
+    assert!(!env.cmd(&["task", "assign", "1"]).output().unwrap().status.success(), "--worker or --you is needed");
     assert_eq!(env.json(&["task", "move", "1", "--status", "review"])["status"], "review");
     env.fails(&["task", "move", "1", "--status", "done"], 1);
     assert!(env.ok(&["task", "show", "1"]).contains("Store UTC."));

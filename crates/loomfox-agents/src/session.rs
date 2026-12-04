@@ -100,9 +100,14 @@ pub struct SessionFile {
 }
 
 impl SessionFile {
-    /// Picks a name in `sessions_dir` (creating the folder) without writing the file yet.
+    /// Picks a name in `sessions_dir` (creating that folder, but not its parent: a project
+    /// folder that is gone stays gone) without writing the file yet.
     pub fn new(sessions_dir: &Path) -> io::Result<Self> {
-        std::fs::create_dir_all(sessions_dir)?;
+        match std::fs::create_dir(sessions_dir) {
+            Ok(()) => {},
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && sessions_dir.is_dir() => {},
+            Err(error) => return Err(error),
+        }
         let now = SystemTime::now();
         let since_epoch = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         let (date, time) = civil(since_epoch.as_secs());
@@ -155,6 +160,18 @@ pub use loomfox_core::time::rfc3339;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_session_file_never_recreates_a_missing_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("booking");
+        assert!(SessionFile::new(&project.join("sessions")).is_err());
+        assert!(!project.exists());
+        std::fs::create_dir(&project).unwrap();
+        SessionFile::new(&project.join("sessions")).unwrap();
+        SessionFile::new(&project.join("sessions")).unwrap();
+        assert!(project.join("sessions").is_dir());
+    }
 
     fn start() -> SessionEvent {
         SessionEvent::Start {

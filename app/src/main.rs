@@ -168,7 +168,31 @@ mod screenshot {
                 }
                 continue;
             }
-            if step == "state" {
+            if step == "refresh" {
+                let _ = window.update(cx, |shell, _, cx| shell.refresh_now(cx));
+                cx.background_executor().timer(Duration::from_millis(800)).await;
+                continue;
+            }
+            // Moves a folder of the fixture to the fixture's Trash, as if removed while the app runs.
+            if let Some(path) = step.strip_prefix("trash:") {
+                let root = std::env::var_os("LOOMFOX_ROOT").map(std::path::PathBuf::from);
+                let trash = std::env::var_os("LOOMFOX_TRASH_DIR").map(std::path::PathBuf::from);
+                let path = std::path::PathBuf::from(path);
+                match (root, trash) {
+                    (Some(root), Some(trash)) if path.starts_with(&root) && !path.as_os_str().is_empty() => {
+                        let _ = std::fs::create_dir_all(&trash);
+                        let target = trash.join(path.file_name().unwrap_or_default());
+                        let moved = std::fs::rename(&path, &target);
+                        eprintln!("loomfox: trashed {} ({moved:?})", path.display());
+                    },
+                    _ => {
+                        eprintln!("loomfox: FAIL trash: only folders inside LOOMFOX_ROOT, with LOOMFOX_TRASH_DIR set");
+                        failed = true;
+                    },
+                }
+                continue;
+            }
+                        if step == "state" {
                 let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
                 eprintln!("loomfox: state: {state}");
                 continue;

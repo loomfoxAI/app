@@ -43,6 +43,13 @@ pub(super) struct RemoveForm {
     pub error: Option<String>,
 }
 
+/// Allow repository hooks…: the confirm for project `project`.
+pub(super) struct AllowHooksForm {
+    pub open: bool,
+    pub project: usize,
+    pub error: Option<String>,
+}
+
 pub(super) struct ProjectsUi {
     pub state: UiState,
     /// The view options menu, the Add project menu, and the project whose menu is open.
@@ -51,6 +58,7 @@ pub(super) struct ProjectsUi {
     pub menu: Option<usize>,
     pub rename: RenameForm,
     pub remove: RemoveForm,
+    pub allow_hooks: AllowHooksForm,
     /// The first editor found, for "Open in".
     pub editor: Option<&'static str>,
 }
@@ -65,10 +73,11 @@ impl ProjectsUi {
             rename: RenameForm {
                 open: false,
                 project: 0,
-                name: cx.new(|cx| TextInput::new(cx).placeholder("Clinic bookings")),
+                name: cx.new(|cx| TextInput::new(cx).placeholder("Project name")),
                 error: None,
             },
             remove: RemoveForm { open: false, project: 0, trash: false, busy: false, error: None },
+            allow_hooks: AllowHooksForm { open: false, project: 0, error: None },
             editor: EDITORS.into_iter().find(|name| Path::new("/Applications").join(format!("{name}.app")).exists()),
         }
     }
@@ -498,6 +507,15 @@ impl Shell {
                     },
                 )));
         }
+        if project.hooks_off {
+            menu = menu.separator().item(MenuItem::new("Allow repository hooks…").on_select(cx.listener(
+                move |this, _, _, cx| {
+                    close(this);
+                    this.projects.allow_hooks = AllowHooksForm { open: true, project: ix, error: None };
+                    cx.notify();
+                },
+            )));
+        }
         menu.separator()
             .item(MenuItem::new("Hide from Sidebar").on_select(cx.listener(move |this, _, _, cx| {
                 close(this);
@@ -558,59 +576,6 @@ impl Shell {
         let companies = data::load(self.root.clone());
         let git = data::statuses(&companies);
         self.apply(companies, git, cx);
-    }
-
-    /// Under a folder of the user's own that isn't trusted yet: why it shows no git, and Trust.
-    pub(super) fn trust_card(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let project = self.current_company()?.projects.get(ix).filter(|project| project.needs_trust)?;
-        let repo = project.repo.clone()?;
-        let error = self.trust_error.as_ref().filter(|(at, _)| *at == ix).map(|(_, error)| error.clone());
-        Some(
-            div()
-                .mx_2()
-                .mb_1()
-                .p_2()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(theme.border)
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .text_xs()
-                .child(div().text_color(theme.foreground).font_weight(FontWeight::MEDIUM).child("Trust this repo?"))
-                .child(div().text_color(theme.muted_foreground).child(
-                    "Loomfox will run git here, including the repo's own hooks and filters when you start, \
-                     commit or merge tasks. Until then it shows no git status and tasks can't start.",
-                ))
-                .children(error.map(|error| error_box(error, theme)))
-                .child(
-                    div()
-                        .on_children_prepainted(move |bounds, _, _| {
-                            if let Some(bounds) = bounds.first() {
-                                crate::probe::record(format!("trust-{ix}"), *bounds);
-                            }
-                        })
-                        .child(
-                            Button::new(("trust-project", ix), "Trust")
-                                .variant(ButtonVariant::Outline)
-                                .size(crate::ui::button::ButtonSize::Xs)
-                                .on_click(cx.listener(move |this, _, _, cx| this.trust_project(ix, &repo, cx))),
-                        ),
-                )
-                .into_any_element(),
-        )
-    }
-
-    fn trust_project(&mut self, ix: usize, repo: &Path, cx: &mut Context<Self>) {
-        // Checks keep the user's own settings untouched: trust needs a folder of their own.
-        let result = if cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_STATE_DIR").is_none() {
-            Err("Set LOOMFOX_STATE_DIR to keep trust in a check.".to_string())
-        } else {
-            loomfox_core::git::trust(repo).map(|_| ())
-        };
-        self.trust_error = result.err().map(|error| (ix, error));
-        self.reload(cx);
-        self.refresh(cx);
     }
 
     /// "Hidden projects (N)", each with Show, under the list.
@@ -802,6 +767,64 @@ impl Shell {
         cx.notify();
     }
 
+    /// The confirm behind "Allow repository hooks…" in a project's menu: the only place trust is
+    /// given after a project was added.
+    pub(super) fn allow_hooks_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let form = &self.projects.allow_hooks;
+        let project = self.current_company().and_then(|company| company.projects.get(form.project));
+        let name = project.map(|project| project.name.clone()).unwrap_or_default();
+        let repo = project.and_then(|project| project.repo.clone());
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(
+                "Its own git hooks and filters will run when you start, commit or merge tasks, as they do \
+                 when you use git yourself. Allow this only for code you trust.",
+            )
+            .child(div().text_xs().child("Background status never runs them, allowed or not."))
+            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("hooks-footer-", &bounds))
+            .child(Button::new("hooks-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.projects.allow_hooks.open = false;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("hooks-allow", "Allow hooks").on_click(cx.listener(move |this, _, _, cx| {
+                let Some(repo) = repo.clone() else { return };
+                // Checks keep the user's own settings untouched: trust needs a folder of their own.
+                let result = if cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_STATE_DIR").is_none() {
+                    Err("Set LOOMFOX_STATE_DIR to keep trust in a check.".to_string())
+                } else {
+                    loomfox_core::git::trust(&repo).map(|_| ())
+                };
+                match result {
+                    Ok(()) => this.projects.allow_hooks.open = false,
+                    Err(error) => this.projects.allow_hooks.error = Some(error),
+                }
+                this.reload(cx);
+                cx.notify();
+            })));
+        Dialog::new("allow-hooks", form.open)
+            .width(px(480.0))
+            .title(format!("Allow {name}'s repository hooks?"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.projects.allow_hooks.open = false;
+                    cx.notify();
+                }
+            }))
+            .child(body)
+            .footer(footer)
+            .into_any_element()
+    }
+
     pub(super) fn remove_project_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.projects.remove;
         let project = self.current_company().and_then(|company| company.projects.get(form.project));
@@ -934,7 +957,7 @@ mod tests {
             repo: None,
             external: None,
             hidden: false,
-            needs_trust: false,
+            hooks_off: false,
         }
     }
 

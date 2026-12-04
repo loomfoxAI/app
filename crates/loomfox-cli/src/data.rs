@@ -105,14 +105,6 @@ pub fn company(global: &Global, command: CompanyCommand) -> Result<Out> {
 
 // Projects.
 
-/// Says how to allow git where it was refused for not being trusted.
-fn trust_hint(project: &Project, mut fail: crate::Fail) -> crate::Fail {
-    if fail.message.contains(loomfox_core::git::UNTRUSTED) {
-        fail.message = format!("{} Run `loomfox project trust {}` to allow it.", fail.message, project.id);
-    }
-    fail
-}
-
 fn project_json(project: &Project) -> Value {
     json!({
         "id": project.id,
@@ -160,7 +152,7 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
                 text.push_str(&format!("Repository: {}\n", repo.display()));
                 if !loomfox_core::git::trusted(&repo) {
                     text.push_str(&format!(
-                        "Git is off here until you trust the folder: loomfox project trust {}\n",
+                        "The repository's own hooks and filters are off. To let them run: loomfox project trust {}\n",
                         project.id
                     ));
                 }
@@ -174,7 +166,12 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
             value["tasks"] = tasks.iter().map(|task| task_json(&here, task)).collect();
             Ok(Out::new(text, value))
         },
-        ProjectCommand::Create { name, kind, init: _, clone, path } => {
+        ProjectCommand::Create { name, kind, init: _, clone, path, trust_hooks } => {
+            if trust_hooks && clone.is_none() && path.is_none() {
+                return Err("--trust-hooks is for a repository you clone (--clone) or add (--path); a new one is \
+                            Loomfox's own and always runs its hooks."
+                    .into());
+            }
             let path = path.map(|path| absolute(&path)).transpose()?;
             let kind = match kind {
                 Some(KindArg::Code) => ProjectKind::Code,
@@ -190,7 +187,7 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
                 (None, None) if kind == ProjectKind::Folder => Source::Empty,
                 (None, None) => Source::Init,
             };
-            let new = NewProject { name, kind, source, lead: None };
+            let new = NewProject { name, kind, source, lead: None, trust_hooks };
             let quiet = global.json;
             let made = project::create_project(&here.company.path, &new, &mut |line| {
                 if !quiet {
@@ -218,12 +215,12 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
             let project = here.project(&project)?;
             let repo = project.repo().ok_or_else(|| format!("{} has no git repository.", project.name))?;
             let text = if loomfox_core::git::trusted(&repo) {
-                format!("Loomfox already runs git in {}.", repo.display())
+                format!("{} already runs its own hooks and filters.", repo.display())
             } else {
                 let top = loomfox_core::git::trust(&repo)?;
                 format!(
-                    "Trusted {}. Loomfox will run git there, including the repo's own hooks and filters when \
-                     you start, commit or merge tasks.",
+                    "Trusted {}. Its own hooks and filters now run when you start, commit or merge tasks; \
+                     background reads still never run them.",
                     top.display()
                 )
             };
@@ -519,7 +516,7 @@ fn task_table(here: &Here, tasks: &[Task]) -> String {
     }
     let mut text = String::new();
     for task in tasks {
-        let who = task.fox.as_deref().map(|fox| here.fox_name(fox)).unwrap_or_else(|| "unassigned".into());
+        let who = task.fox.as_deref().map(|fox| here.fox_name(fox)).unwrap_or_else(|| "you".into());
         text.push_str(&format!("{:>4}  {:<8} {:<44} {who}\n", task.key, task.status.label(), clip(&task.title, 44)));
     }
     text
@@ -697,11 +694,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
                 return Err("Give the task a title.".into());
             }
             let made = task::create(&project, &new)?;
-            let made = if start {
-                task::start(&project, &made).map_err(|error| trust_hint(&project, error.into()))?
-            } else {
-                made
-            };
+            let made = if start { task::start(&project, &made)? } else { made };
             let mut value = task_json(&here, &made);
             value["project"] = project.id.clone().into();
             let started = if start { format!(", started in {}", made.dir.display()) } else { String::new() };
@@ -709,7 +702,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
         },
         TaskCommand::Start { task, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
-            let started = task::start(&project, &item).map_err(|error| trust_hint(&project, error.into()))?;
+            let started = task::start(&project, &item)?;
             Ok(Out::new(
                 format!(
                     "Started task {} on {} in {}.",
@@ -729,19 +722,20 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let moved = task::set_status(&project, &item, status)?;
             Ok(Out::new(format!("Task {} is now {}.", moved.key, moved.status.label()), task_json(&here, &moved)))
         },
-        TaskCommand::Assign { task, fox, project } => {
+        TaskCommand::Assign { task, fox, you, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
-            let fox = (fox != "none").then_some(fox);
+            // `--worker none` from before `--you` still means you.
+            let fox = if you { None } else { fox.filter(|fox| fox != "none") };
             if let Some(fox) = &fox {
                 here.assignable(fox)?;
             }
             let assigned = task::assign(&project, &item, fox.as_deref())?;
-            let who = assigned.fox.as_deref().map(|fox| here.fox_name(fox)).unwrap_or_else(|| "nobody".into());
+            let who = assigned.fox.as_deref().map(|fox| here.fox_name(fox)).unwrap_or_else(|| "you".into());
             Ok(Out::new(format!("Task {} is assigned to {who}.", assigned.key), task_json(&here, &assigned)))
         },
         TaskCommand::Diff { task, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
-            let files = task::diff(&project, &item).map_err(|error| trust_hint(&project, error.into()))?;
+            let files = task::diff(&project, &item)?;
             let text: String = files.iter().map(|file| file.text.clone()).collect();
             let value = json!({
                 "task": item.key,
@@ -755,8 +749,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             // Sessions record their folder as the system resolved it (/private/var for /var).
             let dir = item.dir.canonicalize().unwrap_or_else(|_| item.dir.clone());
-            let merged = task::merge(&project, &item, commit_all)
-                .map_err(|error| trust_hint(&project, task_error(&item, error)))?;
+            let merged = task::merge(&project, &item, commit_all).map_err(|error| task_error(&item, error))?;
             let ended = crate::agent::end_sessions_in(&dir);
             Ok(Out::new(
                 format!(
@@ -773,8 +766,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             // Sessions record their folder as the system resolved it (/private/var for /var).
             let dir = item.dir.canonicalize().unwrap_or_else(|_| item.dir.clone());
-            let gone = task::discard(&project, &item, force)
-                .map_err(|error| trust_hint(&project, task_error(&item, error)))?;
+            let gone = task::discard(&project, &item, force).map_err(|error| task_error(&item, error))?;
             let ended = crate::agent::end_sessions_in(&dir);
             Ok(Out::new(
                 format!("Discarded task {}: {}.{}", gone.key, gone.title, ended_note(ended)),

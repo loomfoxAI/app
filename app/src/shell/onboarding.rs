@@ -250,7 +250,7 @@ impl OnboardingUi {
             copied: false,
             first_check: true,
             needs_focus: false,
-            company_name: cx.new(|cx| TextInput::new(cx).placeholder("Kitsune Studio")),
+            company_name: cx.new(|cx| TextInput::new(cx).placeholder("Company name")),
             focus: cx.focus_handle(),
         }
     }
@@ -1492,7 +1492,7 @@ impl Shell {
 }
 
 /// `element`, recorded as `name` for the click checks.
-fn probed(name: impl Into<String>, element: impl IntoElement) -> AnyElement {
+pub(super) fn probed(name: impl Into<String>, element: impl IntoElement) -> AnyElement {
     let name = name.into();
     div()
         .flex()

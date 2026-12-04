@@ -47,6 +47,8 @@ pub struct FoxView {
     /// The skills and memories the fox sees, with the level each comes from.
     pub skills: Vec<(String, Level)>,
     pub memories: Vec<(String, Level)>,
+    /// Why it can't take tasks now, in a few words: a hire not approved yet, or no manager.
+    pub blocked: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -62,8 +64,9 @@ pub struct ProjectView {
     pub external: Option<PathBuf>,
     /// Kept out of the sidebar, listed under Hidden projects.
     pub hidden: bool,
-    /// A folder of the user's own not trusted yet: no git runs in it (`git::trusted`).
-    pub needs_trust: bool,
+    /// Its repository isn't trusted: git runs with the repository's own hooks and filters off
+    /// (`git::trusted`). The project's menu offers to allow them.
+    pub hooks_off: bool,
 }
 
 /// A row of a code project in the sidebar: "You" (the repo checkout) or a task.
@@ -151,12 +154,21 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     if let Some(trash) = trash_for_discovery() {
         let _ = loomfox_core::project::retire_discovery(&company.path, &trash);
     }
-    let profiles: Vec<FoxView> = company
-        .foxes()
+    let all = company.foxes();
+    let lines = loomfox_core::org::lines(&all);
+    let profiles: Vec<FoxView> = all
         .into_iter()
         .map(|fox| {
             let scope = Scope::new(globe, Some(&company), Some(&fox));
+            let blocked = if fox.pending {
+                Some("waiting for hire approval")
+            } else if lines.get(&fox.id).is_some_and(|line| line.broken()) {
+                Some("no manager")
+            } else {
+                None
+            };
             FoxView {
+                blocked,
                 skills: scope.skills().into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
                 id: fox.id,
@@ -222,9 +234,9 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 });
             }
         }
-        let needs_trust = repo.as_deref().is_some_and(|repo| !git::trusted(repo));
+        let hooks_off = repo.as_deref().is_some_and(|repo| !git::trusted(repo));
         projects.push(ProjectView {
-            needs_trust,
+            hooks_off,
             id: project.id.clone(),
             name: project.name.clone(),
             repo,

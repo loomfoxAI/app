@@ -59,6 +59,9 @@ pub struct NewProject {
     pub source: Source,
     /// A fox id.
     pub lead: Option<String>,
+    /// For a clone or an existing git folder: the user chose to let the repository's own hooks
+    /// and filters run (`git::trust`). A new repository is Loomfox's own and always trusted.
+    pub trust_hooks: bool,
 }
 
 /// The folder of project `id` in `company`: a plain folder (not a symlink) directly inside the
@@ -180,10 +183,24 @@ pub fn create_project(company: &Path, new: &NewProject, progress: &mut dyn FnMut
         .map_err(|error| error.to_string())?;
         match &new.source {
             Source::Init => git::init_repo(&dir.join("repo"), &name),
-            Source::Clone(url) => git::clone_repo(url, &dir.join("repo"), progress),
+            Source::Clone(url) => {
+                git::clone_repo(url, &dir.join("repo"), progress)?;
+                if new.trust_hooks { git::trust(&dir.join("repo")).map(|_| ()) } else { Ok(()) }
+            },
             Source::Existing(_) | Source::Empty => Ok(()),
         }
     })();
+    // An existing repository is the user's: trusted only when they said so. Its folder isn't
+    // removed on failure, so this comes after the project folder is made.
+    if made.is_ok()
+        && new.trust_hooks
+        && kind == ProjectKind::Code
+        && let Some(external) = &external
+        && let Err(error) = git::trust(external)
+    {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(error);
+    }
     match made {
         Ok(()) => Ok(Project::open(dir)),
         Err(error) => {
@@ -411,7 +428,8 @@ pub(crate) mod tests {
         let (dir, company) = company();
         let lines = std::cell::RefCell::new(Vec::new());
         let mut progress = |line: &str| lines.borrow_mut().push(line.to_string());
-        let new = |name: &str, kind, source| NewProject { name: name.into(), kind, source, lead: None };
+        let new =
+            |name: &str, kind, source| NewProject { name: name.into(), kind, source, lead: None, trust_hooks: false };
 
         let booking =
             create_project(&company, &new("Booking App", ProjectKind::Code, Source::Init), &mut progress).unwrap();
@@ -425,6 +443,12 @@ pub(crate) mod tests {
             .unwrap();
         assert!(copy.path.join("repo/README.md").is_file());
         assert!(!lines.borrow().is_empty(), "clone progress was reported");
+        // A clone's hooks don't run unless asked for; with the box ticked they do.
+        assert!(!git::trusted(&copy.path.join("repo")));
+        let url = booking.path.join("repo").to_string_lossy().to_string();
+        let ticked = NewProject { trust_hooks: true, ..new("Booking trusted", ProjectKind::Code, Source::Clone(url)) };
+        let ticked = create_project(&company, &ticked, &mut progress).unwrap();
+        assert!(git::trusted(&ticked.path.join("repo")));
 
         let outside = outside_repo(dir.path());
         let site =
@@ -449,8 +473,13 @@ pub(crate) mod tests {
     fn existing_folders_are_checked() {
         let (dir, company) = company();
         let mut progress = |_: &str| {};
-        let new =
-            |path: PathBuf, kind| NewProject { name: "X".into(), kind, source: Source::Existing(path), lead: None };
+        let new = |path: PathBuf, kind| NewProject {
+            name: "X".into(),
+            kind,
+            source: Source::Existing(path),
+            lead: None,
+            trust_hooks: false,
+        };
         let plain = dir.path().join("elsewhere/plain");
         std::fs::create_dir_all(&plain).unwrap();
         // Code needs a repository's top folder.
@@ -474,6 +503,7 @@ pub(crate) mod tests {
             kind: ProjectKind::Code,
             source: Source::Clone(dir.path().join("nope").to_string_lossy().into()),
             lead: None,
+            trust_hooks: false,
         };
         assert!(create_project(&company, &bad, &mut progress).is_err());
         assert!(!company.join("projects/gone").exists());
@@ -489,7 +519,13 @@ pub(crate) mod tests {
     fn projects_are_renamed_hidden_and_removed() {
         let (dir, company) = company();
         let mut progress = |_: &str| {};
-        let new = |name: &str, source| NewProject { name: name.into(), kind: ProjectKind::Code, source, lead: None };
+        let new = |name: &str, source| NewProject {
+            name: name.into(),
+            kind: ProjectKind::Code,
+            source,
+            lead: None,
+            trust_hooks: false,
+        };
         let booking = create_project(&company, &new("Booking", Source::Init), &mut progress).unwrap();
         let outside = outside_repo(dir.path());
         let site = create_project(&company, &new("Site", Source::Existing(outside.clone())), &mut progress).unwrap();

@@ -18,6 +18,8 @@ command for machine-readable output. Errors exit 1 with a message on stderr.
 - **Task**: work on a project, named by its number. In a code project a started task has its
   own folder and branch `task/{n}-{slug}`, so tasks never step on each other. Statuses:
   todo, doing, review, done (after merge), discarded.
+  A task is the user's until it is handed to a worker: `task create` without `--worker`, or
+  `task assign N --you`; `task assign N --worker ID` hands it over.
 - **Worker**: an AI agent profile (name, role, portrait, skills, memory), named by its id. On
   disk it lives in `foxes/{id}/fox.toml`; `loomfox fox …` and `--fox` still work as aliases.
 - **Session**: a program in the session host, named by its number (`loomfox agent list`).
@@ -70,6 +72,9 @@ loomfox approval show 4                                # status: pending, approv
 - `project remove ID` only takes the project out of Loomfox; its files stay. Add `--trash` only
   when the user asked to delete a project Loomfox made (a folder of their own is never moved).
   `project rename`, `project hide` and `project unhide` change only what the app shows.
+- A repository you clone (`--clone`) or add (`--path`) runs git with its own hooks and filters
+  off unless the user asks for them: add `--trust-hooks` only then. `project trust ID` turns
+  them on later, and only when the user asked; never to get past an error.
 - `agent send` and `agent keys` go only to running sessions. Don't type into a session the
   user is working in unless asked.
 - `agent keys 3 ctrl-c` interrupts an agent; `esc`, `enter`, `up`, `down`, `tab` also work.

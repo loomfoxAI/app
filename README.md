@@ -200,11 +200,20 @@ Integration tests run `/bin/sh` and check:
     tasks ×") and opens its latest task; clicking again or × clears it. Its menu (⋯ or
     right-click): New task for it, Edit profile, Skills & memory (its folder in Files), Pause or
     Resume all its agent sessions, Copy id; for You, New task for me and Open a shell. Dropping
-    a task row on a worker assigns the task to it.
+    a task row on a worker assigns the task to it. A new task is yours; hand it over from the
+    task's **Assign to** menu (⋯ on hover, right-click, or its "You" / worker chip): You, then
+    each worker, with a pending hire or a worker without a manager shown disabled and why. A
+    started task with a running agent asks first; its session keeps running until you stop it.
   - **Projects ⌄**: each code project (a project with `repo/`) has a section:
   - **The header**: the project's name and, muted after it, the main checkout's git summary
     ("↑1 · 2 changed"; nothing when clean). Clicking the name opens or focuses your shell in
     `repo/` (there is no separate "You" row; Workers › You covers your own shells).
+    Its ⋯ menu: Rename, Reveal in Finder, Open in an editor, Copy path, Move up / down, Allow
+    repository hooks… (only for a repository not trusted yet, after a confirm), Hide from
+    Sidebar, Remove Project…. Git runs in every project; a repository's own hooks and filters
+    run only when it is trusted: Loomfox made it, the user ticked "Run this repository's own git
+    hooks and filters" when cloning or adding it, or allowed them from this menu. Background
+    status never runs them.
   - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
     portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
     line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row
@@ -569,7 +578,8 @@ loomfox open                                     # opens the app
 loomfox agent-context                            # every command and option, and the workers, as JSON
 loomfox company list | show [ID]
 loomfox project list | show ID
-loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | --path DIR]
+loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | --path DIR] [--trust-hooks]
+loomfox project trust ID                         # let its repository's own hooks and filters run
 loomfox project rename ID --name NAME            # display name; the id and folder stay
 loomfox project hide ID | unhide ID              # out of the sidebar, and back
 loomfox project remove ID [--trash]              # files stay; --trash only for projects Loomfox made
@@ -582,8 +592,9 @@ loomfox worker set ID [--reports-to ID|GOD] [--monthly-usd N]   # you only
 loomfox task list [--project P] [--status S] [--worker W]
 loomfox task show N | start N | diff N
 loomfox task create --project P --title T [--body B | --body-file F] [--worker W] [--agent A] [--start]
+                                                 # without --worker the task is yours
 loomfox task move N --status todo|doing|review
-loomfox task assign N --worker ID|none
+loomfox task assign N --worker ID | --you      # hand it to a worker, or take it back
 loomfox task merge N [--commit-all]
 loomfox task discard N [--force]
 loomfox agent installed
