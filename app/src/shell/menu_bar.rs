@@ -348,7 +348,9 @@ impl Shell {
         })
         .on_action(cx.listener(|this, _: &NewCompany, window, cx| this.open_new_company(window, cx)))
         .on_action(cx.listener(|this, action: &OpenRecent, window, cx| this.open_recent(&action.path, window, cx)))
-        .on_action(cx.listener(|_, _: &CloseWindow, window, _| window.remove_window()))
+        // Closing the window hides Loomfox: every tab's program keeps running, as after ⌘Q, and
+        // clicking the Dock icon shows the same window again.
+        .on_action(cx.listener(|_, _: &CloseWindow, _, cx| cx.hide()))
         .on_action(cx.listener(|this, _: &ShowCompanies, window, cx| this.set_mode(COMPANIES_MODE, window, cx)))
         .on_action(cx.listener(|this, _: &ShowCode, window, cx| this.set_mode(CODE_MODE, window, cx)))
         .on_action(cx.listener(|this, _: &ShowMarket, window, cx| this.set_mode(MARKET_MODE, window, cx)))

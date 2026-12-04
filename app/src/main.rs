@@ -15,8 +15,8 @@ mod icons;
 mod logos;
 mod markdown;
 mod pan_zoom;
-mod plan_usage;
 mod panes;
+mod plan_usage;
 mod probe;
 mod search;
 mod shell;
@@ -63,12 +63,13 @@ fn main() {
         return;
     }
     let app = gpui_platform::application();
-    // Window › Close Window leaves no window; clicking the Dock icon brings one back.
+    // Closing the window only hides Loomfox (see `open_main_window`), so clicking the Dock icon
+    // shows it again. With no window at all, a new one picks up the session host's tabs.
     app.on_reopen(|cx| {
         if cx.windows().is_empty() {
             open_main_window(cx);
-            cx.activate(true);
         }
+        cx.activate(true);
     });
     app.run(|cx: &mut App| {
         theme::init(cx);
@@ -107,7 +108,15 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<shell::Shell> {
             focus: !screenshot_run(),
             ..Default::default()
         },
-        |window, cx| cx.new(|cx| shell::Shell::new(data::root(), mono, window, cx)),
+        |window, cx| {
+            // The close button hides Loomfox instead of closing the window: closing it would end
+            // the tabs whose programs run in this app rather than in the session host.
+            window.on_window_should_close(cx, |_, cx| {
+                cx.hide();
+                false
+            });
+            cx.new(|cx| shell::Shell::new(data::root(), mono, window, cx))
+        },
     )
     .expect("failed to open the Loomfox window")
 }
@@ -248,6 +257,82 @@ mod screenshot {
                 });
                 cx.background_executor().timer(Duration::from_millis(200)).await;
                 redraw(window, cx);
+                continue;
+            }
+            // `sessions` checks that every tab's program still runs in the session host.
+            // `second-window` opens another Loomfox window, which must pick up those same
+            // sessions and show what they print next, then closes it for real: the sessions must
+            // outlive it with no exit written to their session files. Use it last: one app keeps
+            // one feed per session, so the first window's tabs stop getting output.
+            if step == "sessions" || step == "second-window" {
+                let Some(host) = crate::host::shared() else {
+                    eprintln!("loomfox: FAIL no session host");
+                    failed = true;
+                    continue;
+                };
+                let running = |host: &crate::host::client::Host| -> Vec<(u64, String)> {
+                    let mut ids: Vec<_> = host
+                        .list()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|info| info.exited.is_none())
+                        .map(|info| (info.id, info.meta["session"].as_str().unwrap_or_default().to_string()))
+                        .collect();
+                    ids.sort();
+                    ids
+                };
+                let exits = |sessions: &[(u64, String)]| -> usize {
+                    sessions
+                        .iter()
+                        .map(|(_, path)| {
+                            std::fs::read_to_string(path).unwrap_or_default().matches(r#""event":"exit""#).count()
+                        })
+                        .sum()
+                };
+                let tabs = |window: WindowHandle<Shell>, cx: &mut AsyncApp| -> Vec<u64> {
+                    let mut ids = window.update(cx, |shell, _, cx| shell.hosted_tabs(cx)).unwrap_or_default();
+                    ids.sort();
+                    ids
+                };
+                let before = running(&host);
+                let shown = tabs(window, cx);
+                let ids: Vec<u64> = before.iter().map(|(id, _)| *id).collect();
+                if ids.is_empty() || !shown.iter().all(|id| ids.contains(id)) || shown.is_empty() {
+                    eprintln!("loomfox: FAIL sessions: host runs {ids:?}, tabs show {shown:?}");
+                    failed = true;
+                    continue;
+                }
+                eprintln!("loomfox: ok {} sessions run in the host and show as tabs", ids.len());
+                if step == "sessions" {
+                    continue;
+                }
+                let exits_before = exits(&before);
+                let second = cx.update(super::open_main_window);
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let picked = tabs(second, cx);
+                let marker = "reattached-ok";
+                for id in &picked {
+                    let _ = host.type_into(*id, format!("echo {marker}\r").as_bytes());
+                }
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let screens = second.update(cx, |shell, _, cx| shell.tab_screens(cx)).unwrap_or_default();
+                let live = screens.iter().filter(|text| text.matches(marker).count() >= 2).count();
+                if picked == shown && live == picked.len() {
+                    eprintln!("loomfox: ok a new window picked up the same {} sessions and shows their output", live);
+                } else {
+                    eprintln!("loomfox: FAIL a new window shows {picked:?} ({live} live), not {shown:?}");
+                    failed = true;
+                }
+                let any_second: gpui::AnyWindowHandle = second.into();
+                let _ = gpui::AppContext::update_window(cx, any_second, |_, window, _| window.remove_window());
+                cx.background_executor().timer(Duration::from_millis(1000)).await;
+                let after = running(&host);
+                if after == before && exits(&after) == exits_before {
+                    eprintln!("loomfox: ok closing that window left every session running, with no exit written");
+                } else {
+                    eprintln!("loomfox: FAIL after closing a window: {before:?} became {after:?}");
+                    failed = true;
+                }
                 continue;
             }
             if let Some(prefix) = step.strip_prefix("list:") {

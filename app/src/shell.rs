@@ -986,6 +986,26 @@ impl Shell {
 
     /// Tabs in the selected worktree: (title, fox).
     /// One line of what is open, for the click checks.
+    /// The session host's ids of this window's terminal tabs.
+    #[cfg(feature = "screenshot")]
+    pub fn hosted_tabs(&self, cx: &App) -> Vec<u64> {
+        self.tab_sets
+            .values()
+            .flat_map(|set| set.tabs())
+            .filter_map(|tab| tab.terminal().and_then(|view| view.read(cx).host_id()))
+            .collect()
+    }
+
+    /// What each of this window's terminal tabs shows.
+    #[cfg(feature = "screenshot")]
+    pub fn tab_screens(&self, cx: &App) -> Vec<String> {
+        self.tab_sets
+            .values()
+            .flat_map(|set| set.tabs())
+            .filter_map(|tab| tab.terminal().and_then(|view| view.read(cx).screen_text()))
+            .collect()
+    }
+
     pub fn ui_state(&self, cx: &App) -> String {
         let selected = self.rows().iter().find(|row| Some(&row.path) == self.selected.as_ref());
         format!(

@@ -310,6 +310,30 @@ mod tests {
         }
 
         #[test]
+        fn closing_a_window_leaves_its_sessions_running_for_the_next_one() {
+            let (tmp, dir) = host();
+            let record = tmp.path().join("session.jsonl");
+            let app = connect(&dir);
+            let (spec, meta) =
+                sh("echo first; read line; echo got-$line; sleep 30", json!({ "session": record.to_string_lossy() }));
+            let (terminal, info) = app.spawn(&spec, GridSize::default(), meta).unwrap();
+            wait_for("first output", || screen(&terminal).contains("first"));
+            // The window's tabs go away while the app (and its connection) stays.
+            drop(terminal);
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(alive(info.pid));
+            let sessions = app.list().unwrap();
+            assert_eq!((sessions.len(), sessions[0].exited), (1, None));
+            assert!(!std::fs::read_to_string(&record).unwrap_or_default().contains(r#""event":"exit""#));
+            // A new window in the same app attaches again and talks to the same program.
+            let terminal = app.attach(&sessions[0]).unwrap();
+            wait_for("replayed output", || screen(&terminal).contains("first"));
+            terminal.write(b"back\r".to_vec());
+            wait_for("the answer", || screen(&terminal).contains("got-back"));
+            terminal.kill();
+        }
+
+        #[test]
         fn only_the_app_last_typed_into_answers_the_program() {
             let (_tmp, dir) = host();
             let first = connect(&dir);

@@ -294,6 +294,12 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// What the terminal shows.
+    #[cfg(feature = "screenshot")]
+    pub fn screen_text(&self) -> Option<String> {
+        self.terminal.as_ref().map(|terminal| terminal.snapshot().text())
+    }
+
     /// The session host's id for this tab's program, if the host runs it.
     pub fn host_id(&self) -> Option<u64> {
         self.host_id
