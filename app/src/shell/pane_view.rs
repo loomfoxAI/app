@@ -988,8 +988,9 @@ impl Shell {
         };
         let tip = |name: &'static str, text: &'static str| Tooltip::new((name, id as usize), text);
         let chips = images.into_iter().enumerate().map(|(n, path)| {
-            let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            let full = super::display_path(&path);
+            // Escaped, so a bidi or zero-width character in a name can't disguise it.
+            let name = crate::commands::shown(&path.file_name().map(|name| name.to_string_lossy()).unwrap_or_default());
+            let full = crate::commands::shown(&super::display_path(&path));
             let chip = div()
                 .id(("image-chip", (id as usize) << 8 | n))
                 .flex_none()

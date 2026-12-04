@@ -269,16 +269,7 @@ impl Shell {
     fn reveal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.close_menu(cx);
         self.right_tab = 0;
-        let root = self.current_company().map(|company| company.path.clone());
-        let mut dir = path.parent();
-        while let Some(folder) = dir {
-            self.expanded.insert(folder.to_path_buf());
-            if Some(folder) == root.as_deref() {
-                break;
-            }
-            dir = folder.parent();
-        }
-        self.revealed = Some(path);
+        self.files.update(cx, |files, cx| files.reveal(&path, cx));
         cx.notify();
     }
 }

@@ -1363,9 +1363,11 @@ impl RenderOnce for DropdownMenu {
 
         // The trigger keeps its own height even when a flex parent stretches this wrapper,
         // since the menu opens from the trigger's bounds.
+        let full_width = self.full_width;
         div()
             .flex()
             .items_start()
+            .when(full_width, |this| this.flex_1().min_w_0())
             .on_children_prepainted(move |bounds, _, cx| {
                 state.update(cx, |state, cx| {
                     let first = bounds.first().copied();

@@ -7,7 +7,7 @@
 //! when a tab's process exits and after a fox gets a folder. Tab sets are keyed by folder, so
 //! they survive reloads. In code, a row is still called a worktree: that is what git calls it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -38,7 +38,7 @@ use crate::browser::BrowserView;
 use crate::data::{self, CompanyView, ProjectView, WorktreeRow};
 use crate::fonts;
 use crate::icons::{
-    CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_CHECK, FILE, FILE_CODE, FILE_TEXT, FOLDER, FOLDER_OPEN, GIT_BRANCH,
+    CHECK, CHEVRON_DOWN, CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH,
     GLOBE, PLUS, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
 };
 use crate::markdown::MarkdownView;
@@ -127,14 +127,12 @@ pub struct Shell {
     /// The selected worktree's folder.
     selected: Option<PathBuf>,
     right_tab: usize,
-    /// Folders open in the Files tree.
-    expanded: HashSet<PathBuf>,
+    /// The Files panel.
+    files: gpui::Entity<crate::files_panel::FilesPanel>,
     tab_sets: HashMap<PathBuf, TabSet>,
     menu: Menu,
     agents: Agents,
     agent_settings: AgentSettings,
-    /// A file picked in the + menu's search, marked in the Files panel.
-    revealed: Option<PathBuf>,
     new_fox: NewFoxForm,
     profile: portraits::ProfileForm,
     updates: update_card::UpdateState,
@@ -173,6 +171,21 @@ impl Shell {
             }
         })
         .detach();
+        let files = cx.new(crate::files_panel::FilesPanel::new);
+        let file_events = cx.subscribe_in(&files, window, |this: &mut Self, _, event, window, cx| match event {
+            crate::files_panel::FilesEvent::Open(path, line, focus_tab) => {
+                this.open_file(path.clone(), window, cx);
+                if !focus_tab {
+                    let handle = gpui::Focusable::focus_handle(&this.files, cx);
+                    window.focus(&handle, cx);
+                }
+                if let Some(line) = *line
+                    && let Some(Tab::Viewer(view)) = this.active_tab().map(|tab| &tab.tab)
+                {
+                    view.update(cx, |view, cx| view.go_to_line(line, cx));
+                }
+            },
+        });
         let search = cx.new(|cx| TextInput::new(cx).placeholder("Search open tabs, files, agents…"));
         let search_events = cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
             if let InputEvent::Change(_) = event {
@@ -193,7 +206,7 @@ impl Shell {
             company: 0,
             selected: None,
             right_tab: 0,
-            expanded: HashSet::new(),
+            files,
             tab_sets: HashMap::new(),
             menu: Menu {
                 open: false,
@@ -214,7 +227,6 @@ impl Shell {
                 editing: None,
                 error: None,
             },
-            revealed: None,
             new_fox: NewFoxForm::new(cx),
             updates: update_card::UpdateState::new(),
             profile: portraits::ProfileForm::new(cx),
@@ -228,7 +240,7 @@ impl Shell {
             refreshing: false,
             seen_sessions: Default::default(),
             _watcher: None,
-            _subscriptions: vec![activation, search_events],
+            _subscriptions: vec![activation, search_events, file_events],
         };
         // Quitting hangs up on every tab's process: record it in their session files.
         let quit = cx.on_app_quit(|this, cx| {
@@ -316,10 +328,7 @@ impl Shell {
 
     fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.company = ix;
-        self.revealed = None;
         self.sync_agents(cx);
-        self.expanded.clear();
-        self.expanded.insert(self.companies[ix].path.join("projects"));
         let first = self.rows().first().map(|row| row.path.clone());
         self.select_worktree(first, window, cx);
     }
@@ -573,7 +582,6 @@ impl Shell {
     /// Opens a file from the Files panel: Markdown as a Markdown tab, anything else read-only.
     /// A file already open in the selected row switches to its tab.
     fn open_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.revealed = Some(path.clone());
         if let Some(set) = self.active_set_mut() {
             let existing = set.tabs.iter().position(|tab| match &tab.tab {
                 Tab::Markdown(view) => view.read(cx).path() == path,
@@ -1401,7 +1409,13 @@ pub enum NewTabKind {
 }
 
 pub(crate) fn display_path(path: &Path) -> String {
-    let text = path.display().to_string();
+    // A task's checkout folder is an implementation detail: shown as "…".
+    let text = path
+        .iter()
+        .map(|part| if part == "worktrees" { std::ffi::OsStr::new("…") } else { part })
+        .collect::<PathBuf>()
+        .display()
+        .to_string();
     match std::env::var("HOME") {
         Ok(home) if text.starts_with(&home) => format!("~{}", &text[home.len()..]),
         _ => text,
@@ -1476,89 +1490,16 @@ impl Shell {
             .child(content)
     }
 
-    fn files(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(company) = self.current_company() else {
-            return div().into_any_element();
-        };
-        let root = company.path.clone();
-        let mut rows = Vec::new();
-        self.tree_rows(&root, 0, theme, cx, &mut rows);
-        let root_name = root.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-        ScrollArea::new("files")
-            .flex_1()
-            .min_h_0()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .py_2()
-                    .child(
-                        div()
-                            .px_3()
-                            .pb_1()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(div().flex_1().truncate().child(root_name.to_uppercase())),
-                    )
-                    .children(rows),
-            )
-            .into_any_element()
-    }
-
-    /// Appends one row per entry of `dir`, and the rows of open folders under them. Folders are
-    /// listed when drawn, so only open ones touch the disk.
-    fn tree_rows(&self, dir: &Path, depth: usize, theme: &Theme, cx: &mut Context<Self>, rows: &mut Vec<AnyElement>) {
-        for entry in loomfox_core::list_dir(dir) {
-            let open = entry.is_dir && self.expanded.contains(&entry.path);
-            let indent = px(12.0 + depth as f32 * 14.0);
-            let path = entry.path.clone();
-            let is_dir = entry.is_dir;
-            let (chevron, glyph): (Option<&'static [u8]>, &'static [u8]) = if entry.is_dir {
-                (Some(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }), if open { FOLDER_OPEN } else { FOLDER })
-            } else {
-                (None, FILE)
-            };
-            let row = div()
-                .id(SharedString::from(entry.path.display().to_string()))
-                .flex()
-                .items_center()
-                .gap_1()
-                .h(px(24.0))
-                .pl(indent)
-                .pr_3()
-                .cursor_pointer()
-                .when(self.revealed.as_ref() == Some(&entry.path), |this| this.bg(theme.accent))
-                .hover(|style| style.bg(brand::panel_raised()))
-                .child(match chevron {
-                    Some(chevron) => icon(chevron).size(px(12.0)).text_color(theme.muted_foreground).into_any_element(),
-                    None => div().w(px(12.0)).flex_none().into_any_element(),
-                })
-                .child(icon(glyph).size(px(14.0)).text_color(if entry.is_dir {
-                    brand::apricot()
-                } else {
-                    theme.muted_foreground
-                }))
-                .child(
-                    div().flex_1().min_w_0().truncate().ml_1().text_color(theme.foreground).child(entry.name.clone()),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if !is_dir {
-                        this.open_file(path.clone(), window, cx);
-                    } else if !this.expanded.remove(&path) {
-                        this.expanded.insert(path.clone());
-                    }
-                    cx.notify();
-                }));
-            rows.push(row.into_any_element());
-            // A code project's repo and worktrees can be huge; they open in the IDE, not here.
-            let checkout = entry.name == "repo" || dir.file_name().is_some_and(|name| name == "worktrees");
-            if open && !checkout {
-                self.tree_rows(&entry.path, depth + 1, theme, cx, rows);
-            }
-        }
+    fn files(&self, _theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let company = self.current_company().map(|company| company.path.clone());
+        let code = self.selected_row().filter(|row| row.exists).map(|row| row.path.clone());
+        let active = self.active_tab().and_then(|tab| match &tab.tab {
+            Tab::Viewer(view) => Some(view.read(cx).path().to_path_buf()),
+            Tab::Markdown(view) => Some(view.read(cx).path().to_path_buf()),
+            _ => None,
+        });
+        self.files.update(cx, |files, cx| files.sync(company, code, active, cx));
+        self.files.clone().into_any_element()
     }
 
     fn footer(&self, theme: &Theme, cx: &App) -> Div {

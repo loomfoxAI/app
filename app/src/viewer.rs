@@ -88,6 +88,9 @@ pub struct FileViewer {
     /// The pointer's last position while the image is dragged.
     dragging: Option<Point<Pixels>>,
     menu_open: bool,
+    /// The line a search result pointed at (1-based), highlighted.
+    line: Option<usize>,
+    lines_scroll: gpui::UniformListScrollHandle,
 }
 
 impl FileViewer {
@@ -103,9 +106,18 @@ impl FileViewer {
             surface: Rc::default(),
             dragging: None,
             menu_open: false,
+            line: None,
+            lines_scroll: gpui::UniformListScrollHandle::new(),
         };
         viewer.reload();
         viewer
+    }
+
+    /// Scrolls to `line` (1-based) and highlights it.
+    pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.line = Some(line);
+        self.lines_scroll.scroll_to_item(line.saturating_sub(1), gpui::ScrollStrategy::Center);
+        cx.notify();
     }
 
     /// Reads the file again.
@@ -180,6 +192,8 @@ impl Render for FileViewer {
                 let gutter = px(8.0 * (count.max(1).ilog10() as f32 + 2.0));
                 let mono = self.mono.clone();
                 let muted = theme.muted_foreground;
+                let marked = self.line.map(|line| line.saturating_sub(1));
+                let mark = brand::fox_orange().opacity(0.16);
                 div()
                     .flex_1()
                     .min_h_0()
@@ -191,6 +205,8 @@ impl Render for FileViewer {
                                 .map(|ix| {
                                     div()
                                         .h(px(18.0))
+                                        .w_full()
+                                        .when(marked == Some(ix), |this| this.bg(mark))
                                         .flex()
                                         .gap_3()
                                         .px_3()
@@ -208,6 +224,7 @@ impl Render for FileViewer {
                                 })
                                 .collect()
                         })
+                        .track_scroll(&self.lines_scroll)
                         .flex_1(),
                     )
                     .when(*truncated, |this| {

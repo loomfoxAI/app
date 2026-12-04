@@ -352,6 +352,50 @@ fn parse_file_statuses(text: &str) -> Vec<(char, String)> {
         .collect()
 }
 
+/// The top folder of the repository holding `dir`.
+pub fn toplevel(dir: &Path) -> Result<std::path::PathBuf, String> {
+    Ok(std::path::PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"])?.trim_end_matches('\n')))
+}
+
+/// Changed files with their letters, and ignored paths.
+pub type Statuses = (Vec<(char, String)>, Vec<String>);
+
+/// The repository at `top`'s changed files (as [`file_statuses`]) and its ignored paths
+/// (ignored folders whole, ending in `/`), relative to `top`. Read NUL-separated, so names
+/// with quotes, newlines or non-ASCII letters come through exactly.
+pub fn statuses_with_ignored(top: &Path) -> Result<Statuses, String> {
+    let text = git(top, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching"])?;
+    Ok(parse_statuses_z(&text))
+}
+
+fn parse_statuses_z(text: &str) -> Statuses {
+    let (mut changes, mut ignored) = (Vec::new(), Vec::new());
+    let mut fields = text.split('\0').filter(|field| !field.is_empty());
+    while let Some(field) = fields.next() {
+        if field.len() < 4 {
+            continue;
+        }
+        let (code, path) = (&field[..2], field[3..].to_string());
+        // A rename or copy is followed by its old path.
+        if code.contains(['R', 'C']) {
+            fields.next();
+        }
+        match code {
+            "!!" => ignored.push(path),
+            "??" => changes.push(('U', path)),
+            _ => {
+                let pick = |c: char| matches!(c, 'M' | 'A' | 'D' | 'R' | 'C').then_some(c);
+                let mut chars = code.chars();
+                let (index, tree) = (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '));
+                if let Some(letter) = pick(tree).or(pick(index)) {
+                    changes.push((letter, path));
+                }
+            },
+        }
+    }
+    (changes, ignored)
+}
+
 /// Commits every change in `dir`, untracked files included.
 pub fn commit_all(dir: &Path, message: &str) -> Result<(), String> {
     git(dir, &["add", "-A"])?;
@@ -600,5 +644,21 @@ prunable gitdir file points to non-existent location
         assert!(check_branch_name(&repo, "ends-with.lock").is_err());
         assert!(check_branch_name(&repo, "").is_err());
         assert!(add_worktree(project.path(), None, "has space", "main").is_err());
+    }
+
+    #[test]
+    fn nul_separated_statuses_keep_odd_names() {
+        let text = " M src/calendar.js\0R  docs/new.md\0docs/old.md\0?? Screen Shot \"1\".png\0!! node_modules/\0A  a\nb.txt\0";
+        let (changes, ignored) = parse_statuses_z(text);
+        assert_eq!(
+            changes,
+            [
+                ('M', "src/calendar.js".to_string()),
+                ('R', "docs/new.md".into()),
+                ('U', "Screen Shot \"1\".png".into()),
+                ('A', "a\nb.txt".into())
+            ]
+        );
+        assert_eq!(ignored, ["node_modules/"]);
     }
 }

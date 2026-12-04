@@ -7,6 +7,8 @@ mod commands;
 mod data;
 mod diff_view;
 mod file_drop;
+mod files;
+mod files_panel;
 mod fonts;
 mod icons;
 mod logos;
