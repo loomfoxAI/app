@@ -15,6 +15,7 @@ use super::onboarding::probed;
 use super::{CODE_MODE, Shell};
 use crate::brand;
 use crate::data::{CompanyView, FoxView, RunView};
+use crate::icons::{PLUS, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
@@ -262,7 +263,7 @@ impl Shell {
         let runs = |fox: &FoxView| -> Vec<&RunView> {
             company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).collect()
         };
-        let items: Vec<Item> = company
+        let mut items: Vec<Item> = company
             .profiles
             .iter()
             .map(|fox| {
@@ -289,6 +290,11 @@ impl Shell {
                 }
             })
             .collect();
+        // No workers: a dashed "Hire your first worker" node under You.
+        let empty = items.is_empty();
+        if empty {
+            items.push(Item { id: String::new(), parent: None, loose: false, w: NODE_W, below: 0.0, dashed: true });
+        }
         let tree = layout(&items);
         let scale = self.co.org_fit.unwrap_or(1.0);
         let k = move |value: f32| px(value * scale);
@@ -492,6 +498,30 @@ impl Shell {
             }
         }
 
+        if empty {
+            let (x, y) = tree.at[0];
+            let hire = div()
+                .id("org-hire-first")
+                .w(k(NODE_W))
+                .h(k(NODE_H))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(k(8.0))
+                .rounded(k(10.0))
+                .border_1()
+                .border_dashed()
+                .border_color(waiting_color())
+                .text_size(k(14.0))
+                .text_color(brand::apricot())
+                .cursor_pointer()
+                .hover(|this| this.text_color(brand::fox_orange()).border_color(brand::fox_orange()))
+                .child(icon(PLUS).size(k(14.0)).text_color(brand::apricot()))
+                .child("Hire your first worker")
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)));
+            nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed("org-hire-first", hire)).into_any_element());
+        }
+
         let canvas = div().id("org-canvas").size_full().overflow_scroll().track_scroll(&self.co.org_scroll).child(
             div()
                 .relative()
@@ -552,6 +582,9 @@ impl Shell {
             .count();
         let waiting = company.profiles.iter().filter(|fox| fox.pending).count();
         let mut summary = format!("{} · {working} working", plural(workers, "worker", "workers"));
+        if company.profiles.is_empty() {
+            summary = "No workers yet. Hire one to build your org chart.".into();
+        }
         if waiting > 0 {
             summary.push_str(&format!(" · {waiting} waiting for approval"));
         }

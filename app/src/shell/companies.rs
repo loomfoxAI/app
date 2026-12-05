@@ -102,6 +102,8 @@ pub(super) fn status_label(state: WorkerState, theme: &Theme) -> AnyElement {
 
 /// "$184", or "$0.38" under ten dollars.
 pub(super) fn dollars(usd: f64) -> String {
+    // An empty sum is -0.0, which would print "$-0.00".
+    let usd = usd + 0.0;
     if usd >= 10.0 { format!("${usd:.0}") } else { format!("${usd:.2}") }
 }
 
@@ -356,6 +358,8 @@ impl Shell {
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(page))
             .child(self.stop_dialog(theme, cx))
             .child(self.changes_dialog(theme, cx))
+            .child(self.new_fox_dialog(theme, cx))
+            .child(self.new_task_dialog(theme, cx))
             .into_any_element()
     }
 
@@ -475,6 +479,19 @@ impl Shell {
     }
 
     fn home(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if company.profiles.is_empty() {
+            return page_scroll(
+                "home-scroll",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(company.name.clone()))
+                    .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
+                    .child(self.setup_panel(company, theme, cx)),
+            );
+        }
+        let setup = self.first_task_card(company, theme, cx);
         let home = &company.home;
         let now = loomfox_core::time::now_secs();
         let states: Vec<(&FoxView, WorkerState)> =
@@ -632,6 +649,7 @@ impl Shell {
                 .gap_4()
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(company.name.clone()))
                 .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
+                .children(setup)
                 .children(banners)
                 .child(div().flex().flex_wrap().gap_3().children(tiles))
                 .child(div().flex().flex_wrap().gap_6().items_start().child(needs_column).child(working_column)),
@@ -1205,6 +1223,8 @@ mod tests {
     fn home_words() {
         assert_eq!(dollars(184.2), "$184");
         assert_eq!(dollars(0.375), "$0.38");
+        // The spend of a company with no workers is an empty sum: -0.0.
+        assert_eq!(dollars(-0.0), "$0.00");
         assert_eq!(month_name("2026-12"), "December");
         assert_eq!(elapsed(0, 4 * 60), "4 min");
         assert_eq!(elapsed(0, 125 * 60), "2 h 5 min");

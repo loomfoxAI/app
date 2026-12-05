@@ -14,6 +14,7 @@
 //! role = "engineer"
 //! reports_to = "GOD"
 //! model = ""
+//! agent = "claude"            # the agent its tasks start with (when chosen)
 //! # Connectors this fox may use, from the company or the globe.
 //! connectors = []
 //!
@@ -55,6 +56,8 @@ pub struct NewFox {
     /// [`GOD`] or another fox's id.
     pub reports_to: String,
     pub model: String,
+    /// The agent its tasks start with (an agent id), or empty.
+    pub agent: String,
     /// Copied into the fox's `skills/`.
     pub skills: Vec<SkillEntry>,
     /// The first memory, written under `# Memory` in `memories/MEMORY.md`. May be empty.
@@ -305,12 +308,13 @@ pub fn fox_toml(fox: &NewFox) -> String {
     let reports_to = if fox.reports_to.is_empty() { GOD } else { fox.reports_to.as_str() };
     let connectors: Vec<String> = fox.connectors.iter().map(|c| quote(c)).collect();
     let mut out = format!(
-        "name = {}\nrole = {}\nreports_to = {}\nmodel = {}\n{}\
+        "name = {}\nrole = {}\nreports_to = {}\nmodel = {}\n{}{}\
          # Connectors this fox may use, from the company or the globe.\nconnectors = [{}]\n\n[portrait]\nfile = \"\"\n",
         quote(&fox.name),
         quote(&fox.role),
         quote(reports_to),
         quote(&fox.model),
+        if fox.agent.is_empty() { String::new() } else { format!("agent = {}\n", quote(&fox.agent)) },
         if fox.pending { "status = \"pending\"\n" } else { "" },
         connectors.join(", "),
     );
@@ -782,6 +786,7 @@ mod tests {
             skills,
             memory: "Likes small diffs.".into(),
             portrait: None,
+            agent: "claude".into(),
             ..NewFox::default()
         };
         let created = create_fox(&company.path, &fox).unwrap();
@@ -791,6 +796,8 @@ mod tests {
         assert_eq!(table["role"].as_str(), Some("designer \"lead\""));
         assert_eq!(table["reports_to"].as_str(), Some("ren"));
         assert_eq!(table["model"].as_str(), Some(""));
+        assert_eq!(table["agent"].as_str(), Some("claude"));
+        assert!(!fox_toml(&NewFox::default()).contains("agent"), "no agent line until one is chosen");
         assert_eq!(table["connectors"].as_array().map(Vec::len), Some(0));
         assert_eq!(table["portrait"]["file"].as_str(), Some(""));
         assert_eq!(std::fs::read_to_string(created.join("skills/review/SKILL.md")).unwrap(), "company review");

@@ -125,6 +125,7 @@ impl Company {
                 Fox {
                     reports_to: text("reports_to").unwrap_or_default(),
                     model: text("model").unwrap_or_default(),
+                    agent: text("agent").unwrap_or_default(),
                     pending: text("status").as_deref() == Some("pending"),
                     paused_reason: text("paused_reason").filter(|reason| !reason.is_empty()),
                     connectors: table
@@ -177,6 +178,8 @@ pub struct Fox {
     /// [`fox::GOD`], another fox's id, or empty (no manager): see [`org`].
     pub reports_to: String,
     pub model: String,
+    /// The agent its tasks start with (an agent id such as `claude`), or empty: the default.
+    pub agent: String,
     /// A hire waiting for your approval (`status = "pending"`).
     pub pending: bool,
     /// Why its sessions are paused (`"budget"`), when Loomfox paused them.

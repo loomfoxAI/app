@@ -25,6 +25,7 @@ mod pane_view;
 mod plans;
 mod portraits;
 mod projects;
+mod setup_guide;
 mod skills_sheet;
 mod tasks;
 mod update_card;
@@ -980,7 +981,7 @@ impl Shell {
         self.onboarding.settings_page = true;
     }
 
-    /// The setup flow at `step` (0 to 4).
+    /// The setup flow at `step` (0 to 6).
     pub fn show_setup(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open_setup(step, window, cx);
     }
@@ -1573,10 +1574,7 @@ impl Shell {
 
     fn main(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         if self.company_view().is_some_and(|company| company.projects.is_empty()) {
-            return div().flex_1().min_w_0().h_full().flex().flex_col().child(
-                empty_state("No projects yet", "Start a new project, or add a folder you already have.", theme)
-                    .child(self.first_project_actions("center", cx)),
-            );
+            return div().flex_1().min_w_0().h_full().flex().flex_col().child(self.add_first_project(theme, cx));
         }
         let Some(row) = self.selected_row() else {
             return div().flex_1().min_w_0().h_full().flex().flex_col().child(empty_state(
@@ -1610,6 +1608,7 @@ impl Shell {
                         .child(refusal),
                 )
             })
+            .children(self.first_task_banner(theme, cx))
             .child(div().flex_1().min_h_0().flex().child(self.panes_view(theme, cx)))
     }
 

@@ -477,7 +477,7 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
     /// - `LOOMFOX_SCREENSHOT_SETUP=auto` turns first-run setup on (screenshot builds leave it off,
     ///   so other checks never read the user's shell); `=settings` also opens Settings › Setup,
-    ///   and `=0` to `=4` the setup flow at that step. Setup writes only into a home of the
+    ///   and `=0` to `=6` the setup flow at that step. Setup writes only into a home of the
     ///   check's own (`HOME` = `LOOMFOX_SKILLS_HOME`, with `LOOMFOX_BIN_DIR` inside).
     /// - `LOOMFOX_SCREENSHOT_SKILLS=fox` opens that fox's Skills & memories sheet.
     /// - `LOOMFOX_SCREENSHOT_OPEN=path` opens a file as the Files panel does.

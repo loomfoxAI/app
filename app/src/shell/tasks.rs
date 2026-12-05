@@ -149,7 +149,8 @@ impl TaskUi {
                 open: false,
                 name: cx.new(|cx| TextInput::new(cx).placeholder("Project name")),
                 url: cx.new(|cx| TextInput::new(cx).placeholder("Repository URL, e.g. https://github.com/you/app.git")),
-                source: SourceChoice::NewRepo,
+                // Inline in a company with no projects, a folder you already have comes first.
+                source: SourceChoice::Existing,
                 kind: ProjectKind::Code,
                 folder: None,
                 trust_hooks: false,
@@ -743,7 +744,7 @@ impl Shell {
     }
 
     /// The agents found on this machine, in catalog order.
-    fn installed_agents(&self) -> Vec<AgentSpec> {
+    pub(super) fn installed_agents(&self) -> Vec<AgentSpec> {
         self.agents
             .specs
             .iter()
@@ -1069,6 +1070,22 @@ impl Shell {
         cx.notify();
     }
 
+    /// New project's form, empty and closed, with an existing folder first: for inline use.
+    pub(super) fn reset_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let form = &mut self.tasks.new_project;
+        form.open = false;
+        form.source = SourceChoice::Existing;
+        form.kind = ProjectKind::Code;
+        form.folder = None;
+        form.trust_hooks = false;
+        form.busy = false;
+        form.progress = None;
+        form.error = None;
+        for input in [&form.name, &form.url] {
+            input.update(cx, |input, cx| input.set_text("", window, cx));
+        }
+    }
+
     fn choose_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -1167,6 +1184,7 @@ impl Shell {
                             let path = this.row_path(&repo).unwrap_or(repo);
                             this.select_worktree(Some(path), window, cx);
                         }
+                        this.setup_step_made(super::onboarding::PROJECT, window, cx);
                     },
                     Err(error) => this.tasks.new_project.error = Some(error),
                 }
@@ -1466,7 +1484,12 @@ impl Shell {
             .width(px(520.0))
             .initial_focus(form.title.read(cx).focus_handle(cx))
             .title("New task")
-            .description(format!("Work in {project_name}, on its own branch until you merge it."))
+            .description(match form.fox.as_deref() {
+                Some(fox) => {
+                    format!("For {} in {project_name}, on its own branch until you merge it.", company.fox_name(fox))
+                },
+                None => format!("Work in {project_name}, on its own branch until you merge it."),
+            })
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.tasks.new_task.open = false;
@@ -1478,15 +1501,17 @@ impl Shell {
             .into_any_element()
     }
 
-    pub(super) fn new_project_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// New project's choices, fields and buttons: in the dialog, and inline in a company with no
+    /// projects (`inline`: no Cancel).
+    pub(super) fn new_project_form(&self, inline: bool, theme: &Theme, cx: &mut Context<Self>) -> (Div, Div) {
         let form = &self.tasks.new_project;
         let field = |label: &'static str, input: AnyElement| {
             div().flex_1().min_w_0().flex().flex_col().gap_2().child(Label::new(label)).child(input)
         };
         let sources = [
-            (SourceChoice::NewRepo, "New repository", "An empty git repository with a README."),
-            (SourceChoice::Clone, "Clone", "A copy of a repository from a URL."),
             (SourceChoice::Existing, "Existing folder", "A folder on this Mac, used where it is."),
+            (SourceChoice::Clone, "Clone", "A copy of a repository from a URL."),
+            (SourceChoice::NewRepo, "New repository", "An empty git repository with a README."),
             (SourceChoice::Plain, "Plain folder", "Files without git: notes, research, designs."),
         ];
         let hint = sources.iter().find(|(choice, ..)| *choice == form.source).map(|(_, _, hint)| *hint).unwrap_or("");
@@ -1637,17 +1662,25 @@ impl Shell {
             .flex()
             .gap_2()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-footer-", &bounds))
-            .child(Button::new("np-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.tasks.new_project.open = false;
-                    cx.notify();
-                },
-            )))
+            .when(!inline, |this| {
+                this.child(Button::new("np-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.tasks.new_project.open = false;
+                        cx.notify();
+                    },
+                )))
+            })
             .child(
                 Button::new("np-create", if form.busy { "Creating…" } else { "Create project" })
                     .disabled(form.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.create_project(window, cx))),
             );
+        (body, footer)
+    }
+
+    pub(super) fn new_project_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let form = &self.tasks.new_project;
+        let (body, footer) = self.new_project_form(false, theme, cx);
         let company = self.company_view().map(|c| c.name.clone()).unwrap_or_default();
         Dialog::new("new-project", form.open)
             .width(px(560.0))

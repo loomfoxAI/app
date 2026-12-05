@@ -29,12 +29,15 @@ use crate::ui::dialog::Dialog;
 use crate::ui::input::TextInput;
 use crate::ui_state::SetupRecord;
 
-pub(super) const STEPS: [&str; 5] = ["Welcome", "Agents", "Command line", "Skills", "Done"];
+pub(super) const STEPS: [&str; 7] =
+    ["Welcome", "Agents", "First worker", "First project", "Command line", "Skills", "Done"];
 const WELCOME: usize = 0;
 const AGENTS: usize = 1;
-const CLI: usize = 2;
-const SKILLS: usize = 3;
-const DONE: usize = 4;
+pub(super) const WORKER: usize = 2;
+pub(super) const PROJECT: usize = 3;
+const CLI: usize = 4;
+const SKILLS: usize = 5;
+const DONE: usize = 6;
 
 /// The first prompt of "Try it".
 const TRY_PROMPT: &str = "Use the loomfox CLI to list my projects";
@@ -309,8 +312,7 @@ impl Shell {
         self.close_menu(cx);
         self.agent_settings.open = false;
         self.onboarding.open = true;
-        self.onboarding.step = step.min(DONE);
-        self.onboarding.message = None;
+        self.enter_step(step.min(DONE), window, cx);
         self.onboarding.skip_confirm = false;
         window.focus(&self.onboarding.focus, cx);
         self.check_setup(cx);
@@ -332,6 +334,8 @@ impl Shell {
         match step {
             WELCOME => Some(!self.companies.is_empty()),
             AGENTS => status.map(|status| status.found().next().is_some()),
+            WORKER => Some(self.current_company().is_some_and(|company| !company.profiles.is_empty())),
+            PROJECT => Some(self.current_company().is_some_and(|company| !company.projects.is_empty())),
             CLI => status.map(|status| status.cli_done() && status.verified.is_some()),
             SKILLS => status.map(SetupStatus::skills_done),
             _ => None,
@@ -342,7 +346,7 @@ impl Shell {
         self.projects.state.setup.as_ref().is_some_and(|record| record.skipped.iter().any(|name| name == STEPS[step]))
     }
 
-    fn setup_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn setup_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let step = self.onboarding.step;
         if step == DONE {
             self.finish_setup("completed", window, cx);
@@ -354,15 +358,31 @@ impl Shell {
                 record.skipped.push(STEPS[step].into());
             }
         }
-        self.onboarding.step += 1;
+        self.enter_step(step + 1, window, cx);
+    }
+
+    fn setup_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.enter_step(self.onboarding.step.saturating_sub(1), window, cx);
+    }
+
+    /// Goes to `step`; the worker and project steps start from an empty form.
+    fn enter_step(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.onboarding.step = step;
         self.onboarding.message = None;
+        match step {
+            WORKER => self.reset_new_fox(window, cx),
+            PROJECT => self.reset_new_project(window, cx),
+            _ => {},
+        }
+        window.focus(&self.onboarding.focus, cx);
         cx.notify();
     }
 
-    fn setup_back(&mut self, cx: &mut Context<Self>) {
-        self.onboarding.step = self.onboarding.step.saturating_sub(1);
-        self.onboarding.message = None;
-        cx.notify();
+    /// The worker or project of `step` was just made from the flow: on to the next step.
+    pub(super) fn setup_step_made(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.open && self.onboarding.step == step {
+            self.enter_step(step + 1, window, cx);
+        }
     }
 
     fn finish_setup(&mut self, outcome: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -507,7 +527,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn open_docs(&mut self, url: &'static str, cx: &mut Context<Self>) {
+    pub(super) fn open_docs(&mut self, url: &'static str, cx: &mut Context<Self>) {
         // Checks never open the browser.
         if !cfg!(feature = "screenshot") {
             let _ = std::process::Command::new("open").arg(url).spawn();
@@ -544,6 +564,8 @@ impl Shell {
             },
             WELCOME => ("Your company", "Loomfox found your company. You can add more later."),
             AGENTS => ("Your agents", "The agents installed on this Mac. Loomfox starts them in your projects."),
+            WORKER => ("Hire your first worker", "A worker takes tasks with the agent you choose. It reports to you."),
+            PROJECT => ("Add your first project", "Where tasks run: a repository to work on, or a plain folder."),
             CLI => ("The loomfox command", "Agents and Terminal use it to list projects, start tasks and read status."),
             SKILLS => ("The Loomfox skill", "Teaches your agents how to use the loomfox command."),
             _ => ("You're set up", "You can change any of this later in Settings › Setup."),
@@ -551,6 +573,8 @@ impl Shell {
         let body = match step {
             WELCOME => self.welcome_body(theme, cx),
             AGENTS => self.agents_body(theme, cx),
+            WORKER => self.first_worker_body(theme, cx),
+            PROJECT => self.first_project_body(theme, cx),
             CLI => self.cli_body(theme, cx),
             SKILLS => self.skills_body(theme, cx),
             _ => self.done_body(theme, cx),
@@ -630,11 +654,7 @@ impl Shell {
                             .rounded_full()
                             .bg(color)
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.onboarding.step = ix;
-                                this.onboarding.message = None;
-                                cx.notify();
-                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| this.enter_step(ix, window, cx)))
                     })),
             )
             .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
@@ -657,6 +677,8 @@ impl Shell {
             let reason = match step {
                 WELCOME => "No company yet".to_string(),
                 AGENTS => "No agent found on your PATH".to_string(),
+                WORKER => "No worker yet".to_string(),
+                PROJECT => "No project yet".to_string(),
                 CLI => match status {
                     Some(status) if status.link != CliLink::Linked => "The command isn't linked".into(),
                     Some(status) if status.on_path == Some(false) => {
@@ -1064,6 +1086,15 @@ impl Shell {
                         .collect();
                     if names.is_empty() { "None found".into() } else { names.join(", ") }
                 },
+                WORKER | PROJECT if done => {
+                    let company = self.current_company();
+                    let names: Vec<String> = if step == WORKER {
+                        company.map(|c| c.profiles.iter().map(|fox| fox.name.clone()).collect()).unwrap_or_default()
+                    } else {
+                        company.map(|c| c.projects.iter().map(|p| p.name.clone()).collect()).unwrap_or_default()
+                    };
+                    names.join(", ")
+                },
                 CLI if done => "loomfox is on your PATH".into(),
                 SKILLS if done => "Installed for your agents".into(),
                 _ if self.step_skipped(step) => "Skipped".into(),
@@ -1133,7 +1164,7 @@ impl Shell {
                             Button::new("setup-back", "Back")
                                 .variant(ButtonVariant::Outline)
                                 .leading(icon(ARROW_LEFT).size(px(14.0)).text_color(theme.muted_foreground))
-                                .on_click(cx.listener(|this, _, _, cx| this.setup_back(cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.setup_back(window, cx))),
                         ))
                     })
                     .child(probed(

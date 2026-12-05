@@ -99,7 +99,13 @@ impl Shell {
                 .enumerate()
                 .map(|(ix, need)| self.need_row("inbox", ix, company, need, now, theme, cx))
                 .collect();
-            if rows.is_empty() { quiet("Inbox zero. Nothing waits on you.", theme) } else { card(rows, theme) }
+            if rows.is_empty() && company.profiles.is_empty() {
+                self.hire_line("inbox", "Inbox zero. Your workers ask here when they need you.", theme, cx)
+            } else if rows.is_empty() {
+                quiet("Inbox zero. Nothing waits on you.", theme)
+            } else {
+                card(rows, theme)
+            }
         };
         page_scroll(
             "inbox-scroll",
@@ -368,7 +374,11 @@ impl Shell {
             .collect();
         page_scroll(
             "workers-scroll",
-            div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Workers")).child(card(rows, theme)),
+            div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Workers")).child(if rows.is_empty() {
+                self.hire_line("workers", "Hire your first worker to get started.", theme, cx)
+            } else {
+                card(rows, theme)
+            }),
         )
     }
 
@@ -635,7 +645,16 @@ impl Shell {
                 .max_w(px(960.0))
                 .child(title(format!("{} spend", month_name(&home.month))))
                 .child(div().text_color(theme.muted_foreground).child(total))
-                .child(card(rows, theme))
+                .child(if rows.is_empty() {
+                    self.hire_line(
+                        "spend",
+                        "No spend yet. A worker's spend and budget show here once it runs.",
+                        theme,
+                        cx,
+                    )
+                } else {
+                    card(rows, theme)
+                })
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
                     "API-equivalent dollars, from the workers' agent transcripts. Plan usage (your Claude or Codex \
                      subscription) is separate.",

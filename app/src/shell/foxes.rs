@@ -33,6 +33,9 @@ pub(super) struct NewFoxForm {
     pub memory: Entity<TextInput>,
     pub reports_to: String,
     pub reports_open: bool,
+    /// The agent its tasks start with (an installed agent's id).
+    pub agent: Option<String>,
+    pub agent_open: bool,
     /// Names of the checked skills.
     pub skills: HashSet<String>,
     pub error: Option<String>,
@@ -44,12 +47,14 @@ impl NewFoxForm {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         Self {
             open: false,
-            name: cx.new(|cx| TextInput::new(cx).placeholder("Any name, e.g. Bram")),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Any name")),
             role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. writer, QA, designer")),
             model: cx.new(|cx| TextInput::new(cx).placeholder("default")),
             memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this worker should always remember.")),
             reports_to: GOD.into(),
             reports_open: false,
+            agent: None,
+            agent_open: false,
             skills: HashSet::new(),
             error: None,
             busy: false,
@@ -198,18 +203,30 @@ impl Shell {
 // New fox.
 impl Shell {
     pub(super) fn open_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_new_fox(window, cx);
+        self.new_fox.open = true;
+        let handle = self.new_fox.name.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// New worker's form, empty: reports to You, the recommended agent, a fresh portrait.
+    pub(super) fn reset_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = &mut self.new_fox;
-        form.open = true;
         form.error = None;
         form.busy = false;
         form.reports_to = GOD.into();
         form.skills.clear();
+        form.agent_open = false;
+        // Claude Code when it is installed (recommended), else the first installed agent.
+        let installed = self.installed_agents();
+        self.new_fox.agent =
+            installed.iter().find(|spec| spec.id == "claude").or_else(|| installed.first()).map(|spec| spec.id.clone());
         self.new_fox.portrait = super::portraits::Picker::new(self.current_company(), None);
         let form = &mut self.new_fox;
         for input in [&form.name, &form.role, &form.model, &form.memory] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
-        cx.notify();
     }
 
     pub(super) fn create_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -231,6 +248,7 @@ impl Shell {
             role: form.role.read(cx).text().trim().to_string(),
             reports_to: form.reports_to.clone(),
             model: form.model.read(cx).text().trim().to_string(),
+            agent: form.agent.clone().unwrap_or_default(),
             skills: company.skills.iter().filter(|skill| form.skills.contains(&skill.name)).cloned().collect(),
             memory: form.memory.read(cx).text().to_string(),
             portrait: form.portrait.portrait(),
@@ -249,12 +267,13 @@ impl Shell {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.new_fox.busy = false;
                 match result {
                     Ok((companies, git)) => {
                         this.new_fox.open = false;
                         this.apply(companies, git, cx);
+                        this.setup_step_made(super::onboarding::WORKER, window, cx);
                         cx.notify();
                     },
                     Err(error) => {
@@ -280,7 +299,7 @@ impl Shell {
             .trigger(
                 Button::new(
                     "nf-reports-trigger",
-                    if form.reports_to == GOD { GOD.to_string() } else { company.fox_name(&form.reports_to) },
+                    if form.reports_to == GOD { "You".to_string() } else { company.fox_name(&form.reports_to) },
                 )
                 .variant(ButtonVariant::Outline)
                 .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
@@ -292,7 +311,7 @@ impl Shell {
         let mut bosses = vec![GOD.to_string()];
         bosses.extend(company.foxes.iter().cloned());
         for boss in bosses {
-            let label = if boss == GOD { "GOD (you)".to_string() } else { company.fox_name(&boss) };
+            let label = if boss == GOD { "You".to_string() } else { company.fox_name(&boss) };
             reports = reports.item(MenuItem::new(label).checked(form.reports_to == boss).on_select(cx.listener(
                 move |this, _, _, cx| {
                     this.new_fox.reports_to = boss.clone();
@@ -301,6 +320,47 @@ impl Shell {
                 },
             )));
         }
+
+        // Only installed agents; Claude Code is the recommended one.
+        let installed = self.installed_agents();
+        let agent_label = |id: &str| {
+            let name = installed.iter().find(|spec| spec.id == id).map(|spec| spec.name.clone()).unwrap_or(id.into());
+            if id == "claude" { format!("{name} (recommended)") } else { name }
+        };
+        let agent: AnyElement = if installed.is_empty() {
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("No agent is installed yet. Install Claude Code, then hire.")
+                .into_any_element()
+        } else {
+            let mut menu = DropdownMenu::new("nf-agent", form.agent_open)
+                .side(Side::Bottom)
+                .align(Align::Start)
+                .width(px(240.0))
+                .trigger(
+                    Button::new("nf-agent-trigger", form.agent.as_deref().map(agent_label).unwrap_or_default())
+                        .variant(ButtonVariant::Outline)
+                        .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
+                )
+                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                    this.new_fox.agent_open = *open;
+                    cx.notify();
+                }));
+            for spec in &installed {
+                let id = spec.id.clone();
+                menu = menu.item(
+                    MenuItem::new(agent_label(&spec.id)).checked(form.agent.as_deref() == Some(&id)).on_select(
+                        cx.listener(move |this, _, _, cx| {
+                            this.new_fox.agent = Some(id.clone());
+                            this.new_fox.agent_open = false;
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            super::onboarding::probed("nf-agent", menu).into_any_element()
+        };
 
         let skills: Vec<AnyElement> = if company.skills.is_empty() {
             vec![
@@ -378,6 +438,7 @@ impl Shell {
                     .child(field("Reports to", reports.into_any_element()))
                     .child(field("Model (optional)", form.model.clone().into_any_element())),
             )
+            .child(field("Agent", agent))
             .child(field(
                 "Skills",
                 div()

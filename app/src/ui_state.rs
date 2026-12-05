@@ -149,6 +149,8 @@ pub struct CompanyUi {
     /// Project ids in the order the user put them (Manual order). Others follow in folder order.
     pub order: Vec<String>,
     pub view: ViewOptions,
+    /// The "is ready to work" setup card on Home was hidden.
+    pub setup_hidden: bool,
 }
 
 /// How tasks are grouped under each project.

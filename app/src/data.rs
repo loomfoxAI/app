@@ -16,7 +16,7 @@ pub fn root() -> Option<PathBuf> {
     std::env::var_os("LOOMFOX_ROOT").map(PathBuf::from).or_else(Loomfox::default_root)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CompanyView {
     pub name: String,
     pub initials: String,
@@ -75,7 +75,7 @@ pub struct RunView {
     pub usd: f64,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct FoxView {
     /// The folder name, used everywhere a fox is referred to; never changes.
     pub id: String,
@@ -98,6 +98,8 @@ pub struct FoxView {
     pub connectors: Vec<String>,
     /// Why its agent sessions are paused (`paused_reason` in `fox.toml`), if they are.
     pub paused_reason: Option<String>,
+    /// The agent its tasks start with (an agent id), or empty: the default.
+    pub agent: String,
 }
 
 #[derive(Clone)]
@@ -222,6 +224,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 reports_to: fox.reports_to.clone(),
                 connectors: fox.connectors.clone(),
                 paused_reason: fox.paused_reason.clone(),
+                agent: fox.agent.clone(),
                 skills: scope.skills().into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
                 id: fox.id,
