@@ -257,6 +257,44 @@ fn parse_verified(out: &str) -> Option<Verified> {
     Some(Verified { path, version })
 }
 
+/// Removes `{bin}/loomfox` when it is Loomfox's own link to `target`. Returns `false` when there
+/// is none. A link elsewhere or a file of someone else's is left, saying why.
+pub fn unlink_cli(bin: &Path, target: &Path) -> Result<bool, String> {
+    let link = bin.join("loomfox");
+    match cli_link(bin, target) {
+        CliLink::Missing => Ok(false),
+        CliLink::Linked => {
+            std::fs::remove_file(&link).map_err(|error| format!("Could not remove {}: {error}", link.display()))?;
+            Ok(true)
+        },
+        CliLink::Stale(points) => {
+            Err(format!("{} points to {}, not this Loomfox; it was left.", link.display(), points.display()))
+        },
+        CliLink::Blocked => Err(format!("{} is a file, not Loomfox's link; it was left.", link.display())),
+    }
+}
+
+/// Takes Loomfox's block (its mark and the `line` after it, and the blank line before it that
+/// [`add_rc_block`] adds) out of `rc`. Returns `false` when there is no block. A block whose line
+/// was changed is left, so nothing of the user's is lost. Written in place, like adding.
+pub fn remove_rc_block(rc: &Path, line: &str) -> Result<bool, String> {
+    let Ok(text) = std::fs::read_to_string(rc) else { return Ok(false) };
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(at) = lines.iter().position(|each| each.trim() == RC_MARK) else { return Ok(false) };
+    if lines.get(at + 1).map(|next| next.trim()) != Some(line.trim()) {
+        return Err(format!("The Loomfox lines in {} were changed; remove them by hand.", rc.display()));
+    }
+    let start = if at > 0 && lines[at - 1].trim().is_empty() { at - 1 } else { at };
+    let mut kept: Vec<&str> = lines[..start].to_vec();
+    kept.extend_from_slice(&lines[at + 2..]);
+    let mut out = kept.join("\n");
+    if !out.is_empty() && text.ends_with('\n') {
+        out.push('\n');
+    }
+    std::fs::write(rc, out).map_err(|error| format!("Could not write {}: {error}", rc.display()))?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +387,39 @@ mod tests {
         let out = run_login(shell.to_str().unwrap(), "(sleep 5 &) ; printf %s done", SHELL_TIMEOUT);
         assert_eq!(out.as_deref(), Some("done"));
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn undo_removes_only_loomfoxs_own_link_and_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let target = dir.path().join("loomfox-real");
+        std::fs::write(&target, "#!/bin/sh\n").unwrap();
+        assert!(!unlink_cli(&bin, &target).unwrap(), "nothing to remove");
+        link_cli(&bin, &target).unwrap();
+        assert!(unlink_cli(&bin, &target).unwrap());
+        assert!(std::fs::symlink_metadata(bin.join("loomfox")).is_err());
+        // A link elsewhere, or a file, is someone else's.
+        std::os::unix::fs::symlink(dir.path().join("other"), bin.join("loomfox")).unwrap();
+        assert!(unlink_cli(&bin, &target).is_err());
+        std::fs::remove_file(bin.join("loomfox")).unwrap();
+        std::fs::write(bin.join("loomfox"), "mine").unwrap();
+        assert!(unlink_cli(&bin, &target).is_err());
+        assert_eq!(std::fs::read_to_string(bin.join("loomfox")).unwrap(), "mine");
+
+        let rc = dir.path().join(".zshrc");
+        let before = "alias ll='ls -l'\nexport EDITOR=nvim\n";
+        std::fs::write(&rc, before).unwrap();
+        let line = "export PATH=\"$HOME/.local/bin:$PATH\"";
+        assert!(!remove_rc_block(&rc, line).unwrap());
+        add_rc_block(&rc, line).unwrap();
+        assert!(remove_rc_block(&rc, line).unwrap());
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), before);
+        // An edited block stays.
+        add_rc_block(&rc, line).unwrap();
+        let edited = std::fs::read_to_string(&rc).unwrap().replace(".local/bin", "bin");
+        std::fs::write(&rc, &edited).unwrap();
+        assert!(remove_rc_block(&rc, line).is_err());
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), edited);
     }
 }

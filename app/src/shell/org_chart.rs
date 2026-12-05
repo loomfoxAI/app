@@ -9,8 +9,7 @@ use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, img, p
 use loomfox_core::approval::{Kind, Status};
 use loomfox_core::fox::GOD;
 
-use super::companies::{Page, WorkerState, elapsed, error_line, plural, worker_state};
-use super::foxes::you_avatar;
+use super::companies::{Page, WorkerState, elapsed, error_line, worker_state};
 use super::onboarding::probed;
 use super::{CODE_MODE, Shell};
 use crate::brand;
@@ -326,12 +325,12 @@ impl Shell {
             .border_1()
             .border_color(line_color())
             .bg(node_bg())
-            .child(you_avatar(32.0 * scale, theme))
+            .child(self.user_avatar(32.0 * scale, theme))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).child("You"))
+                    .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.user_label()))
                     .child(
                         div()
                             .font_family(mono.clone())
@@ -581,13 +580,12 @@ impl Shell {
             .filter(|fox| matches!(worker_state(fox, &company.home), WorkerState::Working | WorkerState::NeedsYou))
             .count();
         let waiting = company.profiles.iter().filter(|fox| fox.pending).count();
-        let mut summary = format!("{} · {working} working", plural(workers, "worker", "workers"));
-        if company.profiles.is_empty() {
-            summary = "No workers yet. Hire one to build your org chart.".into();
-        }
-        if waiting > 0 {
-            summary.push_str(&format!(" · {waiting} waiting for approval"));
-        }
+        let summary = super::companies::counts(&[
+            (workers, "worker", "workers"),
+            (working, "working", "working"),
+            (waiting, "waiting for approval", "waiting for approval"),
+        ])
+        .unwrap_or_default();
         let (width, height) = (tree.width, tree.height);
         let fitted = self.co.org_fit.is_some();
         div()
@@ -637,7 +635,7 @@ impl Shell {
             ))
             .child(probed(
                 "org-new-worker",
-                Button::new("org-new-worker", "New worker")
+                Button::new("org-new-worker", "Hire worker")
                     .rounded_full()
                     .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx))),
             ))

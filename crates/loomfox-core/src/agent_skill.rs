@@ -234,6 +234,25 @@ pub fn install(home: &Path, target: Target, replace_edited: bool) -> Result<Path
     Ok(file)
 }
 
+/// Removes Loomfox's skill for `target` when it is one Loomfox wrote and nobody changed (this
+/// build's or an older one's), then its folder if that is empty. Returns `false` when there is
+/// none. An edited copy or a link is left.
+pub fn remove(home: &Path, target: Target) -> Result<bool, String> {
+    let file = target.file(home);
+    match state(home, target) {
+        State::Missing => Ok(false),
+        State::Current | State::Outdated(_) => {
+            std::fs::remove_file(&file).map_err(|error| format!("Could not remove {}: {error}", file.display()))?;
+            if let Some(folder) = file.parent() {
+                let _ = std::fs::remove_dir(folder);
+            }
+            Ok(true)
+        },
+        State::Edited => Err(format!("{} was edited, so Loomfox left it.", file.display())),
+        State::Linked => Err(format!("{} is a link, managed elsewhere; Loomfox left it.", file.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,5 +320,19 @@ mod tests {
         std::fs::create_dir(home.join(".cursor")).unwrap();
         assert_eq!(ids(applicable(home, both)), ["claude", "cursor"]);
         assert_eq!(Target::by_agent("claude-teams").unwrap().id, "claude");
+    }
+
+    #[test]
+    fn remove_takes_only_an_untouched_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert!(!remove(home, CLAUDE).unwrap());
+        let file = install(home, CLAUDE, false).unwrap();
+        assert!(remove(home, CLAUDE).unwrap());
+        assert!(!file.exists() && !file.parent().unwrap().exists());
+        let file = install(home, CLAUDE, false).unwrap();
+        std::fs::write(&file, format!("{}\nMy own note.\n", std::fs::read_to_string(&file).unwrap())).unwrap();
+        assert!(remove(home, CLAUDE).is_err());
+        assert!(file.is_file());
     }
 }

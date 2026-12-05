@@ -17,6 +17,8 @@ mod commands_menu;
 mod companies;
 mod companies_pages;
 mod foxes;
+mod illustrations;
+pub(crate) mod lights;
 mod live;
 mod menu;
 mod menu_bar;
@@ -291,6 +293,41 @@ impl Shell {
         // The Library list narrows as its search is typed in.
         let filter = cx.subscribe(&shell.skills_sheet.filter, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(filter);
+        // The setup flow's worker preview follows the name and role as they are typed.
+        for input in [shell.new_fox.name.clone(), shell.new_fox.role.clone()] {
+            let typed = cx.subscribe(&input, |this, _, _: &InputEvent, cx| {
+                if this.onboarding.open {
+                    cx.notify();
+                }
+            });
+            shell._subscriptions.push(typed);
+        }
+        // Return in the first step's name field goes on, as Continue does.
+        let submit = cx.subscribe_in(&shell.onboarding.company_name, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Submit(_) if this.onboarding.open => this.setup_continue(window, cx),
+                // The initials follow the name as it is typed.
+                InputEvent::Change(_) => cx.notify(),
+                _ => {},
+            }
+        });
+        shell._subscriptions.push(submit);
+        // The first step's name: the company's default name follows it; Return goes on.
+        let named = cx.subscribe_in(&shell.onboarding.user_name, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Submit(_) if this.onboarding.open => this.setup_continue(window, cx),
+                InputEvent::Change(_) => this.follow_user_name(cx),
+                _ => {},
+            }
+        });
+        shell._subscriptions.push(named);
+        // A clone is named for its URL: the line under it follows.
+        let url = cx.subscribe(&shell.tasks.new_project.url, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change(_)) {
+                this.follow_project_source(cx);
+            }
+        });
+        shell._subscriptions.push(url);
         if std::env::var_os("LOOMFOX_LOG_UPDATE").is_some() {
             eprintln!("loomfox: started pid {} build {}", std::process::id(), crate::update::BUILD_ID);
         }
@@ -308,6 +345,12 @@ impl Shell {
                 shell.companies.iter().position(|company| company.code_projects().next().is_some()).unwrap_or(0);
             shell.select_company(first, window, cx);
         }
+        // The path picked at setup decides the mode Loomfox opens in; none keeps Code.
+        if let Some(path) = shell.saved_path() {
+            shell.mode = path.mode();
+        }
+        crate::ui::motion::prime();
+        onboarding::prime_default_company_name();
         shell.check_setup(cx);
         shell
     }
@@ -984,9 +1027,11 @@ impl Shell {
         self.onboarding.settings_page = true;
     }
 
-    /// The setup flow at `step` (0 to 6).
-    pub fn show_setup(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_setup(step, window, cx);
+    /// The setup flow at the step of kind `kind`: 0 name, 1 company, 2 path, 3 agents, 4 the CEO
+    /// (entrepreneur), 5 skills and memory (coder), 8 done; 6 and 7, the command and the skill,
+    /// open on their own.
+    pub fn show_setup(&mut self, kind: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_setup(kind, window, cx);
     }
 
     /// Tabs in the selected worktree: (title, fox).
@@ -1017,9 +1062,9 @@ impl Shell {
             "menu={} submenu={:?} settings={} new_fox={} reports={} reports_to={} skills={:?} new_task={} \
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} rename={} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
-             pane_menu={:?} setup={} step={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
+             pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} allow_hooks={} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} {}",
+             assign_confirm={} setup_detail={:?} user={:?} welcome_company={:?} zero_counts={} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1060,6 +1105,7 @@ impl Shell {
             self.panes.pane_menu,
             self.onboarding.open,
             self.onboarding.step,
+            onboarding::STEPS[self.setup_kind()].to_lowercase().replace(' ', "-"),
             self.onboarding.skip_confirm,
             self.onboarding.rc_confirm,
             self.onboarding.replace_confirm.is_some(),
@@ -1072,8 +1118,32 @@ impl Shell {
             self.tasks.new_project.trust_hooks,
             self.tasks.assign_menu.is_some(),
             self.tasks.assign_confirm.is_some(),
+            self.onboarding.detail,
+            self.user_label(),
+            self.welcome_company_name(cx),
+            self.shown_counts(cx).iter().any(|label| onboarding::shows_zero(label)),
             self.install_summary(),
         )
+    }
+
+    /// The count lines on screen around the current company (sidebars, status bar, worker
+    /// rows, the first step's companies), for the click checks' "no zero counts".
+    pub fn shown_counts(&self, cx: &App) -> Vec<String> {
+        let Some(company) = self.current_company() else { return Vec::new() };
+        let mut labels: Vec<String> = [code_sidebar_subtitle(company), companies::companies_subtitle(company)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !company.foxes.is_empty() {
+            labels.push(format!("All {} workers", company.foxes.len()));
+        }
+        labels.extend(self.worker_lines(cx));
+        labels.extend(
+            self.companies
+                .iter()
+                .filter_map(|company| onboarding::company_counts(company.code_projects().count(), company.foxes.len())),
+        );
+        labels
     }
 
     /// Reads the folders again now (the screenshot harness's `refresh` step).
@@ -1182,6 +1252,13 @@ impl Render for Shell {
             .when_some(self.setup_overlay(&theme, cx), |this, overlay| this.child(overlay))
             .child(self.install_sheet(&theme, cx))
     }
+}
+
+/// The Code sidebar's line under the company name: its code projects and workers, leaving out
+/// what there is none of (None for an empty company).
+fn code_sidebar_subtitle(company: &CompanyView) -> Option<String> {
+    let projects = company.code_projects().filter(|(_, project)| !project.hidden).count();
+    companies::counts(&[(projects, "code project", "code projects"), (company.foxes.len(), "worker", "workers")])
 }
 
 fn empty_state(title: &str, line: &str, theme: &Theme) -> Div {
@@ -1309,13 +1386,7 @@ impl Shell {
         let Some(company) = self.current_company() else {
             return div();
         };
-        let code_projects = company.code_projects().filter(|(_, project)| !project.hidden).count();
-        let foxes = company.foxes.len();
-        let subtitle = format!(
-            "{code_projects} code project{} · {foxes} worker{}",
-            if code_projects == 1 { "" } else { "s" },
-            if foxes == 1 { "" } else { "s" }
-        );
+        let subtitle = code_sidebar_subtitle(company);
 
         // Workers first, then Projects (or the activity list in its place).
         let mut worktrees: Vec<AnyElement> = self.workers_section(theme, cx);
@@ -1400,7 +1471,9 @@ impl Shell {
                     .pt_4()
                     .pb_3()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_base().truncate().child(company.name.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(subtitle)),
+                    .children(
+                        subtitle.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
+                    ),
             )
             .child(
                 ScrollArea::new("sidebar-scroll")
@@ -1451,7 +1524,7 @@ impl Shell {
                 foxes::fox_avatar(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 26.0)
             },
         };
-        let name = row.fox.as_deref().map(|fox| foxes::display(profile, fox)).unwrap_or_else(|| "You".into());
+        let name = row.fox.as_deref().map(|fox| foxes::display(profile, fox)).unwrap_or_else(|| self.user_label());
         let role = profile.and_then(|p| p.role.clone());
         let path = row.path.clone();
         let probe = format!("row-{}", row.fox.as_deref().unwrap_or("you"));
@@ -1801,7 +1874,8 @@ impl Shell {
                 )
             })
             .collect();
-        let needs = if needs.is_empty() { "nothing".to_string() } else { needs.join(", ") };
+        // Nothing waiting and no workers show nothing: no "nothing", no "All 0 workers".
+        let needs = (!needs.is_empty()).then(|| needs.join(", "));
         let foxes = company.foxes.len();
         // Up to four faces, overlapping, in front of "All N foxes".
         let faces = div().flex().children(company.profiles.iter().take(4).enumerate().map(|(ix, profile)| {
@@ -1825,22 +1899,18 @@ impl Shell {
             .border_color(theme.border)
             .child(plans)
             .child(div().h(px(14.0)).child(Separator::vertical()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .gap_1()
-                    .overflow_hidden()
-                    .child(div().flex_none().text_color(theme.muted_foreground).child("Needs a look:"))
-                    .child(div().min_w_0().truncate().text_color(brand::fox_orange()).child(needs)),
-            )
-            .child(
-                Button::new("all-foxes", format!("All {foxes} worker{}", if foxes == 1 { "" } else { "s" }))
-                    .leading(faces)
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Xs)
-                    .trailing(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.foreground)),
-            )
+            .child(div().flex_1().min_w_0().flex().gap_1().overflow_hidden().when_some(needs, |this, needs| {
+                this.child(div().flex_none().text_color(theme.muted_foreground).child("Needs a look:"))
+                    .child(div().min_w_0().truncate().text_color(brand::fox_orange()).child(needs))
+            }))
+            .when(foxes > 0, |this| {
+                this.child(
+                    Button::new("all-foxes", format!("All {foxes} worker{}", if foxes == 1 { "" } else { "s" }))
+                        .leading(faces)
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Xs)
+                        .trailing(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.foreground)),
+                )
+            })
     }
 }

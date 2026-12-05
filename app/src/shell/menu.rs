@@ -1181,8 +1181,8 @@ impl Shell {
                 div()
                     .flex()
                     .gap_2()
-                    .child(field("Name", settings.name.clone().into_any_element()))
-                    .child(field("Command", settings.command.clone().into_any_element()))
+                    .child(field("Name", super::onboarding::probed("agent-name", settings.name.clone())))
+                    .child(field("Command", super::onboarding::probed("agent-command", settings.command.clone())))
                     .child(field("Args (optional)", settings.args.clone().into_any_element())),
             )
             .when_some(settings.error.clone().or(self.agents.error.clone()), |this, error| {
@@ -1192,11 +1192,12 @@ impl Shell {
                 div()
                     .flex()
                     .gap_2()
-                    .child(
+                    .child(super::onboarding::probed(
+                        "agent-save",
                         Button::new("agent-save", if settings.editing.is_some() { "Save agent" } else { "Add agent" })
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(|this, _, window, cx| this.save_custom_agent(window, cx))),
-                    )
+                    ))
                     .when(settings.editing.is_some(), |this| {
                         this.child(
                             Button::new("agent-edit-cancel", "Cancel edit")
@@ -1245,7 +1246,7 @@ impl Shell {
                 .child(
                     ScrollArea::new("agent-settings-list")
                         .max_h(px(360.0))
-                        .child(div().flex().flex_col().children(rows)),
+                        .child(div().flex().flex_col().pr_3().children(rows)),
                 )
                 .child(form)
                 .into_any_element()

@@ -160,6 +160,12 @@ impl TextInput {
         self
     }
 
+    /// Changes the placeholder after the input is made.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     /// Initial text; the cursor starts at its end.
     pub fn default_value(mut self, text: impl Into<SharedString>) -> Self {
         self.content = self.sanitize(&text.into()).into();
@@ -262,6 +268,16 @@ impl TextInput {
         self.selection_reversed = false;
         self.marked_range = None;
         window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(InputEvent::Change(self.content.clone()));
+        cx.notify();
+    }
+
+    /// Puts `text` in a field that isn't being typed in (no window needed), caret at the end.
+    pub fn prefill(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.content = self.sanitize(&text.into()).into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
         cx.emit(InputEvent::Change(self.content.clone()));
         cx.notify();
     }

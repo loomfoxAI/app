@@ -13,7 +13,7 @@ use loomfox_core::fox::GOD;
 use loomfox_core::task::TaskStatus;
 use loomfox_core::{Budget, WorktreeKind};
 
-use super::foxes::{fox_avatar, you_avatar};
+use super::foxes::fox_avatar;
 use super::tasks::icon_button;
 use super::{Shell, status_color};
 use crate::brand;
@@ -106,11 +106,22 @@ impl Shell {
         self.tab_sets.get(&row.path).is_some_and(|set| set.tabs().next().is_some())
     }
 
+    /// What the Code sidebar's worker rows say under each name, for the click checks.
+    #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+    pub(super) fn worker_lines(&self, cx: &gpui::App) -> Vec<String> {
+        self.workers(cx)
+            .into_iter()
+            .flat_map(|worker| [Some(worker.live), worker_counts(worker.doing, worker.review)])
+            .flatten()
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
     fn workers(&self, cx: &gpui::App) -> Vec<Worker> {
         let Some(company) = self.current_company() else { return Vec::new() };
         // The same rows Projects lists: without the work from before tasks when that is hidden.
         let hide_legacy = self.view_options().hide_legacy;
-        let mut people: Vec<Person> = vec![(GOD.to_string(), "You".to_string(), None, None, None)];
+        let mut people: Vec<Person> = vec![(GOD.to_string(), self.user_label(), None, None, None)];
         people.extend(
             company
                 .profiles
@@ -161,7 +172,8 @@ impl Shell {
                         (status, line)
                     },
                     None if doing + review + todo > 0 => (SessionStatus::Idle, "idle".to_string()),
-                    None => (SessionStatus::Idle, "no tasks".to_string()),
+                    // Nothing to do says nothing: no "no tasks" line.
+                    None => (SessionStatus::Idle, String::new()),
                 };
                 Worker { id, name, role, portrait, budget, status, active: lead.is_some(), live, doing, review }
             })
@@ -251,7 +263,7 @@ impl Shell {
         let new_fox = div()
             .id("workers-new-fox")
             .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)))
-            .child(icon_button("workers-new-fox-button", "hdr-workers-new".into(), PLUS, "New worker".into(), theme));
+            .child(icon_button("workers-new-fox-button", "hdr-workers-new".into(), PLUS, "Hire worker".into(), theme));
         div()
             .flex()
             .items_center()
@@ -310,7 +322,7 @@ impl Shell {
         let you = worker.id == GOD;
         let needs = worker.status == SessionStatus::NeedsYou;
         let avatar =
-            if you { you_avatar(28.0, theme) } else { fox_avatar(&worker.name, worker.portrait.as_ref(), 28.0) };
+            if you { self.user_avatar(28.0, theme) } else { fox_avatar(&worker.name, worker.portrait.as_ref(), 28.0) };
         let budget = worker.budget.filter(|budget| show_budget || budget.warns()).map(|budget| {
             let warn = budget.warns();
             let color: Hsla = if warn { brand::apricot() } else { theme.muted_foreground };
@@ -323,7 +335,7 @@ impl Shell {
                 .when(warn, |this| this.child(icon(TRIANGLE_ALERT).size(px(11.0)).text_color(color)))
                 .child(format!("budget {}%", budget.percent()))
         });
-        let counts = format!("Doing {} · Review {}", worker.doing, worker.review);
+        let counts = worker_counts(worker.doing, worker.review);
         let id = worker.id.clone();
         let probe = format!("worker-{}", if you { "you" } else { worker.id.as_str() });
         let group = format!("worker-{ix}");
@@ -394,23 +406,27 @@ impl Shell {
                                         )
                                     }),
                             )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(if needs { brand::apricot() } else { theme.muted_foreground })
-                                    .child(worker.live.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.muted_foreground)
-                                    .child(div().flex_none().child(counts))
-                                    .children(budget),
-                            ),
+                            .when(!worker.live.is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(if needs { brand::apricot() } else { theme.muted_foreground })
+                                        .child(worker.live.clone()),
+                                )
+                            })
+                            .when(counts.is_some() || budget.is_some(), |this| {
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.muted_foreground)
+                                        .children(counts.map(|counts| div().flex_none().child(counts)))
+                                        .children(budget),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -687,6 +703,16 @@ impl Shell {
     }
 }
 
+/// "Doing 2 · Review 1", leaving out the zero ones; None when both are.
+pub(super) fn worker_counts(doing: usize, review: usize) -> Option<String> {
+    let parts: Vec<String> = [("Doing", doing), ("Review", review)]
+        .into_iter()
+        .filter(|(_, n)| *n > 0)
+        .map(|(label, n)| format!("{label} {n}"))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -694,7 +720,14 @@ mod tests {
     use loomfox_core::WorktreeKind;
     use loomfox_core::fox::GOD;
 
-    use super::{belongs_to, shown};
+    use super::{belongs_to, shown, worker_counts};
+
+    #[test]
+    fn worker_rows_leave_out_zero_counts() {
+        assert_eq!(worker_counts(0, 0), None);
+        assert_eq!(worker_counts(2, 0).as_deref(), Some("Doing 2"));
+        assert_eq!(worker_counts(1, 3).as_deref(), Some("Doing 1 · Review 3"));
+    }
     use crate::data::{TaskRow, WorktreeRow};
     use crate::ui_state::ViewOptions;
 
@@ -733,3 +766,4 @@ mod tests {
         assert_eq!([&shell, &unassigned, &ren].map(|row| shown(&view, row)), [false, false, true]);
     }
 }
+

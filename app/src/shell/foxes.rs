@@ -99,14 +99,9 @@ fn face(name: &str, portrait: Option<&PathBuf>, size: f32, radius: gpui::Pixels)
 /// You (GOD): the picture in the app's folder (`avatar.png`, `.jpg` or `.webp`, no picker yet),
 /// else the warm orb. Never a letter, which could be a worker's.
 pub(super) fn you_avatar(size: f32, _theme: &Theme) -> AnyElement {
-    static PICTURE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    let picture = PICTURE.get_or_init(|| {
-        let dir = crate::ui_state::state_dir()?;
-        ["png", "jpg", "jpeg", "webp"].iter().map(|ext| dir.join(format!("avatar.{ext}"))).find(|path| path.is_file())
-    });
     let radius = px(size * 0.1875);
-    if let Some(picture) = picture {
-        return img(picture.clone()).flex_none().size(px(size)).rounded(radius).into_any_element();
+    if let Some(picture) = you_picture() {
+        return img(picture).flex_none().size(px(size)).rounded(radius).into_any_element();
     }
     // A radial gradient, as rings from the dark rim in: cream to apricot to brown.
     const STEPS: usize = 14;
@@ -132,6 +127,42 @@ pub(super) fn you_avatar(size: f32, _theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// The picture formats `avatar.{ext}` may have.
+const PICTURE_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+
+thread_local! {
+    /// The user's picture, looked up once and again after [`set_you_picture`].
+    static PICTURE: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The user's own picture in the app's folder, if they added one.
+pub(super) fn you_picture() -> Option<PathBuf> {
+    PICTURE.with(|picture| {
+        picture
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let dir = crate::ui_state::state_dir()?;
+                PICTURE_EXTS.iter().map(|ext| dir.join(format!("avatar.{ext}"))).find(|path| path.is_file())
+            })
+            .clone()
+    })
+}
+
+/// Keeps `file` (a PNG, JPEG or WebP of up to 5 MB) as the user's picture: `avatar.{ext}` in the
+/// app's folder, replacing one of another format.
+pub(super) fn set_you_picture(file: &std::path::Path) -> Result<(), String> {
+    let portrait = fox::Portrait::from_file(file)?;
+    let dir = crate::ui_state::state_dir().ok_or("No folder for Loomfox's settings.")?;
+    std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for ext in PICTURE_EXTS {
+        let _ = std::fs::remove_file(dir.join(format!("avatar.{ext}")));
+    }
+    let path = dir.join(format!("avatar.{}", portrait.ext));
+    loomfox_core::write_atomic(&path, &portrait.bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    PICTURE.with(|picture| *picture.borrow_mut() = None);
+    Ok(())
+}
+
 /// The orb's color at `t` of the way from its center to its corner.
 fn orb_color(t: f32) -> Hsla {
     let stops = [(0.18, 0xfff5df), (0.40, 0xffc28c), (0.75, 0x3a2a1f)];
@@ -153,12 +184,27 @@ fn orb_color(t: f32) -> Hsla {
     gpui::rgb(stops[2].1).into()
 }
 
+/// Where a skill comes from, as Hire worker's list says it.
 fn level_name(level: Level) -> &'static str {
     match level {
-        Level::Fox => "fox",
-        Level::Company => "company",
-        Level::Globe => "globe",
+        Level::Fox => "Its own",
+        Level::Company => "From the company",
+        Level::Globe => "From your library",
     }
+}
+
+/// Names a new worker starts with, so hiring never waits on naming: short and neutral.
+const SUGGESTED_NAMES: [&str; 12] =
+    ["Morgan", "Riley", "Sage", "Quinn", "Avery", "Rowan", "Emery", "Parker", "Reese", "Jordan", "Casey", "Skyler"];
+
+/// The first suggested name no worker in the company has yet; past the list, "Worker N".
+pub(super) fn suggested_name(taken: &[String]) -> String {
+    let free = |name: &str| !taken.iter().any(|other| other.trim().eq_ignore_ascii_case(name));
+    SUGGESTED_NAMES
+        .iter()
+        .find(|name| free(name))
+        .map(|name| name.to_string())
+        .unwrap_or_else(|| (2..).map(|n| format!("Worker {n}")).find(|name| free(name)).unwrap_or_default())
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -210,7 +256,8 @@ impl Shell {
         cx.notify();
     }
 
-    /// New worker's form, empty: reports to You, the recommended agent, a fresh portrait.
+    /// Hire worker's form, ready to go: a suggested name, the role Assistant, reporting to the
+    /// user, the recommended agent and a fresh portrait.
     pub(super) fn reset_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = &mut self.new_fox;
         form.error = None;
@@ -223,10 +270,14 @@ impl Shell {
         self.new_fox.agent =
             installed.iter().find(|spec| spec.id == "claude").or_else(|| installed.first()).map(|spec| spec.id.clone());
         self.new_fox.portrait = super::portraits::Picker::new(self.current_company(), None);
+        let taken: Vec<String> =
+            self.current_company().map(|company| company.profiles.iter().map(|fox| fox.name.clone()).collect()).unwrap_or_default();
         let form = &mut self.new_fox;
-        for input in [&form.name, &form.role, &form.model, &form.memory] {
+        for input in [&form.model, &form.memory] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
+        form.name.update(cx, |input, cx| input.set_text(suggested_name(&taken), window, cx));
+        form.role.update(cx, |input, cx| input.set_text("Assistant", window, cx));
     }
 
     pub(super) fn create_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -267,13 +318,12 @@ impl Shell {
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, _, cx| {
                 this.new_fox.busy = false;
                 match result {
                     Ok((companies, git)) => {
                         this.new_fox.open = false;
                         this.apply(companies, git, cx);
-                        this.setup_step_made(super::onboarding::WORKER, window, cx);
                         cx.notify();
                     },
                     Err(error) => {
@@ -299,7 +349,7 @@ impl Shell {
             .trigger(
                 Button::new(
                     "nf-reports-trigger",
-                    if form.reports_to == GOD { "You".to_string() } else { company.fox_name(&form.reports_to) },
+                    if form.reports_to == GOD { self.user_label() } else { company.fox_name(&form.reports_to) },
                 )
                 .variant(ButtonVariant::Outline)
                 .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
@@ -311,7 +361,7 @@ impl Shell {
         let mut bosses = vec![GOD.to_string()];
         bosses.extend(company.foxes.iter().cloned());
         for boss in bosses {
-            let label = if boss == GOD { "You".to_string() } else { company.fox_name(&boss) };
+            let label = if boss == GOD { self.user_label() } else { company.fox_name(&boss) };
             reports = reports.item(MenuItem::new(label).checked(form.reports_to == boss).on_select(cx.listener(
                 move |this, _, _, cx| {
                     this.new_fox.reports_to = boss.clone();
@@ -321,53 +371,16 @@ impl Shell {
             )));
         }
 
-        // Only installed agents; Claude Code is the recommended one.
-        let installed = self.installed_agents();
-        let agent_label = |id: &str| {
-            let name = installed.iter().find(|spec| spec.id == id).map(|spec| spec.name.clone()).unwrap_or(id.into());
-            if id == "claude" { format!("{name} (recommended)") } else { name }
-        };
-        let agent: AnyElement = if installed.is_empty() {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("No agent is installed yet. Install Claude Code, then hire.")
-                .into_any_element()
-        } else {
-            let mut menu = DropdownMenu::new("nf-agent", form.agent_open)
-                .side(Side::Bottom)
-                .align(Align::Start)
-                .width(px(240.0))
-                .trigger(
-                    Button::new("nf-agent-trigger", form.agent.as_deref().map(agent_label).unwrap_or_default())
-                        .variant(ButtonVariant::Outline)
-                        .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
-                )
-                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                    this.new_fox.agent_open = *open;
-                    cx.notify();
-                }));
-            for spec in &installed {
-                let id = spec.id.clone();
-                menu = menu.item(
-                    MenuItem::new(agent_label(&spec.id)).checked(form.agent.as_deref() == Some(&id)).on_select(
-                        cx.listener(move |this, _, _, cx| {
-                            this.new_fox.agent = Some(id.clone());
-                            this.new_fox.agent_open = false;
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            super::onboarding::probed("nf-agent", menu).into_any_element()
-        };
+        // The same portraits and agent chips as the setup flow's Hire step.
+        let portraits = self.worker_portraits("nf-portrait", 40.0, true, theme, cx);
+        let agent = self.worker_agent_chips("nf-agent", theme, cx);
 
         let skills: Vec<AnyElement> = if company.skills.is_empty() {
             vec![
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("No skills yet in your globe or company")
+                    .child("No skills yet")
                     .into_any_element(),
             ]
         } else {
@@ -379,7 +392,7 @@ impl Shell {
                     let name = skill.name.clone();
                     Checkbox::new(("nf-skill", ix), form.skills.contains(&skill.name))
                         .label(skill.name.clone())
-                        .description(format!("from the {}", level_name(skill.level)))
+                        .description(level_name(skill.level))
                         .on_toggle({
                             let this = cx.entity().downgrade();
                             move |on, _, cx| {
@@ -405,30 +418,13 @@ impl Shell {
             .flex_col()
             .gap_4()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-section-", &bounds))
-            .child(field(
-                "Portrait",
-                self.portrait_picker(&form.portrait, |this| &mut this.new_fox.portrait, theme, cx),
-            ))
+            .child(field("Portrait", portraits))
             .child(
                 div()
                     .flex()
                     .gap_3()
                     .child(field("Name", form.name.clone().into_any_element()))
                     .child(field("Role", form.role.clone().into_any_element())),
-            )
-            .child(
-                // The id is derived from the name and can't be edited; shown so people know what
-                // the folder and branch will be called. Kept tight under the Name field.
-                div()
-                    .id("nf-id")
-                    .mt(px(-10.0))
-                    .font_family(self.mono.clone())
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "id: {} · used for its folder and branch",
-                        company.new_fox_id(&form.name.read(cx).text())
-                    )),
             )
             .child(
                 div()
@@ -473,14 +469,14 @@ impl Shell {
                 },
             )))
             .child(
-                Button::new("nf-create", if form.busy { "Creating…" } else { "Create worker" })
+                Button::new("nf-create", if form.busy { "Hiring…" } else { "Hire worker" })
                     .disabled(form.busy)
                     .on_click(cx.listener(|this, _, window, cx| this.create_new_fox(window, cx))),
             );
         Dialog::new("new-fox", form.open)
             .width(px(520.0))
             .initial_focus(form.name.read(cx).focus_handle(cx))
-            .title("New worker")
+            .title("Hire worker")
             .description(format!("A worker in {}, with its own skills and memory.", company.name))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
@@ -528,7 +524,7 @@ impl Shell {
                 display(profile, fox),
                 profile.and_then(|p| p.role.clone()),
             ),
-            (None, _) => (you_avatar(28.0, theme), "You".to_string(), Some("your shell".to_string())),
+            (None, _) => (self.user_avatar(28.0, theme), self.user_label(), Some("your shell".to_string())),
         };
         let who = match &row.fox {
             Some(fox) => {
@@ -652,5 +648,18 @@ impl Shell {
                         .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.foreground)),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::suggested_name;
+
+    #[test]
+    fn a_new_worker_starts_with_a_free_neutral_name() {
+        assert_eq!(suggested_name(&[]), "Morgan");
+        assert_eq!(suggested_name(&["morgan".into(), "Riley".into()]), "Sage");
+        let all: Vec<String> = super::SUGGESTED_NAMES.iter().map(|name| name.to_string()).collect();
+        assert_eq!(suggested_name(&all), "Worker 2");
     }
 }

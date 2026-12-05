@@ -232,7 +232,7 @@ impl RenderOnce for ScrollArea {
         let vertical = bar(Axis::Vertical);
         let horizontal = bar(Axis::Horizontal);
 
-        let viewport_div = div()
+        let mut viewport_div = div()
             .id(self.id.clone())
             .size_full()
             .track_scroll(&handle)
@@ -250,6 +250,11 @@ impl RenderOnce for ScrollArea {
                     .when(self.fill && axis == ScrollAxis::Vertical, |this| this.flex().flex_col().min_h_full())
                     .children(self.children),
             );
+
+        // `size_full` is a share of the root, which has no definite height when it is only
+        // capped (`max_h`): the viewport would take its content's height and the root crop it,
+        // with nothing to scroll. The same cap on the viewport makes it stop there and scroll.
+        viewport_div.style().max_size = self.style.max_size.clone();
 
         let mut root = div().relative().overflow_hidden();
         root.style().refine(&self.style);

@@ -64,6 +64,26 @@ pub struct UiState {
     /// View menu choices and File › Open Recent.
     #[serde(default)]
     pub view: AppView,
+    /// The user's own name and portrait, from setup's first step.
+    #[serde(default, skip_serializing_if = "Profile::is_empty")]
+    pub profile: Profile,
+}
+
+/// Who uses this app: shown where a label would otherwise say "You" (the top of the org chart,
+/// the Code sidebar's own row, "reports to …").
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub name: String,
+    /// The light that stands for them (never a fox: fox portraits are for workers).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light: Option<crate::shell::lights::Light>,
+}
+
+impl Profile {
+    pub fn is_empty(&self) -> bool {
+        self.name.trim().is_empty() && self.light.is_none()
+    }
 }
 
 /// What the View menu sets, and the recent projects File › Open Recent lists.
@@ -128,6 +148,15 @@ pub struct SetupRecord {
     pub outcome: String,
     /// Steps passed over without finishing them, by name.
     pub skipped: Vec<String>,
+    /// What brought the user to Loomfox, from the first step: `entrepreneur` (Companies opens at
+    /// launch) or `coder` (Code). Changed in Settings › Setup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl SetupRecord {
+    pub const ENTREPRENEUR: &str = "entrepreneur";
+    pub const CODER: &str = "coder";
 }
 
 impl UiState {
@@ -270,6 +299,30 @@ mod tests {
         assert_eq!(state.approved_commands.keys().collect::<Vec<_>>(), vec![&here]);
         assert!(!state.prune_missing());
         assert!(!dir.path().join("booking").exists());
+    }
+
+    #[test]
+    fn a_setup_record_without_a_path_still_loads() {
+        let old: UiState = serde_json::from_str(r#"{"setup":{"outcome":"completed","skipped":[]}}"#).unwrap();
+        assert_eq!(old.setup.as_ref().map(|setup| (setup.outcome.as_str(), setup.path.clone())), Some(("completed", None)));
+        let text = serde_json::to_string(&old).unwrap();
+        assert!(!text.contains("path"));
+        let mut state = old;
+        state.setup.as_mut().unwrap().path = Some(SetupRecord::CODER.into());
+        let back: UiState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(back.setup.unwrap().path.as_deref(), Some("coder"));
+    }
+
+    #[test]
+    fn a_state_without_a_profile_still_loads() {
+        let old: UiState = serde_json::from_str(r#"{"setup":{"outcome":"completed","skipped":[]}}"#).unwrap();
+        assert!(old.profile.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("profile"));
+        let mut state = old;
+        let light = Some(crate::shell::lights::Light { form: crate::shell::lights::Form::Ring, hue: 210 });
+        state.profile = Profile { name: "Alex Kim".into(), light };
+        let back: UiState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(back.profile, Profile { name: "Alex Kim".into(), light });
     }
 
     #[test]

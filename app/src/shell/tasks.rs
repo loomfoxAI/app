@@ -76,6 +76,8 @@ pub(super) struct NewProjectForm {
     /// The last clone progress line.
     pub progress: Option<String>,
     pub error: Option<String>,
+    /// The name last put in from the folder or URL, replaced while it hasn't been edited.
+    pub derived: Option<String>,
 }
 
 pub(super) struct MergeForm {
@@ -156,6 +158,7 @@ impl TaskUi {
                 trust_hooks: false,
                 busy: false,
                 progress: None,
+                derived: None,
                 error: None,
             },
             merge: MergeForm {
@@ -1062,6 +1065,7 @@ impl Shell {
         form.busy = false;
         form.progress = None;
         form.error = None;
+        form.derived = None;
         for input in [&form.name, &form.url] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
@@ -1070,20 +1074,42 @@ impl Shell {
         cx.notify();
     }
 
-    /// New project's form, empty and closed, with an existing folder first: for inline use.
-    pub(super) fn reset_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = &mut self.tasks.new_project;
-        form.open = false;
-        form.source = SourceChoice::Existing;
-        form.kind = ProjectKind::Code;
-        form.folder = None;
-        form.trust_hooks = false;
-        form.busy = false;
-        form.progress = None;
-        form.error = None;
-        for input in [&form.name, &form.url] {
-            input.update(cx, |input, cx| input.set_text("", window, cx));
+    /// The project's name from its source: the chosen folder's name, or the repository's in a
+    /// clone URL ("https://github.com/acme/site.git" → "site").
+    fn derived_project_name(&self, cx: &gpui::App) -> Option<String> {
+        let form = &self.tasks.new_project;
+        match form.source {
+            SourceChoice::Existing => {
+                form.folder.as_ref()?.file_name().map(|name| name.to_string_lossy().into_owned())
+            },
+            SourceChoice::Clone => repo_name(&form.url.read(cx).text()),
+            SourceChoice::NewRepo | SourceChoice::Plain => None,
         }
+    }
+
+    /// The name a clone or an existing folder gets: its source's, with " 2", " 3"… after it when
+    /// the company already has a project of that name (or folder).
+    fn sourced_project_name(&self, cx: &gpui::App) -> Option<String> {
+        let base = self.derived_project_name(cx)?;
+        let projects = self.company_view().map(|company| company.projects.as_slice()).unwrap_or_default();
+        let taken = |name: &str| {
+            let id = loomfox_core::fox::slug(name);
+            projects.iter().any(|project| project.name.eq_ignore_ascii_case(name) || project.id == id)
+        };
+        (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|name| !taken(name))
+    }
+
+    /// The source changed: its name goes in the Name field, unless one was typed there.
+    pub(super) fn follow_project_source(&mut self, cx: &mut Context<Self>) {
+        let derived = self.derived_project_name(cx);
+        let form = &mut self.tasks.new_project;
+        let typed = form.name.read(cx).text().trim().to_string();
+        if typed.is_empty() || form.derived.as_deref() == Some(typed.as_str()) {
+            let text = derived.clone().unwrap_or_default();
+            form.name.update(cx, |input, cx| input.prefill(text, cx));
+            form.derived = derived;
+        }
+        cx.notify();
     }
 
     fn choose_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1101,7 +1127,7 @@ impl Shell {
                 form.kind = if path.join(".git").exists() { ProjectKind::Code } else { ProjectKind::Folder };
                 form.folder = Some(path);
                 form.error = None;
-                cx.notify();
+                this.follow_project_source(cx);
             });
         })
         .detach();
@@ -1111,7 +1137,12 @@ impl Shell {
         let Some(company) = self.company_view() else { return };
         let company_path = company.path.clone();
         let form = &self.tasks.new_project;
-        let name = form.name.read(cx).text().trim().to_string();
+        // A clone or an existing folder is named for its source (there is no Name field); the
+        // others by what was typed.
+        let name = match form.source {
+            SourceChoice::Clone | SourceChoice::Existing => self.sourced_project_name(cx).unwrap_or_default(),
+            SourceChoice::NewRepo | SourceChoice::Plain => form.name.read(cx).text().trim().to_string(),
+        };
         let source = match form.source {
             SourceChoice::NewRepo => Source::Init,
             SourceChoice::Clone => Source::Clone(form.url.read(cx).text().trim().to_string()),
@@ -1184,7 +1215,6 @@ impl Shell {
                             let path = this.row_path(&repo).unwrap_or(repo);
                             this.select_worktree(Some(path), window, cx);
                         }
-                        this.setup_step_made(super::onboarding::PROJECT, window, cx);
                     },
                     Err(error) => this.tasks.new_project.error = Some(error),
                 }
@@ -1515,6 +1545,15 @@ impl Shell {
             (SourceChoice::Plain, "Plain folder", "Files without git: notes, research, designs."),
         ];
         let hint = sources.iter().find(|(choice, ..)| *choice == form.source).map(|(_, _, hint)| *hint).unwrap_or("");
+        // Only a new repository or a plain folder is named here: a clone or an existing folder
+        // takes its source's name, said under the source.
+        let name_shown = matches!(form.source, SourceChoice::NewRepo | SourceChoice::Plain);
+        let named = (!name_shown).then(|| self.sourced_project_name(cx)).flatten().map(|name| {
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("Named {name}. Rename it any time from the project menu."))
+        });
         let tabs = sources.into_iter().enumerate().map(|(ix, (choice, label, _))| {
             let on = form.source == choice;
             div()
@@ -1540,7 +1579,7 @@ impl Shell {
                     form.source = choice;
                     form.kind = if choice == SourceChoice::Plain { ProjectKind::Folder } else { ProjectKind::Code };
                     form.error = None;
-                    cx.notify();
+                    this.follow_project_source(cx);
                 }))
                 .child(label)
         });
@@ -1571,6 +1610,7 @@ impl Shell {
                     .flex_col()
                     .gap_3()
                     .child(field("Repository URL", form.url.clone().into_any_element()))
+                    .children(named)
                     .child(hooks)
                     .into_any_element(),
             ),
@@ -1592,20 +1632,16 @@ impl Shell {
                                         cx.listener(|this, _, window, cx| this.choose_project_folder(window, cx)),
                                     ),
                             )
-                            .child(
-                                div()
+                            .child(match form.folder.as_ref() {
+                                Some(folder) => div()
                                     .min_w_0()
                                     .truncate()
                                     .font_family(self.mono.clone())
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(
-                                        form.folder
-                                            .as_ref()
-                                            .map(|folder| super::display_path(folder))
-                                            .unwrap_or_else(|| "No folder chosen".into()),
-                                    ),
-                            )
+                                    .child(super::display_path(folder)),
+                                None => div().text_sm().text_color(theme.muted_foreground).child("No folder chosen"),
+                            })
                             .when(form.folder.is_some(), |this| {
                                 this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(
                                     if form.kind == ProjectKind::Code {
@@ -1616,6 +1652,7 @@ impl Shell {
                                 ))
                             }),
                     )
+                    .children(named)
                     .when(form.folder.is_some() && form.kind == ProjectKind::Code, |this| this.child(hooks))
                     .into_any_element(),
             ),
@@ -1645,7 +1682,9 @@ impl Shell {
                     )
                     .child(div().text_xs().text_color(theme.muted_foreground).child(hint)),
             )
-            .child(field("Name", form.name.clone().into_any_element()))
+            // Named once there is something to name: an existing folder or a clone takes its
+            // source's name, so the field waits for the source.
+            .when(name_shown, |this| this.child(field("Name", form.name.clone().into_any_element())))
             .children(source_detail)
             .when_some(form.progress.clone().filter(|_| form.busy), |this, line| {
                 this.child(
@@ -1670,11 +1709,16 @@ impl Shell {
                     },
                 )))
             })
-            .child(
-                Button::new("np-create", if form.busy { "Creating…" } else { "Create project" })
-                    .disabled(form.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.create_project(window, cx))),
-            );
+            .child(super::onboarding::pill_button(
+                "np-create",
+                if form.busy { "Creating…" } else { "Create project" }.into(),
+                false,
+                cx.listener(|this, _, window, cx| {
+                    if !this.tasks.new_project.busy {
+                        this.create_project(window, cx);
+                    }
+                }),
+            ));
         (body, footer)
     }
 
@@ -1843,6 +1887,14 @@ impl Shell {
 }
 
 /// The core task a row stands for, as far as diff and merge preview need it.
+/// The repository's name in a clone URL: "https://github.com/acme/site.git" and
+/// "git@github.com:acme/site" → "site".
+fn repo_name(url: &str) -> Option<String> {
+    let last = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    (!name.is_empty() && !name.contains(' ')).then(|| name.to_string())
+}
+
 fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
     task::Task {
         key: info.key.clone(),
@@ -1871,4 +1923,17 @@ pub(super) fn with_prompt(mut spec: AgentSpec, title: &str, body: &str) -> Agent
         spec.args.push(prompt);
     }
     spec
+}
+
+#[cfg(test)]
+mod tests {
+    use super::repo_name;
+
+    #[test]
+    fn a_clone_is_named_for_its_repository() {
+        assert_eq!(repo_name("https://github.com/acme/site.git").as_deref(), Some("site"));
+        assert_eq!(repo_name("https://gitlab.com/acme/tools/").as_deref(), Some("tools"));
+        assert_eq!(repo_name("git@github.com:acme/site").as_deref(), Some("site"));
+        assert_eq!(repo_name("").as_deref(), None);
+    }
 }

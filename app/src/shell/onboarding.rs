@@ -2,6 +2,10 @@
 //! the Loomfox skill, done), a Finish setup card and footer nudge while the command or the skill
 //! is missing, and the same steps under Settings › Setup and in the + menu's search.
 //!
+//! The first step asks what brings the user here (entrepreneur or coder): that orders the
+//! steps, and decides the mode Loomfox opens in, at launch and after Done. Each step is two
+//! panes: the step on the left, its illustration on the right (see `illustrations`).
+//!
 //! The flow follows Orca's onboarding (one step at a time with progress marks, "Set up later",
 //! Escape asking "Skip setup?" with "No, keep going", ⌘↵ to continue); the work itself is
 //! `loomfox_core::setup` and `loomfox_core::agent_skill`, the same code `loomfox setup` and
@@ -12,35 +16,147 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, Hsla, KeyDownEvent, SharedString, Window,
-    div, prelude::*, px,
+    AnimationExt, AnyElement, BoxShadow, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, Hsla, Interpolate,
+    KeyDownEvent, SharedString, SpringAnimation, SpringPlayback, Window, div, hsla, point, prelude::*, px,
 };
 use loomfox_agents::catalog::{self, AgentSpec};
 use loomfox_core::agent_skill::{self, State as SkillState, Target};
 use loomfox_core::setup::{self, CliLink, ShellKind, Verified};
 
-use super::Shell;
+use super::agent_install::RunState;
+use super::illustrations::{self, Art};
 use super::menu::agent_mark;
+use super::{CODE_MODE, COMPANIES_MODE, Shell};
 use crate::brand;
-use crate::icons::{ARROW_LEFT, CHECK, CIRCLE_ALERT, CIRCLE_DASHED, COPY, TERMINAL, X, icon};
+use crate::icons::{ARROW_LEFT, CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_ALERT, CIRCLE_DASHED, COPY, FOLDER, TERMINAL, X, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::checkbox::Checkbox;
 use crate::ui::dialog::Dialog;
 use crate::ui::input::TextInput;
+use crate::ui::motion;
 use crate::ui_state::SetupRecord;
 
-pub(super) const STEPS: [&str; 7] =
-    ["Welcome", "Agents", "First worker", "First project", "Command line", "Skills", "Done"];
-const WELCOME: usize = 0;
-const AGENTS: usize = 1;
-pub(super) const WORKER: usize = 2;
-pub(super) const PROJECT: usize = 3;
-const CLI: usize = 4;
-const SKILLS: usize = 5;
-const DONE: usize = 6;
+/// The steps by kind. `onboarding.step` is a position in [`Shell::setup_order`]: both paths share
+/// the first four steps, then the entrepreneur meets their CEO and the coder brings their skills.
+/// The command and the skill aren't wizard steps: Connect on the agents step sets them up, and
+/// Settings › Setup opens each in detail. Skipped steps are remembered by these names.
+pub(super) const STEPS: [&str; 9] = [
+    "Your name",
+    "Your company",
+    "Your path",
+    "Agents",
+    "Your CEO",
+    "Skills and memory",
+    "Command line",
+    "Skills",
+    "Done",
+];
+pub(super) const NAME: usize = 0;
+const COMPANY: usize = 1;
+const PATH: usize = 2;
+pub(super) const AGENTS: usize = 3;
+const CEO: usize = 4;
+const BRING: usize = 5;
+pub(super) const CLI: usize = 6;
+pub(super) const SKILLS: usize = 7;
+const DONE: usize = 8;
+/// The fifth step by path; the coder's is left out when there is nothing to bring.
+const ENTREPRENEUR_ORDER: [usize; 6] = [NAME, COMPANY, PATH, AGENTS, CEO, DONE];
+const CODER_ORDER: [usize; 6] = [NAME, COMPANY, PATH, AGENTS, BRING, DONE];
+/// The CEO every company starts with on the entrepreneur's path, and the sample portrait it wears
+/// (the fox in the suit).
+const CEO_NAME: &str = "Morgan";
+const CEO_ROLE: &str = "CEO";
+const CEO_PORTRAIT: usize = 0;
+/// The CEO step's examples: a chip's label, and the brief it fills in.
+const BRIEF_IDEAS: [(&str, &str); 3] = [
+    ("An online shop", "An online shop for handmade ceramics. I want a store page and weekly social posts first."),
+    (
+        "A YouTube channel",
+        "A YouTube channel about home cooking. I want scripts, thumbnails and a posting schedule first.",
+    ),
+    (
+        "A software product",
+        "A simple app that helps small teams track invoices. I want a landing page and a first version first.",
+    ),
+];
+/// The memory file in the CEO's folder that holds the brief from the CEO step.
+pub(super) const BRIEF_FILE: &str = "brief.md";
 
-/// The first prompt of "Try it".
-const TRY_PROMPT: &str = "Use the loomfox CLI to list my projects";
+/// The flow's two panes: the step on the left, its illustration on the right.
+const LEFT_W: f32 = 520.0;
+/// The name step is one column, with no illustration.
+const NAME_W: f32 = 560.0;
+/// The path step has no illustration of its own: its two cards fill this width.
+const WIDE_W: f32 = 760.0;
+const ART_W: f32 = 440.0;
+const ART_H: f32 = 420.0;
+const PANE_GAP: f32 = 72.0;
+/// A path card on the first step: half the left pane.
+const CARD_W: f32 = (WIDE_W - 16.0) / 2.0;
+/// The path cards' illustrations, letterboxed on cream so the step fits a laptop screen.
+const PATH_ART_H: f32 = 160.0;
+
+/// What brings the user to Loomfox, asked on the first step. It decides the step order and the
+/// mode Loomfox opens in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SetupPath {
+    Entrepreneur,
+    Coder,
+}
+
+impl SetupPath {
+    pub const ALL: [SetupPath; 2] = [SetupPath::Entrepreneur, SetupPath::Coder];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SetupPath::Entrepreneur => SetupRecord::ENTREPRENEUR,
+            SetupPath::Coder => SetupRecord::CODER,
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|path| path.key() == key)
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            SetupPath::Entrepreneur => "I'm an entrepreneur",
+            SetupPath::Coder => "I'm a coder",
+        }
+    }
+
+    fn line(self) -> &'static str {
+        match self {
+            SetupPath::Entrepreneur => "Hire AI workers, approve their work and watch what they spend.",
+            SetupPath::Coder => "Open your repositories and run AI agents side by side in tabs.",
+        }
+    }
+
+    fn art(self) -> Art {
+        match self {
+            SetupPath::Entrepreneur => Art::PathEntrepreneur,
+            SetupPath::Coder => Art::PathCoder,
+        }
+    }
+
+    /// The mode it opens in: Companies or Code.
+    pub fn mode(self) -> usize {
+        match self {
+            SetupPath::Entrepreneur => COMPANIES_MODE,
+            SetupPath::Coder => CODE_MODE,
+        }
+    }
+
+    pub fn mode_name(self) -> &'static str {
+        match self {
+            SetupPath::Entrepreneur => "Companies",
+            SetupPath::Coder => "Code",
+        }
+    }
+}
+
 /// How long an agent may take to print its version.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(4);
 /// Recommended in this order, when found.
@@ -63,6 +179,126 @@ pub(super) struct SkillRow {
     pub diff: Option<(usize, usize)>,
 }
 
+/// A place the coder's skills step found skills or memory in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct BringSource {
+    pub title: &'static str,
+    /// The agent whose logo marks it ("" for the shared library).
+    pub agent: &'static str,
+    /// Where, as shown: `~/.agents/skills`.
+    pub shown: String,
+    /// The skills (folders or loose `.md` files), or the memory files.
+    pub items: Vec<PathBuf>,
+    pub memory: bool,
+}
+
+impl BringSource {
+    /// "48 skills", "2 files".
+    pub fn count(&self) -> String {
+        plural(self.items.len(), if self.memory { "file" } else { "skill" })
+    }
+}
+
+/// What the coder could bring in from `home`: the shared skills.sh library, Claude Code's and
+/// Codex's own skills (each skill once: a link into the library counts there), and the memory files
+/// both read. Loomfox's own skill is left out; only places with something in them are listed.
+pub(super) fn scan_bring(home: &Path) -> Vec<BringSource> {
+    let short = |path: &Path| match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    };
+    let claude_skills = Target::by_agent("claude").map(|target| target.root(home)).unwrap_or_default();
+    let places: [(&'static str, &'static str, PathBuf); 3] = [
+        ("Shared skills (skills.sh)", "", loomfox_core::skills::store(home).join("skills")),
+        ("Claude Code skills", "claude", claude_skills),
+        ("Codex skills", "codex", home.join(".codex/skills")),
+    ];
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut sources: Vec<BringSource> = Vec::new();
+    for (title, agent, dir) in places {
+        let Some(level) = dir.parent() else { continue };
+        let items: Vec<PathBuf> = loomfox_core::skills::level_skills(level)
+            .into_iter()
+            .filter(|skill| !skill.broken && skill.name != agent_skill::NAME)
+            .filter_map(|skill| {
+                let real = skill.entry.canonicalize().ok()?;
+                if seen.contains(&real) {
+                    return None;
+                }
+                seen.push(real);
+                Some(skill.entry)
+            })
+            .collect();
+        if !items.is_empty() {
+            sources.push(BringSource { title, agent, shown: short(&dir), items, memory: false });
+        }
+    }
+    let claude_md = claude_skills_parent(home).join("CLAUDE.md");
+    let memory: Vec<PathBuf> =
+        [claude_md, home.join(".codex/AGENTS.md")].into_iter().filter(|path| path.is_file()).collect();
+    if !memory.is_empty() {
+        let shown = memory.iter().map(|path| short(path)).collect::<Vec<_>>().join(" · ");
+        sources.push(BringSource { title: "Memory and instructions", agent: "claude", shown, items: memory, memory: true });
+    }
+    sources
+}
+
+/// Claude Code's own folder: where its skills folder is.
+fn claude_skills_parent(home: &Path) -> PathBuf {
+    Target::by_agent("claude")
+        .and_then(|target| target.root(home).parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| home.join(".claude"))
+}
+
+/// Brings `items` into Loomfox's own folder (`{home}/.loomfox`): skills into `skills/`, memory
+/// files into `memories/`, each a link to the original or a copy. Ones already there are left.
+/// Returns how many came in, and the errors.
+pub(super) fn bring_in(home: &Path, sources: &[&BringSource], copy: bool) -> (usize, Vec<String>) {
+    let level = home.join(".loomfox");
+    let mode = if copy { loomfox_core::skills::Mode::Copy } else { loomfox_core::skills::Mode::Link };
+    let mut brought = 0;
+    let mut errors = Vec::new();
+    for source in sources {
+        for item in &source.items {
+            let result = if source.memory { bring_memory(&level, item, copy) } else {
+                let name = item.file_name().map(|name| name.to_string_lossy().trim_end_matches(".md").to_string());
+                let have = loomfox_core::skills::level_skills(&level);
+                if name.is_some_and(|name| have.iter().any(|skill| skill.name == name)) {
+                    continue;
+                }
+                loomfox_core::skills::add_skill(&level, item, mode).map(|_| ())
+            };
+            match result {
+                Ok(()) => brought += 1,
+                Err(error) => errors.push(error),
+            }
+        }
+    }
+    errors.dedup();
+    (brought, errors)
+}
+
+/// One memory file into `level/memories/`, linked or copied; left when one of that name is there.
+fn bring_memory(level: &Path, file: &Path, copy: bool) -> Result<(), String> {
+    let dir = level.join("memories");
+    std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let name = file.file_name().ok_or("That memory file has no name.")?;
+    let target = dir.join(name);
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Ok(());
+    }
+    let result = if copy {
+        std::fs::copy(file, &target).map(|_| ())
+    } else {
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(file, &target);
+        #[cfg(not(unix))]
+        let linked = std::fs::copy(file, &target).map(|_| ());
+        linked
+    };
+    result.map_err(|error| format!("{}: {error}", target.display()))
+}
+
 /// Everything setup checks, read in one go off the UI thread.
 #[derive(Clone, Debug)]
 pub(super) struct SetupStatus {
@@ -81,6 +317,8 @@ pub(super) struct SetupStatus {
     pub skills_home: PathBuf,
     pub skills: Vec<SkillRow>,
     pub agents: Vec<AgentFound>,
+    /// What the coder's skills step can bring in.
+    pub bring: Vec<BringSource>,
 }
 
 impl SetupStatus {
@@ -136,7 +374,8 @@ impl SetupStatus {
                     target,
                 })
                 .collect();
-        Self { home, bin, target, link, shell, rc, rc_has_block, line, on_path, verified, skills_home, skills, agents }
+        let bring = scan_bring(&skills_home);
+        Self { home, bin, target, link, shell, rc, rc_has_block, line, on_path, verified, skills_home, skills, agents, bring }
     }
 
     pub fn cli_done(&self) -> bool {
@@ -167,7 +406,7 @@ impl SetupStatus {
         }
     }
 
-    fn rc_name(&self) -> String {
+    pub(super) fn rc_name(&self) -> String {
         self.rc.as_deref().map(|rc| self.short(rc)).unwrap_or_else(|| "your shell's startup file".into())
     }
 }
@@ -235,6 +474,39 @@ pub(super) struct OnboardingUi {
     pub needs_focus: bool,
     pub company_name: Entity<TextInput>,
     pub focus: FocusHandle,
+    /// What brings the user here, picked on the first step.
+    pub path: Option<SetupPath>,
+    /// The path card under the pointer.
+    pub path_hover: Option<usize>,
+    /// Counts step changes: each plays the new step's entrance once.
+    pub generation: usize,
+    /// 1 after Continue, -1 after Back: the side the next step slides in from.
+    pub direction: f32,
+    /// The user's name on the first step, prefilled from the Mac account's full name.
+    pub user_name: Entity<TextInput>,
+    /// The user's light on the first step (the user is never a fox).
+    pub user_light: Option<super::lights::Light>,
+    /// The first step's name came from the Mac account (its hint says so).
+    pub name_from_mac: bool,
+    /// A picture picked on the first step, kept as the user's avatar when the step is left.
+    pub user_picture: Option<PathBuf>,
+    /// The agents step shows every agent, not only the installed ones and the recommended one.
+    pub agents_more: bool,
+    /// The agent whose install panel is open on the agents step.
+    pub install_open: Option<String>,
+    /// Agents to connect once their install finishes ("Install and connect").
+    pub connect_after: Vec<String>,
+    /// A step shown on its own, outside the wizard (the command or the skill, from Settings ›
+    /// Setup or the Finish setup card), by kind.
+    pub detail: Option<usize>,
+    /// The CEO step's brief ("What are you building?").
+    pub brief: Entity<TextInput>,
+    /// The coder's sources left unchecked, by index in [`SetupStatus::bring`].
+    pub bring_off: Vec<usize>,
+    /// Copy rather than link (Link is the default).
+    pub bring_copy: bool,
+    /// What the skills step brought in, for Done: "48 skills and memory, linked".
+    pub brought: Option<String>,
 }
 
 impl OnboardingUi {
@@ -253,8 +525,28 @@ impl OnboardingUi {
             copied: false,
             first_check: true,
             needs_focus: false,
-            company_name: cx.new(|cx| TextInput::new(cx).placeholder("Company name")),
+            company_name: cx.new(|cx| TextInput::new(cx).font_size(px(20.0)).bare().placeholder("Name")),
             focus: cx.focus_handle(),
+            path: None,
+            path_hover: None,
+            generation: 0,
+            direction: 1.0,
+            user_name: cx.new(|cx| TextInput::new(cx).font_size(px(20.0)).placeholder("Your name")),
+            user_light: None,
+            name_from_mac: false,
+            user_picture: None,
+            agents_more: false,
+            install_open: None,
+            connect_after: Vec::new(),
+            detail: None,
+            brief: cx.new(|cx| {
+                TextInput::new(cx)
+                    .multi_line(4)
+                    .placeholder("A sentence or two is plenty. What it is, who it’s for, what you want first.")
+            }),
+            bring_off: Vec::new(),
+            bring_copy: false,
+            brought: None,
         }
     }
 }
@@ -276,6 +568,9 @@ impl Shell {
                 this.onboarding.checking = false;
                 this.onboarding.status = Some(status);
                 this.check_install_tools(cx);
+                if !this.onboarding.connect_after.is_empty() {
+                    this.installed_then_connect(cx);
+                }
                 if std::mem::take(&mut this.onboarding.first_check) {
                     this.first_setup_check(cx);
                 }
@@ -297,23 +592,232 @@ impl Shell {
             return;
         }
         self.onboarding.open = true;
-        self.onboarding.step = WELCOME;
+        self.onboarding.step = 0;
+        // Entrepreneur is picked to begin with, so Continue always means something.
+        self.onboarding.path = Some(self.saved_path().unwrap_or(SetupPath::Entrepreneur));
+        self.prefill_profile(cx);
         self.onboarding.needs_focus = true;
     }
 
+    /// The first step's name and light: as saved, else the Mac account's full name.
+    fn prefill_profile(&mut self, cx: &mut Context<Self>) {
+        if !self.onboarding.user_name.read(cx).text().is_empty() {
+            return;
+        }
+        let profile = self.projects.state.profile.clone();
+        let (name, from_mac) =
+            if profile.name.trim().is_empty() { (mac_full_name(), true) } else { (profile.name, false) };
+        self.onboarding.name_from_mac = from_mac && !name.is_empty();
+        self.onboarding.user_light = profile.light;
+        self.onboarding.user_name.update(cx, |input, cx| input.prefill(name, cx));
+        self.follow_user_name(cx);
+    }
+
+    /// The name typed on the first step changed: the company's default name follows it.
+    pub(super) fn follow_user_name(&mut self, cx: &mut Context<Self>) {
+        let default = match self.current_company() {
+            Some(company) => company.name.clone(),
+            None => self.default_company_name(cx),
+        };
+        self.onboarding.company_name.update(cx, |input, cx| input.set_placeholder(default, cx));
+        cx.notify();
+    }
+
+    /// The company the flow would make (or the one chosen), for the click checks.
+    #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+    pub(super) fn welcome_company_name(&self, cx: &gpui::App) -> String {
+        if !self.companies.is_empty() {
+            return self.current_company().map(|company| company.name.clone()).unwrap_or_default();
+        }
+        let typed = self.onboarding.company_name.read(cx).text().trim().to_string();
+        chosen_company_name(&typed, &self.default_company_name(cx))
+    }
+
+    /// The name on the first step, trimmed.
+    fn typed_user_name(&self, cx: &gpui::App) -> String {
+        self.onboarding.user_name.read(cx).text().trim().to_string()
+    }
+
+    /// The first word of the name on the first step.
+    fn first_name(&self, cx: &gpui::App) -> Option<String> {
+        self.typed_user_name(cx).split_whitespace().next().map(str::to_string)
+    }
+
+    /// "{first name}'s company" from the name on the first step, else "My company".
+    fn default_company_name(&self, cx: &gpui::App) -> String {
+        company_name_for(&self.typed_user_name(cx))
+    }
+
+    /// Keeps the first step's name, light and picture for the labels that would say "You".
+    fn save_user_profile(&mut self, cx: &mut Context<Self>) {
+        let profile =
+            crate::ui_state::Profile { name: self.typed_user_name(cx), light: self.onboarding.user_light };
+        if profile != self.projects.state.profile {
+            self.projects.state.profile = profile;
+            self.projects.state.save();
+        }
+        if let Some(picture) = self.onboarding.user_picture.take()
+            && let Err(error) = super::foxes::set_you_picture(&picture)
+        {
+            self.onboarding.message = Some((false, error));
+        }
+    }
+
+    /// The user's name where a label would say "You"; "You" when no name was given.
+    pub(super) fn user_label(&self) -> String {
+        let name = self.projects.state.profile.name.trim();
+        if name.is_empty() { "You".into() } else { name.to_string() }
+    }
+
+    /// The user's own picture, else their light, else the default one.
+    pub(super) fn user_avatar(&self, size: f32, theme: &Theme) -> AnyElement {
+        match self.projects.state.profile.light.filter(|_| super::foxes::you_picture().is_none()) {
+            Some(light) => super::lights::avatar(light, size),
+            None => super::foxes::you_avatar(size, theme),
+        }
+    }
+
+    /// The avatar the flow shows while it runs: a picture picked on the first step, the one
+    /// saved, else the light being picked.
+    fn flow_avatar(&self, size: f32) -> AnyElement {
+        let radius = px(size * 0.1875);
+        let picture = self.onboarding.user_picture.clone().or_else(super::foxes::you_picture);
+        match picture {
+            Some(path) => gpui::img(path).flex_none().size(px(size)).rounded(radius).into_any_element(),
+            None => super::lights::avatar(self.onboarding.user_light.unwrap_or_default(), size),
+        }
+    }
+
+    /// The first step's "Upload a photo": a PNG, JPEG or WebP, kept when the step is left.
+    fn pick_user_picture(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as your picture".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                match loomfox_core::fox::Portrait::from_file(&path) {
+                    Ok(_) => {
+                        this.onboarding.user_picture = Some(path);
+                        this.onboarding.message = None;
+                    },
+                    Err(error) => this.onboarding.message = Some((false, error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The path picked when setup ran, if any.
+    pub(super) fn saved_path(&self) -> Option<SetupPath> {
+        self.projects.state.setup.as_ref().and_then(|record| record.path.as_deref()).and_then(SetupPath::from_key)
+    }
+
     fn record_setup(&mut self, outcome: &str, cx: &mut Context<Self>) {
-        let skipped = self.projects.state.setup.take().map(|record| record.skipped).unwrap_or_default();
-        self.projects.state.setup = Some(SetupRecord { outcome: outcome.into(), skipped });
+        let old = self.projects.state.setup.take().unwrap_or_default();
+        let path = self.onboarding.path.map(|path| path.key().to_string()).or(old.path);
+        self.projects.state.setup = Some(SetupRecord { outcome: outcome.into(), skipped: old.skipped, path });
         self.projects.state.save();
         cx.notify();
     }
 
-    /// Opens the flow at `step` and checks again.
-    pub fn open_setup(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Picks the path. Once setup has been finished it is saved at once (Settings › Setup, or the
+    /// flow run again); during the first run, when the flow ends.
+    pub(super) fn choose_path(&mut self, path: SetupPath, cx: &mut Context<Self>) {
+        self.onboarding.path = Some(path);
+        if let Some(record) = self.projects.state.setup.as_mut().filter(|record| !record.outcome.is_empty()) {
+            record.path = Some(path.key().into());
+            self.projects.state.save();
+        }
+        cx.notify();
+    }
+
+    /// The steps by kind, in the order of the chosen path (the entrepreneur's when none is). The
+    /// coder's skills step is left out once a check found nothing to bring.
+    pub(super) fn setup_order(&self) -> Vec<usize> {
+        match self.onboarding.path {
+            Some(SetupPath::Coder) => {
+                let nothing = self.onboarding.status.as_ref().is_some_and(|status| status.bring.is_empty());
+                CODER_ORDER.into_iter().filter(|kind| !(nothing && *kind == BRING)).collect()
+            },
+            _ => ENTREPRENEUR_ORDER.to_vec(),
+        }
+    }
+
+    /// The last position: Done.
+    fn last_step(&self) -> usize {
+        self.setup_order().len() - 1
+    }
+
+    /// The kind of the step shown.
+    pub(super) fn setup_kind(&self) -> usize {
+        self.onboarding.detail.unwrap_or_else(|| {
+            let order = self.setup_order();
+            order[self.onboarding.step.min(order.len() - 1)]
+        })
+    }
+
+    fn position_of(&self, kind: usize) -> usize {
+        self.setup_order().iter().position(|step| *step == kind).unwrap_or(0)
+    }
+
+    /// Opens the flow at the step of kind `kind` and checks again.
+    pub fn open_setup(&mut self, kind: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.path.is_none() {
+            self.onboarding.path = self.saved_path();
+        }
+        let kind = kind.min(DONE);
+        // Each path's own step opens that path.
+        match kind {
+            CEO => self.onboarding.path = Some(SetupPath::Entrepreneur),
+            BRING => self.onboarding.path = Some(SetupPath::Coder),
+            _ => {},
+        }
+        if self.setup_order().contains(&kind) || (kind == BRING && self.onboarding.path == Some(SetupPath::Coder)) {
+            let position = self.position_of(kind);
+            self.open_setup_at(position, window, cx);
+            return;
+        }
+        // The command or the skill: that step alone, over the app.
+        self.prefill_profile(cx);
         self.close_menu(cx);
         self.agent_settings.open = false;
         self.onboarding.open = true;
-        self.enter_step(step.min(DONE), window, cx);
+        self.onboarding.detail = Some(kind);
+        self.onboarding.generation += 1;
+        self.onboarding.direction = 1.0;
+        self.onboarding.message = None;
+        self.onboarding.skip_confirm = false;
+        window.focus(&self.onboarding.focus, cx);
+        self.check_setup(cx);
+        cx.notify();
+    }
+
+    /// Closes a step shown on its own.
+    fn close_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.onboarding.open = false;
+        self.onboarding.detail = None;
+        self.onboarding.message = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Opens the flow at position `step` and checks again.
+    pub fn open_setup_at(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.path.is_none() {
+            self.onboarding.path = Some(self.saved_path().unwrap_or(SetupPath::Entrepreneur));
+        }
+        self.prefill_profile(cx);
+        self.close_menu(cx);
+        self.agent_settings.open = false;
+        self.onboarding.open = true;
+        self.onboarding.detail = None;
+        self.enter_step(step, window, cx);
         self.onboarding.skip_confirm = false;
         window.focus(&self.onboarding.focus, cx);
         self.check_setup(cx);
@@ -323,7 +827,7 @@ impl Shell {
     /// The first step that still needs something, for Finish setup.
     fn first_missing_step(&self) -> usize {
         match &self.onboarding.status {
-            _ if self.companies.is_empty() => WELCOME,
+            _ if self.companies.is_empty() => NAME,
             Some(status) if !status.cli_done() => CLI,
             Some(status) if !status.skills_done() => SKILLS,
             _ => DONE,
@@ -333,61 +837,94 @@ impl Shell {
     fn step_done(&self, step: usize) -> Option<bool> {
         let status = self.onboarding.status.as_ref();
         match step {
-            WELCOME => Some(!self.companies.is_empty()),
-            AGENTS => status.map(|status| status.found().next().is_some()),
-            WORKER => Some(self.current_company().is_some_and(|company| !company.profiles.is_empty())),
-            PROJECT => Some(self.current_company().is_some_and(|company| !company.projects.is_empty())),
+            COMPANY => Some(!self.companies.is_empty()),
+            AGENTS => status.map(|status| status.found().any(|agent| self.connected(&agent.id))),
+            CEO => Some(self.ceo().is_some_and(|(company, fox)| brief_path(&company.path, &fox.id).is_file())),
+            BRING => Some(self.onboarding.brought.is_some()),
             CLI => status.map(|status| status.cli_done() && status.verified.is_some()),
             SKILLS => status.map(SetupStatus::skills_done),
             _ => None,
         }
     }
 
-    fn step_skipped(&self, step: usize) -> bool {
-        self.projects.state.setup.as_ref().is_some_and(|record| record.skipped.iter().any(|name| name == STEPS[step]))
+    /// Notes step `kind` as passed over, when it isn't done.
+    fn note_skipped(&mut self, kind: usize) {
+        if self.step_done(kind) == Some(false) {
+            let record = self.projects.state.setup.get_or_insert_with(SetupRecord::default);
+            if !record.skipped.iter().any(|name| name == STEPS[kind]) {
+                record.skipped.push(STEPS[kind].into());
+            }
+        }
     }
 
     pub(super) fn setup_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let step = self.onboarding.step;
-        if step == DONE {
-            self.finish_setup("completed", window, cx);
+        if self.onboarding.detail.is_some() {
+            self.close_detail(window, cx);
             return;
         }
-        if self.step_done(step) == Some(false) {
-            let record = self.projects.state.setup.get_or_insert_with(SetupRecord::default);
-            if !record.skipped.iter().any(|name| name == STEPS[step]) {
-                record.skipped.push(STEPS[step].into());
+        let kind = self.setup_kind();
+        match kind {
+            DONE => {
+                self.finish_setup("completed", window, cx);
+                return;
+            },
+            NAME => self.save_user_profile(cx),
+            // The company is made (or renamed) from its name, "{first name}'s company" if none.
+            COMPANY if !self.name_company(window, cx) => return,
+            // Connect all and continue: stays, saying why, when one didn't connect.
+            AGENTS if !self.connect_all(cx) => return,
+            CEO if !self.send_brief(cx) => return,
+            BRING => self.bring_now(cx),
+            _ => {},
+        }
+        self.note_skipped(kind);
+        self.enter_step(self.onboarding.step + 1, window, cx);
+    }
+
+    /// "Skip for now": the company keeps its default name, the brief isn't sent, nothing is
+    /// brought in.
+    fn setup_skip_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let kind = self.setup_kind();
+        if kind == COMPANY {
+            self.onboarding.company_name.update(cx, |input, cx| input.prefill("", cx));
+            if !self.name_company(window, cx) {
+                return;
             }
         }
-        self.enter_step(step + 1, window, cx);
+        self.note_skipped(kind);
+        self.enter_step(self.onboarding.step + 1, window, cx);
     }
 
     fn setup_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.onboarding.detail.is_some() {
+            self.close_detail(window, cx);
+            return;
+        }
         self.enter_step(self.onboarding.step.saturating_sub(1), window, cx);
     }
 
-    /// Goes to `step`; the worker and project steps start from an empty form.
+    /// Goes to position `step`. Meeting the CEO hires it first, once.
     fn enter_step(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let step = step.min(self.last_step());
+        self.onboarding.detail = None;
+        if step != self.onboarding.step || !self.onboarding.open {
+            self.onboarding.direction = if step < self.onboarding.step { -1.0 } else { 1.0 };
+            self.onboarding.generation += 1;
+        }
         self.onboarding.step = step;
         self.onboarding.message = None;
-        match step {
-            WORKER => self.reset_new_fox(window, cx),
-            PROJECT => self.reset_new_project(window, cx),
-            _ => {},
+        self.onboarding.path_hover = None;
+        self.onboarding.install_open = None;
+        if self.setup_kind() == CEO {
+            self.ensure_ceo(cx);
         }
         window.focus(&self.onboarding.focus, cx);
         cx.notify();
     }
 
-    /// The worker or project of `step` was just made from the flow: on to the next step.
-    pub(super) fn setup_step_made(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.onboarding.open && self.onboarding.step == step {
-            self.enter_step(step + 1, window, cx);
-        }
-    }
-
     fn finish_setup(&mut self, outcome: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.onboarding.open = false;
+        self.onboarding.detail = None;
         self.onboarding.skip_confirm = false;
         // Steps finished since they were passed over aren't skipped any more.
         let done: Vec<&str> =
@@ -395,7 +932,12 @@ impl Shell {
         if let Some(record) = self.projects.state.setup.as_mut() {
             record.skipped.retain(|name| !done.contains(&name.as_str()));
         }
+        self.save_user_profile(cx);
         self.record_setup(outcome, cx);
+        // Done opens the chosen mode.
+        if let Some(path) = self.onboarding.path {
+            self.mode = path.mode();
+        }
         self.focus_active(window, cx);
     }
 
@@ -410,10 +952,30 @@ impl Shell {
                 cx.stop_propagation();
                 self.setup_continue(window, cx);
             },
+            "escape" if self.onboarding.detail.is_some() => {
+                cx.stop_propagation();
+                self.close_detail(window, cx);
+            },
             "escape" => {
                 cx.stop_propagation();
                 self.onboarding.skip_confirm = true;
                 cx.notify();
+            },
+            // The path cards: ← and → pick one, Enter goes on.
+            "left" | "right" | "enter"
+                if self.setup_kind() == PATH
+                    && self.onboarding.focus.is_focused(window)
+                    && !keys.modifiers.platform
+                    && !keys.modifiers.alt
+                    && !keys.modifiers.control
+                    && !keys.modifiers.shift =>
+            {
+                cx.stop_propagation();
+                match keys.key.as_str() {
+                    "left" => self.choose_path(SetupPath::Entrepreneur, cx),
+                    "right" => self.choose_path(SetupPath::Coder, cx),
+                    _ => self.setup_continue(window, cx),
+                }
             },
             _ => {},
         }
@@ -438,10 +1000,29 @@ impl Shell {
         loomfox_core::project::create_company(&globe, name)
     }
 
-    fn create_company(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.onboarding.company_name.read(cx).text().to_string();
-        let result = self.make_company(&name);
-        match result {
+    /// The company step: makes the first company from the name typed (else "{first name}'s
+    /// company"), or renames the current one to a name typed. A refused name stays, saying why.
+    fn name_company(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let typed = self.onboarding.company_name.read(cx).text().trim().to_string();
+        if let Some(company) = self.current_company() {
+            if typed.is_empty() || typed == company.name {
+                return true;
+            }
+            let path = company.path.clone();
+            return match loomfox_core::project::rename_company(&path, &typed) {
+                Ok(()) => {
+                    self.reload(cx);
+                    true
+                },
+                Err(error) => {
+                    self.onboarding.message = Some((false, error));
+                    cx.notify();
+                    false
+                },
+            };
+        }
+        let name = chosen_company_name(&typed, &self.default_company_name(cx));
+        let made = match self.make_company(&name) {
             Ok(path) => {
                 let companies = crate::data::load(self.root.clone());
                 let git = crate::data::statuses(&companies);
@@ -449,9 +1030,238 @@ impl Shell {
                 if let Some(ix) = self.companies.iter().position(|company| company.path == path) {
                     self.select_company(ix, window, cx);
                 }
-                self.onboarding.message = Some((true, format!("Made {name}.")));
-                self.setup_continue(window, cx);
+                true
             },
+            Err(error) => {
+                self.onboarding.message = Some((false, error));
+                false
+            },
+        };
+        cx.notify();
+        made
+    }
+
+    /// The company's CEO: the worker whose role is CEO.
+    pub(super) fn ceo(&self) -> Option<(&crate::data::CompanyView, &crate::data::FoxView)> {
+        let company = self.current_company()?;
+        let fox = company
+            .profiles
+            .iter()
+            .find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case(CEO_ROLE)))?;
+        Some((company, fox))
+    }
+
+    /// Hires the CEO the entrepreneur's company starts with, unless it has one: Morgan, in the
+    /// suit, reporting to you, on the recommended agent.
+    fn ensure_ceo(&mut self, cx: &mut Context<Self>) {
+        if self.ceo().is_some() {
+            return;
+        }
+        let Some(company) = self.current_company() else { return };
+        let agent = self.onboarding.status.as_ref().map(|status| status.recommended()).unwrap_or("claude");
+        let portrait = loomfox_core::fox::Portrait::from_bytes(super::portraits::SAMPLES[CEO_PORTRAIT].to_vec()).ok();
+        let new = loomfox_core::fox::NewFox {
+            name: CEO_NAME.into(),
+            role: CEO_ROLE.into(),
+            reports_to: loomfox_core::fox::GOD.into(),
+            agent: agent.into(),
+            portrait,
+            ..Default::default()
+        };
+        if let Err(error) = loomfox_core::fox::create_fox(&company.path, &new) {
+            self.onboarding.message = Some((false, error));
+        }
+        self.reload(cx);
+    }
+
+    /// "Send to Morgan": the brief, kept in the CEO's memory (`memories/brief.md`) until there is
+    /// somewhere for it to work. Nothing runs. An empty brief sends nothing.
+    pub(super) fn send_brief(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = self.onboarding.brief.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            return true;
+        }
+        let Some((company, fox)) = self.ceo() else { return true };
+        let path = brief_path(&company.path, &fox.id);
+        let result = std::fs::create_dir_all(path.parent().unwrap_or(&path))
+            .and_then(|()| loomfox_core::write_atomic(&path, format!("# What we're building\n\n{text}\n").as_bytes()))
+            .map_err(|error| format!("{}: {error}", path.display()));
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.onboarding.message = Some((false, error));
+                cx.notify();
+                false
+            },
+        }
+    }
+
+    /// The brief the CEO has, if one was sent.
+    pub(super) fn ceo_brief(&self) -> Option<String> {
+        let (company, fox) = self.ceo()?;
+        let text = loomfox_core::read_regular(&brief_path(&company.path, &fox.id))?;
+        let body = text.lines().filter(|line| !line.starts_with('#')).collect::<Vec<_>>().join("\n");
+        Some(body.trim().to_string()).filter(|body| !body.is_empty())
+    }
+
+    /// Whether agent `id` is connected: the loomfox command is linked (and the PATH line in, where
+    /// Loomfox may add it), and the Loomfox skill is where the agent reads skills, if it has such a
+    /// place.
+    pub(super) fn connected(&self, id: &str) -> bool {
+        let Some(status) = &self.onboarding.status else { return false };
+        let command = status.link == CliLink::Linked
+            && (status.on_path == Some(true) || status.rc_has_block || status.rc.is_none());
+        // An agent whose skills folder isn't set up yet (no row) has the skill once it was written.
+        let skill = match Target::by_agent(id) {
+            Some(target) => match status.skills.iter().find(|row| row.target == target) {
+                Some(row) => !matches!(row.state, SkillState::Missing | SkillState::Outdated(_)),
+                None => target.file(&status.skills_home).is_file(),
+            },
+            None => true,
+        };
+        command && skill
+    }
+
+    /// Connect: the loomfox command (and, while the agents step says so, its line in ~/.zshrc),
+    /// then the Loomfox skill where agent `id` reads skills. The same actions as Settings › Setup.
+    fn connect_agent(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(status) = self.onboarding.status.clone() else { return Err("Still checking this Mac.".into()) };
+        let mut failed: Vec<String> = Vec::new();
+        let failure = |message: &Option<(bool, String)>| match message {
+            Some((false, error)) => Some(error.clone()),
+            _ => None,
+        };
+        match status.link {
+            CliLink::Linked => {},
+            CliLink::Blocked => failed.push(format!(
+                "{} is a file of your own, so Loomfox left it.",
+                status.short(&status.bin.join("loomfox"))
+            )),
+            _ => {
+                self.install_cli(cx);
+                failed.extend(failure(&self.onboarding.message));
+            },
+        }
+        // Only the startup file the agents step names (the one Settings › Setup uses).
+        if status.on_path == Some(false) && status.rc.is_some() && !status.rc_has_block {
+            self.add_rc_line(cx);
+            failed.extend(failure(&self.onboarding.message));
+        }
+        // Where the agent reads skills, even when its folder isn't made yet (an agent just installed).
+        if let Some(target) = Target::by_agent(id) {
+            let wanted = match status.skills.iter().find(|row| row.target == target) {
+                Some(row) => matches!(row.state, SkillState::Missing | SkillState::Outdated(_)),
+                None => !target.file(&status.skills_home).is_file(),
+            };
+            if wanted {
+                if let Err(error) = writes_allowed().and_then(|()| agent_skill::install(&status.skills_home, target, false)) {
+                    failed.push(error);
+                }
+                self.check_setup(cx);
+            }
+        }
+        self.onboarding.message = None;
+        failed.dedup();
+        if failed.is_empty() { Ok(()) } else { Err(failed.join(" ")) }
+    }
+
+    /// Connect on one agent's row.
+    fn connect_one(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Err(error) = self.connect_agent(id, cx) {
+            self.onboarding.message = Some((false, error));
+        }
+        cx.notify();
+    }
+
+    /// The agents installed but not connected yet.
+    fn unconnected(&self) -> Vec<String> {
+        let Some(status) = &self.onboarding.status else { return Vec::new() };
+        status.found().filter(|agent| !self.connected(&agent.id)).map(|agent| agent.id.clone()).collect()
+    }
+
+    /// "Connect all and continue": every installed agent not connected yet. False (with the reason
+    /// shown) when one didn't connect.
+    fn connect_all(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut errors: Vec<String> = Vec::new();
+        for id in self.unconnected() {
+            if let Err(error) = self.connect_agent(&id, cx) {
+                errors.push(error);
+            }
+        }
+        errors.dedup();
+        if errors.is_empty() {
+            return true;
+        }
+        self.onboarding.message = Some((false, errors.join(" ")));
+        cx.notify();
+        false
+    }
+
+    /// "Install and connect": runs the install in its terminal; connects when it is found.
+    fn install_and_connect(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.onboarding.install_open = None;
+        if !self.onboarding.connect_after.contains(&id) {
+            self.onboarding.connect_after.push(id.clone());
+        }
+        self.start_install(id, window, cx);
+    }
+
+    /// An install from the agents step finished and the agent was found: connect it.
+    pub(super) fn installed_then_connect(&mut self, cx: &mut Context<Self>) {
+        let ready: Vec<String> = self
+            .onboarding
+            .connect_after
+            .iter()
+            .filter(|id| {
+                self.onboarding.status.as_ref().is_some_and(|status| status.found().any(|agent| &agent.id == *id))
+            })
+            .cloned()
+            .collect();
+        for id in ready {
+            self.onboarding.connect_after.retain(|other| *other != id);
+            self.connect_one(&id, cx);
+        }
+    }
+
+    /// The coder's sources still checked.
+    fn bring_chosen(&self) -> Vec<&BringSource> {
+        let Some(status) = &self.onboarding.status else { return Vec::new() };
+        status.bring.iter().enumerate().filter(|(ix, _)| !self.onboarding.bring_off.contains(ix)).map(|(_, source)| source).collect()
+    }
+
+    /// The skills step's button: "Bring in 48 skills and memory", or Continue with none checked.
+    fn bring_label(&self) -> String {
+        let chosen = self.bring_chosen();
+        let skills: usize = chosen.iter().filter(|source| !source.memory).map(|source| source.items.len()).sum();
+        let memory = chosen.iter().any(|source| source.memory);
+        match (skills, memory) {
+            (0, false) => "Continue".into(),
+            (0, true) => "Bring in memory".into(),
+            (n, false) => format!("Bring in {}", plural(n, "skill")),
+            (n, true) => format!("Bring in {} and memory", plural(n, "skill")),
+        }
+    }
+
+    /// Brings the checked sources into Loomfox's own folder, linked or copied.
+    fn bring_now(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = self.onboarding.status.clone() else { return };
+        let chosen: Vec<&BringSource> = status
+            .bring
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| !self.onboarding.bring_off.contains(ix))
+            .map(|(_, source)| source)
+            .collect();
+        if chosen.is_empty() {
+            return;
+        }
+        let summary = self.bring_label().trim_start_matches("Bring in ").to_string();
+        let copy = self.onboarding.bring_copy;
+        match writes_allowed().map(|()| bring_in(&status.skills_home, &chosen, copy)) {
+            Ok((_, errors)) if errors.is_empty() => {
+                self.onboarding.brought = Some(format!("{summary}, {}", if copy { "copied" } else { "linked" }));
+            },
+            Ok((_, errors)) => self.onboarding.message = Some((false, errors.join(" "))),
             Err(error) => self.onboarding.message = Some((false, error)),
         }
         cx.notify();
@@ -488,6 +1298,55 @@ impl Shell {
         cx.notify();
     }
 
+    /// Settings › Setup's Remove for the command: Loomfox's own link, then its block in the
+    /// startup file.
+    fn remove_cli(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = self.onboarding.status.clone() else { return };
+        let result = writes_allowed().and_then(|()| {
+            let mut done = Vec::new();
+            if let Some(target) = &status.target
+                && setup::unlink_cli(&status.bin, target)?
+            {
+                done.push(format!("removed {}", status.short(&status.bin.join("loomfox"))));
+            }
+            if let Some(rc) = &status.rc
+                && setup::remove_rc_block(rc, &status.line)?
+            {
+                done.push(format!("took the line out of {}", status.rc_name()));
+            }
+            Ok(done)
+        });
+        self.onboarding.message = Some(match result {
+            Ok(done) if done.is_empty() => (true, "Nothing of Loomfox's to remove.".into()),
+            Ok(done) => (true, format!("Done: {}.", done.join(" and "))),
+            Err(error) => (false, error),
+        });
+        self.check_setup(cx);
+        cx.notify();
+    }
+
+    /// Settings › Setup's Remove for the skill: each copy Loomfox wrote and nobody changed.
+    fn remove_skills(&mut self, cx: &mut Context<Self>) {
+        let Some(status) = self.onboarding.status.clone() else { return };
+        let mut removed = Vec::new();
+        let mut failed = Vec::new();
+        for row in &status.skills {
+            match writes_allowed().and_then(|()| agent_skill::remove(&status.skills_home, row.target)) {
+                Ok(true) => removed.push(row.target.name),
+                Ok(false) => {},
+                Err(error) => failed.push(error),
+            }
+        }
+        failed.dedup();
+        self.onboarding.message = Some(match (removed.is_empty(), failed.is_empty()) {
+            (_, false) => (false, failed.join(" ")),
+            (false, true) => (true, format!("Removed the Loomfox skill for {}.", and_list(&removed))),
+            (true, true) => (true, "Nothing of Loomfox's to remove.".into()),
+        });
+        self.check_setup(cx);
+        cx.notify();
+    }
+
     fn copy_path_line(&mut self, cx: &mut Context<Self>) {
         let Some(status) = &self.onboarding.status else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(status.line.clone()));
@@ -519,6 +1378,7 @@ impl Shell {
                 Err(error) => failed.push(error),
             }
         }
+        failed.dedup();
         self.onboarding.message = match (written.is_empty(), failed.is_empty()) {
             (_, false) => Some((false, failed.join(" "))),
             (false, true) => Some((true, format!("Wrote {}.", written.join(", ")))),
@@ -536,77 +1396,109 @@ impl Shell {
         self.onboarding.message = Some((true, format!("Opened {url} in your browser.")));
         cx.notify();
     }
+}
 
-    /// Done › Try it: Claude Code in the selected row, asked to use the CLI.
-    fn try_it(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(mut spec), Some(path)) = (self.agent("claude"), self.selected.clone()) else { return };
-        spec.args.push(TRY_PROMPT.into());
-        self.finish_setup("completed", window, cx);
-        self.start_agent(spec, None, path, window, cx);
-    }
+/// A button's click handler, boxed.
+type ClickAction = Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App)>;
 
-    fn can_try(&self) -> bool {
-        self.selected.is_some()
-            && self.onboarding.status.as_ref().is_some_and(|status| status.found().any(|agent| agent.id == "claude"))
-    }
+/// What a button on an agent's row does.
+type RowAction = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>)>;
+
+/// Where the CEO keeps the brief from the CEO step.
+pub(super) fn brief_path(company: &Path, fox: &str) -> PathBuf {
+    company.join("foxes").join(fox).join("memories").join(BRIEF_FILE)
 }
 
 // Drawing.
 impl Shell {
-    /// The full-window flow, over everything.
+    /// The full-window flow, over everything: the wordmark and "Set up later" along the top,
+    /// then the step on the left (progress marks, title, its controls, Back and the step's
+    /// button) and its illustration on the right, both centred.
     pub(super) fn setup_overlay(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.onboarding.open {
             return None;
         }
-        let step = self.onboarding.step;
-        let (title, line) = match step {
-            WELCOME if self.companies.is_empty() => {
-                ("Name your company", "Loomfox keeps your projects, workers and agents together under a company.")
-            },
-            WELCOME => ("Your company", "Loomfox found your company. You can add more later."),
-            AGENTS => ("Your agents", "The agents installed on this Mac. Loomfox starts them in your projects."),
-            WORKER => ("Hire your first worker", "A worker takes tasks with the agent you choose. It reports to you."),
-            PROJECT => ("Add your first project", "Where tasks run: a repository to work on, or a plain folder."),
-            CLI => ("The loomfox command", "Agents and Terminal use it to list projects, start tasks and read status."),
-            SKILLS => ("The Loomfox skill", "Teaches your agents how to use the loomfox command."),
-            _ => ("You're set up", "You can change any of this later in Settings › Setup."),
-        };
-        let body = match step {
-            WELCOME => self.welcome_body(theme, cx),
+        let kind = self.setup_kind();
+        let detail = self.onboarding.detail.is_some();
+        let body = match kind {
+            NAME => self.name_body(theme, cx),
+            COMPANY => self.company_body(theme, cx),
+            PATH => self.path_body(theme, cx),
             AGENTS => self.agents_body(theme, cx),
-            WORKER => self.first_worker_body(theme, cx),
-            PROJECT => self.first_project_body(theme, cx),
-            CLI => self.cli_body(theme, cx),
-            SKILLS => self.skills_body(theme, cx),
+            CEO => self.ceo_body(theme, cx),
+            BRING => self.bring_body(theme, cx),
+            CLI => self.detail_head("The loomfox command", "Agents and Terminal use it to list projects, start tasks and read status.", self.cli_body(theme, cx), theme),
+            SKILLS => self.detail_head("The Loomfox skill", "Teaches your agents how to use the loomfox command.", self.skills_body(theme, cx), theme),
             _ => self.done_body(theme, cx),
         };
         let message = self.onboarding.message.clone().map(|(ok, text)| {
             div()
-                .text_xs()
+                .text_sm()
                 .text_color(if ok { theme.muted_foreground } else { theme.destructive })
                 .child(text)
                 .into_any_element()
         });
-        let column = div()
-            .w(px(580.0))
+        // Each step comes in from the side the user went: from the right after Continue.
+        let reduced = motion::reduced(cx);
+        let direction = self.onboarding.direction;
+        let content = div()
+            .relative()
             .flex()
             .flex_col()
-            .gap_4()
-            .child(self.progress_marks(theme, cx))
+            .gap_6()
+            .child(body)
+            .children(message)
+            .child(self.setup_nav(kind, theme, cx))
+            .with_animation(("setup-step", self.onboarding.generation), motion::enter(cx), move |this, t| {
+                this.opacity(t).left(px(motion::slide(motion::STEP_SLIDE * direction, t, reduced)))
+            });
+        let width = match kind {
+            NAME => NAME_W,
+            PATH => WIDE_W,
+            _ => LEFT_W,
+        };
+        let left = div()
+            .w(px(width))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .when(!detail, |this| this.child(self.progress_marks(theme, cx)))
+            .child(content);
+        let art = step_art(kind)
+            .map(|(art, width, height)| illustrations::panel(art, width, height, Some(self.onboarding.generation), cx));
+        let later = (kind != DONE && !detail).then(|| {
+            probed(
+                "setup-later",
+                Button::new("setup-later", "Set up later")
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, window, cx| this.finish_setup("completed", window, cx))),
+            )
+        });
+        // The wordmark and "Set up later"; the bar stays the flow's on Done too, so nothing
+        // under it (the right panel's tab tooltips) reacts to a pointer resting there.
+        let bar = div()
+            .id("setup-later-slot")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .h(px(52.0))
+            .px_6()
+            .flex()
+            .items_center()
+            .justify_between()
+            .border_b_1()
+            .border_color(theme.border)
+            .occlude()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .when(step == WELCOME, |this| {
-                        this.child(div().text_sm().text_color(brand::apricot()).child("Welcome to Loomfox"))
-                    })
-                    .child(div().text_size(px(24.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(line))
-                    .children(self.step_pill(step, theme)),
+                    .text_size(px(18.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("loomfox"),
             )
-            .child(body)
-            .children(message);
+            .children(later);
         Some(
             div()
                 .id("setup-overlay")
@@ -615,11 +1507,12 @@ impl Shell {
                 .absolute()
                 .inset_0()
                 .flex()
-                .flex_col()
+                .items_center()
+                .justify_center()
                 .bg(theme.background)
                 .occlude()
-                .child(div().flex_1().min_h_0().flex().justify_center().pt(px(72.0)).child(column))
-                .child(self.setup_footer(theme, cx))
+                .child(div().pt(px(52.0)).flex().items_center().gap(px(PANE_GAP)).child(left).children(art))
+                .child(bar)
                 .child(self.skip_dialog(cx))
                 .child(self.rc_dialog(theme, cx))
                 .child(self.replace_dialog(theme, cx))
@@ -627,9 +1520,38 @@ impl Shell {
         )
     }
 
-    /// One mark per step, the current one wider; done steps darker. Clicking one goes there.
+    /// A step shown on its own (the command, the skill): its title and line over its body.
+    fn detail_head(&self, title: &str, line: &str, body: AnyElement, theme: &Theme) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(title_line(title))
+                    .child(div().text_color(theme.muted_foreground).child(line.to_string())),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    /// One mark per step, the current one wider and orange, done ones a dim orange; the marks
+    /// ease between widths and colours. Clicking one goes there. Then "STEP 2 OF 6 · YOUR
+    /// COMPANY" ("ABOUT TWO MINUTES" on the first).
     fn progress_marks(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let step = self.onboarding.step;
+        let order = self.setup_order();
+        let kind = order[step.min(order.len() - 1)];
+        let playback = if motion::reduced(cx) { SpringPlayback::Completed } else { SpringPlayback::Running };
+        let label = format!(
+            "Step {} of {} · {}",
+            step + 1,
+            order.len(),
+            if kind == NAME { "about two minutes" } else { STEPS[kind] }
+        );
         div()
             .flex()
             .items_center()
@@ -640,224 +1562,847 @@ impl Shell {
                     .items_center()
                     .gap(px(6.0))
                     .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-dot-", &bounds))
-                    .children((0..STEPS.len()).map(|ix| {
-                        let color = if ix == step {
-                            brand::apricot()
-                        } else if ix < step || self.step_done(ix) == Some(true) {
-                            theme.muted_foreground
-                        } else {
-                            theme.border
-                        };
+                    .children(order.into_iter().enumerate().map(|(ix, _)| {
+                        let on = ix == step;
+                        let rest = if ix < step { brand::fox_orange().opacity(0.4) } else { theme.border };
                         div()
                             .id(("setup-dot", ix))
-                            .h(px(6.0))
-                            .w(px(if ix == step { 28.0 } else { 14.0 }))
+                            .h(px(4.0))
                             .rounded_full()
-                            .bg(color)
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| this.enter_step(ix, window, cx)))
+                            .with_spring(
+                                ("setup-dot-ease", ix),
+                                SpringAnimation::new(motion::SPRING).to(on).playback(playback),
+                                move |this, phase| {
+                                    let t = phase.interpolate_clamped(0.0, 1.0);
+                                    this.w(px(12.0 + 16.0 * t)).bg(Hsla::interpolate(rest, brand::fox_orange(), t))
+                                },
+                            )
                     })),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                "{} of {} · {}",
-                step + 1,
-                STEPS.len(),
-                STEPS[step]
-            )))
+            .child(mono_label(&label, &self.mono, theme))
     }
 
-    /// ✓ Done / Needs action / Skipped, with why.
-    fn step_pill(&self, step: usize, theme: &Theme) -> Option<Div> {
-        let done = self.step_done(step)?;
-        let status = self.onboarding.status.as_ref();
-        let (glyph, color, label): (&[u8], Hsla, String) = if done {
-            (CHECK, brand::success(), "Done".into())
-        } else if self.onboarding.checking && status.is_none() {
-            (CIRCLE_DASHED, theme.muted_foreground, "Checking…".into())
-        } else {
-            let reason = match step {
-                WELCOME => "No company yet".to_string(),
-                AGENTS => "No agent found on your PATH".to_string(),
-                WORKER => "No worker yet".to_string(),
-                PROJECT => "No project yet".to_string(),
-                CLI => match status {
-                    Some(status) if status.link != CliLink::Linked => "The command isn't linked".into(),
-                    Some(status) if status.on_path == Some(false) => {
-                        format!("{} isn't on your PATH", status.short(&status.bin))
-                    },
-                    Some(status) if status.on_path.is_none() => "Your shell didn't answer".into(),
-                    _ => "Not checked in a new shell yet".into(),
-                },
-                _ => match status {
-                    Some(status) if status.skill_update() => "An update is ready".into(),
-                    _ => "Not installed for every agent".into(),
-                },
-            };
-            let skipped = if self.step_skipped(step) { "Skipped · " } else { "Needs action · " };
-            (CIRCLE_ALERT, brand::apricot(), format!("{skipped}{reason}"))
+    /// Back, then "Skip for now" where a step can wait, then the step's button (⌘↵).
+    fn setup_nav(&self, kind: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let detail = self.onboarding.detail.is_some();
+        let back = (self.onboarding.step > 0 && !detail).then(|| {
+            probed(
+                "setup-back",
+                Button::new("setup-back", "Back")
+                    .variant(ButtonVariant::Ghost)
+                    .leading(icon(ARROW_LEFT).size(px(14.0)).text_color(theme.muted_foreground))
+                    .on_click(cx.listener(|this, _, window, cx| this.setup_back(window, cx))),
+            )
+        });
+        let ceo = self.ceo().map(|(_, fox)| fox.name.clone()).unwrap_or_else(|| CEO_NAME.into());
+        let (primary, keys): (String, bool) = match kind {
+            _ if detail => ("Done".into(), true),
+            AGENTS if !self.unconnected().is_empty() => ("Connect all and continue".into(), true),
+            CEO => (format!("Send to {ceo}"), false),
+            BRING => (self.bring_label(), false),
+            DONE => match self.current_company() {
+                Some(company) => (format!("Open {}", company.name), true),
+                None => ("Open Loomfox".into(), true),
+            },
+            _ => ("Continue".into(), true),
         };
-        Some(
-            div()
-                .mt_1()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .text_xs()
-                .text_color(color)
-                .child(icon(glyph).size(px(13.0)).text_color(color))
-                .child(label),
-        )
+        let skip = (matches!(kind, COMPANY | CEO | BRING) && !detail).then(|| {
+            probed(
+                "setup-skip-step",
+                Button::new("setup-skip-step", "Skip for now")
+                    .variant(ButtonVariant::Ghost)
+                    .on_click(cx.listener(|this, _, window, cx| this.setup_skip_step(window, cx))),
+            )
+        });
+        let forward = div().flex().items_center().gap_2().children(skip).child(probed(
+            "setup-continue",
+            pill_button("setup-continue", primary, keys, cx.listener(|this, _, window, cx| this.setup_continue(window, cx))),
+        ));
+        div()
+            .pt_2()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(div().flex().children(back))
+            .child(forward)
     }
 
-    fn welcome_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if self.companies.is_empty() {
-            return div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(div().text_xs().text_color(theme.muted_foreground).child("Company name"))
-                .child(
-                    div().flex().gap_2().child(div().flex_1().child(self.onboarding.company_name.clone())).child(
-                        probed(
-                            "setup-create-company",
-                            Button::new("setup-create-company", "Create company")
-                                .on_click(cx.listener(|this, _, window, cx| this.create_company(window, cx))),
-                        ),
-                    ),
-                )
-                .into_any_element();
-        }
-        let current = self.company;
+    /// Step 1: the user's light (or a picture of their own), then their name.
+    fn name_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let light = self.onboarding.user_light.unwrap_or_default();
+        let forms = super::lights::Form::ALL.into_iter().enumerate().map(|(ix, form)| {
+            let on = light.form == form && self.onboarding.user_picture.is_none();
+            div()
+                .id(("setup-you-light", ix))
+                .flex_none()
+                .p(px(2.0))
+                .rounded(px(9.0))
+                .border_2()
+                .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .hover(|style| style.border_color(if on { brand::fox_orange() } else { theme.border }))
+                .child(super::lights::avatar(super::lights::Light { form, ..light }, 28.0))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.onboarding.user_light = Some(super::lights::Light { form, ..light });
+                    this.onboarding.user_picture = None;
+                    cx.notify();
+                }))
+        });
+        let hues = super::lights::HUES.into_iter().enumerate().map(|(ix, hue)| {
+            let on = light.hue == hue;
+            div()
+                .id(("setup-you-hue", ix))
+                .flex_none()
+                .size(px(20.0))
+                .p(px(2.0))
+                .rounded_full()
+                .border_2()
+                .border_color(if on { theme.foreground } else { gpui::transparent_black() })
+                .cursor_pointer()
+                .child(div().size_full().rounded_full().bg(super::lights::tint(hue, 0.62)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.onboarding.user_light = Some(super::lights::Light { hue, ..light });
+                    this.onboarding.user_picture = None;
+                    cx.notify();
+                }))
+        });
+        let picker = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-you-light-", &bounds))
+                    .children(forms),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-you-hue-", &bounds))
+                    .children(hues),
+            )
+            .child(div().ml(px(-8.0)).child(probed(
+                "setup-you-upload",
+                Button::new("setup-you-upload", "Upload a photo")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_user_picture(cx))),
+            )));
+        let first = self.first_name(cx);
         div()
             .flex()
             .flex_col()
-            .gap_1()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-company-", &bounds))
-            .children(self.companies.iter().enumerate().map(|(ix, company)| {
-                let selected = ix == current;
-                let projects = company.code_projects().count();
-                let foxes = company.foxes.len();
+            .gap(px(28.0))
+            .child(div().flex().items_center().gap_4().child(self.flow_avatar(88.0)).child(picker))
+            .child(
                 div()
-                    .id(("setup-company", ix))
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .p_3()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(if selected { brand::apricot() } else { theme.border })
-                    .cursor_pointer()
-                    .hover(|style| style.bg(brand::panel_raised()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.select_company(ix, window, cx)))
-                    .child(
-                        div()
-                            .size(px(32.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(8.0))
-                            .bg(brand::panel_raised())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(company.initials.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .child(div().font_weight(FontWeight::MEDIUM).child(company.name.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                                "{projects} project{} · {foxes} worker{}",
-                                if projects == 1 { "" } else { "s" },
-                                if foxes == 1 { "" } else { "s" }
-                            ))),
-                    )
-                    .when(selected, |this| this.child(icon(CHECK).size(px(16.0)).text_color(brand::apricot())))
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(div().text_size(px(15.0)).text_color(theme.muted_foreground).child("Welcome to Loomfox."))
+                    .child(headline("What should we", "call you?")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(mono_label("Your name", &self.mono, theme))
+                    .child(probed("setup-you-name", self.onboarding.user_name.clone()))
+                    .when(self.onboarding.name_from_mac, |this| {
+                        this.child(div().text_sm().text_color(theme.muted_foreground).child(
+                            "We filled this in from your Mac account. Type over it to change it.",
+                        ))
+                    }),
+            )
+            .children(first.map(|first| {
+                div()
+                    .flex()
+                    .gap_1()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("Your workers will report to")
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(format!("{first}.")))
             }))
             .into_any_element()
     }
 
+    /// Step 2: the company's name, its initials following what is typed.
+    fn company_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let fallback = match self.current_company() {
+            Some(company) => company.name.clone(),
+            None => self.default_company_name(cx),
+        };
+        let typed = self.onboarding.company_name.read(cx).text().trim().to_string();
+        let shown = if typed.is_empty() { fallback.clone() } else { typed };
+        let tile = div()
+            .flex_none()
+            .size(px(36.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.0))
+            .bg(theme.foreground)
+            .text_color(brand::ink())
+            .text_size(px(13.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(initials(&shown));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(headline("Name your", "company."))
+                    .child(div().text_size(px(15.0)).text_color(theme.muted_foreground).child(format!(
+                        "Your AI workers belong to it. No name yet? Skip for now and we’ll call it “{fallback}”."
+                    ))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(mono_label("Company name", &self.mono, theme))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(14.0))
+                            .px_4()
+                            .py_3()
+                            .rounded(px(10.0))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(brand::panel_raised())
+                            .child(tile)
+                            .child(div().flex_1().min_w_0().child(probed("setup-company-name", self.onboarding.company_name.clone()))),
+                    )
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("You can rename it any time.")),
+            )
+            .into_any_element()
+    }
+
+    /// Step 3: the user's light and name, then the two path cards.
+    fn path_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let title = match self.first_name(cx) {
+            Some(first) => headline("Nice to meet you,", &format!("{first}.")),
+            None => headline("Nice to meet", "you."),
+        };
+        let cards = div()
+            .flex()
+            .gap_4()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-path-", &bounds))
+            .children(SetupPath::ALL.into_iter().enumerate().map(|(ix, path)| self.path_card(ix, path, theme, cx)));
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(
+                div().flex().items_center().gap_5().child(self.flow_avatar(64.0)).child(
+                    div().flex().flex_col().gap(px(6.0)).child(title).child(
+                        div()
+                            .text_size(px(15.0))
+                            .text_color(theme.muted_foreground)
+                            .child("How will you use Loomfox? You can switch any time from the top bar."),
+                    ),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(mono_label("What brings you here?", &self.mono, theme))
+                    .child(cards),
+            )
+            .into_any_element()
+    }
+
+    /// A path card: its illustration, what it means, and a check that springs in when picked.
+    /// Hover lifts it 2px with a shadow; a press sinks the art a little.
+    fn path_card(&self, ix: usize, path: SetupPath, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.onboarding.path == Some(path);
+        let hovered = self.onboarding.path_hover == Some(ix);
+        let playback = if motion::reduced(cx) { SpringPlayback::Completed } else { SpringPlayback::Running };
+        let group = SharedString::from(format!("setup-path-card-{ix}"));
+        let art_w = CARD_W - 18.0;
+        let check = div()
+            .absolute()
+            .top(px(14.0))
+            .right(px(14.0))
+            .size(px(24.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .with_spring(
+                ("setup-path-check", ix),
+                SpringAnimation::new(motion::SPRING).to(selected).playback(playback),
+                |this, phase| {
+                    let t = phase.interpolate_clamped(0.0, 1.0);
+                    this.child(
+                        div()
+                            .size(px(24.0 * t))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(brand::fox_orange())
+                            .opacity(t)
+                            .child(icon(CHECK).size(px(14.0 * t)).text_color(brand::ink())),
+                    )
+                },
+            );
+        div()
+            .id(("setup-path", ix))
+            .group(group.clone())
+            .relative()
+            .w(px(CARD_W))
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(if selected { brand::fox_orange() } else { theme.border })
+            .bg(brand::panel_raised())
+            .cursor_pointer()
+            .active(|style| style.bg(brand::panel()))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                let now = if *hovered { Some(ix) } else { this.onboarding.path_hover.filter(|at| *at != ix) };
+                if now != this.onboarding.path_hover {
+                    this.onboarding.path_hover = now;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.choose_path(path, cx);
+                window.focus(&this.onboarding.focus, cx);
+            }))
+            .child(
+                div()
+                    .id(("setup-path-art", ix))
+                    .p(px(8.0))
+                    // Pressed: the art sinks about 3%, GPUI's stand-in for a 0.97 scale.
+                    .group_active(group, |style| style.p(px(11.0)))
+                    .child(illustrations::panel(path.art(), art_w, PATH_ART_H, None, cx)),
+            )
+            .child(
+                div()
+                    .px_4()
+                    .pt_1()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(path.title()))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(path.line())),
+            )
+            .child(check)
+            .with_spring(
+                ("setup-path-lift", ix),
+                SpringAnimation::new(motion::SPRING).to(hovered).playback(playback),
+                move |this, phase| {
+                    let t = phase.interpolate_clamped(0.0, 1.0);
+                    let mut shadows = vec![BoxShadow {
+                        color: hsla(0.0, 0.0, 0.0, 0.45 * t),
+                        offset: point(px(0.0), px(8.0 * t)),
+                        blur_radius: px(20.0 * t),
+                        spread_radius: px(0.0),
+                        inset: false,
+                    }];
+                    if selected {
+                        shadows.push(BoxShadow {
+                            color: brand::fox_orange().opacity(0.3),
+                            offset: point(px(0.0), px(0.0)),
+                            blur_radius: px(0.0),
+                            spread_radius: px(3.0),
+                            inset: false,
+                        });
+                    }
+                    this.top(px(-motion::LIFT * t)).shadow(shadows)
+                },
+            )
+            .into_any_element()
+    }
+
+    /// Step 4: one row per agent (Connected, Connect, Install with its panel, or Installing…),
+    /// the rest folded under More agents, and the line saying what Connect writes.
     fn agents_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(status) = &self.onboarding.status else { return checking(theme) };
+        let head = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title_line("Connect your AI agents"))
+            .child(div().text_color(theme.muted_foreground).child(
+                "Connecting teaches an agent the Loomfox skill, so it can take tasks from your workers and report back.",
+            ));
+        let Some(status) = &self.onboarding.status else {
+            return div().flex().flex_col().gap_5().child(head).child(checking(theme)).into_any_element();
+        };
         let recommended = status.recommended();
-        let (found, missing): (Vec<&AgentFound>, Vec<&AgentFound>) =
-            status.agents.iter().partition(|agent| agent.path.is_some());
-        let row = |agent: &AgentFound, cx: &mut Context<Self>| {
-            let installed = agent.path.is_some();
-            let detail = match (&agent.path, &agent.version) {
-                (Some(path), Some(version)) => format!("{version} · {}", status.short(path)),
-                (Some(path), None) => status.short(path),
-                (None, _) => "Not installed".into(),
-            };
-            let probe = format!("setup-agent-{}", agent.id);
+        // Installed agents and the recommended one; the rest wait under More agents.
+        let (shown, more): (Vec<&AgentFound>, Vec<&AgentFound>) =
+            status.agents.iter().partition(|agent| agent.path.is_some() || agent.id == recommended);
+        let mut rows: Vec<AnyElement> = shown.iter().map(|agent| self.agent_row(agent, recommended, theme, cx)).collect();
+        if self.onboarding.agents_more {
+            rows.extend(more.iter().map(|agent| self.agent_row(agent, recommended, theme, cx)));
+        }
+        let list = div()
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
+            .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                div().when(ix > 0, |this| this.border_t_1().border_color(theme.border)).child(row)
+            }));
+        let mono = |text: String| div().font_family(self.mono.clone()).text_color(theme.foreground).child(text);
+        // The startup file named is the one Connect writes to; with none found, Settings › Setup
+        // has the PATH line.
+        let rc = status.rc.as_ref().map(|_| status.rc_name());
+        let consent = div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(icon(TERMINAL).size(px(16.0)).flex_none().text_color(theme.muted_foreground))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(4.0))
+                    .child("Connecting also adds the")
+                    .child(mono("loomfox".into()))
+                    .map(|this| match rc {
+                        Some(rc) => this
+                            .child("command and one line to")
+                            .child(div().flex().child(mono(rc)).child("."))
+                            .child("Undo in Settings › Setup."),
+                        None => this.child("command. Put it on your PATH, or undo, in Settings › Setup."),
+                    }),
+            );
+        let more_button = (!more.is_empty()).then(|| {
+            let open = self.onboarding.agents_more;
+            let names: Vec<&str> = more.iter().take(3).map(|agent| agent.name.as_str()).collect();
+            let rest = more.len().saturating_sub(names.len());
+            let line =
+                if rest > 0 { format!("{} and {rest} more", names.join(", ")) } else { names.join(", ") };
             div()
+                .id("setup-more-agents")
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .text_sm()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.onboarding.agents_more = !this.onboarding.agents_more;
+                    cx.notify();
+                }))
+                .child(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(14.0)).text_color(theme.muted_foreground))
+                .child(div().font_weight(FontWeight::MEDIUM).child("More agents"))
+                .child(div().text_color(theme.muted_foreground).child(line))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(head)
+            .child(
+                crate::ui::scroll_area::ScrollArea::new("setup-agents")
+                    // Room for the Install panel under it while one is open.
+                    .max_h(px(if self.onboarding.install_open.is_some() { 230.0 } else { 320.0 }))
+                    .child(div().pr_2().child(list)),
+            )
+            .children(self.install_panel(theme, cx))
+            .child(consent)
+            .children(more_button.map(|button| probed("setup-more-agents", button)))
+            .into_any_element()
+    }
+
+    /// One agent's row on the agents step, with its install panel when open.
+    fn agent_row(&self, agent: &AgentFound, recommended: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = agent.id.clone();
+        let installed = agent.path.is_some();
+        let run = self.install.runs.get(&agent.id).map(|run| run.state.clone());
+        let installing = matches!(run, Some(RunState::Running | RunState::Checking));
+        let sub: (String, Hsla) = if installing {
+            ("Installing…".into(), brand::apricot())
+        } else if installed {
+            let version = agent.version.clone().unwrap_or_else(|| "Installed".into());
+            if agent.id == recommended {
+                (format!("{version} · Recommended"), brand::apricot())
+            } else if Target::by_agent(&agent.id).is_none() {
+                // No skills folder to teach: the command is how it works with Loomfox.
+                (format!("{version} · Uses the loomfox command"), theme.muted_foreground)
+            } else {
+                (version, theme.muted_foreground)
+            }
+        } else if matches!(run, Some(RunState::Failed)) {
+            ("The install didn't finish".into(), theme.destructive)
+        } else {
+            ("Not installed".into(), theme.muted_foreground)
+        };
+        let probe = format!("setup-agent-{}", agent.id);
+        let small = |label: &'static str, probe: String, cx: &mut Context<Self>, run: RowAction| {
+            probed(
+                probe.clone(),
+                Button::new(SharedString::from(probe), label)
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(move |this, _, window, cx| run(this, window, cx))),
+            )
+        };
+        let action: Option<AnyElement> = if installing {
+            None
+        } else if installed && self.connected(&agent.id) {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(icon(CHECK).size(px(15.0)).text_color(brand::success()))
+                    .child("Connected")
+                    .into_any_element(),
+            )
+        } else if installed {
+            let id = id.clone();
+            Some(small("Connect", format!("setup-connect-{}", agent.id), cx, Box::new(move |this, _, cx| this.connect_one(&id, cx))))
+        } else if self.onboarding.install_open.as_deref() == Some(agent.id.as_str()) {
+            None
+        } else if catalog::install_method(&agent.id).is_some() {
+            let id = id.clone();
+            Some(small(
+                "Install",
+                format!("setup-install-{}", agent.id),
+                cx,
+                Box::new(move |this, _, cx| {
+                    this.onboarding.install_open = Some(id.clone());
+                    if this.install.tools.is_none() {
+                        this.check_install_tools(cx);
+                    }
+                    cx.notify();
+                }),
+            ))
+        } else {
+            catalog::docs_url(&agent.id).map(|url| {
+                small("How to install", format!("setup-docs-{}", agent.id), cx, Box::new(move |this, _, cx| this.open_docs(url, cx)))
+            })
+        };
+        let row = div()
+            .h(px(56.0))
+            .px(px(14.0))
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(agent_mark(&agent.id, &agent.name, 32.0).when(!installed, |this| this.opacity(0.7)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(agent.name.clone()))
+                    .child(div().truncate().text_xs().font_family(self.mono.clone()).text_color(sub.1).child(sub.0)),
+            )
+            .children(action);
+        div()
+            .flex()
+            .flex_col()
+            .on_children_prepainted(move |bounds, _, _| crate::probe::record_all(&probe, &bounds))
+            .child(row)
+            .into_any_element()
+    }
+
+    /// The open Install panel under the agents: the exact command, what it needs, Install and
+    /// connect.
+    fn install_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let id = self.onboarding.install_open.clone()?;
+        let status = self.onboarding.status.as_ref()?;
+        let agent = status.agents.iter().find(|agent| agent.id == id)?;
+        catalog::install_method(&agent.id).map(|method| {
+                // What the command needs first, and whether this Mac has it.
+                let needs = method.needs.map(|needs| {
+                    let found = self.install.tools.as_ref().is_some_and(|tools| tools.get(needs.program()) == Some(&true));
+                    (needs, found)
+                });
+                let note = match needs {
+                    Some((catalog::Needs::Homebrew, true)) => "Uses Homebrew, found on this Mac".to_string(),
+                    Some((catalog::Needs::Node, true)) => "Uses npm, found on this Mac".to_string(),
+                    Some((catalog::Needs::Homebrew, false)) => "Needs Homebrew first (brew.sh)".to_string(),
+                    Some((catalog::Needs::Node, false)) => "Needs Node.js first (nodejs.org)".to_string(),
+                    None => String::new(),
+                };
+                let runnable = needs.is_none_or(|(_, found)| found);
+                let run_id = id.clone();
+                div()
+                    .w_full()
+                    .mr_2()
+                    .p(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(brand::panel_raised())
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Install {}", agent.name)))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                        "Loomfox runs this in a terminal you can watch, then connects {}.",
+                        agent.name
+                    )))
+                    .child(div().text_xs().font_family(self.mono.clone()).child(format!("$ {}", method.command)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(note))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(probed(
+                                        "setup-install-cancel",
+                                        Button::new("setup-install-cancel", "Cancel")
+                                            .variant(ButtonVariant::Ghost)
+                                            .size(ButtonSize::Sm)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.onboarding.install_open = None;
+                                                cx.notify();
+                                            })),
+                                    ))
+                                    .when(runnable, |this| this.child(probed(
+                                        "setup-install-run",
+                                        pill_button(
+                                            "setup-install-run",
+                                            "Install and connect".into(),
+                                            false,
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.install_and_connect(run_id.clone(), window, cx)
+                                            }),
+                                        ),
+                                    ))),
+                            ),
+                    )
+            })
+            .map(|panel| probed("setup-install-panel", panel))
+    }
+
+    /// Step 5, entrepreneur: the CEO, and what the user is building.
+    fn ceo_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (name, portrait, agent) = match self.ceo() {
+            Some((_, fox)) => (fox.name.clone(), fox.portrait.clone(), fox.agent.clone()),
+            None => (CEO_NAME.to_string(), None, String::new()),
+        };
+        let agent_name = self
+            .onboarding
+            .status
+            .as_ref()
+            .and_then(|status| status.agents.iter().find(|found| found.id == agent).map(|found| found.name.clone()))
+            .unwrap_or_else(|| "Claude Code".into());
+        let face = match &portrait {
+            Some(path) => super::foxes::fox_avatar(&name, Some(path), 72.0),
+            None => gpui::img(super::portraits::sample_image(CEO_PORTRAIT))
+                .flex_none()
+                .size(px(72.0))
+                .rounded(px(8.0))
+                .into_any_element(),
+        };
+        let chips = BRIEF_IDEAS.iter().enumerate().map(|(ix, (label, text))| {
+            let text = *text;
+            div()
+                .id(("setup-brief-idea", ix))
+                .px_3()
+                .py(px(6.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .text_sm()
+                .cursor_pointer()
+                .hover(|style| style.bg(brand::panel_raised()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.onboarding.brief.update(cx, |input, cx| input.prefill(text, cx));
+                    cx.notify();
+                }))
+                .child(*label)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(22.0))
+            .child(
+                div().flex().items_center().gap_4().child(face).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(headline(&format!("Meet {name},"), "your CEO."))
+                        .child(div().text_xs().font_family(self.mono.clone()).text_color(brand::apricot()).child(format!(
+                            "{CEO_ROLE} · reports to {} · runs on {agent_name}",
+                            self.first_name(cx).unwrap_or_else(|| "you".into())
+                        ))),
+                ),
+            )
+            .child(div().text_size(px(15.0)).text_color(theme.muted_foreground).child(format!(
+                "{name} already works here. Tell {name} what you’re building, and {name} will put together a team for you. Nobody is hired until you approve."
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("What are you building?"))
+                    .child(probed("setup-brief", self.onboarding.brief.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-brief-idea-", &bounds))
+                            .children(chips),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// Step 5, coder: the skills and memory found on this Mac, each checked, linked or copied.
+    fn bring_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let head = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(title_line("Bring your skills and memory"))
+            .child(div().text_color(theme.muted_foreground).child(
+                "We found these on this Mac. Every agent you run in Loomfox gets them, and your originals stay where they are.",
+            ));
+        let Some(status) = &self.onboarding.status else {
+            return div().flex().flex_col().gap_5().child(head).child(checking(theme)).into_any_element();
+        };
+        let rows = status.bring.iter().enumerate().map(|(ix, source)| {
+            let on = !self.onboarding.bring_off.contains(&ix);
+            let lead = if source.agent.is_empty() {
+                div()
+                    .flex_none()
+                    .size(px(30.0))
+                    .rounded(px(6.0))
+                    .bg(theme.accent)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(FOLDER).size(px(16.0)).text_color(theme.foreground))
+                    .into_any_element()
+            } else {
+                agent_mark(source.agent, source.title, 30.0).into_any_element()
+            };
+            let toggle = move |this: &mut Self, cx: &mut Context<Self>| {
+                if let Some(at) = this.onboarding.bring_off.iter().position(|off| *off == ix) {
+                    this.onboarding.bring_off.remove(at);
+                } else {
+                    this.onboarding.bring_off.push(ix);
+                }
+                cx.notify();
+            };
+            div()
+                .id(("setup-bring", ix))
+                .px(px(14.0))
+                .py_3()
                 .flex()
                 .items_center()
                 .gap_3()
-                .py(px(7.0))
-                .border_b_1()
-                .border_color(theme.border)
-                .on_children_prepainted(move |bounds, _, _| crate::probe::record_all(&probe, &bounds))
-                .child(agent_mark(&agent.id, &agent.name, 22.0).when(!installed, |this| this.opacity(0.55)))
+                .cursor_pointer()
+                .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
+                .on_click(cx.listener(move |this, _, _, cx| toggle(this, cx)))
+                .child(Checkbox::new(("setup-bring-check", ix), on))
+                .child(lead)
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
+                        .child(div().font_weight(FontWeight::MEDIUM).child(source.title))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().font_weight(FontWeight::MEDIUM).child(agent.name.clone()))
-                                .when(agent.id == recommended, |this| {
-                                    this.child(
-                                        div()
-                                            .px(px(6.0))
-                                            .rounded(px(4.0))
-                                            .bg(brand::panel_raised())
-                                            .text_xs()
-                                            .text_color(brand::apricot())
-                                            .child("Recommended"),
-                                    )
-                                }),
-                        )
-                        .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(detail)),
+                                .truncate()
+                                .text_xs()
+                                .font_family(self.mono.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(source.shown.clone()),
+                        ),
                 )
-                .when(installed, |this| this.child(icon(CHECK).size(px(15.0)).text_color(brand::success())))
-                .when(!installed, |this| this.child(self.install_control("setup", &agent.id, theme, cx)))
+                .child(div().flex_none().text_sm().text_color(theme.muted_foreground).child(source.count()))
                 .into_any_element()
+        });
+        let rows: Vec<AnyElement> = rows.collect();
+        let copy = self.onboarding.bring_copy;
+        let segment = |label: &'static str, on: bool, value: bool, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(format!("setup-bring-{}", label.to_lowercase())))
+                .px_3()
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .when(on, |this| this.bg(theme.accent))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.onboarding.bring_copy = value;
+                    cx.notify();
+                }))
+                .child(label)
         };
-        let mut rows: Vec<AnyElement> = Vec::new();
-        if found.is_empty() {
-            rows.push(
+        let modes = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
                 div()
-                    .pb_2()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        "No agents found on your PATH yet. Install one, then come back; you can also continue without.",
-                    )
-                    .into_any_element(),
-            );
-        }
-        rows.extend(found.iter().map(|agent| row(agent, cx)));
-        if !missing.is_empty() {
-            rows.push(
+                    .flex()
+                    .p(px(3.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-bring-mode-", &bounds))
+                    .child(segment("Link", !copy, false, cx))
+                    .child(segment("Copy", copy, true, cx)),
+            )
+            .child(div().flex_1().min_w_0().text_sm().text_color(theme.muted_foreground).child(if copy {
+                "Copies are Loomfox’s own; edits to the originals won’t carry over."
+            } else {
+                "Recommended. Linked skills stay in sync when you update the originals."
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .child(head)
+            .child(
                 div()
-                    .pt_3()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Not installed")
-                    .into_any_element(),
-            );
-            rows.extend(missing.iter().map(|agent| row(agent, cx)));
-        }
-        crate::ui::scroll_area::ScrollArea::new("setup-agents")
-            .max_h(px(420.0))
-            .child(div().pr_4().flex().flex_col().children(rows))
+                    .flex()
+                    .flex_col()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel_raised())
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-bring-", &bounds))
+                    .children(rows),
+            )
+            .child(modes)
             .into_any_element()
     }
 
@@ -935,14 +2480,17 @@ impl Shell {
                             None,
                             theme,
                         ))
+                        // The line on its own row, its buttons under it, so nothing runs past
+                        // the column.
                         .child(
                             div()
                                 .ml(px(28.0))
                                 .flex()
-                                .items_center()
+                                .flex_col()
+                                .items_start()
                                 .gap_2()
                                 .child(code_line(&status.line, self.mono.clone(), theme))
-                                .child(probed(
+                                .child(div().flex().flex_wrap().items_center().gap_2().child(probed(
                                     "setup-copy-line",
                                     Button::new(
                                         "setup-copy-line",
@@ -953,7 +2501,7 @@ impl Shell {
                                     .leading(icon(COPY).size(px(13.0)).text_color(theme.muted_foreground))
                                     .on_click(cx.listener(|this, _, _, cx| this.copy_path_line(cx))),
                                 ))
-                                .children(add.filter(|_| !status.rc_has_block)),
+                                .children(add.filter(|_| !status.rc_has_block))),
                         )
                         .into_any_element(),
                 );
@@ -1061,110 +2609,111 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Done: what is ready, and only that: the company, the connected agents, then the CEO
+    /// (entrepreneur) or the skills brought in (coder).
     fn done_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let summary = (0..DONE).map(|step| {
-            let done = self.step_done(step).unwrap_or(false);
-            let text = match step {
-                WELCOME => {
-                    self.current_company().map(|company| company.name.clone()).unwrap_or_else(|| "No company".into())
-                },
-                AGENTS => {
-                    let names: Vec<String> = self
-                        .onboarding
-                        .status
-                        .iter()
-                        .flat_map(|status| status.found().map(|agent| agent.name.clone()))
-                        .collect();
-                    if names.is_empty() { "None found".into() } else { names.join(", ") }
-                },
-                WORKER | PROJECT if done => {
-                    let company = self.current_company();
-                    let names: Vec<String> = if step == WORKER {
-                        company.map(|c| c.profiles.iter().map(|fox| fox.name.clone()).collect()).unwrap_or_default()
+        let company = self.current_company();
+        let mode = self.onboarding.path.unwrap_or(SetupPath::Entrepreneur);
+        let connected: Vec<&AgentFound> = self
+            .onboarding
+            .status
+            .iter()
+            .flat_map(|status| status.found())
+            .filter(|agent| self.connected(&agent.id))
+            .collect();
+        let row = |lead: AnyElement, title: String, detail: AnyElement| {
+            div()
+                .px_4()
+                .py_3()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().flex_none().w(px(48.0)).flex().justify_center().child(lead))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(detail),
+                )
+                .into_any_element()
+        };
+        let muted = |text: String| div().truncate().text_sm().text_color(theme.muted_foreground).child(text).into_any_element();
+        let mut rows = Vec::new();
+        if let Some(company) = company {
+            let tile = div()
+                .size(px(32.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .bg(theme.foreground)
+                .text_color(brand::ink())
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(company.initials.clone());
+            rows.push(row(tile.into_any_element(), company.name.clone(), muted(format!("Opens in {}", mode.mode_name()))));
+        }
+        if !connected.is_empty() {
+            let marks = div()
+                .flex()
+                .gap(px(2.0))
+                .children(connected.iter().take(3).map(|agent| agent_mark(&agent.id, &agent.name, 14.0)));
+            let names: Vec<&str> = connected.iter().map(|agent| agent.name.as_str()).collect();
+            rows.push(row(marks.into_any_element(), and_list(&names), muted("Ready on this Mac".into())));
+        }
+        match mode {
+            SetupPath::Entrepreneur => {
+                if let Some((_, fox)) = self.ceo() {
+                    let line = if self.ceo_brief().is_some() {
+                        format!("{CEO_ROLE} · has your brief")
                     } else {
-                        company.map(|c| c.projects.iter().map(|p| p.name.clone()).collect()).unwrap_or_default()
+                        format!("{CEO_ROLE} · waiting for your direction")
                     };
-                    names.join(", ")
-                },
-                CLI if done => "loomfox is on your PATH".into(),
-                SKILLS if done => "Installed for your agents".into(),
-                _ if self.step_skipped(step) => "Skipped".into(),
-                _ => "Needs action".into(),
-            };
-            check_row(STEPS[step], done, text, None, theme)
-        });
+                    rows.push(row(
+                        super::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 32.0),
+                        fox.name.clone(),
+                        div().text_xs().font_family(self.mono.clone()).text_color(brand::apricot()).child(line).into_any_element(),
+                    ));
+                }
+            },
+            SetupPath::Coder => {
+                if let Some(brought) = &self.onboarding.brought {
+                    rows.push(row(
+                        icon(FOLDER).size(px(18.0)).text_color(brand::apricot()).into_any_element(),
+                        "Your skills and memory".into(),
+                        muted(brought.clone()),
+                    ));
+                }
+            },
+        }
+        let title = match self.first_name(cx) {
+            Some(first) => headline(&format!("You’re set, {first}."), "In good paws."),
+            None => headline("You’re set.", "In good paws."),
+        };
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .children(summary)
-            .when(self.can_try(), |this| {
+            .gap_6()
+            .child(title)
+            .when(!rows.is_empty(), |this| {
                 this.child(
                     div()
-                        .pt_2()
                         .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(probed(
-                            "setup-try",
-                            Button::new("setup-try", "Try it")
-                                .variant(ButtonVariant::Outline)
-                                .leading(icon(TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
-                                .on_click(cx.listener(|this, _, window, cx| this.try_it(window, cx))),
-                        ))
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!("Opens Claude Code with “{TRY_PROMPT}”.")),
-                        ),
+                        .flex_col()
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(brand::panel_raised())
+                        .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                            div().when(ix > 0, |this| this.border_t_1().border_color(theme.border)).child(row)
+                        })),
                 )
             })
             .into_any_element()
-    }
-
-    /// Set up later · Back · Continue (⌘↵).
-    fn setup_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let step = self.onboarding.step;
-        let primary = if step == DONE { "Open Loomfox" } else { "Continue" };
-        div()
-            .flex_none()
-            .h(px(64.0))
-            .px_6()
-            .flex()
-            .items_center()
-            .border_t_1()
-            .border_color(theme.border)
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-footer-", &bounds))
-            .child(div().flex_1().flex().when(step != DONE, |this| {
-                this.child(probed(
-                    "setup-later",
-                    Button::new("setup-later", "Set up later")
-                        .variant(ButtonVariant::Ghost)
-                        .on_click(cx.listener(|this, _, window, cx| this.finish_setup("completed", window, cx))),
-                ))
-            }))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(step > 0, |this| {
-                        this.child(probed(
-                            "setup-back",
-                            Button::new("setup-back", "Back")
-                                .variant(ButtonVariant::Outline)
-                                .leading(icon(ARROW_LEFT).size(px(14.0)).text_color(theme.muted_foreground))
-                                .on_click(cx.listener(|this, _, window, cx| this.setup_back(window, cx))),
-                        ))
-                    })
-                    .child(probed(
-                        "setup-continue",
-                        Button::new("setup-continue", primary)
-                            .trailing(div().text_xs().opacity(0.7).child("⌘↵"))
-                            .on_click(cx.listener(|this, _, window, cx| this.setup_continue(window, cx))),
-                    )),
-            )
     }
 
     fn skip_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1448,6 +2997,16 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_setup(step, window, cx))),
             )
         };
+        // Undo for what Connect wrote: only Loomfox's own link, block and untouched skill.
+        let remove = |id: &'static str, on_click: ClickAction| {
+            probed(
+                id,
+                Button::new(id, "Remove").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(on_click),
+            )
+        };
+        let pair = |a: Option<AnyElement>, b: Option<AnyElement>| {
+            div().flex().items_center().gap_1().children(a).children(b).into_any_element()
+        };
         let company =
             self.current_company().map(|company| company.name.clone()).unwrap_or_else(|| "No company yet".into());
         let agents: Vec<String> = status
@@ -1464,12 +3023,34 @@ impl Shell {
         };
         let skills: Vec<String> =
             status.skills.iter().map(|row| format!("{}: {}", row.target.name, row.state.label())).collect();
+        let path = self.saved_path();
+        let paths = div()
+            .flex()
+            .gap_1()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("settings-setup-path-", &bounds))
+            .children(SetupPath::ALL.into_iter().map(|choice| {
+                Button::new(SharedString::from(format!("settings-setup-path-{}", choice.key())), choice.mode_name())
+                    .variant(if path == Some(choice) { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_path(choice, cx)))
+            }))
+            .into_any_element();
         let rows = vec![
+            check_row(
+                "Opens in",
+                path.is_some(),
+                match path {
+                    Some(path) => format!("{} when Loomfox starts and after setup", path.mode_name()),
+                    None => "Code when Loomfox starts".into(),
+                },
+                Some(paths),
+                theme,
+            ),
             check_row(
                 "Company",
                 !self.companies.is_empty(),
                 company,
-                Some(open("settings-setup-company", "Change", WELCOME, cx)),
+                Some(open("settings-setup-company", "Change", COMPANY, cx)),
                 theme,
             ),
             check_row(
@@ -1483,16 +3064,28 @@ impl Shell {
                 "Command line",
                 status.cli_done(),
                 cli,
-                (!status.cli_done()).then(|| open("settings-setup-cli", "Set up", CLI, cx)),
+                Some(pair(
+                    (!status.cli_done()).then(|| open("settings-setup-cli", "Set up", CLI, cx)),
+                    (status.link == CliLink::Linked || status.rc_has_block).then(|| {
+                        remove("settings-setup-cli-remove", Box::new(cx.listener(|this, _, _, cx| this.remove_cli(cx))))
+                    }),
+                )),
                 theme,
             ),
             check_row(
                 "Skills",
                 status.skills_done(),
                 skills.join(" · "),
-                (!status.skills_done()).then(|| {
-                    open("settings-setup-skills", if status.skill_update() { "Update" } else { "Install" }, SKILLS, cx)
-                }),
+                Some(pair(
+                    (!status.skills_done()).then(|| {
+                        open("settings-setup-skills", if status.skill_update() { "Update" } else { "Install" }, SKILLS, cx)
+                    }),
+                    status
+                        .skills
+                        .iter()
+                        .any(|row| matches!(row.state, SkillState::Current | SkillState::Outdated(_)))
+                        .then(|| remove("settings-setup-skills-remove", Box::new(cx.listener(|this, _, _, cx| this.remove_skills(cx))))),
+                )),
                 theme,
             ),
         ];
@@ -1503,13 +3096,16 @@ impl Shell {
             .pt_2()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("settings-setup-row-", &bounds))
             .children(rows)
+            .children(self.onboarding.message.clone().filter(|_| !self.onboarding.open).map(|(ok, text)| {
+                div().text_sm().text_color(if ok { theme.muted_foreground } else { theme.destructive }).child(text)
+            }))
             .child(
                 div().pt_1().child(probed(
                     "settings-setup-again",
                     Button::new("settings-setup-again", "Run setup again")
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_setup(WELCOME, window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.open_setup(NAME, window, cx))),
                 )),
             )
             .into_any_element()
@@ -1530,13 +3126,163 @@ pub(super) fn probed(name: impl Into<String>, element: impl IntoElement) -> AnyE
         .into_any_element()
 }
 
+/// Each step's illustration and its size, none used twice. The name step and the path step
+/// have none (the path cards carry their own), nor the skill shown on its own.
+fn step_art(kind: usize) -> Option<(Art, f32, f32)> {
+    match kind {
+        NAME | PATH | SKILLS => None,
+        COMPANY => Some((Art::Welcome, ART_W, ART_H)),
+        AGENTS => Some((Art::Agents, ART_W, ART_H)),
+        CEO => Some((Art::Hire, ART_W, ART_H)),
+        BRING => Some((Art::Skills, ART_W, ART_H)),
+        CLI => Some((Art::Empty, 280.0, 280.0)),
+        _ => Some((Art::Done, ART_W, ART_H)),
+    }
+}
+
+/// A step's headline: its words, then the phrase in orange italics (the view's one highlight).
+fn headline(lead: &str, accent: &str) -> Div {
+    div()
+        .font_family(crate::fonts::headline())
+        .flex()
+        .flex_wrap()
+        .items_baseline()
+        .gap_x(px(10.0))
+        .text_size(px(40.0))
+        .line_height(px(44.0))
+        .font_weight(FontWeight::NORMAL)
+        .child(lead.to_string())
+        .child(div().italic().text_color(brand::fox_orange()).child(accent.to_string()))
+}
+
+/// The plainer headline of the working steps (agents, skills).
+fn title_line(title: &str) -> Div {
+    div().text_size(px(28.0)).line_height(px(32.0)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())
+}
+
+/// A small label in capitals, in the mono face: "YOUR NAME", "STEP 2 OF 6 · YOUR COMPANY".
+fn mono_label(text: &str, mono: &SharedString, theme: &Theme) -> Div {
+    div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text.to_uppercase())
+}
+
+/// The flow's main button: a chalk pill, with ⌘↵ after it when `keys`.
+pub(super) fn pill_button(
+    id: &'static str,
+    label: String,
+    keys: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_5()
+        .py(px(9.0))
+        .rounded_full()
+        .bg(hsla(30.0 / 360.0, 0.08, 0.96, 1.0))
+        .text_color(hsla(0.0, 0.0, 0.04, 1.0))
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(|style| style.bg(hsla(30.0 / 360.0, 0.08, 0.88, 1.0)))
+        .active(|style| style.opacity(0.85))
+        .on_click(on_click)
+        .child(label)
+        .when(keys, |this| this.child(div().text_xs().opacity(0.6).child("⌘↵")))
+}
+
+/// "Claude Code", "Claude Code and Codex", "Claude Code, Codex and Gemini CLI".
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The Mac account's full name (`LOOMFOX_FULL_NAME` in checks), read once: the first step's
+/// name, and from it the first company's. Never the login short name, which is often a handle.
+fn mac_full_name() -> String {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(full_user_name).clone()
+}
+
+/// Reads the full name off the UI thread, once, so the first step never waits on it.
+pub(super) fn prime_default_company_name() {
+    std::thread::spawn(mac_full_name);
+}
+
+fn full_user_name() -> String {
+    if let Some(name) = std::env::var_os("LOOMFOX_FULL_NAME") {
+        return name.to_string_lossy().into_owned();
+    }
+    if cfg!(test) || cfg!(feature = "screenshot") {
+        return String::new();
+    }
+    // What NSFullUserName() returns: the account's full name.
+    std::process::Command::new("/usr/bin/id")
+        .arg("-F")
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+        .unwrap_or_default()
+}
+
+/// "Mary Ann Lee" → "Mary's company"; no name → "My company".
+fn company_name_for(full_name: &str) -> String {
+    match full_name.split_whitespace().next() {
+        Some(first) => format!("{first}'s company"),
+        None => "My company".into(),
+    }
+}
+
+/// The name typed in Rename, or the default when it was left empty.
+fn chosen_company_name(typed: &str, default: &str) -> String {
+    let typed = typed.trim();
+    if typed.is_empty() { default.to_string() } else { typed.to_string() }
+}
+
+/// "Alex's company" → "AC".
+fn initials(name: &str) -> String {
+    name.split_whitespace().take(2).filter_map(|word| word.chars().next()).flat_map(char::to_uppercase).collect()
+}
+
+/// "1 project", "2 projects".
+fn plural(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
+/// "2 projects · 1 worker", leaving out what there is none of; None for an empty company.
+#[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+pub(super) fn company_counts(projects: usize, workers: usize) -> Option<String> {
+    let parts: Vec<String> = [(projects, "project"), (workers, "worker")]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, one)| plural(count, one))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// Whether a label shows a zero count ("0 workers", "Doing 0") or says there is nothing.
+#[cfg_attr(not(any(test, feature = "screenshot")), allow(dead_code))]
+pub(super) fn shows_zero(label: &str) -> bool {
+    let lower = label.to_lowercase();
+    lower.split(|ch: char| ch.is_whitespace() || ch == '·' || ch == '/').any(|word| word == "0" || word == "$0.00")
+        || lower.contains("no tasks")
+        || lower.contains("nothing")
+}
+
 fn checking(theme: &Theme) -> AnyElement {
     div().text_sm().text_color(theme.muted_foreground).child("Checking…").into_any_element()
 }
 
 /// ✓ or ! · label · text · an optional action at the end.
 fn check_row(label: &str, done: bool, text: String, action: Option<AnyElement>, theme: &Theme) -> AnyElement {
-    let (glyph, color): (&[u8], Hsla) = if done { (CHECK, brand::success()) } else { (CIRCLE_ALERT, brand::apricot()) };
+    // Not done yet is quiet: an empty circle, never an alert.
+    let (glyph, color): (&[u8], Hsla) =
+        if done { (CHECK, brand::success()) } else { (CIRCLE_DASHED, theme.muted_foreground) };
     div()
         .flex()
         .items_start()
@@ -1573,6 +3319,119 @@ fn code_line(text: &str, mono: SharedString, theme: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_company_is_named_for_the_user() {
+        assert_eq!(company_name_for("Hyungsuk Kang"), "Hyungsuk's company");
+        assert_eq!(company_name_for("Mary Ann Lee"), "Mary's company");
+        assert_eq!(company_name_for("  Alex  "), "Alex's company");
+        assert_eq!(company_name_for(""), "My company");
+        assert_eq!(company_name_for("   "), "My company");
+        assert_eq!(initials("Alex's company"), "AC");
+    }
+
+    #[test]
+    fn rename_keeps_the_default_until_a_name_is_typed() {
+        assert_eq!(chosen_company_name("", "Alex's company"), "Alex's company");
+        assert_eq!(chosen_company_name("   ", "Alex's company"), "Alex's company");
+        assert_eq!(chosen_company_name(" Den Labs ", "Alex's company"), "Den Labs");
+    }
+
+    #[test]
+    fn labels_never_show_zero_counts() {
+        assert_eq!(company_counts(0, 0), None);
+        assert_eq!(company_counts(2, 1).as_deref(), Some("2 projects · 1 worker"));
+        assert!(shows_zero("0 code projects · 0 workers"));
+        assert!(shows_zero("Doing 0 · Review 0"));
+        assert!(shows_zero("Needs a look: nothing"));
+        assert!(!shows_zero("10 workers · 1 working"));
+        assert!(!shows_zero("Doing 2"));
+    }
+
+    #[test]
+    fn the_company_default_follows_the_name() {
+        assert_eq!(chosen_company_name("", &company_name_for("Alex Kim")), "Alex's company");
+        assert_eq!(chosen_company_name("", &company_name_for("")), "My company");
+        assert_eq!(chosen_company_name("Den Labs", &company_name_for("Alex Kim")), "Den Labs");
+    }
+
+    /// A fixture home: two library skills (one also linked from Claude Code's folder), one
+    /// Claude-only skill, Loomfox's own skill, and CLAUDE.md.
+    fn fixture_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let skill = |dir: &Path, name: &str| {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join("SKILL.md"), format!("---\nname: {name}\n---\n")).unwrap();
+        };
+        let library = home.path().join(".agents/skills");
+        skill(&library, "review");
+        skill(&library, "deploy");
+        let claude = Target::by_agent("claude").unwrap().root(home.path());
+        std::fs::create_dir_all(&claude).unwrap();
+        std::os::unix::fs::symlink(library.join("review"), claude.join("review")).unwrap();
+        skill(&claude, "notes");
+        skill(&claude, agent_skill::NAME);
+        std::fs::write(claude.parent().unwrap().join("CLAUDE.md"), "Be brief.\n").unwrap();
+        home
+    }
+
+    #[test]
+    fn the_scan_lists_each_skill_once_and_only_places_with_something() {
+        let home = fixture_home();
+        let found = scan_bring(home.path());
+        let titles: Vec<&str> = found.iter().map(|source| source.title).collect();
+        assert_eq!(titles, ["Shared skills (skills.sh)", "Claude Code skills", "Memory and instructions"]);
+        assert_eq!(found[0].count(), "2 skills");
+        // The link into the library counts there; Loomfox's own skill not at all.
+        assert_eq!(found[1].count(), "1 skill");
+        assert_eq!(found[2].count(), "1 file");
+        assert!(scan_bring(tempfile::tempdir().unwrap().path()).is_empty());
+    }
+
+    #[test]
+    fn bringing_in_links_into_loomfox_and_leaves_the_originals() {
+        let home = fixture_home();
+        let found = scan_bring(home.path());
+        let chosen: Vec<&BringSource> = found.iter().collect();
+        let (brought, errors) = bring_in(home.path(), &chosen, false);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(brought, 4);
+        let level = home.path().join(".loomfox");
+        let review = std::fs::read_link(level.join("skills/review")).unwrap();
+        assert_eq!(review, home.path().join(".agents/skills/review").canonicalize().unwrap());
+        assert!(std::fs::symlink_metadata(level.join("memories/CLAUDE.md")).unwrap().file_type().is_symlink());
+        assert!(home.path().join(".agents/skills/review/SKILL.md").is_file());
+        // Again: nothing new, nothing refused.
+        let (again, errors) = bring_in(home.path(), &chosen, false);
+        assert_eq!((again, errors.len()), (1, 0));
+    }
+
+    #[test]
+    fn copies_are_loomfoxs_own() {
+        let home = fixture_home();
+        let found = scan_bring(home.path());
+        let (brought, errors) = bring_in(home.path(), &[&found[1]], true);
+        assert_eq!((brought, errors.len()), (1, 0));
+        let notes = home.path().join(".loomfox/skills/notes");
+        assert!(!std::fs::symlink_metadata(&notes).unwrap().file_type().is_symlink());
+        assert!(notes.join("SKILL.md").is_file());
+    }
+
+    #[test]
+    fn and_lists_read_as_english() {
+        assert_eq!(and_list(&[]), "");
+        assert_eq!(and_list(&["Codex"]), "Codex");
+        assert_eq!(and_list(&["Claude Code", "Codex"]), "Claude Code and Codex");
+        assert_eq!(and_list(&["Claude Code", "Codex", "Gemini CLI"]), "Claude Code, Codex and Gemini CLI");
+    }
+
+    #[test]
+    fn the_brief_lives_in_the_ceos_memory() {
+        assert_eq!(
+            brief_path(Path::new("/c"), "morgan"),
+            Path::new("/c/foxes/morgan/memories/brief.md")
+        );
+    }
 
     #[test]
     fn setup_never_runs_or_writes_in_tests() {

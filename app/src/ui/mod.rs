@@ -12,6 +12,7 @@ pub mod dropdown_menu;
 pub mod input;
 pub mod kbd;
 pub mod label;
+pub mod motion;
 pub mod popover;
 pub mod progress;
 pub mod scroll_area;

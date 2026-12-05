@@ -6,6 +6,10 @@ use std::borrow::Cow;
 use gpui::{App, SharedString};
 
 pub const SANS: &str = "Inter";
+/// The headlines' serif: Georgia, which ships with macOS; never bundled.
+const SERIF: &str = "Georgia";
+/// What headlines use, found once at start: Georgia if the system has it, else Inter.
+static HEADLINE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 /// The brandbook's code font, used when it is installed.
 const PREFERRED_MONO: &str = "IBM Plex Mono";
 const BUNDLED_MONO: &str = "JetBrains Mono";
@@ -22,6 +26,13 @@ pub fn load(cx: &App) {
     if let Err(error) = cx.text_system().add_fonts(fonts) {
         eprintln!("loomfox: failed to load bundled fonts: {error:#}");
     }
+    let installed = cx.text_system().all_font_names();
+    let _ = HEADLINE.set(if installed.iter().any(|name| name == SERIF) { SERIF } else { SANS });
+}
+
+/// The headline family: Georgia, else Inter (its italic set by `.italic()` either way).
+pub fn headline() -> &'static str {
+    HEADLINE.get().copied().unwrap_or(SANS)
 }
 
 /// IBM Plex Mono if the system has it, else the bundled JetBrains Mono.

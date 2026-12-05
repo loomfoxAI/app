@@ -206,7 +206,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             item("New Project…", NewProject),
             item("Add Folder…", AddFolder),
-            item("New Worker…", NewWorker),
+            item("Hire Worker…", NewWorker),
             item("New Company…", NewCompany),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Open Recent").items(recent).disabled(state.recent.is_empty())),

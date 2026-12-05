@@ -311,6 +311,20 @@ pub fn create_company(globe: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// Renames the company at `dir` (its `company.toml` name; the folder keeps its id). Refuses a
+/// name another company in the same globe has.
+pub fn rename_company(dir: &Path, name: &str) -> Result<(), String> {
+    let companies = dir.parent().ok_or("That company has no globe.")?;
+    let others: Vec<String> = subdirs(companies)
+        .into_iter()
+        .filter(|(_, path)| path != dir)
+        .map(|(id, path)| crate::read_toml_str(&path.join("company.toml"), "name").unwrap_or(id))
+        .collect();
+    let name = fox::validate_display_name(name, &others)
+        .map_err(|error| error.replace("a worker called", "a company called"))?;
+    fox::set_top_level(&dir.join("company.toml"), "name", &name)
+}
+
 /// The `projects/discovery` folder project older versions made in every company: moved to
 /// `trash` when it is exactly as made (its `project.toml`, empty `tasks/` and `sessions/`),
 /// else left as an ordinary project the user can remove. Returns where it went, if it moved.
@@ -391,6 +405,19 @@ pub(crate) mod tests {
     }
 
     /// The discovery project as older versions made it.
+    #[test]
+    fn a_company_is_renamed_in_place_but_never_to_another_companys_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let globe = dir.path().join("globes/me");
+        let first = create_company(&globe, "Sam's company").unwrap();
+        create_company(&globe, "Harbor").unwrap();
+        rename_company(&first, "Kiln and Co").unwrap();
+        assert_eq!(crate::read_toml_str(&first.join("company.toml"), "name").as_deref(), Some("Kiln and Co"));
+        assert!(rename_company(&first, "Harbor").unwrap_err().contains("company called"));
+        // The folder keeps its id.
+        assert!(first.is_dir());
+    }
+
     fn old_discovery(company: &Path) -> PathBuf {
         let dir = company.join("projects/discovery");
         for sub in ["tasks", "sessions"] {

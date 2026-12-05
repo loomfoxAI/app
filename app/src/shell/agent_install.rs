@@ -53,6 +53,13 @@ pub(super) enum RunState {
     Failed,
 }
 
+/// An install control's pieces: see [`Shell::install_parts`].
+pub(super) struct InstallParts {
+    pub main: Option<AnyElement>,
+    pub docs: Option<AnyElement>,
+    pub note: Option<AnyElement>,
+}
+
 /// What a "Not installed" row offers for an agent.
 enum Offer {
     /// Its install method, ready to run.
@@ -183,7 +190,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn start_install(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_install(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.install.confirm = None;
         let (Some(spec), Some(method)) = (self.install_spec(&id), catalog::install_method(&id)) else { return };
         let script = match script_for(&method) {
@@ -245,6 +252,21 @@ impl Shell {
     /// What a "Not installed" row shows on its right: Install (or what its method needs, or
     /// Installing…, or that it didn't finish) and How to install. Probes are `{place}-…-{id}`.
     pub(super) fn install_control(&self, place: &str, id: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let parts = self.install_parts(place, id, theme, cx);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .children(parts.note)
+            .children(parts.main)
+            .children(parts.docs)
+            .into_any_element()
+    }
+
+    /// The pieces of [`Self::install_control`], for layouts that place them apart (the setup
+    /// flow's agent cards): the action, "How to install" (until installed) and why the last
+    /// install didn't finish.
+    pub(super) fn install_parts(&self, place: &str, id: &str, theme: &Theme, cx: &mut Context<Self>) -> InstallParts {
         let docs = catalog::docs_url(id);
         let docs_link = docs.map(|url| {
             probed(
@@ -267,6 +289,7 @@ impl Shell {
             )
         };
         let state = self.install.runs.get(id).map(|run| run.state.clone());
+        let mut note = None;
         let main: Option<AnyElement> = match state {
             Some(RunState::Running | RunState::Checking) => {
                 let target = id.to_string();
@@ -298,26 +321,20 @@ impl Shell {
             ),
             Some(RunState::Failed) => {
                 let target = id.to_string();
-                Some(
+                note = Some(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{place}-failed-{id}")))
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(theme.destructive)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.install.shown = Some(target.clone());
-                                    cx.notify();
-                                }))
-                                .child("Install didn't finish — see the terminal"),
-                        )
-                        .child(open("Install", ButtonVariant::Outline, cx))
+                        .id(SharedString::from(format!("{place}-failed-{id}")))
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(theme.destructive)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.install.shown = Some(target.clone());
+                            cx.notify();
+                        }))
+                        .child("Install didn't finish — see the terminal")
                         .into_any_element(),
-                )
+                );
+                Some(open("Install", ButtonVariant::Outline, cx))
             },
             None => match self.offer(id) {
                 Offer::Install => Some(open("Install", ButtonVariant::Outline, cx)),
@@ -336,13 +353,7 @@ impl Shell {
             },
         };
         let finished = matches!(self.install.runs.get(id).map(|run| &run.state), Some(RunState::Done(_)));
-        div()
-            .flex()
-            .items_center()
-            .gap_1()
-            .children(main)
-            .when(!finished, |this| this.children(docs_link))
-            .into_any_element()
+        InstallParts { main, docs: docs_link.filter(|_| !finished), note }
     }
 
     /// The confirm sheet, then the install's terminal. Drawn over everything, Settings and the

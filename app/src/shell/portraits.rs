@@ -45,7 +45,7 @@ thread_local! {
     static SAMPLE_IMAGES: RefCell<Vec<Arc<Image>>> = const { RefCell::new(Vec::new()) };
 }
 
-fn sample_image(ix: usize) -> Arc<Image> {
+pub(super) fn sample_image(ix: usize) -> Arc<Image> {
     SAMPLE_IMAGES.with(|images| {
         let mut images = images.borrow_mut();
         if images.is_empty() {
@@ -124,7 +124,7 @@ impl Picker {
         }
     }
 
-    fn preview(&self, size: f32) -> AnyElement {
+    pub(super) fn preview(&self, size: f32) -> AnyElement {
         let image = |source: ImageSource| {
             img(source).size_full().rounded(px(18.0)).object_fit(ObjectFit::Cover).into_any_element()
         };
@@ -189,7 +189,7 @@ impl ProfileForm {
 
 impl Shell {
     /// "Upload…": a file prompt, then the chosen image is checked off the UI thread.
-    fn upload_portrait(&mut self, picker_of: PickerOf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn upload_portrait(&mut self, picker_of: PickerOf, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,

@@ -24,6 +24,16 @@ pub fn apricot() -> Hsla {
     hex(0xffc28c)
 }
 
+/// The illustrations' paper: their panels are exactly this, so the art has no edge.
+pub fn cream() -> Hsla {
+    hex(0xf4ead8)
+}
+
+/// Ink on cream.
+pub fn ink() -> Hsla {
+    hex(0x1b1712)
+}
+
 pub fn success() -> Hsla {
     hex(0x7ad9a0)
 }

@@ -146,6 +146,22 @@ pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// The Companies sidebar's line under the company name: "2 workers · 1 working", leaving out
+/// the zeros (None for a company with no workers).
+pub(super) fn companies_subtitle(company: &CompanyView) -> Option<String> {
+    let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
+    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::NeedsYou)).count();
+    counts(&[(states.len(), "worker", "workers"), (working, "working", "working")])
+}
+
+/// Counts joined with " · ", leaving out the zero ones: "2 workers · 1 working", never
+/// "0 workers". None when every count is zero, so the label is left out whole.
+pub(super) fn counts(parts: &[(usize, &str, &str)]) -> Option<String> {
+    let shown: Vec<String> =
+        parts.iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(*n, one, many)).collect();
+    (!shown.is_empty()).then(|| shown.join(" · "))
+}
+
 /// "Ren, Kit and Mika".
 pub(super) fn and_list(names: &[String]) -> String {
     match names {
@@ -209,6 +225,10 @@ pub(super) struct CompaniesUi {
     pub changes: Option<(u32, Entity<TextInput>)>,
     /// The last action's error, shown on the page.
     pub error: Option<String>,
+    /// The CEO's proposed hires unchecked on Home, by approval number.
+    pub ceo_off: HashSet<u32>,
+    /// Home's reply box to the CEO is open over its proposal or brief.
+    pub ceo_reply: bool,
     /// The worker page's tab: 0 Overview, 1 Budget.
     pub worker_tab: usize,
     /// The org chart's open reporting-line picker, by worker id.
@@ -373,10 +393,7 @@ impl Shell {
     fn companies_sidebar(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let home = &company.home;
         let now = loomfox_core::time::now_secs();
-        let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, home)).collect();
-        let working =
-            states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::NeedsYou)).count();
-        let subtitle = format!("{} · {working} working", plural(states.len(), "worker", "workers"));
+        let subtitle = companies_subtitle(company);
         let need_count = needs(company, now).len();
         let page = self.co.page.clone();
         let nav = |id: &'static str, label: String, target: Page, extra: Option<AnyElement>, cx: &mut Context<Self>| {
@@ -406,11 +423,13 @@ impl Shell {
         let section =
             |label: &'static str| div().px_2().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child(label);
         let badge = (need_count > 0).then(|| count_badge(need_count));
+        // No spend and no budget: no "$0.00".
         let spend = match home.budget {
-            Some(budget) => format!("{} / {}", dollars(home.spend), dollars(budget.monthly_usd)),
-            None => dollars(home.spend),
+            Some(budget) => Some(format!("{} / {}", dollars(home.spend), dollars(budget.monthly_usd))),
+            None => (home.spend > 0.0).then(|| dollars(home.spend)),
         };
-        let spend = div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element();
+        let spend =
+            spend.map(|spend| div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element());
         let channels =
             company.projects.iter().enumerate().filter(|(_, project)| !project.hidden).map(|(ix, project)| {
                 let main =
@@ -455,7 +474,9 @@ impl Shell {
                     .pt_4()
                     .pb_3()
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_base().truncate().child(company.name.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(subtitle)),
+                    .children(
+                        subtitle.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
+                    ),
             )
             .child(
                 ScrollArea::new("co-sidebar-scroll").flex_1().min_h_0().child(
@@ -472,7 +493,7 @@ impl Shell {
                         .child(nav("workers", "Workers".into(), Page::Workers, None, cx))
                         .child(nav("org", "Org chart".into(), Page::Org, None, cx))
                         .child(nav("workflows", "Workflows".into(), Page::Workflows, None, cx))
-                        .child(nav("spend", "Spend".into(), Page::Spend, Some(spend), cx))
+                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
                         .child(nav("skills", "Skills & connectors".into(), Page::Skills, None, cx)),
                 ),
             )
@@ -491,7 +512,10 @@ impl Shell {
                     .child(self.setup_panel(company, theme, cx)),
             );
         }
-        let setup = self.first_task_card(company, theme, cx);
+        // The CEO's card stands in for the first-task card, and its proposed hires for their rows.
+        let ceo = self.ceo_card(company, theme, cx);
+        let setup = if ceo.is_some() { None } else { self.first_task_card(company, theme, cx) };
+        let proposed = self.ceo_proposal(company);
         let home = &company.home;
         let now = loomfox_core::time::now_secs();
         let states: Vec<(&FoxView, WorkerState)> =
@@ -509,24 +533,24 @@ impl Shell {
             .collect();
 
         // Tiles, each opening the view it counts.
-        let needs = needs(company, now);
+        let mut needs = needs(company, now);
+        needs.retain(|need| !matches!(need, Need::Approval(item) if proposed.iter().any(|(own, _)| own.n == item.n)));
         let approvals = needs.iter().filter(|need| matches!(need, Need::Approval(_))).count();
         let questions = needs.iter().filter(|need| matches!(need, Need::Question(_))).count();
         let budgets = needs.iter().filter(|need| matches!(need, Need::Budget(_))).count();
-        let mut waiting_parts = vec![plural(approvals, "approval", "approvals")];
-        if questions > 0 {
-            waiting_parts.push(plural(questions, "question", "questions"));
-        }
-        if budgets > 0 {
-            waiting_parts.push(plural(budgets, "budget", "budgets"));
-        }
+        let waiting_line = counts(&[
+            (approvals, "approval", "approvals"),
+            (questions, "question", "questions"),
+            (budgets, "budget", "budgets"),
+        ])
+        .unwrap_or_default();
         let (spend_line, spend_color) = match home.budget {
             Some(budget) => {
                 let pct = (home.spend / budget.monthly_usd * 100.0).round() as u64;
                 let color = if pct >= budget.soft_alert_pct { brand::fox_orange() } else { theme.muted_foreground };
                 (format!("of {} budget · {pct}%", dollars(budget.monthly_usd)), color)
             },
-            None => ("no company budget set".to_string(), theme.muted_foreground),
+            None => (String::new(), theme.muted_foreground),
         };
         let paused = count(WorkerState::Paused) + count(WorkerState::OverBudget);
         let working = count(WorkerState::Working) + count(WorkerState::NeedsYou);
@@ -534,14 +558,22 @@ impl Shell {
             (
                 "Workers".to_string(),
                 format!("{working} / {}", states.len()),
-                format!("working · {paused} paused · {} waiting for approval", count(WorkerState::Pending)),
+                format!(
+                    "working{}",
+                    counts(&[
+                        (paused, "paused", "paused"),
+                        (count(WorkerState::Pending), "waiting for approval", "waiting for approval"),
+                    ])
+                    .map(|rest| format!(" · {rest}"))
+                    .unwrap_or_default()
+                ),
                 theme.muted_foreground,
                 Page::Org,
             ),
             (
                 "Tasks".to_string(),
                 home.doing.to_string(),
-                format!("in progress · {} in review", home.review),
+                if home.review > 0 { format!("in progress · {} in review", home.review) } else { "in progress".into() },
                 theme.muted_foreground,
                 Page::Home,
             ),
@@ -549,7 +581,7 @@ impl Shell {
             (
                 "Waiting on you".to_string(),
                 needs.len().to_string(),
-                waiting_parts.join(" · "),
+                waiting_line,
                 theme.muted_foreground,
                 Page::Inbox,
             ),
@@ -585,7 +617,9 @@ impl Shell {
                     })),
             )
         });
-        let tiles: Vec<AnyElement> = tiles.collect();
+        // Before any work there is nothing to count: no row of zeros.
+        let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();
+        let tiles: Vec<AnyElement> = if has_work { tiles.collect() } else { Vec::new() };
 
         // Needs you, with each row's action.
         let need_count = needs.len();
@@ -604,13 +638,6 @@ impl Shell {
             .enumerate()
             .map(|(ix, run)| self.run_row(ix, company, run, now, theme, cx))
             .collect();
-        let idle: Vec<String> =
-            states.iter().filter(|(_, state)| *state == WorkerState::Idle).map(|(fox, _)| fox.name.clone()).collect();
-        let idle_line = match idle.len() {
-            0 => None,
-            1 => Some(format!("{} is idle.", idle[0])),
-            _ => Some(format!("{} are idle.", and_list(&idle))),
-        };
 
         let see_all = probed(
             "home-see-all",
@@ -626,7 +653,7 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(heading("Needs you", Some(need_count), Some(see_all)))
-            .child(if need_rows.is_empty() { quiet("Nothing waits on you.", theme) } else { card(need_rows, theme) });
+            .child(card(need_rows, theme));
         let working_column = div()
             .flex_1()
             .min_w(px(420.0))
@@ -634,12 +661,15 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(heading("Working now", None, None))
-            .child(if working_rows.is_empty() {
-                quiet("No worker is running right now.", theme)
-            } else {
-                card(working_rows, theme)
-            })
-            .when_some(idle_line, |this, line| this.child(quiet(&line, theme)));
+            .child(card(working_rows, theme));
+        // Only what has something in it: an empty column says nothing rather than "nothing".
+        let columns = div()
+            .flex()
+            .flex_wrap()
+            .gap_6()
+            .items_start()
+            .when(need_count > 0, |this| this.child(needs_column))
+            .when(!home.runs.iter().all(|run| run.needs_you), |this| this.child(working_column));
 
         page_scroll(
             "home-scroll",
@@ -647,12 +677,16 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_4()
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(company.name.clone()))
+                .child(match &ceo {
+                    Some(_) => self.home_greeting(company, proposed.len(), theme),
+                    None => div().text_xl().font_weight(FontWeight::SEMIBOLD).child(company.name.clone()),
+                })
                 .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
+                .children(ceo)
                 .children(setup)
                 .children(banners)
-                .child(div().flex().flex_wrap().gap_3().children(tiles))
-                .child(div().flex().flex_wrap().gap_6().items_start().child(needs_column).child(working_column)),
+                .when(!tiles.is_empty(), |this| this.child(div().flex().flex_wrap().gap_3().children(tiles)))
+                .child(columns),
         )
     }
 
@@ -1217,7 +1251,18 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_stops, dollars, elapsed, month_name, write_budget_stops};
+    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
+
+    #[test]
+    fn counts_leave_out_zeros() {
+        let none = counts(&[(0, "worker", "workers"), (0, "working", "working")]);
+        assert_eq!(none, None);
+        assert_eq!(counts(&[(2, "worker", "workers"), (0, "working", "working")]).as_deref(), Some("2 workers"));
+        assert_eq!(
+            counts(&[(1, "project", "projects"), (3, "worker", "workers")]).as_deref(),
+            Some("1 project · 3 workers")
+        );
+    }
 
     #[test]
     fn home_words() {

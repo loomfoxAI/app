@@ -100,7 +100,7 @@ impl Shell {
                 .map(|(ix, need)| self.need_row("inbox", ix, company, need, now, theme, cx))
                 .collect();
             if rows.is_empty() && company.profiles.is_empty() {
-                self.hire_line("inbox", "Inbox zero. Your workers ask here when they need you.", theme, cx)
+                self.hire_line("inbox", "Nothing needs you yet", "Your workers ask here when they need you: approvals, questions, reviews.", theme, cx)
             } else if rows.is_empty() {
                 quiet("Inbox zero. Nothing waits on you.", theme)
             } else {
@@ -375,7 +375,7 @@ impl Shell {
         page_scroll(
             "workers-scroll",
             div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Workers")).child(if rows.is_empty() {
-                self.hire_line("workers", "Hire your first worker to get started.", theme, cx)
+                self.hire_line("workers", "No workers yet", "Hire a worker to take tasks with the agent you choose. It reports to you.", theme, cx)
             } else {
                 card(rows, theme)
             }),
@@ -648,7 +648,8 @@ impl Shell {
                 .child(if rows.is_empty() {
                     self.hire_line(
                         "spend",
-                        "No spend yet. A worker's spend and budget show here once it runs.",
+                        "No spend yet",
+                        "A worker's spend and budget show here once it runs.",
                         theme,
                         cx,
                     )
