@@ -93,6 +93,8 @@ pub struct TerminalView {
     recent_images: Vec<PathBuf>,
     /// Why the last drop was refused.
     drop_notice: Option<String>,
+    /// A one-off command (an installer), not a tab: its end isn't followed by tab advice.
+    one_off: bool,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
@@ -151,6 +153,30 @@ impl TerminalView {
         };
         let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
         view.host_id = host_id;
+        view
+    }
+
+    /// A one-off `script` in the login shell (`$SHELL -lc`), run by this app rather than the
+    /// session host, with no session file: an agent's installer, shown while it runs.
+    pub fn command(
+        name: String,
+        script: String,
+        cwd: PathBuf,
+        env: HashMap<String, String>,
+        mono: SharedString,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let spec = loomfox_term::SpawnSpec {
+            program: crate::host::launch::shell(),
+            args: vec!["-lc".into(), script],
+            cwd,
+            env,
+            title: None,
+        };
+        let terminal =
+            Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}"));
+        let mut view = Self::with_terminal(terminal, Launch::Shell, None, name, mono, cx);
+        view.one_off = true;
         view
     }
 
@@ -245,6 +271,7 @@ impl TerminalView {
             host_id: None,
             recent_images: Vec::new(),
             drop_notice: None,
+            one_off: false,
         }
     }
 
@@ -633,7 +660,10 @@ impl Render for TerminalView {
         let mono = self.mono.clone();
         let palette = self.palette.clone();
         let grid = self.grid.clone();
+        let one_off = self.one_off;
         let exit_line = exit.map(|code| match code {
+            Some(code) if one_off => format!("Finished with code {code}."),
+            None if one_off => "Stopped by a signal.".to_string(),
             Some(code) => {
                 format!("Process exited with code {code}. Close the tab, or open a new one with +.")
             },

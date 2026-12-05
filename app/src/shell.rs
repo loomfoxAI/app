@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod activity;
+mod agent_install;
 mod commands_menu;
 mod companies;
 mod companies_pages;
@@ -160,6 +161,8 @@ pub struct Shell {
     panes: pane_view::PanesUi,
     commands: commands_menu::CommandsUi,
     onboarding: onboarding::OnboardingUi,
+    /// Installing agents: the confirm sheet and each install's terminal.
+    install: agent_install::InstallUi,
     /// Changed files' status letters in rows with a file tab open, by full path.
     file_status: HashMap<PathBuf, char>,
     /// Startup is putting tabs back (in their saved panes).
@@ -243,7 +246,6 @@ impl Shell {
                 run_as: None,
                 files: Vec::new(),
                 trigger: Default::default(),
-                copied: None,
                 commands: Vec::new(),
             },
             agents: Agents::new(),
@@ -266,6 +268,7 @@ impl Shell {
             panes: pane_view::PanesUi::new(cx),
             commands: commands_menu::CommandsUi::new(cx),
             onboarding: onboarding::OnboardingUi::new(cx),
+            install: agent_install::InstallUi::default(),
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
@@ -1016,7 +1019,7 @@ impl Shell {
              add={} project_menu={:?} rename={} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} allow_hooks={} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={}",
+             assign_confirm={} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1069,6 +1072,7 @@ impl Shell {
             self.tasks.new_project.trust_hooks,
             self.tasks.assign_menu.is_some(),
             self.tasks.assign_confirm.is_some(),
+            self.install_summary(),
         )
     }
 
@@ -1176,6 +1180,7 @@ impl Render for Shell {
                 None => this.when_some(self.setup_card(&theme, cx).filter(|_| code), |this, card| this.child(card)),
             })
             .when_some(self.setup_overlay(&theme, cx), |this, overlay| this.child(overlay))
+            .child(self.install_sheet(&theme, cx))
     }
 }
 

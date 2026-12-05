@@ -350,21 +350,30 @@ impl Shell {
                     })),
             )
         });
-        // The others, each with its install docs; never installed from here.
-        let missing: Vec<(String, &'static str)> = self
+        let chips: Vec<AnyElement> = chips.collect();
+        // The others, each with Install (after its confirm sheet) and its docs.
+        let missing: Vec<(String, String)> = self
             .agents
             .specs
             .iter()
             .filter(|spec| spec.builtin && spec.id != "claude-teams")
             .filter(|spec| !installed.iter().any(|found| found.id == spec.id))
-            .filter_map(|spec| loomfox_agents::catalog::docs_url(&spec.id).map(|url| (spec.name.clone(), url)))
+            .map(|spec| (spec.id.clone(), spec.name.clone()))
             .collect();
-        let docs = missing.into_iter().enumerate().map(|(ix, (name, url))| {
-            Button::new(("setup-worker-docs", ix), name)
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Xs)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_docs(url, cx)))
-        });
+        let docs: Vec<AnyElement> = missing
+            .iter()
+            .map(|(id, name)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .py_1()
+                    .child(div().opacity(0.55).child(super::menu::agent_mark(id, name, 18.0)))
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(name.clone()))
+                    .child(self.install_control("worker", id, theme, cx))
+                    .into_any_element()
+            })
+            .collect();
         let field = |label: &'static str, input: AnyElement| {
             div()
                 .flex_1()
@@ -396,17 +405,18 @@ impl Shell {
                     .child(field("Role (general if empty)", probed("setup-worker-role", form.role.clone()))),
             )
             .child(field("Agent", agent))
-            .when(docs.len() > 0, |this| {
+            .when(!docs.is_empty(), |this| {
                 this.child(
                     div()
                         .flex()
-                        .flex_wrap()
-                        .items_center()
+                        .flex_col()
                         .gap_1()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Not installed, see how to install:")
-                        .children(docs),
+                        .child(div().text_xs().text_color(theme.muted_foreground).child("Not installed"))
+                        .child(
+                            crate::ui::scroll_area::ScrollArea::new("setup-worker-missing")
+                                .max_h(px(180.0))
+                                .child(div().pr_3().flex().flex_col().children(docs)),
+                        ),
                 )
             })
             .child(div().text_xs().text_color(theme.muted_foreground).child(format!(

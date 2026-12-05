@@ -138,7 +138,7 @@ mod screenshot {
     /// take, so hit testing, occlusion and click-outside handlers all run. Steps are separated by
     /// `;`: an element name from [`crate::probe`] (its center; `name>` for its right end,
     /// `name+x:y` from its top left), `@x:y` in window points, `wait:ms`, `state`, `list:prefix`
-    /// to print recorded names, or `expect:text`. The shell's state is printed after each click.
+    /// to print recorded names, `wheel:DY@target` to scroll, or `expect:text`. The shell's state is printed after each click.
     /// Returns false if an element was missing or an `expect:` didn't match.
     /// Draws the hidden window's next frame.
     fn redraw(window: WindowHandle<Shell>, cx: &mut AsyncApp) {
@@ -190,6 +190,31 @@ mod screenshot {
                     eprintln!("loomfox: FAIL expected {wanted} in: {state}");
                     failed = true;
                 }
+                continue;
+            }
+            // `wheel:DY@target` scrolls the list under `target` by DY points (negative is down).
+            if let Some((dy, target)) = step.strip_prefix("wheel:").and_then(|rest| rest.split_once('@')) {
+                redraw(window, cx);
+                let (Some(position), Ok(dy)) = (where_is(target), dy.parse::<f32>()) else {
+                    eprintln!("loomfox: wheel {step}: no such element");
+                    failed = true;
+                    continue;
+                };
+                let modifiers = Modifiers::default();
+                let events = [
+                    PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers }),
+                    PlatformInput::Scroll(gpui::ScrollEvent {
+                        position,
+                        delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(dy))),
+                        modifiers,
+                        ..Default::default()
+                    }),
+                ];
+                for event in events {
+                    let _ = any.update(cx, |_, window, cx| window.dispatch_event(event, cx));
+                }
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+                redraw(window, cx);
                 continue;
             }
             if step == "refresh" {

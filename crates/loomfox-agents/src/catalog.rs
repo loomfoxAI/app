@@ -37,9 +37,9 @@ pub struct AgentSpec {
 }
 
 impl AgentSpec {
-    fn builtin(id: &str, name: &str, command: &str, hooks: Hooks, install: &str) -> Self {
+    fn builtin(id: &str, name: &str, command: &str, hooks: Hooks) -> Self {
         Self {
-            install: Some(install.into()),
+            install: install_method(id).map(|method| method.command.to_string()),
             id: id.into(),
             name: name.into(),
             command: command.into(),
@@ -52,51 +52,155 @@ impl AgentSpec {
     }
 }
 
-/// The built-in agents, in menu order. Commands and install lines are from each agent's own
-/// README or docs (checked 2026-12-03).
+/// The built-in agents, in menu order.
 pub fn builtins() -> Vec<AgentSpec> {
-    const CLAUDE_INSTALL: &str = "curl -fsSL https://claude.ai/install.sh | bash";
-    let mut teams = AgentSpec::builtin("claude-teams", "Claude Agent Teams", "claude", Hooks::Claude, CLAUDE_INSTALL);
+    let mut teams = AgentSpec::builtin("claude-teams", "Claude Agent Teams", "claude", Hooks::Claude);
     // https://code.claude.com/docs/en/agent-teams: "setting the
     // `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS` environment variable to `1`".
     teams.env.push(("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".into(), "1".into()));
     let builtin = AgentSpec::builtin;
     vec![
-        builtin("claude", "Claude Code", "claude", Hooks::Claude, CLAUDE_INSTALL),
+        builtin("claude", "Claude Code", "claude", Hooks::Claude),
         teams,
-        builtin("codex", "Codex", "codex", Hooks::Codex, "curl -fsSL https://chatgpt.com/codex/install.sh | sh"),
-        builtin("gemini", "Gemini CLI", "gemini", Hooks::None, "npm install -g @google/gemini-cli"),
+        builtin("codex", "Codex", "codex", Hooks::Codex),
+        builtin("gemini", "Gemini CLI", "gemini", Hooks::None),
         // Cursor's installer links `agent` and keeps `cursor-agent` as the older name.
-        builtin(
-            "cursor-agent",
-            "Cursor Agent",
-            "cursor-agent",
-            Hooks::None,
-            "curl https://cursor.com/install -fsS | bash",
-        ),
-        builtin("grok", "Grok", "grok", Hooks::None, "curl -fsSL https://x.ai/cli/unified/install.sh | bash"),
-        builtin("opencode", "OpenCode", "opencode", Hooks::None, "curl -fsSL https://opencode.ai/v2/install | bash"),
-        builtin("amp", "Amp", "amp", Hooks::None, "curl -fsSL https://ampcode.com/install.sh | bash"),
-        builtin("aider", "Aider", "aider", Hooks::None, "python -m pip install aider-install && aider-install"),
-        builtin("droid", "Factory Droid", "droid", Hooks::None, "curl -fsSL https://app.factory.ai/cli | sh"),
-        builtin("qwen", "Qwen Code", "qwen", Hooks::None, "npm install -g @qwen-code/qwen-code@latest"),
-        builtin(
-            "goose",
-            "Goose",
-            "goose",
-            Hooks::None,
-            "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
-        ),
-        builtin(
-            "copilot",
-            "GitHub Copilot CLI",
-            "copilot",
-            Hooks::None,
-            "curl -fsSL https://gh.io/copilot-install | bash",
-        ),
-        builtin("crush", "Crush", "crush", Hooks::None, "brew install charmbracelet/tap/crush"),
-        builtin("kiro", "Kiro CLI", "kiro-cli", Hooks::None, "curl -fsSL https://cli.kiro.dev/install | bash"),
+        builtin("cursor-agent", "Cursor Agent", "cursor-agent", Hooks::None),
+        builtin("grok", "Grok", "grok", Hooks::None),
+        builtin("opencode", "OpenCode", "opencode", Hooks::None),
+        builtin("amp", "Amp", "amp", Hooks::None),
+        builtin("aider", "Aider", "aider", Hooks::None),
+        builtin("droid", "Factory Droid", "droid", Hooks::None),
+        builtin("qwen", "Qwen Code", "qwen", Hooks::None),
+        builtin("goose", "Goose", "goose", Hooks::None),
+        builtin("copilot", "GitHub Copilot CLI", "copilot", Hooks::None),
+        builtin("crush", "Crush", "crush", Hooks::None),
+        builtin("kiro", "Kiro CLI", "kiro-cli", Hooks::None),
     ]
+}
+
+/// A program an install method needs that a fresh Mac may not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    Homebrew,
+    Node,
+}
+
+impl Needs {
+    pub const ALL: [Needs; 2] = [Needs::Homebrew, Needs::Node];
+
+    /// The program looked up on the PATH.
+    pub fn program(self) -> &'static str {
+        match self {
+            Needs::Homebrew => "brew",
+            Needs::Node => "npm",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Needs::Homebrew => "Homebrew",
+            Needs::Node => "Node.js",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Needs::Homebrew => "Needs Homebrew",
+            Needs::Node => "Needs Node.js",
+        }
+    }
+
+    /// Where to get it.
+    pub fn url(self) -> &'static str {
+        match self {
+            Needs::Homebrew => "https://brew.sh",
+            Needs::Node => "https://nodejs.org/en/download",
+        }
+    }
+}
+
+/// How an agent installs on macOS: the command as its own docs give it, and that page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InstallMethod {
+    pub command: &'static str,
+    /// The page the command was copied from; "How to install" opens the same page.
+    pub source: &'static str,
+    pub needs: Option<Needs>,
+    /// Where it puts the program, as far as its docs say.
+    pub installs_to: &'static str,
+}
+
+/// Each built-in's install method for macOS, copied from the page in `source` (checked
+/// 2026-12-05): the vendor's own installer where it has one, else Homebrew. Cursor Agent has
+/// none: its CLI page now only shows xAI's Grok installer, so it keeps "How to install" only.
+pub fn install_method(id: &str) -> Option<InstallMethod> {
+    const PRINTS: &str = "The folder its installer picks; it prints where.";
+    const BREW: &str = "Homebrew's bin folder (/opt/homebrew/bin on Apple silicon).";
+    let method = |command, source, installs_to| InstallMethod { command, source, needs: None, installs_to };
+    Some(match id {
+        // https://code.claude.com/docs/en/setup: "Native Install (Recommended)", macOS.
+        "claude" | "claude-teams" => method(
+            "curl -fsSL https://claude.ai/install.sh | bash",
+            "https://code.claude.com/docs/en/setup",
+            "~/.local/bin/claude",
+        ),
+        // https://github.com/openai/codex README: "Run the following on Mac or Linux".
+        "codex" => {
+            method("curl -fsSL https://chatgpt.com/codex/install.sh | sh", "https://github.com/openai/codex", PRINTS)
+        },
+        // https://github.com/google-gemini/gemini-cli README: "Install globally with Homebrew".
+        "gemini" => InstallMethod {
+            needs: Some(Needs::Homebrew),
+            ..method("brew install gemini-cli", "https://github.com/google-gemini/gemini-cli", BREW)
+        },
+        // https://docs.grok.com/build/overview#install: "macOS / Linux / WSL".
+        "grok" => method(
+            "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+            "https://docs.grok.com/build/overview#install",
+            PRINTS,
+        ),
+        // https://opencode.ai/docs/: the curl install, listed first.
+        "opencode" => method("curl -fsSL https://opencode.ai/v2/install | bash", "https://opencode.ai/docs/", PRINTS),
+        // https://ampcode.com/docs/cli.
+        "amp" => method("curl -fsSL https://ampcode.com/install.sh | bash", "https://ampcode.com/docs/cli", PRINTS),
+        // https://aider.chat/docs/install.html: "One-liners", Mac & Linux.
+        "aider" => {
+            method("curl -LsSf https://aider.chat/install.sh | sh", "https://aider.chat/docs/install.html", PRINTS)
+        },
+        // https://docs.factory.com/droid-cli/quickstart: the macOS/Linux option.
+        "droid" => method(
+            "curl -fsSL https://app.factory.ai/cli | sh",
+            "https://docs.factory.com/droid-cli/quickstart",
+            PRINTS,
+        ),
+        // https://github.com/QwenLM/qwen-code README: "Linux / macOS".
+        "qwen" => method(
+            "curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen-standalone.sh | bash",
+            "https://github.com/QwenLM/qwen-code",
+            PRINTS,
+        ),
+        // https://goose-docs.ai/docs/quickstart/: macOS, the goose CLI tab.
+        "goose" => method(
+            "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | bash",
+            "https://goose-docs.ai/docs/quickstart/",
+            PRINTS,
+        ),
+        // The install script section of GitHub's Copilot CLI docs (macOS and Linux).
+        "copilot" => method(
+            "curl -fsSL https://gh.io/copilot-install | bash",
+            "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli",
+            "~/.local/bin (installed as you, not as root).",
+        ),
+        // https://github.com/charmbracelet/crush README: "Installation".
+        "crush" => InstallMethod {
+            needs: Some(Needs::Homebrew),
+            ..method("brew install charmbracelet/tap/crush", "https://github.com/charmbracelet/crush", BREW)
+        },
+        // https://kiro.dev/docs/cli/: "Install on macOS, Linux, or Windows".
+        "kiro" => method("curl -fsSL https://cli.kiro.dev/install | bash", "https://kiro.dev/docs/cli/", PRINTS),
+        _ => return None,
+    })
 }
 
 /// The built-ins with `agents.toml` applied (on/off), then the custom agents it defines.
@@ -156,25 +260,15 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// Where each built-in agent's own docs say how to install it, for "How to install" links. From
-/// Orca's agent catalog (`homepageUrl`), except Gemini CLI, which Orca doesn't list.
+/// Where each built-in agent's own docs say how to install it, for "How to install" links: the
+/// page its install command comes from, else its docs (from Orca's agent catalog, `homepageUrl`).
 pub fn docs_url(id: &str) -> Option<&'static str> {
+    if let Some(method) = install_method(id).filter(|_| id != "claude-teams") {
+        return Some(method.source);
+    }
     Some(match id {
-        "claude" => "https://code.claude.com/docs",
         "claude-teams" => "https://code.claude.com/docs/en/agent-teams",
-        "codex" => "https://github.com/openai/codex",
-        "gemini" => "https://github.com/google-gemini/gemini-cli",
         "cursor-agent" => "https://cursor.com/cli",
-        "grok" => "https://x.ai/cli",
-        "opencode" => "https://opencode.ai/docs/cli/",
-        "amp" => "https://ampcode.com/manual#install",
-        "aider" => "https://aider.chat/docs/",
-        "droid" => "https://docs.factory.ai/cli/getting-started/quickstart",
-        "qwen" => "https://github.com/QwenLM/qwen-code",
-        "goose" => "https://goose-docs.ai/docs/quickstart/",
-        "copilot" => "https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli",
-        "crush" => "https://github.com/charmbracelet/crush",
-        "kiro" => "https://kiro.dev/docs/cli/",
         _ => return None,
     })
 }
@@ -268,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_has_an_install_line_and_a_unique_id() {
+    fn builtins_have_unique_ids_and_install_from_their_docs() {
         let specs = builtins();
         let mut ids: Vec<&str> = specs.iter().map(|spec| spec.id.as_str()).collect();
         ids.sort();
@@ -278,7 +372,16 @@ mod tests {
             assert!(specs.iter().any(|spec| spec.id == id), "{id}");
         }
         assert_eq!(specs.iter().find(|spec| spec.id == "kiro").map(|spec| spec.command.as_str()), Some("kiro-cli"));
-        assert!(specs.iter().all(|spec| spec.install.as_deref().is_some_and(|line| !line.trim().is_empty())));
+        // Every built-in but Cursor Agent (no confirmed command) installs from its docs' own page.
+        for spec in &specs {
+            let method = install_method(&spec.id);
+            assert_eq!(method.is_none(), spec.id == "cursor-agent", "{}", spec.id);
+            assert_eq!(spec.install.as_deref(), method.map(|method| method.command));
+            if spec.id != "claude-teams" {
+                assert_eq!(docs_url(&spec.id), method.map(|method| method.source).or(docs_url(&spec.id)));
+            }
+        }
+        assert_eq!(install_method("crush").and_then(|method| method.needs), Some(Needs::Homebrew));
     }
 
     #[test]

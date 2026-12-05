@@ -112,8 +112,6 @@ pub(super) struct Menu {
     pub files: Vec<FileEntry>,
     /// The `+` button's bounds, so clicking it toggles instead of closing and reopening.
     pub trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// The not-installed agent whose install line was just copied.
-    pub copied: Option<String>,
     /// The menu bar's items that applied when the menu opened: (menu path, action).
     pub commands: Vec<(String, Box<dyn gpui::Action>)>,
 }
@@ -313,7 +311,6 @@ impl Shell {
         self.menu.open = true;
         self.menu.highlight = 0;
         self.menu.submenu = None;
-        self.menu.copied = None;
         self.menu.files = self.current_company().map(|company| index_files(&company.path)).unwrap_or_default();
         self.menu.search.update(cx, |input, cx| input.set_text("", window, cx));
         let handle = self.menu.search.read(cx).focus_handle(cx);
@@ -767,7 +764,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Agents that aren't installed, dimmed. Hovering shows the install line; clicking copies it.
+    /// Agents that aren't installed, dimmed. Hovering shows the install line; clicking opens its
+    /// Install sheet.
     fn missing_rows(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let missing = self.agents.missing();
         if missing.is_empty() {
@@ -782,13 +780,12 @@ impl Shell {
                 .items_center()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Not installed · click to copy the install line")
+                .child("Not installed · click to install")
                 .into_any_element(),
         ];
         for spec in missing {
             let install = spec.install.clone().unwrap_or_else(|| format!("Put `{}` on your PATH", spec.command));
-            let copy = install.clone();
-            let copied = self.menu.copied.as_deref() == Some(spec.id.as_str());
+            let installable = catalog::install_method(&spec.id).is_some();
             let id = spec.id.clone();
             rows.push(
                 Tooltip::new(SharedString::from(format!("missing-tip-{}", spec.id)), install)
@@ -805,9 +802,8 @@ impl Shell {
                             .cursor_pointer()
                             .hover(|style| style.bg(theme.accent))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
-                                this.menu.copied = Some(id.clone());
-                                cx.notify();
+                                this.close_menu(cx);
+                                this.open_install(&id, cx);
                             }))
                             .child(div().opacity(0.4).child(agent_mark(&spec.id, &spec.name, 16.0)))
                             .child(
@@ -818,11 +814,13 @@ impl Shell {
                                     .text_color(theme.muted_foreground.opacity(0.7))
                                     .child(spec.name.clone()),
                             )
-                            .child(div().text_xs().text_color(theme.muted_foreground.opacity(0.7)).child(if copied {
-                                "Copied"
-                            } else {
-                                "Not installed"
-                            })),
+                            .child(
+                                div().text_xs().text_color(theme.muted_foreground.opacity(0.7)).child(if installable {
+                                    "Install"
+                                } else {
+                                    "Not installed"
+                                }),
+                            ),
                     )
                     .into_any_element(),
             );
@@ -1069,6 +1067,19 @@ impl Shell {
 
     pub(super) fn agent_settings_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
+        let mut installs: HashMap<String, AnyElement> = self
+            .agents
+            .specs
+            .iter()
+            .filter(|spec| spec.builtin && self.agents.detected && self.agents.location(spec).is_none())
+            .map(|spec| spec.id.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|id| {
+                let control = self.install_control("settings-agent", &id, theme, cx);
+                (id, control)
+            })
+            .collect();
         let rows = self.agents.specs.iter().map(|spec| {
             let status = match (self.agents.detected, self.agents.location(spec)) {
                 (false, _) => ("Looking…".to_string(), theme.muted_foreground),
@@ -1124,6 +1135,7 @@ impl Shell {
                         )
                         .child(div().truncate().text_xs().text_color(status.1).child(status.0)),
                 )
+                .children(installs.remove(&spec.id))
                 .when(!spec.builtin, |this| {
                     this.child(
                         Button::new(SharedString::from(format!("edit-{}", spec.id)), "")

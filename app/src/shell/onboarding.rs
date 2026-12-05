@@ -5,8 +5,8 @@
 //! The flow follows Orca's onboarding (one step at a time with progress marks, "Set up later",
 //! Escape asking "Skip setup?" with "No, keep going", ⌘↵ to continue); the work itself is
 //! `loomfox_core::setup` and `loomfox_core::agent_skill`, the same code `loomfox setup` and
-//! `loomfox skills` run. Nothing is installed without a click, agents are never installed (their
-//! docs open in the browser), and every check runs off the UI thread.
+//! `loomfox skills` run. Nothing is installed without a click: an agent only after its confirm sheet
+//! (see `agent_install`), and every check runs off the UI thread.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -22,7 +22,7 @@ use loomfox_core::setup::{self, CliLink, ShellKind, Verified};
 use super::Shell;
 use super::menu::agent_mark;
 use crate::brand;
-use crate::icons::{ARROW_LEFT, CHECK, CIRCLE_ALERT, CIRCLE_DASHED, COPY, EXTERNAL_LINK, TERMINAL, X, icon};
+use crate::icons::{ARROW_LEFT, CHECK, CIRCLE_ALERT, CIRCLE_DASHED, COPY, TERMINAL, X, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dialog::Dialog;
@@ -275,6 +275,7 @@ impl Shell {
             let _ = this.update(cx, |this, cx| {
                 this.onboarding.checking = false;
                 this.onboarding.status = Some(status);
+                this.check_install_tools(cx);
                 if std::mem::take(&mut this.onboarding.first_check) {
                     this.first_setup_check(cx);
                 }
@@ -788,7 +789,6 @@ impl Shell {
                 (Some(path), None) => status.short(path),
                 (None, _) => "Not installed".into(),
             };
-            let docs = catalog::docs_url(&agent.id);
             let probe = format!("setup-agent-{}", agent.id);
             div()
                 .flex()
@@ -826,16 +826,7 @@ impl Shell {
                         .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(detail)),
                 )
                 .when(installed, |this| this.child(icon(CHECK).size(px(15.0)).text_color(brand::success())))
-                .when_some(docs.filter(|_| !installed), |this, url| {
-                    this.child(probed(
-                        format!("setup-docs-{}", agent.id),
-                        Button::new(SharedString::from(format!("setup-docs-{}", agent.id)), "How to install")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .trailing(icon(EXTERNAL_LINK).size(px(12.0)).text_color(theme.muted_foreground))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_docs(url, cx))),
-                    ))
-                })
+                .when(!installed, |this| this.child(self.install_control("setup", &agent.id, theme, cx)))
                 .into_any_element()
         };
         let mut rows: Vec<AnyElement> = Vec::new();
