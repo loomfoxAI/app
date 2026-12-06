@@ -1,29 +1,33 @@
 //! The org chart: a top-down tree with You on top, each worker centered over the workers who
-//! report to it, joined by thin lines. A hire waiting for you hangs by a dashed line; a worker
-//! with a broken reporting line stands apart with the fix one click away. Live tasks hang
-//! under their worker as small cards. A wide chart scrolls, and Fit scales it into view.
+//! report to it, joined by thin lines, on a faint grid. A hire waiting for you hangs by a dashed
+//! line; a worker with a broken reporting line stands apart with the fix one click away. Live
+//! tasks hang under their worker as small cards. Each worker has a + below it on hover and a ⋯
+//! menu, a manager's row ends in a dashed "Hire for …'s team" slot, and dropping one card on
+//! another changes who it reports to. A wide chart scrolls; the zoom control scales it.
 
 use std::collections::HashMap;
 
-use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, img, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, canvas, div, img, prelude::*, px, rgb};
 use loomfox_core::approval::{Kind, Status};
-use loomfox_core::fox::GOD;
+use loomfox_core::fox::{self, GOD};
 
 use super::companies::{Page, WorkerState, elapsed, error_line, worker_state};
 use super::onboarding::probed;
 use super::{CODE_MODE, Shell};
 use crate::brand;
 use crate::data::{CompanyView, FoxView, RunView};
-use crate::icons::{PLUS, icon};
+use crate::icons::{ELLIPSIS, MINUS, PLUS, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
-use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::dialog::Dialog;
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
 use crate::ui::popover::{Align, Side};
+use crate::ui::tooltip::Tooltip;
 
-const NODE_W: f32 = 216.0;
+const NODE_W: f32 = 248.0;
 /// A worker with a broken line: room for "No manager · can't take tasks".
-const LOOSE_W: f32 = 264.0;
+const LOOSE_W: f32 = 290.0;
 const NODE_H: f32 = 70.0;
 const GAP_X: f32 = 40.0;
 /// From the bottom of a row (and what hangs under it) to the top of the next.
@@ -35,8 +39,18 @@ const BELOW_GAP: f32 = 10.0;
 const TASK_H: f32 = 52.0;
 const TASK_GAP: f32 = 6.0;
 const NOTE_H: f32 = 22.0;
-/// Fit never makes the chart smaller than this.
+/// Zoom never makes the chart smaller than this, or larger than `MAX_SCALE`.
 const MIN_SCALE: f32 = 0.3;
+const MAX_SCALE: f32 = 2.0;
+const ZOOM_STEP: f32 = 0.1;
+/// The + under a hovered card, with its dark ring.
+const ADD: f32 = 26.0;
+const ADD_RING: f32 = 4.0;
+/// The grid behind the chart: a fine one, and a stronger line every fifth.
+const GRID: f32 = 24.0;
+const GRID_MAJOR: f32 = 120.0;
+/// The ids of a manager's "Hire for …'s team" slots, after the worker's index.
+const SLOT: &str = "\u{1}slot-";
 
 fn hex(value: u32) -> Hsla {
     rgb(value).into()
@@ -294,6 +308,22 @@ impl Shell {
         if empty {
             items.push(Item { id: String::new(), parent: None, loose: false, w: NODE_W, below: 0.0, dashed: true });
         }
+        // A manager's row ends in a dashed slot to hire into its team.
+        for (ix, fox) in company.profiles.iter().enumerate() {
+            let manages = !fox.pending
+                && worker_state(fox, &company.home) != WorkerState::NoManager
+                && company.profiles.iter().any(|other| other.id != fox.id && other.reports_to == fox.id);
+            if manages {
+                items.push(Item {
+                    id: format!("{SLOT}{ix}"),
+                    parent: Some(fox.id.clone()),
+                    loose: false,
+                    w: NODE_W,
+                    below: 0.0,
+                    dashed: true,
+                });
+            }
+        }
         let tree = layout(&items);
         let scale = self.co.org_fit.unwrap_or(1.0);
         let k = move |value: f32| px(value * scale);
@@ -367,6 +397,8 @@ impl Shell {
                 _ => line_color(),
             };
             let id = fox.id.clone();
+            let target = fox.id.clone();
+            let hired = !fox.pending;
             let node = div()
                 .id(("org-node", ix))
                 .w(k(item.w))
@@ -411,12 +443,61 @@ impl Shell {
                                 .child(div().flex_none().child(status)),
                         ),
                 )
+                .when(hired, |this| this.child(self.org_menu(ix, company, fox, scale, cx)))
+                .when(hired, |this| {
+                    let drag = OrgDrag { id: fox.id.clone(), name: fox.name.clone() };
+                    this.on_drag(drag, |drag: &OrgDrag, _, _, cx| cx.new(|_| drag.clone()))
+                        .drag_over::<OrgDrag>(|style, _, _, _| style.border_color(brand::fox_orange()).bg(hex(0x1c1c1f)))
+                        .on_drop(cx.listener(move |this, drag: &OrgDrag, _, cx| this.drop_on(&drag.id, &target, cx)))
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.co.worker_tab = 0;
                     this.go(Page::Worker(id.clone()), cx)
                 }));
+            // On hover, a + under the card: hire someone who reports to this worker.
+            let group: SharedString = format!("org-group-{ix}").into();
+            let ring = ADD + ADD_RING * 2.0;
+            let add = hired.then(|| {
+                let under = fox.id.clone();
+                let plus = div()
+                    .id(("org-add", ix))
+                    .size(k(ring))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border(k(ADD_RING))
+                    .border_color(hex(0x0b0b0c))
+                    .bg(hex(0xf6f5f4))
+                    .cursor_pointer()
+                    .active(|this| this.opacity(0.85))
+                    .child(icon(PLUS).size(k(12.0)).text_color(hex(0x0b0b0c)))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| this.hire_under(&under, window, cx)));
+                div()
+                    .absolute()
+                    .left(k(item.w / 2.0 - ring / 2.0))
+                    .top(k(NODE_H - ring / 2.0))
+                    .invisible()
+                    .group_hover(group.clone(), |this| this.visible())
+                    .child(probed(
+                        format!("org-add-{ix}"),
+                        Tooltip::new(("org-add-tip", ix), format!("Hire someone who reports to {}", fox.name))
+                            .side(Side::Bottom)
+                            .trigger(plus),
+                    ))
+            });
             nodes.push(
-                div().absolute().left(k(x)).top(k(y)).child(probed(format!("org-node-{ix}"), node)).into_any_element(),
+                div()
+                    .group(group)
+                    .absolute()
+                    .left(k(x))
+                    .top(k(y))
+                    .w(k(item.w))
+                    .h(k(NODE_H + ring / 2.0))
+                    .child(probed(format!("org-node-{ix}"), node))
+                    .children(add)
+                    .into_any_element(),
             );
 
             // What hangs under the node: its live tasks, else a note or the one-click fix.
@@ -497,6 +578,55 @@ impl Shell {
             }
         }
 
+        for (n, item) in items.iter().enumerate().skip(company.profiles.len()) {
+            let Some(owner) = item.id.strip_prefix(SLOT).and_then(|ix| ix.parse::<usize>().ok()) else { continue };
+            let Some(manager) = company.profiles.get(owner) else { continue };
+            let (x, y) = tree.at[n];
+            let under = manager.id.clone();
+            let slot = div()
+                .id(("org-slot", owner))
+                .w(k(NODE_W))
+                .h(k(NODE_H))
+                .flex()
+                .items_center()
+                .gap(k(10.0))
+                .px(k(14.0))
+                .rounded(k(10.0))
+                .border(k(1.5))
+                .border_dashed()
+                .border_color(waiting_color())
+                .bg(brand::fox_orange().opacity(0.04))
+                .text_color(brand::apricot())
+                .cursor_pointer()
+                .hover(|this| this.bg(brand::fox_orange().opacity(0.08)))
+                .child(icon(PLUS).size(k(14.0)).text_color(brand::apricot()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(k(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .truncate()
+                                .child(format!("Hire for {}’s team", manager.name)),
+                        )
+                        .child(
+                            div()
+                                .text_size(k(12.0))
+                                .text_color(theme.muted_foreground)
+                                .truncate()
+                                .child(format!("Reports to {}", manager.name)),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.hire_under(&under, window, cx)));
+            nodes.push(
+                div().absolute().left(k(x)).top(k(y)).child(probed(format!("org-slot-{owner}"), slot)).into_any_element(),
+            );
+        }
+
         if empty {
             let (x, y) = tree.at[0];
             let hire = div()
@@ -540,8 +670,12 @@ impl Shell {
         let canvas = div()
             .flex_1()
             .min_h_0()
+            .relative()
+            .bg(hex(0x0b0b0c))
+            .child(grid())
             .on_children_prepainted(move |bounds, window, _| {
-                if let Some(bounds) = bounds.first() {
+                // The first child is the grid, which fills the canvas too.
+                if let Some(bounds) = bounds.get(1) {
                     let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
                     if view.get() != size {
                         view.set(size);
@@ -555,24 +689,25 @@ impl Shell {
                     }
                 }
             })
-            .child(canvas);
+            .child(canvas)
+            .child(self.zoom_control(&tree, theme, cx));
 
         div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .child(self.org_header(company, &tree, theme, cx))
+            .child(self.org_header(company, theme, cx))
             .when_some(self.co.error.clone(), |this, error| {
                 this.child(div().px_8().pt_3().child(error_line(error, theme)))
             })
             .child(canvas)
-            .child(org_footer(theme))
             .into_any_element()
     }
 
-    /// "{Company} · Org chart", the counts, Show live tasks, Fit and New worker.
-    fn org_header(&self, company: &CompanyView, tree: &Layout, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    /// "{Company} · Org chart", the counts, Show live tasks, Ask {CEO} to plan the team and Hire a
+    /// worker.
+    fn org_header(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let workers = company.profiles.iter().filter(|fox| !fox.pending).count();
         let working = company
             .profiles
@@ -586,8 +721,7 @@ impl Shell {
             (waiting, "waiting for approval", "waiting for approval"),
         ])
         .unwrap_or_default();
-        let (width, height) = (tree.width, tree.height);
-        let fitted = self.co.org_fit.is_some();
+        let ceo = self.ceo().map(|(_, ceo)| (ceo.name.clone(), ceo.portrait.clone()));
         div()
             .flex_none()
             .h(px(72.0))
@@ -616,29 +750,101 @@ impl Shell {
                     },
                 )),
             ))
-            .child(probed(
-                "org-fit",
-                Button::new("org-fit", if fitted { "Actual size" } else { "Fit" })
-                    .variant(ButtonVariant::Outline)
-                    .rounded_full()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.co.org_fit = match this.co.org_fit {
-                            Some(_) => None,
-                            None => {
-                                let (view_w, view_h) = this.co.org_view.get();
-                                let fit = (view_w / width).min(view_h / height).clamp(MIN_SCALE, 1.0);
-                                (fit < 1.0).then_some(fit)
-                            },
-                        };
-                        cx.notify();
-                    })),
-            ))
+            .children(ceo.map(|(name, portrait)| {
+                probed(
+                    "org-ask-ceo",
+                    div()
+                        .id("org-ask-ceo")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(14.0))
+                        .py(px(7.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(line_color())
+                        .bg(node_bg())
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .hover(|this| this.border_color(theme.ring))
+                        .child(super::foxes::fox_avatar(&name, portrait.as_ref(), 18.0))
+                        .child(format!("Ask {name} to plan the team"))
+                        .on_click(cx.listener(|this, _, window, cx| this.ask_ceo_to_plan(window, cx))),
+                )
+            }))
             .child(probed(
                 "org-new-worker",
-                Button::new("org-new-worker", "Hire worker")
-                    .rounded_full()
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx))),
+                super::onboarding::pill_button(
+                    "org-new-worker",
+                    "Hire a worker".into(),
+                    false,
+                    cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)),
+                )
+                .child(icon(PLUS).size(px(14.0)).text_color(hex(0x0b0b0c))),
             ))
+    }
+
+    /// −, the zoom as a percentage (back to 100%), + and Fit, over the chart's bottom right.
+    fn zoom_control(&self, tree: &Layout, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let scale = self.co.org_fit.unwrap_or(1.0);
+        let (width, height) = (tree.width, tree.height);
+        let part = |id: &'static str, content: AnyElement, first: bool| {
+            div()
+                .id(id)
+                .h(px(32.0))
+                .px(px(11.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|this| this.bg(hex(0x232326)).text_color(theme.foreground))
+                .when(!first, |this| this.border_l_1().border_color(line_color()))
+                .child(content)
+        };
+        let set = |this: &mut Shell, scale: f32, cx: &mut Context<Shell>| {
+            let scale = scale.clamp(MIN_SCALE, MAX_SCALE);
+            this.co.org_fit = ((scale - 1.0).abs() > 0.001).then_some(scale);
+            cx.notify();
+        };
+        div()
+            .absolute()
+            .right(px(24.0))
+            .bottom(px(20.0))
+            .flex()
+            .items_center()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(line_color())
+            .bg(node_bg())
+            .overflow_hidden()
+            .child(probed(
+                "org-zoom-out",
+                part("org-zoom-out", icon(MINUS).size(px(14.0)).text_color(theme.muted_foreground).into_any_element(), true)
+                    .on_click(cx.listener(move |this, _, _, cx| set(this, scale - ZOOM_STEP, cx))),
+            ))
+            .child(probed(
+                "org-zoom-reset",
+                part("org-zoom-reset", format!("{}%", (scale * 100.0).round() as u32).into_any_element(), false)
+                    .on_click(cx.listener(move |this, _, _, cx| set(this, 1.0, cx))),
+            ))
+            .child(probed(
+                "org-zoom-in",
+                part("org-zoom-in", icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground).into_any_element(), false)
+                    .on_click(cx.listener(move |this, _, _, cx| set(this, scale + ZOOM_STEP, cx))),
+            ))
+            .child(probed(
+                "org-fit",
+                part("org-fit", "Fit".into_any_element(), false).on_click(cx.listener(move |this, _, _, cx| {
+                    let (view_w, view_h) = this.co.org_view.get();
+                    let fit = (view_w / width).min(view_h / height).min(1.0);
+                    set(this, fit, cx);
+                })),
+            ))
+            .into_any_element()
     }
 
     /// A live task under its worker: what it works on, and "# channel · elapsed". Clicking it
@@ -760,6 +966,358 @@ impl Shell {
     }
 }
 
+// The chart's actions: each card's ⋯ menu, hiring under a worker, and changing who a worker
+// reports to or taking it out of the company.
+impl Shell {
+    /// A card's ⋯ menu: its page, role and title, Reports to ›, hiring under it, Pause or Resume,
+    /// and Remove from the company.
+    fn org_menu(&self, ix: usize, company: &CompanyView, fox: &FoxView, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+        let k = move |value: f32| px(value * scale);
+        let open = self.co.org_menu.as_deref() == Some(fox.id.as_str());
+        let trigger = div()
+            .id(("org-more", ix))
+            .flex_none()
+            .size(k(26.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(k(6.0))
+            .bg(hex(0x232326))
+            .cursor_pointer()
+            .hover(|this| this.bg(hex(0x2c2c30)))
+            .child(icon(ELLIPSIS).size(k(14.0)).text_color(brand::apricot()));
+        let name = fox.name.clone();
+        let id = fox.id.clone();
+        // You, then every worker that isn't this one or under it.
+        let you = match self.user_label().as_str() {
+            "You" => "You".to_string(),
+            name => format!("{name} (you)"),
+        };
+        let mut managers: Vec<(String, String)> = vec![(GOD.to_string(), you)];
+        managers.extend(
+            company
+                .profiles
+                .iter()
+                .filter(|other| !other.pending && other.blocked.is_none() && !reports_up_to(&company.profiles, &other.id, &fox.id))
+                .map(|other| (other.id.clone(), other.name.clone())),
+        );
+        let manager = match super::companies::manager_name(company, fox).as_str() {
+            "You" => "you".to_string(),
+            name => name.to_string(),
+        };
+        let mut reports = Submenu::new(format!("Reports to {manager}")).width(px(200.0));
+        for (to, label) in managers {
+            let checked = fox.reports_to == to;
+            let id = id.clone();
+            reports = reports.item(MenuItem::new(label).checked(checked).on_select(cx.listener(move |this, _, _, cx| {
+                this.co.org_menu = None;
+                this.set_manager(&id, &to, cx);
+            })));
+        }
+        let paused = fox.paused_reason.is_some();
+        let menu = DropdownMenu::new(("org-menu", ix), open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .width(px(250.0))
+            .trigger(probed(format!("org-more-{ix}"), trigger))
+            .on_open_change(cx.listener({
+                let id = id.clone();
+                move |this, open: &bool, _, cx| {
+                    this.co.org_menu = open.then(|| id.clone());
+                    cx.notify();
+                }
+            }))
+            .item(MenuItem::new(format!("Open {name}’s page")).on_select(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    this.co.org_menu = None;
+                    this.co.worker_tab = 0;
+                    this.go(Page::Worker(id.clone()), cx);
+                }
+            })))
+            .item(MenuItem::new("Edit role and title").on_select(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| {
+                    this.co.org_menu = None;
+                    this.open_profile(id.clone(), window, cx);
+                }
+            })))
+            .submenu(reports)
+            .item(MenuItem::new(format!("Hire someone who reports to {name}")).on_select(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| {
+                    this.co.org_menu = None;
+                    this.hire_under(&id, window, cx);
+                }
+            })))
+            .separator()
+            .item(MenuItem::new(if paused { format!("Resume {name}") } else { format!("Pause {name}") }).on_select(
+                cx.listener({
+                    let id = id.clone();
+                    move |this, _, _, cx| {
+                        this.co.org_menu = None;
+                        if paused { this.resume(&id, cx) } else { this.pause_worker(&id, cx) }
+                    }
+                }),
+            ))
+            .item(MenuItem::new(format!("Remove {name} from the company…")).destructive(true).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    this.co.org_menu = None;
+                    this.co.org_remove = Some((id.clone(), true));
+                    cx.notify();
+                },
+            )));
+        // The card opens the worker's page on a click; the menu keeps its clicks.
+        div()
+            .ml_auto()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(menu)
+            .into_any_element()
+    }
+
+    /// Hire worker, reporting to `id`.
+    pub(super) fn hire_under(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_fox(window, cx);
+        self.new_fox.reports_to = id.to_string();
+        cx.notify();
+    }
+
+    /// `id` now reports to `to` ([`GOD`]: you). A line that would come back round is refused.
+    fn set_manager(&mut self, id: &str, to: &str, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        if let Some(refusal) = loop_refusal(company, id, to) {
+            self.co.error = Some(refusal);
+            cx.notify();
+            return;
+        }
+        let path = company.path.clone();
+        self.co.error = fox::set_reports_to(&path, id, to).err();
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// A card dropped on another: ask before `id` reports to `to`; refuse a circle.
+    fn drop_on(&mut self, id: &str, to: &str, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        if id == to || company.profile(id).is_some_and(|fox| fox.reports_to == to) {
+            return;
+        }
+        match loop_refusal(company, id, to) {
+            Some(refusal) => self.co.error = Some(refusal),
+            None => {
+                self.co.error = None;
+                self.co.org_move = Some((id.to_string(), to.to_string()));
+            },
+        }
+        cx.notify();
+    }
+
+    /// Pause {name}: its agent sessions stop until Resume.
+    fn pause_worker(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        match fox::set_paused_reason(&company, id, Some("manual")) {
+            Ok(()) => self.set_worker_paused(id, true, cx),
+            Err(error) => self.co.error = Some(error),
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Takes worker `id` out of the company: its reports move up to its manager, its open tasks
+    /// go back to that manager with their branches kept, its sessions end, and its folder goes to
+    /// the company archive (`keep`) or the Trash.
+    fn remove_worker(&mut self, id: &str, keep: bool, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let sessions: Vec<String> = company
+            .home
+            .runs
+            .iter()
+            .filter(|run| run.fox.as_deref() == Some(id))
+            .map(|run| run.file.to_string_lossy().into_owned())
+            .collect();
+        let core = loomfox_core::Company {
+            id: company.path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
+            name: company.name.clone(),
+            path: company.path.clone(),
+        };
+        let trash = loomfox_core::project::trash_dir();
+        match loomfox_core::org::remove(&core, id, keep, trash.as_deref()) {
+            Ok(_) => {
+                self.co.error = None;
+                self.workers.paused.remove(id);
+                end_sessions(sessions, cx);
+            },
+            Err(error) => self.co.error = Some(error),
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// The org chart's confirmations: Remove {name} from the company?, and a drop's new manager.
+    pub(super) fn org_dialogs(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div().child(self.remove_dialog(theme, cx)).child(self.move_dialog(theme, cx)).into_any_element()
+    }
+
+    fn remove_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let company = self.current_company();
+        let target = self.co.org_remove.clone();
+        let fox = target.as_ref().and_then(|(id, _)| company.and_then(|company| company.profile(id)));
+        let keep = target.as_ref().is_some_and(|(_, keep)| *keep);
+        let (name, body) = match (company, fox) {
+            (Some(company), Some(fox)) => (fox.name.clone(), remove_words(company, fox)),
+            _ => (String::new(), String::new()),
+        };
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("org-remove-footer-", &bounds))
+            .child(Button::new("org-remove-cancel", "Cancel").variant(ButtonVariant::Ghost).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.co.org_remove = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("org-remove-confirm", format!("Remove {name}")).variant(ButtonVariant::Destructive).on_click(
+                cx.listener(|this, _, _, cx| {
+                    if let Some((id, keep)) = this.co.org_remove.take() {
+                        this.remove_worker(&id, keep, cx);
+                    }
+                }),
+            ));
+        Dialog::new("org-remove", fox.is_some())
+            .width(px(420.0))
+            .title(format!("Remove {name} from the company?"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.co.org_remove = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(div().text_sm().line_height(gpui::relative(1.5)).text_color(theme.muted_foreground).child(body))
+                    .child(probed(
+                        "org-remove-keep",
+                        Checkbox::new("org-remove-keep", keep)
+                            .label(format!("Keep {name}’s skills and memory in the company archive"))
+                            .on_toggle(cx.listener(|this, on: &bool, _, cx| {
+                                if let Some((_, keep)) = this.co.org_remove.as_mut() {
+                                    *keep = *on;
+                                }
+                                cx.notify();
+                            })),
+                    )),
+            )
+            .footer(footer)
+            .into_any_element()
+    }
+
+    fn move_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let company = self.current_company();
+        let names = self.co.org_move.as_ref().and_then(|(id, to)| {
+            let company = company?;
+            let fox = company.profile(id)?;
+            let to = if to == GOD { "you".to_string() } else { company.profile(to)?.name.clone() };
+            Some((fox.name.clone(), to, super::companies::manager_name(company, fox)))
+        });
+        let (who, to, now) = names.clone().unwrap_or_default();
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("org-move-footer-", &bounds))
+            .child(Button::new("org-move-cancel", "Cancel").variant(ButtonVariant::Ghost).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.co.org_move = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("org-move-confirm", "Change manager").on_click(cx.listener(|this, _, _, cx| {
+                if let Some((id, to)) = this.co.org_move.take() {
+                    this.set_manager(&id, &to, cx);
+                }
+            })));
+        Dialog::new("org-move", names.is_some())
+            .width(px(400.0))
+            .title(format!("Make {who} report to {to}?"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.co.org_move = None;
+                    cx.notify();
+                }
+            }))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                "{who} reports to {now} now. Anyone who reports to {who} moves with them."
+            )))
+            .footer(footer)
+            .into_any_element()
+    }
+}
+
+/// Why `id` can't report to `to`, when `to` already reports (up the chart) to `id`.
+fn loop_refusal(company: &CompanyView, id: &str, to: &str) -> Option<String> {
+    if to == GOD || !reports_up_to(&company.profiles, to, id) {
+        return None;
+    }
+    let name = |id: &str| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+    Some(if to == id {
+        format!("{} can’t report to themselves.", name(id))
+    } else {
+        format!("{} reports to {}, so {} can’t report to {}.", name(to), name(id), name(id), name(to))
+    })
+}
+
+/// What removing `fox` does, in a few sentences: where its tasks and reports go.
+fn remove_words(company: &CompanyView, fox: &FoxView) -> String {
+    let manager = super::companies::manager_name(company, fox);
+    let manager = if manager == "You" { "you".to_string() } else { manager };
+    let name = &fox.name;
+    let tasks = company
+        .rows
+        .iter()
+        .filter(|row| {
+            row.fox.as_deref() == Some(fox.id.as_str())
+                && row.task.as_ref().is_some_and(|task| {
+                    !matches!(task.status, loomfox_core::task::TaskStatus::Done | loomfox_core::task::TaskStatus::Discarded)
+                })
+        })
+        .count();
+    let mut words = format!("{name} stops working and leaves the chart.");
+    match tasks {
+        0 => {},
+        1 => words.push_str(&format!(" {name}’s 1 open task is stopped and goes back to {manager}, with its branch kept.")),
+        n => words.push_str(&format!(" {name}’s {n} open tasks are stopped and go back to {manager}, with their branches kept.")),
+    }
+    let reports: Vec<String> =
+        company.profiles.iter().filter(|other| other.reports_to == fox.id).map(|other| other.name.clone()).collect();
+    if !reports.is_empty() {
+        words.push_str(&format!(" {} will report to {manager} instead.", super::companies::and_list(&reports)));
+    }
+    words
+}
+
+/// Ends the session host's sessions for these session files, off the UI thread. A session that
+/// already ended is fine.
+fn end_sessions(files: Vec<String>, cx: &mut Context<Shell>) {
+    let Some(host) = crate::host::shared() else { return };
+    if files.is_empty() {
+        return;
+    }
+    cx.background_executor()
+        .spawn(async move {
+            let Ok(sessions) = host.list() else { return };
+            for info in sessions {
+                let file = info.meta.get("session").and_then(|v| v.as_str()).map(str::to_string);
+                if info.exited.is_none() && file.is_some_and(|file| files.contains(&file)) {
+                    let _ = host.kill_session(info.id);
+                }
+            }
+        })
+        .detach();
+}
+
 /// A worker's face on the chart: its portrait, else its initial on cream (dashed while it
 /// waits for your approval).
 fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
@@ -787,46 +1345,74 @@ fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
     .into_any_element()
 }
 
-/// What the chart's lines mean, along the bottom.
-fn org_footer(theme: &Theme) -> Div {
-    let card = |lead: &'static str, rest: &'static str| {
+/// The faint grid behind the chart: a line every [`GRID`], a stronger one every [`GRID_MAJOR`].
+fn grid() -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let (minor, major) = (hex(0x18181a), hex(0x202023));
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let origin = bounds.origin;
+            let mut line = |x: f32, y: f32, lw: f32, lh: f32, color: Hsla| {
+                let at = gpui::point(origin.x + px(x), origin.y + px(y));
+                window.paint_quad(gpui::fill(gpui::Bounds::new(at, gpui::size(px(lw), px(lh))), color));
+            };
+            let mut x = 0.0;
+            while x < w {
+                let major_line = (x % GRID_MAJOR).abs() < 0.5;
+                line(x, 0.0, 1.0, h, if major_line { major } else { minor });
+                x += GRID;
+            }
+            let mut y = 0.0;
+            while y < h {
+                let major_line = (y % GRID_MAJOR).abs() < 0.5;
+                line(0.0, y, w, 1.0, if major_line { major } else { minor });
+                y += GRID;
+            }
+        },
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
+}
+
+/// A worker card being dragged onto another, to change who it reports to.
+#[derive(Clone)]
+pub(super) struct OrgDrag {
+    id: String,
+    name: String,
+}
+
+impl Render for OrgDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .flex_1()
-            .min_w_0()
-            .px_4()
-            .py(px(14.0))
-            .rounded(px(10.0))
+            .px_3()
+            .py_2()
+            .rounded(px(8.0))
             .border_1()
-            .border_color(line_color())
+            .border_color(brand::fox_orange())
             .bg(node_bg())
-            .text_size(px(13.0))
-            .line_height(gpui::relative(1.5))
-            .child(gpui::StyledText::new(format!("{lead} {rest}")).with_highlights([(
-                0..lead.len(),
-                gpui::HighlightStyle {
-                    color: Some(cream()),
-                    font_weight: Some(FontWeight::BOLD),
-                    ..Default::default()
-                },
-            )]))
-            .text_color(theme.muted_foreground)
-    };
-    div()
-        .flex_none()
-        .flex()
-        .gap_4()
-        .px_8()
-        .pt_3()
-        .pb(px(28.0))
-        .child(card("You sit on top.", "Approvals climb the chart to you; nothing above you can approve for you."))
-        .child(card(
-            "Live tasks hang under the worker.",
-            "Orange outline means working now; click a task to open its channel.",
-        ))
-        .child(card(
-            "Broken lines are blocking.",
-            "A worker with no manager can't be given tasks until you fix it, and the fix is one click away.",
-        ))
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cream())
+            .child(self.name.clone())
+    }
+}
+
+/// Whether `to` is `id` or reports, up the chart, to `id`.
+pub(super) fn reports_up_to(profiles: &[FoxView], to: &str, id: &str) -> bool {
+    let mut at = to.to_string();
+    let mut seen = std::collections::HashSet::new();
+    while at != GOD && !at.is_empty() && seen.insert(at.clone()) {
+        if at == id {
+            return true;
+        }
+        match profiles.iter().find(|fox| fox.id == at) {
+            Some(fox) => at = fox.reports_to.clone(),
+            None => break,
+        }
+    }
+    false
 }
 
 #[cfg(test)]

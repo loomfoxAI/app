@@ -343,15 +343,34 @@ pub fn trash_pending(company: &Path, id: &str, trash: &Path) -> Result<(), Strin
     std::fs::rename(&dir, &target).map_err(|error| format!("Could not move {} to the Trash: {error}", dir.display()))
 }
 
-/// Sets who fox `id` reports to: [`GOD`] (you) or another fox's id.
+/// Sets who fox `id` reports to: [`GOD`] (you) or another fox's id. Refuses a line that would
+/// come back round to `id`.
 pub fn set_reports_to(company: &Path, id: &str, to: &str) -> Result<(), String> {
     if to != GOD {
         fox_dir(company, to).map_err(|_| format!("There is no worker {to} to report to."))?;
         if to == id {
             return Err("A worker can't report to itself.".into());
         }
+        // Up from `to`: reaching `id` means `to` already reports to it.
+        let mut at = to.to_string();
+        let mut seen = std::collections::HashSet::new();
+        while seen.insert(at.clone()) {
+            if at == id {
+                return Err(format!("{to} reports to {id}, so {id} can't report to {to}."));
+            }
+            match reports_to_of(company, &at) {
+                Some(next) if next != GOD && !next.is_empty() => at = next,
+                _ => break,
+            }
+        }
     }
     set_top_level(&fox_dir(company, id)?.join("fox.toml"), "reports_to", to)
+}
+
+/// `reports_to` in fox `id`'s `fox.toml`, trimmed.
+fn reports_to_of(company: &Path, id: &str) -> Option<String> {
+    let table: toml::Table = crate::read_regular(&fox_dir(company, id).ok()?.join("fox.toml"))?.parse().ok()?;
+    table.get("reports_to")?.as_str().map(|to| to.trim().to_string())
 }
 
 /// Sets or clears `paused_reason` (`"budget"`).

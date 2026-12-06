@@ -235,8 +235,14 @@ pub(super) struct CompaniesUi {
     pub reports_menu: Option<String>,
     /// The org chart hides live tasks (Show live tasks unchecked).
     pub org_hide_tasks: bool,
-    /// The org chart's scale after Fit; None at actual size.
+    /// The org chart's zoom (−, +, Fit); None at 100%.
     pub org_fit: Option<f32>,
+    /// The org chart card whose ⋯ menu is open, by worker id.
+    pub org_menu: Option<String>,
+    /// Remove {name} from the company?: the worker, and Keep its skills and memory.
+    pub org_remove: Option<(String, bool)>,
+    /// A card dropped on another, waiting for Change manager: (worker, new manager).
+    pub org_move: Option<(String, String)>,
     /// The org chart canvas's last drawn size, for centering and Fit.
     pub org_view: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     /// The org chart canvas's scroll, and the chart width it was last centered on You for.
@@ -359,7 +365,7 @@ impl Shell {
             return div().into_any_element();
         };
         let page = match &self.co.page {
-            Page::Home => self.home(company, theme, cx),
+            Page::Home => self.company_home(company, theme, cx),
             Page::Inbox => self.inbox(company, theme, cx),
             Page::Approval(n) => self.approval_page(company, *n, theme, cx),
             Page::Workers => self.workers_page(company, theme, cx),
@@ -378,6 +384,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(page))
             .child(self.stop_dialog(theme, cx))
             .child(self.changes_dialog(theme, cx))
+            .child(self.org_dialogs(theme, cx))
             .child(self.new_fox_dialog(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
             .into_any_element()
@@ -499,199 +506,8 @@ impl Shell {
             )
     }
 
-    fn home(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if company.profiles.is_empty() {
-            return page_scroll(
-                "home-scroll",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(company.name.clone()))
-                    .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
-                    .child(self.setup_panel(company, theme, cx)),
-            );
-        }
-        // The CEO's card stands in for the first-task card, and its proposed hires for their rows.
-        let ceo = self.ceo_card(company, theme, cx);
-        let setup = if ceo.is_some() { None } else { self.first_task_card(company, theme, cx) };
-        let proposed = self.ceo_proposal(company);
-        let home = &company.home;
-        let now = loomfox_core::time::now_secs();
-        let states: Vec<(&FoxView, WorkerState)> =
-            company.profiles.iter().map(|fox| (fox, worker_state(fox, home))).collect();
-        let count = |state: WorkerState| states.iter().filter(|(_, s)| *s == state).count();
-
-        // Banners: a worker stopped at its budget (until you answer it), or paused.
-        let banners: Vec<AnyElement> = states
-            .iter()
-            .filter(|(fox, state)| {
-                matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !self.co.kept_paused.contains(&fox.id)
-            })
-            .enumerate()
-            .map(|(ix, (fox, _))| self.pause_banner(ix, fox, theme, cx))
-            .collect();
-
-        // Tiles, each opening the view it counts.
-        let mut needs = needs(company, now);
-        needs.retain(|need| !matches!(need, Need::Approval(item) if proposed.iter().any(|(own, _)| own.n == item.n)));
-        let approvals = needs.iter().filter(|need| matches!(need, Need::Approval(_))).count();
-        let questions = needs.iter().filter(|need| matches!(need, Need::Question(_))).count();
-        let budgets = needs.iter().filter(|need| matches!(need, Need::Budget(_))).count();
-        let waiting_line = counts(&[
-            (approvals, "approval", "approvals"),
-            (questions, "question", "questions"),
-            (budgets, "budget", "budgets"),
-        ])
-        .unwrap_or_default();
-        let (spend_line, spend_color) = match home.budget {
-            Some(budget) => {
-                let pct = (home.spend / budget.monthly_usd * 100.0).round() as u64;
-                let color = if pct >= budget.soft_alert_pct { brand::fox_orange() } else { theme.muted_foreground };
-                (format!("of {} budget · {pct}%", dollars(budget.monthly_usd)), color)
-            },
-            None => (String::new(), theme.muted_foreground),
-        };
-        let paused = count(WorkerState::Paused) + count(WorkerState::OverBudget);
-        let working = count(WorkerState::Working) + count(WorkerState::NeedsYou);
-        let tiles = [
-            (
-                "Workers".to_string(),
-                format!("{working} / {}", states.len()),
-                format!(
-                    "working{}",
-                    counts(&[
-                        (paused, "paused", "paused"),
-                        (count(WorkerState::Pending), "waiting for approval", "waiting for approval"),
-                    ])
-                    .map(|rest| format!(" · {rest}"))
-                    .unwrap_or_default()
-                ),
-                theme.muted_foreground,
-                Page::Org,
-            ),
-            (
-                "Tasks".to_string(),
-                home.doing.to_string(),
-                if home.review > 0 { format!("in progress · {} in review", home.review) } else { "in progress".into() },
-                theme.muted_foreground,
-                Page::Home,
-            ),
-            (format!("{} spend", month_name(&home.month)), dollars(home.spend), spend_line, spend_color, Page::Spend),
-            (
-                "Waiting on you".to_string(),
-                needs.len().to_string(),
-                waiting_line,
-                theme.muted_foreground,
-                Page::Inbox,
-            ),
-        ];
-        let tiles = tiles.into_iter().enumerate().map(|(ix, (label, value, line, color, target))| {
-            probed(
-                format!("home-tile-{ix}"),
-                div()
-                    .id(("home-tile", ix))
-                    .flex_1()
-                    .min_w(px(180.0))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(brand::panel_raised())
-                    .cursor_pointer()
-                    .hover(|this| this.border_color(theme.ring))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(label))
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(value))
-                    .child(div().text_xs().text_color(color).truncate().child(line))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if ix == 1 {
-                            // Tasks live in Code mode.
-                            this.mode = CODE_MODE;
-                            cx.notify();
-                        } else {
-                            this.go(target.clone(), cx);
-                        }
-                    })),
-            )
-        });
-        // Before any work there is nothing to count: no row of zeros.
-        let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();
-        let tiles: Vec<AnyElement> = if has_work { tiles.collect() } else { Vec::new() };
-
-        // Needs you, with each row's action.
-        let need_count = needs.len();
-        let need_rows: Vec<AnyElement> = needs
-            .iter()
-            .take(6)
-            .enumerate()
-            .map(|(ix, need)| self.need_row("home", ix, company, need, now, theme, cx))
-            .collect();
-
-        // Working now.
-        let working_rows: Vec<AnyElement> = home
-            .runs
-            .iter()
-            .filter(|run| !run.needs_you)
-            .enumerate()
-            .map(|(ix, run)| self.run_row(ix, company, run, now, theme, cx))
-            .collect();
-
-        let see_all = probed(
-            "home-see-all",
-            Button::new("home-see-all", "See all")
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Xs)
-                .on_click(cx.listener(|this, _, _, cx| this.go(Page::Inbox, cx))),
-        );
-        let needs_column = div()
-            .flex_1()
-            .min_w(px(420.0))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(heading("Needs you", Some(need_count), Some(see_all)))
-            .child(card(need_rows, theme));
-        let working_column = div()
-            .flex_1()
-            .min_w(px(420.0))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(heading("Working now", None, None))
-            .child(card(working_rows, theme));
-        // Only what has something in it: an empty column says nothing rather than "nothing".
-        let columns = div()
-            .flex()
-            .flex_wrap()
-            .gap_6()
-            .items_start()
-            .when(need_count > 0, |this| this.child(needs_column))
-            .when(!home.runs.iter().all(|run| run.needs_you), |this| this.child(working_column));
-
-        page_scroll(
-            "home-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .child(match &ceo {
-                    Some(_) => self.home_greeting(company, proposed.len(), theme),
-                    None => div().text_xl().font_weight(FontWeight::SEMIBOLD).child(company.name.clone()),
-                })
-                .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
-                .children(ceo)
-                .children(setup)
-                .children(banners)
-                .when(!tiles.is_empty(), |this| this.child(div().flex().flex_wrap().gap_3().children(tiles)))
-                .child(columns),
-        )
-    }
-
     /// "{Name} is paused." with Keep paused and Raise and resume (a budget stop), or Resume.
-    fn pause_banner(&self, ix: usize, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn pause_banner(&self, ix: usize, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let budget_stop = over_budget(fox) || fox.paused_reason.as_deref() == Some("budget");
         let limit = limit_usd(fox).unwrap_or_default();
         let raise = loomfox_core::usage::suggested_raise(limit);
@@ -852,7 +668,7 @@ impl Shell {
     }
 
     /// A live run: who, on what, how long, what it cost so far, and Stop.
-    fn run_row(
+    pub(super) fn run_row(
         &self,
         ix: usize,
         company: &CompanyView,

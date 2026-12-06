@@ -4,9 +4,11 @@
 //! tasks or started until you choose who it reports to.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use crate::Fox;
 use crate::fox::GOD;
+use crate::task::{self, TaskStatus};
+use crate::{Company, Fox};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Line {
@@ -99,9 +101,93 @@ pub fn depths(foxes: &[Fox]) -> HashMap<String, usize> {
         .collect()
 }
 
+/// Whether `to` is `id` or reports, up the chart, to `id`: making `id` report to `to` would close
+/// a circle.
+pub fn would_loop(foxes: &[Fox], id: &str, to: &str) -> bool {
+    let up: HashMap<&str, &str> = foxes.iter().map(|fox| (fox.id.as_str(), fox.reports_to.trim())).collect();
+    let mut seen = HashSet::new();
+    let mut at = to;
+    while at != GOD && !at.is_empty() && seen.insert(at) {
+        if at == id {
+            return true;
+        }
+        match up.get(at) {
+            Some(next) => at = next,
+            None => break,
+        }
+    }
+    false
+}
+
+/// What [`remove`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Who the removed worker reported to: [`GOD`] or a fox's id.
+    pub manager: String,
+    /// The workers who now report to `manager` instead.
+    pub reports: Vec<String>,
+    /// The open tasks handed to `manager`, as (project id, task key).
+    pub tasks: Vec<(String, String)>,
+    /// Where its folder went: the company archive, or the Trash.
+    pub moved_to: PathBuf,
+}
+
+/// Takes worker `id` out of the company. Those who reported to it report to its manager; its
+/// open tasks (not done or discarded) go to that manager (or back to you), keeping their folders
+/// and branches. Its folder, with its skills and memory, moves to the company's
+/// `archive/foxes/` when `keep`, else to `trash`. Stopping its sessions is the caller's.
+pub fn remove(company: &Company, id: &str, keep: bool, trash: Option<&Path>) -> Result<Removed, String> {
+    let dir = crate::fox::fox_dir(&company.path, id)?;
+    let foxes = company.foxes();
+    let fox = foxes.iter().find(|fox| fox.id == id).ok_or_else(|| format!("There is no worker {id}."))?;
+    let up = fox.reports_to.trim();
+    let manager = if up.is_empty() || up == id || (up != GOD && !foxes.iter().any(|other| other.id == up)) {
+        GOD.to_string()
+    } else {
+        up.to_string()
+    };
+    let mut removed = Removed { manager: manager.clone(), ..Removed::default() };
+    for other in foxes.iter().filter(|other| other.id != id && other.reports_to.trim() == id) {
+        crate::fox::set_reports_to(&company.path, &other.id, &manager)?;
+        removed.reports.push(other.id.clone());
+    }
+    let ids: Vec<String> = foxes.iter().map(|fox| fox.id.clone()).collect();
+    let to = (manager != GOD).then_some(manager.as_str());
+    for project in company.projects() {
+        for open in task::list(&project, &ids, &|fox| fox.to_string()) {
+            if open.fox.as_deref() != Some(id) || matches!(open.status, TaskStatus::Done | TaskStatus::Discarded) {
+                continue;
+            }
+            if open.file.is_some() {
+                task::assign(&project, &open, to)?;
+                removed.tasks.push((project.id.clone(), open.key.clone()));
+            }
+        }
+    }
+    let (into, base) = match (keep, trash) {
+        (false, Some(trash)) => (trash.to_path_buf(), format!("fox-{id}")),
+        _ => (company.path.join("archive").join("foxes"), id.to_string()),
+    };
+    std::fs::create_dir_all(&into).map_err(|error| format!("{}: {error}", into.display()))?;
+    let taken: Vec<String> = crate::list_dir(&into).into_iter().map(|entry| entry.name).collect();
+    let target = into.join(crate::fox::unique_id(&base, &taken));
+    std::fs::rename(&dir, &target).map_err(|error| format!("Could not move {} to {}: {error}", dir.display(), into.display()))?;
+    removed.moved_to = target;
+    Ok(removed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_that_comes_back_round_is_a_loop() {
+        let foxes = vec![fox("morgan", GOD), fox("fern", "morgan"), fox("wren", "fern")];
+        assert!(would_loop(&foxes, "morgan", "wren"));
+        assert!(would_loop(&foxes, "fern", "fern"));
+        assert!(!would_loop(&foxes, "wren", "morgan"));
+        assert!(!would_loop(&foxes, "fern", GOD));
+    }
 
     fn fox(id: &str, to: &str) -> Fox {
         Fox { id: id.into(), name: id.into(), reports_to: to.into(), ..Fox::default() }

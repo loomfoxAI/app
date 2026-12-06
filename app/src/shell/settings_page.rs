@@ -970,7 +970,7 @@ pub(super) fn letter_suggestions(name: &str) -> Vec<String> {
 }
 
 /// A small ring filled `done` of `total` of the way round, as in Orca's setup guide.
-fn progress_ring(done: usize, total: usize, size: f32, theme: &Theme) -> AnyElement {
+pub(super) fn progress_ring(done: usize, total: usize, size: f32, theme: &Theme) -> AnyElement {
     let track = theme.border;
     let fill = brand::fox_orange();
     let share = if total == 0 { 0.0 } else { done as f32 / total as f32 };

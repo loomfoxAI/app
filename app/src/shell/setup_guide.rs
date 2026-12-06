@@ -1,24 +1,21 @@
-//! Guided empty states. A company with no workers gets "Set up {company}" on Home: hire a worker,
-//! then give it a first task. The order follows Paperclip's first-run (name the company, create
-//! the first agent, then hand it work); the progress marks come from the company's own state, and
-//! hiding the card is remembered per company, as in Orca's setup checklist. Code mode's "Add a
+//! Guided empty states. A company's setup is two steps, shown as Home's slim setup line: hire a
+//! worker, then give it a first task. The order follows Paperclip's first-run (name the company,
+//! create the first agent, then hand it work); the progress comes from the company's own state,
+//! and hiding the line is remembered per company, as in Orca's setup checklist. Code mode's "Add a
 //! project" and "Create your first task" follow Orca's empty main area. See
 //! THIRD_PARTY_NOTICES.md.
 
 use gpui::{
-    AnimationExt, AnyElement, App, Context, Div, FontWeight, Hsla, Interpolate, ObjectFit, SpringAnimation, SpringPlayback, Window,
-    div, img, prelude::*, px,
+    AnyElement, App, Context, Div, FontWeight, ObjectFit, Window, div, img, prelude::*, px,
 };
 
 use super::illustrations::Art;
 use super::onboarding::probed;
-use super::{CODE_MODE, Shell};
+use super::Shell;
 use crate::brand;
 use crate::data::{CompanyView, FoxView};
-use crate::icons::{CHECK, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::motion;
 
 /// How far a company is through setup: its first worker (not a pending hire), and whether any
 /// worker has a task.
@@ -40,233 +37,6 @@ impl Progress<'_> {
     pub fn done(&self) -> usize {
         usize::from(self.worker.is_some()) + usize::from(self.tasked)
     }
-}
-
-impl Shell {
-    /// Home for a company with no workers: the small illustration, the progress marks, and the
-    /// steps, each opening where it is done.
-    pub(super) fn setup_panel(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let progress = Progress::of(company);
-        let hire = probed(
-            "setup-hire",
-            Button::new("setup-hire", "Hire worker")
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx))),
-        );
-        let steps = vec![
-            step(
-                1,
-                "Hire your first worker",
-                "Give it a name, a role and the agent it works with. It reports to you.",
-                progress.worker.is_some(),
-                Some(hire),
-                theme,
-                cx,
-            ),
-            step(
-                2,
-                "Give it a first task",
-                "A task runs in one of your projects. Its progress shows here and in Code.",
-                progress.tasked,
-                None,
-                theme,
-                cx,
-            ),
-        ];
-        div()
-            .id("setup-panel")
-            .max_w(px(720.0))
-            .flex()
-            .gap_6()
-            .p_6()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(brand::panel_raised())
-            .child(super::illustrations::panel(Art::Empty, 160.0, 160.0, None, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_2()
-                            .child(marks(progress.done(), Progress::STEPS, theme))
-                            .child(
-                                div().text_lg().font_weight(FontWeight::SEMIBOLD).child(format!("Set up {}", company.name)),
-                            )
-                            .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                                "{} has no workers yet. Hire one, then hand it work.",
-                                company.name
-                            ))),
-                    )
-                    .child(div().flex().flex_col().gap_4().children(steps)),
-            )
-            .into_any_element()
-    }
-
-    /// The slim card at the top of Home while setup isn't finished, unless hidden for this company.
-    pub(super) fn first_task_card(
-        &self,
-        company: &CompanyView,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let progress = Progress::of(company);
-        let worker = progress.worker?;
-        if progress.tasked || self.company_ui().setup_hidden {
-            return None;
-        }
-        let id = worker.id.clone();
-        let give = probed(
-            "setup-first-task",
-            Button::new("setup-first-task", format!("Give {} a task", worker.name))
-                .size(ButtonSize::Sm)
-                .on_click(cx.listener(move |this, _, window, cx| this.give_first_task(&id, window, cx))),
-        );
-        let hide = probed(
-            "setup-hide",
-            Button::new("setup-hide", "Hide")
-                .variant(ButtonVariant::Ghost)
-                .size(ButtonSize::Sm)
-                .on_click(cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.setup_hidden = true, cx))),
-        );
-        Some(
-            div()
-                .id("setup-card")
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_4()
-                .py_3()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(brand::panel_raised())
-                .child(mark(true, 1, theme, cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(format!("{} is ready to work.", worker.name)),
-                        )
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                            "{} of {} done · Next: give it a first task.",
-                            progress.done(),
-                            Progress::STEPS
-                        ))),
-                )
-                .child(give)
-                .child(hide)
-                .into_any_element(),
-        )
-    }
-
-    /// New task with worker `fox` chosen, its agent, and Start now, in the first code project; with
-    /// no code project yet, Code mode, where adding one comes first.
-    pub(super) fn give_first_task(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(company) = self.current_company() else { return };
-        let agent = company.profile(fox).map(|profile| profile.agent.clone()).unwrap_or_default();
-        let Some(project) = company.code_projects().find(|(_, project)| !project.hidden).map(|(ix, _)| ix) else {
-            self.mode = CODE_MODE;
-            cx.notify();
-            return;
-        };
-        self.open_new_task(project, window, cx);
-        let installed = self.installed_agents().iter().any(|spec| spec.id == agent);
-        self.assign_new_worktree(Some(fox.to_string()), cx);
-        let form = &mut self.tasks.new_task;
-        if installed {
-            form.agent = Some(agent);
-        }
-        cx.notify();
-    }
-}
-
-/// A numbered step with its done mark, and its action while it is the next one.
-fn step(
-    n: usize,
-    title: &str,
-    line: &str,
-    done: bool,
-    action: Option<AnyElement>,
-    theme: &Theme,
-    cx: &mut Context<Shell>,
-) -> AnyElement {
-    div()
-        .flex()
-        .items_start()
-        .gap_3()
-        .child(mark(done, n, theme, cx))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(done, |this| this.text_color(theme.muted_foreground))
-                        .child(title.to_string()),
-                )
-                .child(div().text_sm().text_color(theme.muted_foreground).child(line.to_string()))
-                .when_some(action.filter(|_| !done), |this, action| this.child(div().pt_2().child(action))),
-        )
-        .into_any_element()
-}
-
-/// The step's number in an outlined circle; done, a filled one whose tick springs in (the check
-/// spring of the setup flow).
-fn mark(done: bool, n: usize, theme: &Theme, cx: &mut Context<Shell>) -> AnyElement {
-    let playback = if motion::reduced(cx) { SpringPlayback::Completed } else { SpringPlayback::Running };
-    let (fill, border, number) = (brand::fox_orange(), theme.border, theme.muted_foreground);
-    div()
-        .flex_none()
-        .size(px(24.0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded_full()
-        .border_1()
-        .text_xs()
-        .with_spring(
-            ("setup-mark", n),
-            SpringAnimation::new(motion::SPRING).to(done).playback(playback),
-            move |this, phase| {
-                let t = phase.interpolate_clamped(0.0, 1.0);
-                let this = this.border_color(Hsla::interpolate(border, fill, t)).bg(fill.opacity(t));
-                if t > 0.01 {
-                    this.child(icon(CHECK).size(px(14.0 * t)).text_color(brand::ink()))
-                } else {
-                    this.text_color(number).child(n.to_string())
-                }
-            },
-        )
-        .into_any_element()
-}
-
-/// The setup flow's progress marks, small: one per step, done ones orange.
-fn marks(done: usize, of: usize, theme: &Theme) -> Div {
-    div().flex().items_center().gap(px(6.0)).children((0..of).map(|ix| {
-        div()
-            .h(px(4.0))
-            .w(px(if ix == done { 24.0 } else { 14.0 }))
-            .rounded_full()
-            .bg(if ix < done { brand::fox_orange() } else if ix == done { brand::apricot() } else { theme.border })
-    }))
 }
 
 /// An empty page's guided state: the small illustration, a headline, one line, one action.
@@ -637,29 +407,6 @@ impl Shell {
         items
     }
 
-    /// "Good morning, Alex." and what the CEO is doing.
-    pub(super) fn home_greeting(&self, company: &CompanyView, proposed: usize, theme: &Theme) -> Div {
-        let name = self.ceo().map(|(_, fox)| fox.name.clone()).unwrap_or_default();
-        let first = self.projects.state.profile.name.split_whitespace().next().map(str::to_string);
-        let line = if proposed > 0 {
-            format!("{name} read your brief and proposed a team.")
-        } else if self.ceo_brief().is_some() {
-            format!("{name} has your brief and is putting a team together.")
-        } else {
-            format!("{name} is waiting to hear what {} should do.", company.name)
-        };
-        let hello = match first {
-            Some(first) => format!("{}, {first}.", part_of_day()),
-            None => format!("{}.", part_of_day()),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().font_family(crate::fonts::headline()).text_size(px(32.0)).line_height(px(36.0)).child(hello))
-            .child(div().text_color(theme.muted_foreground).child(line))
-    }
-
     /// The CEO's card on Home, while it has no team: asking what to build, holding the brief, or
     /// proposing hires. None without a CEO, or once the company has other workers.
     pub(super) fn ceo_card(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -865,7 +612,7 @@ impl Shell {
     }
 
     /// Send on Home: the reply becomes the CEO's brief (added to it once there is one).
-    fn reply_to_ceo(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reply_to_ceo(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let text = self.onboarding.brief.read(cx).text().trim().to_string();
         if text.is_empty() {
             return;
@@ -886,7 +633,7 @@ impl Shell {
     }
 
     /// Edit on Home: the brief back in the reply box.
-    fn edit_ceo_brief(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn edit_ceo_brief(&mut self, cx: &mut Context<Self>) {
         let brief = self.ceo_brief().unwrap_or_default();
         self.onboarding.brief.update(cx, |input, cx| input.prefill(brief, cx));
         self.co.ceo_reply = true;
@@ -910,31 +657,6 @@ impl Shell {
         }
         self.co.ceo_off.clear();
     }
-}
-
-/// "Good morning", "Good afternoon" or "Good evening", by this Mac's clock.
-fn part_of_day() -> &'static str {
-    let hour = local_hour();
-    match hour {
-        5..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
-    }
-}
-
-/// The hour on this Mac's clock; `LOOMFOX_HOUR` in checks, so shots don't change with the time.
-fn local_hour() -> u32 {
-    if let Some(hour) = std::env::var("LOOMFOX_HOUR").ok().and_then(|hour| hour.parse().ok()) {
-        return hour;
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs() as libc::time_t)
-        .unwrap_or_default();
-    // SAFETY: localtime_r writes only into `tm`, which outlives the call; `now` is a valid time_t.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    let ok = unsafe { !libc::localtime_r(&now, &mut tm).is_null() };
-    if ok { tm.tm_hour as u32 } else { 9 }
 }
 
 /// "one person", "three people".
