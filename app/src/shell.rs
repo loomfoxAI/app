@@ -35,6 +35,7 @@ mod projects;
 mod settings_page;
 mod setup_guide;
 mod skills_sheet;
+mod task_page;
 mod tasks;
 mod update_card;
 mod workers;
@@ -146,6 +147,8 @@ pub struct Shell {
     co: companies::CompaniesUi,
     /// Home's Give someone a task.
     home: company_home::HomeComposer,
+    /// The task page: which task, its tab, and its reply box.
+    tp: task_page::TaskPageUi,
     /// The menu bar's state and dialogs.
     bar: menu_bar::MenuBarUi,
     /// Each AI agent's plan usage: the status bar's Plans and its popover.
@@ -244,6 +247,7 @@ impl Shell {
             company: 0,
             co: Default::default(),
             home: company_home::HomeComposer::new(cx),
+            tp: task_page::TaskPageUi::new(cx),
             bar: Default::default(),
             plans: Default::default(),
             selected: None,
@@ -1115,7 +1119,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} {}",
+             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1186,6 +1190,13 @@ impl Shell {
                 self.tasks.new_task.more,
                 self.tasks.new_task.open.then(|| self.new_worktree_branch(cx)),
             ),
+            match (&self.co.page, &self.tp.data) {
+                (companies::Page::Task, Some(data)) => data.task.id.clone().unwrap_or_else(|| data.task.key.clone()),
+                (companies::Page::Task, None) => "loading".into(),
+                _ => "none".into(),
+            },
+            self.tp.tab,
+            self.tp.panel,
             self.install_summary(),
         )
     }

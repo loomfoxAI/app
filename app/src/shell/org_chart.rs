@@ -848,7 +848,7 @@ impl Shell {
     }
 
     /// A live task under its worker: what it works on, and "# channel · elapsed". Clicking it
-    /// opens the channel (its project, in Code mode).
+    /// opens the task's page, or the channel (its project, in Code mode) for a session with no task.
     #[allow(clippy::too_many_arguments)]
     fn task_card(
         &self,
@@ -870,6 +870,7 @@ impl Shell {
             company.rows.iter().find(|row| row.project == p && row.task.is_none()).map(|row| row.path.clone())
         });
         let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| channel.clone());
+        let task = run.task_key.clone().map(|key| (run.project.clone(), key));
         let card = div()
             .id(SharedString::from(format!("org-task-{ix}-{n}")))
             .w(k(w))
@@ -894,6 +895,10 @@ impl Shell {
                     .child(format!("# {channel} · {}", elapsed(run.started, now))),
             )
             .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some((project, key)) = &task {
+                    this.open_task_page(project, key, window, cx);
+                    return;
+                }
                 this.mode = CODE_MODE;
                 if let Some(path) = main.clone() {
                     this.select_worktree(Some(path), window, cx);

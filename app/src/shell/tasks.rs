@@ -1065,6 +1065,8 @@ impl Shell {
             base: form.base.clone().filter(|_| code),
             branch: code.then(|| self.new_worktree_branch(cx)),
             goal: None,
+            parent: None,
+            deps: Vec::new(),
             sparse: if code && form.sparse {
                 form.folders
                     .read(cx)
@@ -1176,7 +1178,7 @@ impl Shell {
         self.task_action(path, window, cx, move |project, item| task::set_status(project, item, status));
     }
 
-    fn open_discard(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn open_discard(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.tasks.more_open = false;
         self.tasks.discard = DiscardForm { open: true, path, dirty: Vec::new(), busy: false, error: None };
         cx.notify();
@@ -2049,6 +2051,12 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
         n: info.n,
         id: info.id.clone(),
         goal: info.goal,
+        parent: info.parent.clone(),
+        deps: info.deps.clone(),
+        labels: Vec::new(),
+        reviewer: None,
+        by: None,
+        started_at: None,
         stem: String::new(),
         title: info.title.clone(),
         status: info.status,

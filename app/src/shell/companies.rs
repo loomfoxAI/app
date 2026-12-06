@@ -185,6 +185,8 @@ pub(super) enum Page {
     Workflows,
     Spend,
     Skills,
+    /// A task's own page (which one is in `Shell::tp`).
+    Task,
 }
 
 /// What the Needs you inbox lists.
@@ -255,6 +257,8 @@ pub(super) struct CompaniesUi {
     pub pause_failed: HashMap<(PathBuf, String), String>,
     /// The last agent launch refused for a budget, shown above the tabs in Code mode.
     pub launch_refused: Option<String>,
+    /// Task folders whose agents were paused from the task page.
+    pub task_paused: HashSet<PathBuf>,
 }
 
 /// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
@@ -374,6 +378,7 @@ impl Shell {
             Page::Workflows => self.workflows_page(theme),
             Page::Spend => self.spend_page(company, theme, cx),
             Page::Skills => self.skills_page(company, theme),
+            Page::Task => self.task_page(company, theme, window, cx),
         };
         div()
             .flex_1()
@@ -387,6 +392,7 @@ impl Shell {
             .child(self.org_dialogs(theme, cx))
             .child(self.new_fox_dialog(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
+            .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
             .into_any_element()
     }
 

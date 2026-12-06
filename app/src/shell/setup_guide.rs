@@ -360,6 +360,8 @@ mod tests {
             n: Some(1),
             id: None,
             goal: None,
+            parent: None,
+            deps: Vec::new(),
             title: "Build the weekly revenue report".into(),
             body: String::new(),
             status: Default::default(),

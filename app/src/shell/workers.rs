@@ -769,6 +769,8 @@ mod tests {
                 n: Some(1),
                 id: None,
                 goal: None,
+                parent: None,
+                deps: Vec::new(),
                 title: "Fix the booking calendar's time zones".into(),
                 body: String::new(),
                 status: Default::default(),

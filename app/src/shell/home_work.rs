@@ -430,11 +430,7 @@ impl Shell {
 
     fn home_task_action(&mut self, action: TaskAction, path: std::path::PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            TaskAction::Open => {
-                self.mode = CODE_MODE;
-                self.select_worktree(Some(path), window, cx);
-                cx.notify();
-            },
+            TaskAction::Open => self.open_task_at(&path, window, cx),
             TaskAction::Answer(run) => self.need_action(NeedAction::Answer(run), window, cx),
             TaskAction::Stop(run) => {
                 self.co.stop = Some(run);

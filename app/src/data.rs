@@ -161,6 +161,9 @@ pub struct TaskRow {
     /// The company's short id for it (`ALX-4`).
     pub id: Option<String>,
     pub goal: Option<u32>,
+    /// The task it was split from, and those it waits for, by short id.
+    pub parent: Option<String>,
+    pub deps: Vec<String>,
     pub title: String,
     pub body: String,
     pub status: TaskStatus,
@@ -303,6 +306,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                         n: item.n,
                         id: item.id,
                         goal: item.goal,
+                        parent: item.parent,
+                        deps: item.deps,
                         title: item.title,
                         body: item.body,
                         status: item.status,

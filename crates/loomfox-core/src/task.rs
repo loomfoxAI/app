@@ -12,6 +12,13 @@
 //! created = "2026-12-04T09:12:00Z"
 //! updated = "2026-12-04T09:40:13Z"
 //! merged_commit = "…"         # once merged
+//! goal = 1                    # the company goal it serves
+//! parent = "KTS-1"            # the task it was split from
+//! deps = ["KTS-2"]            # tasks it waits for (blocked by)
+//! labels = ["shop", "copy"]
+//! reviewer = "morgan"         # who reviews it before you
+//! by = "morgan"               # who made it: a fox id, or GOD
+//! started = "2026-12-04T09:20:00Z"
 //! +++
 //!
 //! The description, in markdown.
@@ -108,6 +115,18 @@ struct Meta {
     /// The company goal it serves (`goals/{n}-…`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     goal: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started: Option<String>,
 }
 
 /// A task, from its file or from a folder made before tasks.
@@ -120,6 +139,17 @@ pub struct Task {
     pub id: Option<String>,
     /// The company goal it serves.
     pub goal: Option<u32>,
+    /// The task it was split from, by short id.
+    pub parent: Option<String>,
+    /// The tasks it waits for, by short id.
+    pub deps: Vec<String>,
+    pub labels: Vec<String>,
+    /// Who reviews it before you: a fox id.
+    pub reviewer: Option<String>,
+    /// Who made it: a fox id, or GOD.
+    pub by: Option<String>,
+    /// When it was first started (RFC 3339).
+    pub started_at: Option<String>,
     /// `{n}-{slug}`: the task folder and branch name.
     pub stem: String,
     pub title: String,
@@ -189,6 +219,10 @@ pub struct NewTask {
     pub sparse: Vec<String>,
     /// The company goal it serves.
     pub goal: Option<u32>,
+    /// The task it is split from, by short id.
+    pub parent: Option<String>,
+    /// Tasks it waits for, by short id.
+    pub deps: Vec<String>,
 }
 
 fn tasks_dir(project: &Project) -> PathBuf {
@@ -229,6 +263,12 @@ fn task_from(project: &Project, n: u32, stem: String, meta: Meta, body: String, 
         n: Some(n),
         id: meta.id,
         goal: meta.goal,
+        parent: meta.parent,
+        deps: meta.deps,
+        labels: meta.labels,
+        reviewer: meta.reviewer,
+        by: meta.by,
+        started_at: meta.started,
         stem,
         legacy: meta.folder.is_some(),
         title: meta.title,
@@ -281,6 +321,12 @@ pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> Stri
             n: None,
             id: None,
             goal: None,
+            parent: None,
+            deps: Vec::new(),
+            labels: Vec::new(),
+            reviewer: None,
+            by: None,
+            started_at: None,
             stem: folder.clone(),
             title: format!("{who}'s work (from before tasks)"),
             status: TaskStatus::Doing,
@@ -349,6 +395,9 @@ pub fn create(project: &Project, new: &NewTask) -> Result<Task, String> {
         created: now.clone(),
         updated: now,
         goal: new.goal,
+        parent: new.parent.clone().map(|parent| parent.trim().to_string()).filter(|parent| !parent.is_empty()),
+        deps: new.deps.iter().map(|dep| dep.trim().to_string()).filter(|dep| !dep.is_empty()).collect(),
+        by: Some(activity::actor()),
         id: company_of(project).and_then(|company| next_id(&company).ok()),
         ..Meta::default()
     };
@@ -544,6 +593,76 @@ pub fn assign(project: &Project, task: &Task, fox: Option<&str>) -> Result<Task,
     update(project, task, |meta| meta.fox = fox.map(str::to_string).filter(|fox| !fox.is_empty()))
 }
 
+/// Sets the task's labels.
+pub fn set_labels(project: &Project, task: &Task, labels: &[String]) -> Result<Task, String> {
+    let labels: Vec<String> = labels.iter().map(|label| label.trim().to_string()).filter(|label| !label.is_empty()).collect();
+    update(project, task, |meta| meta.labels = labels)
+}
+
+/// Sets who reviews the task (a fox id), or nobody.
+pub fn set_reviewer(project: &Project, task: &Task, reviewer: Option<&str>) -> Result<Task, String> {
+    update(project, task, |meta| meta.reviewer = reviewer.map(str::to_string).filter(|fox| !fox.is_empty()))
+}
+
+/// Sets the tasks this one waits for, by short id.
+pub fn set_deps(project: &Project, task: &Task, deps: &[String]) -> Result<Task, String> {
+    let deps: Vec<String> = deps.iter().map(|dep| dep.trim().to_string()).filter(|dep| !dep.is_empty()).collect();
+    update(project, task, |meta| meta.deps = deps)
+}
+
+/// Sets the company goal the task serves.
+pub fn set_goal(project: &Project, task: &Task, goal: Option<u32>) -> Result<Task, String> {
+    update(project, task, |meta| meta.goal = goal)
+}
+
+/// A message on a task: from you or a worker, in the task's chat.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Message {
+    pub ts: String,
+    /// A fox id, or GOD.
+    pub by: String,
+    pub text: String,
+}
+
+/// `tasks/{stem}.chat.jsonl`: the task's messages, oldest first.
+pub fn chat_file(project: &Project, task: &Task) -> PathBuf {
+    tasks_dir(project).join(format!("{}.chat.jsonl", task.stem))
+}
+
+/// Adds a message from `by` to the task's chat.
+pub fn post(project: &Project, task: &Task, by: &str, text: &str) -> Result<Message, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write something first.".into());
+    }
+    if task.file.is_none() {
+        return Err("This folder from before tasks has no chat.".into());
+    }
+    let message = Message { ts: time::now(), by: by.to_string(), text: text.to_string() };
+    let mut line = serde_json::to_string(&message).map_err(|error| error.to_string())?;
+    line.push('\n');
+    let path = chat_file(project, task);
+    let mut out = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    out.write_all(line.as_bytes()).map_err(|error| error.to_string())?;
+    Ok(message)
+}
+
+/// The task's messages, oldest first.
+pub fn chat(project: &Project, task: &Task) -> Vec<Message> {
+    if task.file.is_none() {
+        return Vec::new();
+    }
+    crate::read_regular(&chat_file(project, task))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
 /// Sets the agent that works on the task.
 pub fn set_agent(project: &Project, task: &Task, agent: Option<&str>) -> Result<Task, String> {
     update(project, task, |meta| meta.agent = agent.map(str::to_string).filter(|agent| !agent.is_empty()))
@@ -579,6 +698,9 @@ pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
         meta.status = TaskStatus::Doing;
         meta.base = base;
         meta.branch = branch;
+        if meta.started.is_none() {
+            meta.started = Some(time::now());
+        }
     })
 }
 
@@ -722,6 +844,34 @@ mod tests {
         assert!(std::fs::read_to_string(company.join("company.toml")).unwrap().starts_with("prefix = \"KTS\""));
         let events = crate::activity::recent(&company, 5);
         assert_eq!((events[0].verb.as_str(), events[0].task.as_deref()), ("created", Some("KTS-2")));
+    }
+
+    #[test]
+    fn sub_tasks_links_and_chat_are_kept_on_the_task() {
+        let (_dir, project) = setup();
+        let parent = create(&project, &NewTask { title: "Parent".into(), ..NewTask::default() }).unwrap();
+        let child = create(
+            &project,
+            &NewTask {
+                title: "Child".into(),
+                parent: parent.id.clone(),
+                deps: vec![" KTS-1 ".into(), String::new()],
+                ..NewTask::default()
+            },
+        )
+        .unwrap();
+        assert_eq!((child.parent.as_deref(), child.deps.clone()), (Some("KTS-1"), vec!["KTS-1".to_string()]));
+        assert_eq!(child.by.as_deref(), Some(crate::fox::GOD));
+        let child = set_labels(&project, &child, &["copy".into(), " ".into()]).unwrap();
+        let child = set_reviewer(&project, &child, Some("mika")).unwrap();
+        let again = get(&project, &[], &child.key).unwrap();
+        assert_eq!((again.labels.clone(), again.reviewer.as_deref()), (vec!["copy".to_string()], Some("mika")));
+        assert!(post(&project, &again, "GOD", "   ").is_err());
+        post(&project, &again, "GOD", "Start with the FAQ.").unwrap();
+        post(&project, &again, "mika", "On it.").unwrap();
+        let said: Vec<(String, String)> = chat(&project, &again).into_iter().map(|m| (m.by, m.text)).collect();
+        assert_eq!(said, vec![("GOD".into(), "Start with the FAQ.".into()), ("mika".into(), "On it.".into())]);
+        assert!(chat(&project, &parent).is_empty());
     }
 
     #[test]

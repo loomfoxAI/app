@@ -328,6 +328,52 @@ pub fn spend_by_session(company: &Path, month: &str) -> HashMap<String, f64> {
     out
 }
 
+/// One agent session that worked on a task, with what it cost where that was recorded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Run {
+    pub session: Session,
+    /// Dollars over every month; None when nothing was recorded or a model is unpriced.
+    pub usd: Option<f64>,
+    /// Tokens: None when no usage was recorded for it.
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub cached: Option<u64>,
+}
+
+/// The sessions that ran task `key` of project `project`, oldest first, with their usage.
+pub fn task_runs(company: &Path, project: &str, key: &str) -> Vec<Run> {
+    let sessions: Vec<Session> = sessions(company)
+        .into_iter()
+        .filter(|session| session.project == project && session.task.as_deref() == Some(key) && session.agent != "shell")
+        .collect();
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<Line> = Vec::new();
+    for entry in crate::list_dir(&company.join("usage")) {
+        if let Some(month) = entry.name.strip_suffix(".jsonl") {
+            lines.extend(read_month(company, month));
+        }
+    }
+    sessions
+        .into_iter()
+        .map(|session| {
+            let mine: Vec<&Line> = lines.iter().filter(|line| line.session == session.id).collect();
+            if mine.is_empty() {
+                return Run { session, ..Run::default() };
+            }
+            let usd = mine.iter().try_fold(0.0, |sum, line| line.usd.map(|usd| sum + usd));
+            Run {
+                usd,
+                input: Some(mine.iter().map(|line| line.input).sum()),
+                output: Some(mine.iter().map(|line| line.output).sum()),
+                cached: Some(mine.iter().map(|line| line.cache_read + line.cache_write).sum()),
+                session,
+            }
+        })
+        .collect()
+}
+
 /// Re-reads transcripts only when their size or time changed.
 #[derive(Default)]
 pub struct Scanner {

@@ -993,6 +993,8 @@ mod tests {
                 n: Some(1),
                 id: None,
                 goal: None,
+                parent: None,
+                deps: Vec::new(),
                 title: "Fix the calendar".into(),
                 body: String::new(),
                 status: loomfox_core::task::TaskStatus::Doing,
