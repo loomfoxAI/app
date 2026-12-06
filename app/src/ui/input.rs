@@ -272,6 +272,13 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Selects all the text, so typing replaces it.
+    pub fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        self.selection_changed(window, cx);
+    }
+
     /// Puts `text` in a field that isn't being typed in (no window needed), caret at the end.
     pub fn prefill(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.content = self.sanitize(&text.into()).into();

@@ -115,6 +115,10 @@ pub struct ProjectView {
     pub external: Option<PathBuf>,
     /// Kept out of the sidebar, listed under Hidden projects.
     pub hidden: bool,
+    /// How the sidebar draws it; None: its initials in its name's colour.
+    pub icon: Option<loomfox_core::project::ProjectIcon>,
+    /// The main checkout is on a detached HEAD: its short commit id.
+    pub detached: Option<String>,
     /// Its repository isn't trusted: git runs with the repository's own hooks and filters off
     /// (`git::trusted`). The project's menu offers to allow them.
     pub hooks_off: bool,
@@ -243,6 +247,10 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     for (ix, project) in company.projects().into_iter().enumerate() {
         let repo = project.repo();
         let current_branch = repo.as_deref().and_then(git::current_branch);
+        let detached = match (&repo, &current_branch) {
+            (Some(repo), None) => git::head_short(repo),
+            _ => None,
+        };
         if let Some(repo) = &repo {
             rows.push(WorktreeRow {
                 project: ix,
@@ -299,6 +307,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             path: project.path,
             external: project.external,
             hidden: project.hidden,
+            icon: project.icon.clone(),
+            detached,
         });
     }
     let titles: HashMap<(String, String), String> = rows

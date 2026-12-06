@@ -183,6 +183,64 @@ pub struct CompanyUi {
     pub view: ViewOptions,
     /// The "is ready to work" setup card on Home was hidden.
     pub setup_hidden: bool,
+    /// Projects (by id) folded to their header in the sidebar.
+    pub collapsed_projects: std::collections::BTreeSet<String>,
+    /// Sidebar groups, in order. A project is in one at most; an empty group is dropped.
+    pub groups: Vec<ProjectGroup>,
+    /// Projects (by id) whose worktrees made outside Loomfox are hidden.
+    pub hide_outside: std::collections::BTreeSet<String>,
+}
+
+/// A named, foldable heading over some projects in the sidebar (how the app shows a company,
+/// not part of it).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectGroup {
+    pub name: String,
+    pub collapsed: bool,
+    /// Project ids, in order.
+    pub projects: Vec<String>,
+}
+
+impl CompanyUi {
+    /// The group holding project `id`.
+    pub fn group_of(&self, id: &str) -> Option<usize> {
+        self.groups.iter().position(|group| group.projects.iter().any(|p| p == id))
+    }
+
+    /// Moves project `id` into group `to` (None: out of every group) and drops groups left
+    /// empty.
+    pub fn move_to_group(&mut self, id: &str, to: Option<usize>) {
+        let target = to.and_then(|ix| self.groups.get(ix)).map(|group| group.name.clone());
+        for group in &mut self.groups {
+            group.projects.retain(|p| p != id);
+        }
+        if let Some(name) = target
+            && let Some(group) = self.groups.iter_mut().find(|group| group.name == name)
+        {
+            group.projects.push(id.to_string());
+        }
+        self.groups.retain(|group| !group.projects.is_empty());
+    }
+
+    /// A new group holding just project `id`, after the others, named `name` (the project's
+    /// name, to edit at once). Returns its index once any group left empty is dropped.
+    pub fn new_group_from(&mut self, id: &str, name: &str) -> usize {
+        self.groups.push(ProjectGroup { name: name.trim().to_string(), collapsed: false, projects: Vec::new() });
+        let at = self.groups.len() - 1;
+        self.move_to_group(id, Some(at));
+        self.groups.len() - 1
+    }
+
+    /// Renames group `ix`; a blank name keeps the old one.
+    pub fn rename_group(&mut self, ix: usize, name: &str) {
+        let name = name.trim();
+        if let Some(group) = self.groups.get_mut(ix)
+            && !name.is_empty()
+        {
+            group.name = name.to_string();
+        }
+    }
 }
 
 /// How tasks are grouped under each project.
@@ -288,6 +346,26 @@ impl ViewOptions {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_group_is_made_moved_into_and_dropped_when_empty() {
+        let mut ui = CompanyUi::default();
+        assert_eq!(ui.new_group_from("site", "Site"), 0);
+        assert_eq!(ui.new_group_from("api", " API "), 1);
+        assert_eq!(ui.groups[1].name, "API");
+        assert_eq!(ui.group_of("site"), Some(0));
+        ui.rename_group(0, "Client work");
+        ui.rename_group(0, "  ");
+        assert_eq!(ui.groups[0].name, "Client work", "a blank name keeps the old one");
+        ui.move_to_group("api", Some(0));
+        assert_eq!(ui.groups.len(), 1, "API was left empty");
+        assert_eq!(ui.groups[0].projects, ["site", "api"]);
+        ui.move_to_group("site", None);
+        ui.move_to_group("api", None);
+        assert!(ui.groups.is_empty());
+        assert_eq!(ui.group_of("site"), None);
+    }
+
     use super::*;
 
     #[test]

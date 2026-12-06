@@ -242,6 +242,100 @@ pub fn set_hidden(company: &Path, id: &str, hidden: bool) -> Result<Project, Str
     Ok(Project::open(project.path))
 }
 
+/// How a project is drawn in the sidebar and tabs, kept in its `project.toml` as
+/// `icon = { kind = "letters", value = "RR", color = "green" }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectIcon {
+    pub kind: IconKind,
+    /// The letters (two at most), the emoji, the icon's name, or for an avatar its image file.
+    pub value: String,
+    /// A named swatch, `#rrggbb`, or None for the colour taken from the name.
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IconKind {
+    Letters,
+    Avatar,
+    Icon,
+    Emoji,
+}
+
+impl IconKind {
+    pub const ALL: [IconKind; 4] = [IconKind::Letters, IconKind::Avatar, IconKind::Icon, IconKind::Emoji];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            IconKind::Letters => "letters",
+            IconKind::Avatar => "avatar",
+            IconKind::Icon => "icon",
+            IconKind::Emoji => "emoji",
+        }
+    }
+}
+
+impl ProjectIcon {
+    pub fn from_toml(value: &toml::Value) -> Option<Self> {
+        let table = value.as_table()?;
+        let text = |key: &str| table.get(key).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
+        let kind = IconKind::ALL.into_iter().find(|kind| Some(kind.key()) == text("kind"))?;
+        let value = text("value").unwrap_or_default().to_string();
+        if value.is_empty() && kind != IconKind::Letters {
+            return None;
+        }
+        Some(ProjectIcon { kind, value, color: text("color").map(str::to_string) })
+    }
+
+    fn to_toml(&self) -> toml::Value {
+        let mut table = toml::Table::new();
+        table.insert("kind".into(), toml::Value::String(self.kind.key().into()));
+        table.insert("value".into(), toml::Value::String(self.value.clone()));
+        if let Some(color) = &self.color {
+            table.insert("color".into(), toml::Value::String(color.clone()));
+        }
+        toml::Value::Table(table)
+    }
+}
+
+/// Letters for a name: the first letters of its first two words ("rate-rust-migration" → "RR"),
+/// else its first two letters.
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+    let letters: String = match words.as_slice() {
+        [] => String::new(),
+        [one] => one.chars().take(2).collect(),
+        [first, second, ..] => first.chars().take(1).chain(second.chars().take(1)).collect(),
+    };
+    letters.to_uppercase()
+}
+
+/// Sets project `id`'s icon; None goes back to its initials in its name's colour. An avatar's
+/// image is copied into the project folder (`icon.{ext}`), so moving the original keeps it.
+pub fn set_icon(company: &Path, id: &str, icon: Option<&ProjectIcon>) -> Result<Project, String> {
+    let project = listed_project(company, id)?;
+    let file = project.path.join("project.toml");
+    match icon {
+        None => fox::remove_top_level(&file, "icon")?,
+        Some(icon) => {
+            let mut icon = icon.clone();
+            if icon.kind == IconKind::Avatar {
+                let source = PathBuf::from(&icon.value);
+                if source.parent() != Some(project.path.as_path()) {
+                    let ext = source.extension().and_then(|ext| ext.to_str()).unwrap_or("png").to_lowercase();
+                    let copy = project.path.join(format!("icon.{ext}"));
+                    std::fs::copy(&source, &copy).map_err(|error| format!("{}: {error}", source.display()))?;
+                    icon.value = copy.to_string_lossy().to_string();
+                }
+            }
+            if icon.kind == IconKind::Letters {
+                icon.value = icon.value.trim().chars().take(2).collect::<String>().to_uppercase();
+            }
+            fox::set_top_level_value(&file, "icon", icon.to_toml())?;
+        },
+    }
+    Ok(Project::open(project.path))
+}
+
 /// What [`remove`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removed {
@@ -372,6 +466,40 @@ fn discovery_untouched(dir: &Path) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    #[test]
+    fn initials_take_two_words_or_two_letters() {
+        assert_eq!(initials("rate-rust-migration"), "RR");
+        assert_eq!(initials("hyuskui"), "HY");
+        assert_eq!(initials("Reports dashboard"), "RD");
+        assert_eq!(initials(""), "");
+    }
+
+    #[test]
+    fn an_icon_is_kept_in_project_toml_and_reset_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        let site = create_project(
+            company,
+            &NewProject { name: "Site".into(), kind: ProjectKind::Folder, source: Source::Empty, lead: None, trust_hooks: false },
+            &mut |_| {},
+        )
+        .unwrap();
+        let letters = ProjectIcon { kind: IconKind::Letters, value: "lo".into(), color: Some("violet".into()) };
+        let set = set_icon(company, &site.id, Some(&letters)).unwrap();
+        assert_eq!(set.icon, Some(ProjectIcon { value: "LO".into(), ..letters }));
+        assert_eq!(set.name, "Site", "the other keys stay");
+        let picture = dir.path().join("me.png");
+        std::fs::write(&picture, b"png").unwrap();
+        let avatar = ProjectIcon { kind: IconKind::Avatar, value: picture.to_string_lossy().into(), color: None };
+        let set = set_icon(company, &site.id, Some(&avatar)).unwrap();
+        let kept = PathBuf::from(&set.icon.unwrap().value);
+        assert_eq!(kept.file_name().unwrap(), "icon.png");
+        assert_eq!(kept.parent().unwrap().file_name(), site.path.file_name());
+        assert!(kept.is_file());
+        assert_eq!(set_icon(company, &site.id, None).unwrap().icon, None);
+    }
+
     use super::*;
 
     /// A Loomfox root with one company; returns (tempdir, company path).

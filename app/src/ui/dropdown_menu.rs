@@ -549,7 +549,8 @@ fn styled_list_in(
     cx: &App,
 ) -> gpui::Div {
     let theme = cx.theme();
-    entry_list(kind, entries, close, submenus, MenuColors::new(theme), Radii::new(style, theme), animation_clock(cx))
+    let (colors, radii) = (MenuColors::new(theme), Radii::new(style, theme));
+    entry_list(kind, entries, close, submenus, colors, radii, animation_clock(cx), "dropdown-item-")
 }
 
 /// A whole menu panel holding `entries`, for the components in this family.
@@ -567,6 +568,7 @@ pub(crate) fn menu_panel(
         .child(styled_list_in(style, kind, entries, close, submenus, cx))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn entry_list(
     kind: MenuKind,
     entries: Vec<MenuEntry>,
@@ -575,6 +577,8 @@ fn entry_list(
     colors: MenuColors,
     radii: Radii,
     now: Duration,
+    // The click checks' name for each row: a submenu's rows are "dropdown-sub-N".
+    probe: &'static str,
 ) -> gpui::Div {
     // The first enabled row takes the highlight when the keyboard opened this level.
     if submenus.focus_first.take() {
@@ -745,6 +749,7 @@ fn entry_list(
                             colors,
                             radii,
                             now,
+                            "dropdown-sub-",
                         ));
                     let body = match closing {
                         // fade-out-0 zoom-out-95: fades while drifting back toward its row.
@@ -813,7 +818,7 @@ fn entry_list(
         .flex()
         .flex_col()
         .p_1()
-        .on_children_prepainted(|bounds, _, _| crate::probe::record_all("dropdown-item-", &bounds))
+        .on_children_prepainted(move |bounds, _, _| crate::probe::record_all(probe, &bounds))
         .children(rows)
 }
 

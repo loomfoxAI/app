@@ -27,6 +27,7 @@ mod org_chart;
 mod pane_view;
 mod plans;
 mod portraits;
+mod project_tile;
 mod projects;
 mod setup_guide;
 mod skills_sheet;
@@ -304,6 +305,16 @@ impl Shell {
             async {}
         });
         shell._subscriptions.push(quit);
+        // A group's inline name: Return keeps it, and so does a click away.
+        let group_named = cx.subscribe(&shell.projects.group_name, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::Submit(_) = event {
+                this.finish_group_edit(true, cx);
+            }
+        });
+        shell._subscriptions.push(group_named);
+        let group_handle = gpui::Focusable::focus_handle(shell.projects.group_name.read(cx), cx);
+        let group_blur = cx.on_blur(&group_handle, window, |this, _, cx| this.finish_group_edit(true, cx));
+        shell._subscriptions.push(group_blur);
         // The Library list narrows as its search is typed in.
         let filter = cx.subscribe(&shell.skills_sheet.filter, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(filter);
@@ -1078,7 +1089,7 @@ impl Shell {
              add={} project_menu={:?} rename={} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} allow_hooks={} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} welcome_company={:?} zero_counts={} {}",
+             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1134,6 +1145,8 @@ impl Shell {
             self.tasks.assign_confirm.is_some(),
             self.onboarding.detail,
             self.user_label(),
+            self.you_row_label(),
+            self.projects.group_edit,
             self.welcome_company_name(cx),
             self.shown_counts(cx).iter().any(|label| onboarding::shows_zero(label)),
             self.install_summary(),
@@ -1426,10 +1439,31 @@ impl Shell {
                             .into_any_element(),
                     );
                 }
-                for project_ix in listed {
-                    let project = &company.projects[project_ix];
-                    worktrees.push(self.project_header(project_ix, &project.name, project.repo.is_some(), theme, cx));
-                    worktrees.extend(self.project_rows(project_ix, theme, cx));
+                // Groups first, each with its projects (unless folded), then the projects in none.
+                let ui = self.company_ui();
+                let shown_project = |this: &Self, worktrees: &mut Vec<AnyElement>, ix: usize, cx: &mut Context<Self>| {
+                    let project = &company.projects[ix];
+                    worktrees.push(this.project_header(ix, &project.name, project.repo.is_some(), theme, cx));
+                    worktrees.extend(this.project_rows(ix, theme, cx));
+                };
+                for (group_ix, group) in ui.groups.iter().enumerate() {
+                    let members: Vec<usize> = listed
+                        .iter()
+                        .copied()
+                        .filter(|ix| group.projects.contains(&company.projects[*ix].id))
+                        .collect();
+                    if members.is_empty() {
+                        continue;
+                    }
+                    worktrees.push(self.group_heading(group_ix, &group.name, group.collapsed, theme, cx));
+                    if !group.collapsed {
+                        for ix in members {
+                            shown_project(self, &mut worktrees, ix, cx);
+                        }
+                    }
+                }
+                for ix in listed.iter().copied().filter(|ix| ui.group_of(&company.projects[*ix].id).is_none()) {
+                    shown_project(self, &mut worktrees, ix, cx);
                 }
                 worktrees.extend(self.hidden_projects(theme, cx));
             }

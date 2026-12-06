@@ -460,7 +460,12 @@ mod screenshot {
                 let _ = any.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(event), cx));
                 continue;
             }
-            // `mid:name` and `right:name` click with the middle or right button.
+            // `dbl:name` double-clicks; `mid:name` and `right:name` click with the middle or right
+            // button.
+            let (double, step) = match step.strip_prefix("dbl:") {
+                Some(rest) => (true, rest),
+                None => (false, step),
+            };
             let (button, step) = match (step.strip_prefix("mid:"), step.strip_prefix("right:")) {
                 (Some(rest), _) => (MouseButton::Middle, rest),
                 (_, Some(rest)) => (MouseButton::Right, rest),
@@ -490,6 +495,21 @@ mod screenshot {
             );
             cx.background_executor().timer(Duration::from_millis(60)).await;
             send(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 1 }), cx);
+            if double {
+                cx.background_executor().timer(Duration::from_millis(80)).await;
+                send(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        button,
+                        position,
+                        modifiers,
+                        click_count: 2,
+                        first_mouse: false,
+                    }),
+                    cx,
+                );
+                cx.background_executor().timer(Duration::from_millis(60)).await;
+                send(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 2 }), cx);
+            }
             cx.background_executor().timer(Duration::from_millis(600)).await;
             let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
             eprintln!(

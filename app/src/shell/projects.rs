@@ -12,7 +12,10 @@ use super::Shell;
 use super::tasks::{SourceChoice, error_box, icon_button};
 use crate::brand;
 use crate::data::{self, ProjectView};
-use crate::icons::{BELL, CHEVRON_DOWN, ELLIPSIS, FOLDER_OPEN, FOLDER_PLUS, GLOBE, PLUS, SLIDERS_HORIZONTAL, icon};
+use crate::icons::{
+    BELL, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GLOBE, LAYERS, PALETTE, PLUS, SHIELD,
+    SLIDERS_HORIZONTAL, TRASH_2, icon,
+};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
@@ -59,7 +62,12 @@ pub(super) struct ProjectsUi {
     pub rename: RenameForm,
     pub remove: RemoveForm,
     pub allow_hooks: AllowHooksForm,
+    /// The group whose name is being edited in the sidebar, and its field.
+    pub group_edit: Option<usize>,
+    pub group_name: Entity<TextInput>,
     /// The first editor found, for "Open in".
+    // Read by Project settings' Open in, which replaces the menu's item.
+    #[allow(dead_code)]
     pub editor: Option<&'static str>,
 }
 
@@ -78,6 +86,8 @@ impl ProjectsUi {
             },
             remove: RemoveForm { open: false, project: 0, trash: false, busy: false, error: None },
             allow_hooks: AllowHooksForm { open: false, project: 0, error: None },
+            group_edit: None,
+            group_name: cx.new(|cx| TextInput::new(cx).bare().placeholder("Group name")),
             editor: EDITORS.into_iter().find(|name| Path::new("/Applications").join(format!("{name}.app")).exists()),
         }
     }
@@ -451,67 +461,91 @@ impl Shell {
             );
         let Some(company) = self.current_company() else { return trigger.into_any_element() };
         let Some(project) = company.projects.get(ix) else { return trigger.into_any_element() };
-        let folder = project.external.clone().or_else(|| project.repo.clone()).unwrap_or_else(|| project.path.clone());
-        let manual = self.view_options().project_order == ProjectOrder::Manual;
-        let listed = self.listed_projects();
-        let at = listed.iter().position(|other| *other == ix);
+        let id = project.id.clone();
+        let ui = self.company_ui();
+        let hiding_outside = ui.hide_outside.contains(&id);
+        let has_outside = self.has_outside_worktrees(ix);
+        let groups: Vec<String> = ui.groups.iter().map(|group| group.name.clone()).collect();
+        let in_group = ui.group_of(&id);
         let close = |this: &mut Shell| this.projects.menu = None;
+        // Anchored at the "⋯" with its left edge, opening down.
         let mut menu = DropdownMenu::new(("project-menu", ix), open)
             .side(Side::Bottom)
-            .align(Align::End)
-            .width(px(220.0))
+            .align(Align::Start)
+            .width(px(268.0))
             .trigger(trigger)
             .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
                 this.projects.menu = open.then_some(ix);
                 cx.notify();
             }))
-            .item(MenuItem::new("Rename…").on_select(cx.listener(move |this, _, window, cx| {
-                close(this);
-                this.open_rename_project(ix, window, cx);
-            })));
-        {
-            let folder = folder.clone();
-            menu = menu.item(MenuItem::new("Reveal in Finder").on_select(cx.listener(move |this, _, _, cx| {
-                close(this);
-                run_open(&["-R".as_ref(), folder.as_os_str()]);
-                cx.notify();
-            })));
-        }
-        menu = match self.projects.editor {
-            Some(editor) => {
-                let folder = folder.clone();
-                menu.item(MenuItem::new(format!("Open in {editor}")).on_select(cx.listener(move |this, _, _, cx| {
+            .item(MenuItem::new("Project settings").icon_svg(SLIDERS_HORIZONTAL).on_select(cx.listener(
+                move |this, _, window, cx| {
                     close(this);
-                    run_open(&["-a".as_ref(), editor.as_ref(), folder.as_os_str()]);
-                    cx.notify();
-                })))
-            },
-            None => menu.item(MenuItem::new("Open in editor").disabled(true)),
-        };
-        {
-            let folder = folder.clone();
-            menu = menu.item(MenuItem::new("Copy path").on_select(cx.listener(move |this, _, _, cx| {
-                close(this);
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(folder.to_string_lossy().to_string()));
-                cx.notify();
-            })));
-        }
-        if manual && let Some(at) = at {
-            menu = menu
-                .separator()
-                .item(MenuItem::new("Move up").disabled(at == 0).on_select(cx.listener(move |this, _, _, cx| {
+                    this.open_project_settings(ix, false, window, cx);
+                },
+            )))
+            .item(MenuItem::new("Change project icon").icon_svg(PALETTE).on_select(cx.listener(
+                move |this, _, window, cx| {
                     close(this);
-                    this.move_project(ix, -1, cx);
-                })))
-                .item(MenuItem::new("Move down").disabled(at + 1 >= listed.len()).on_select(cx.listener(
-                    move |this, _, _, cx| {
-                        close(this);
-                        this.move_project(ix, 1, cx);
-                    },
-                )));
+                    this.open_project_settings(ix, true, window, cx);
+                },
+            )))
+            .item(
+                MenuItem::new("Hide worktrees made outside Loomfox")
+                    .icon_svg(EYE_OFF)
+                    .checked(hiding_outside)
+                    .disabled(!has_outside && !hiding_outside)
+                    .on_select(cx.listener({
+                        let id = id.clone();
+                        move |this, _, _, cx| {
+                            close(this);
+                            let id = id.clone();
+                            this.update_company_ui(
+                                move |ui| {
+                                    if !ui.hide_outside.remove(&id) {
+                                        ui.hide_outside.insert(id);
+                                    }
+                                },
+                                cx,
+                            );
+                        }
+                    })),
+            )
+            .item(MenuItem::new("New group from project").icon_svg(LAYERS).on_select(cx.listener({
+                let (id, name) = (id.clone(), project.name.clone());
+                move |this, _, window, cx| {
+                    close(this);
+                    // Named after the project, its name selected to keep with Return or type over.
+                    let (id, name) = (id.clone(), name.clone());
+                    let at = std::rc::Rc::new(std::cell::Cell::new(0));
+                    let made = at.clone();
+                    this.update_company_ui(move |ui| made.set(ui.new_group_from(&id, &name)), cx);
+                    this.start_group_edit(at.get(), window, cx);
+                }
+            })));
+        let mut move_to = Submenu::new("Move to group").icon_svg(FOLDER);
+        for (group_ix, name) in groups.iter().enumerate() {
+            let id = id.clone();
+            move_to = move_to.item(MenuItem::new(name.clone()).radio(in_group == Some(group_ix)).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    close(this);
+                    let id = id.clone();
+                    this.update_company_ui(move |ui| ui.move_to_group(&id, Some(group_ix)), cx);
+                },
+            )));
         }
+        move_to = move_to.item(MenuItem::new("No group").radio(in_group.is_none()).on_select(cx.listener({
+            let id = id.clone();
+            move |this, _, _, cx| {
+                close(this);
+                let id = id.clone();
+                this.update_company_ui(move |ui| ui.move_to_group(&id, None), cx);
+            }
+        })));
+        menu = menu.submenu(move_to).separator();
+        // Until Project settings has its trust section, untrusted projects keep this here.
         if project.hooks_off {
-            menu = menu.separator().item(MenuItem::new("Allow repository hooks…").on_select(cx.listener(
+            menu = menu.item(MenuItem::new("Allow repository hooks…").icon_svg(SHIELD).on_select(cx.listener(
                 move |this, _, _, cx| {
                     close(this);
                     this.projects.allow_hooks = AllowHooksForm { open: true, project: ix, error: None };
@@ -519,18 +553,135 @@ impl Shell {
                 },
             )));
         }
-        menu.separator()
-            .item(MenuItem::new("Hide from Sidebar").on_select(cx.listener(move |this, _, _, cx| {
+        menu.item(MenuItem::new("Hide from sidebar").icon_svg(EYE_OFF).on_select(cx.listener(move |this, _, _, cx| {
+            close(this);
+            this.set_project_hidden(ix, true, cx);
+        })))
+        .item(MenuItem::new("Remove project").icon_svg(TRASH_2).destructive(true).on_select(cx.listener(
+            move |this, _, window, cx| {
                 close(this);
-                this.set_project_hidden(ix, true, cx);
-            })))
-            .item(MenuItem::new("Remove Project…").destructive(true).on_select(cx.listener(
-                move |this, _, window, cx| {
-                    close(this);
-                    this.open_remove_project(ix, window, cx);
-                },
-            )))
+                this.open_remove_project(ix, window, cx);
+            },
+        )))
+        .into_any_element()
+    }
+
+    /// Project settings (or, with `icon`, its icon). Until the settings page has a project
+    /// section, this is the rename dialog.
+    pub(super) fn open_project_settings(&mut self, ix: usize, _icon: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_rename_project(ix, window, cx);
+    }
+
+    /// Puts group `ix`'s name in an inline field, all of it selected.
+    pub(super) fn start_group_edit(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.company_ui().groups.get(ix).map(|group| group.name.clone()) else { return };
+        self.projects.group_edit = Some(ix);
+        self.projects.group_name.update(cx, |input, cx| {
+            input.set_text(name, window, cx);
+            input.select_all(window, cx);
+        });
+        let handle = self.projects.group_name.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Ends the inline edit of a group's name: Return or a click away keeps it, Escape doesn't.
+    pub(super) fn finish_group_edit(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let Some(ix) = self.projects.group_edit.take() else { return };
+        if keep {
+            let name = self.projects.group_name.read(cx).text().to_string();
+            self.update_company_ui(move |ui| ui.rename_group(ix, &name), cx);
+        }
+        cx.notify();
+    }
+
+    /// A group's heading: a fold chevron and its name in capitals (double-click to rename).
+    pub(super) fn group_heading(
+        &self,
+        group: usize,
+        name: &str,
+        collapsed: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let probe = format!("group-{group}");
+        let editing = self.projects.group_edit == Some(group);
+        let chevron = icon(if collapsed { CHEVRON_RIGHT } else { CHEVRON_DOWN })
+            .size(px(11.0))
+            .text_color(theme.muted_foreground);
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .mt_2()
+            .px_2()
+            .pt_1()
+            .font_family(self.mono.clone())
+            .text_size(px(11.0))
+            .text_color(theme.muted_foreground);
+        let row = if editing {
+            row.child(chevron)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px_1()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(brand::fox_orange())
+                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                            if event.keystroke.key == "escape" {
+                                this.finish_group_edit(false, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(self.projects.group_name.clone()),
+                )
+                .into_any_element()
+        } else {
+            row.id(("project-group", group))
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme.foreground))
+                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                    // A double-click renames; its first click already folded, so unfold back.
+                    let rename = event.click_count() >= 2;
+                    this.update_company_ui(
+                        move |ui| {
+                            if let Some(group) = ui.groups.get_mut(group) {
+                                group.collapsed = !group.collapsed;
+                            }
+                        },
+                        cx,
+                    );
+                    if rename {
+                        this.start_group_edit(group, window, cx);
+                    }
+                }))
+                .child(chevron)
+                .child(name.to_uppercase())
+                .into_any_element()
+        };
+        div()
+            .on_children_prepainted(move |bounds, _, _| {
+                if let Some(bounds) = bounds.first() {
+                    crate::probe::record(probe.clone(), *bounds);
+                }
+            })
+            .child(row)
             .into_any_element()
+    }
+
+    /// A project's header dropped on another's takes its place.
+    pub(super) fn drop_project_on(&mut self, dragged: usize, target: usize, cx: &mut Context<Self>) {
+        let listed = self.listed_projects();
+        let (Some(from), Some(to)) =
+            (listed.iter().position(|ix| *ix == dragged), listed.iter().position(|ix| *ix == target))
+        else {
+            return;
+        };
+        if from != to {
+            self.move_project(dragged, to as isize - from as isize, cx);
+        }
     }
 
     /// Right-clicking a project's header opens its menu.
@@ -545,7 +696,8 @@ impl Shell {
         })
     }
 
-    /// Moves project `ix` one place up (`-1`) or down (`1`) in the manual order.
+    /// Moves project `ix` `by` places up (negative) or down among the listed ones, in the manual
+    /// order (a header dropped on another's).
     pub(super) fn move_project(&mut self, ix: usize, by: isize, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let mut ids: Vec<String> = ordered(&company.projects, company, &self.company_ui())
@@ -558,11 +710,17 @@ impl Shell {
         let id = company.projects[ix].id.clone();
         let Some(at) = listed.iter().position(|other| *other == id) else { return };
         let Some(other) = at.checked_add_signed(by).and_then(|to| listed.get(to)).cloned() else { return };
-        let (a, b) = (ids.iter().position(|x| *x == id), ids.iter().position(|x| *x == other));
-        if let (Some(a), Some(b)) = (a, b) {
-            ids.swap(a, b);
-        }
-        self.update_company_ui(move |ui| ui.order = ids, cx);
+        // Out of its place, then in at the other's: before it moving up, after it moving down.
+        ids.retain(|x| *x != id);
+        let Some(to) = ids.iter().position(|x| *x == other) else { return };
+        ids.insert(if by > 0 { to + 1 } else { to }, id);
+        self.update_company_ui(
+            move |ui| {
+                ui.order = ids;
+                ui.view.project_order = ProjectOrder::Manual;
+            },
+            cx,
+        );
     }
 
     fn set_project_hidden(&mut self, ix: usize, hidden: bool, cx: &mut Context<Self>) {
@@ -961,6 +1119,8 @@ mod tests {
             external: None,
             hidden: false,
             hooks_off: false,
+            icon: None,
+            detached: None,
         }
     }
 

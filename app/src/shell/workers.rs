@@ -79,6 +79,10 @@ struct Worker {
     live: String,
     doing: usize,
     review: usize,
+    /// Its rows in the list (for You: "1 worktree").
+    worktrees: usize,
+    /// Its rows with an agent working right now.
+    running: usize,
 }
 
 /// Whether `row` is one of `worker`'s: a fox's tasks, or for You the tasks with no fox and the
@@ -106,12 +110,27 @@ impl Shell {
         self.tab_sets.get(&row.path).is_some_and(|set| set.tabs().next().is_some())
     }
 
+    /// Whether the user gave a name: their row reads "Alex (you)", else just "You".
+    fn user_named(&self) -> bool {
+        !self.projects.state.profile.name.trim().is_empty()
+    }
+
+    /// The label of the user's own row in Workers, for the click checks.
+    #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+    pub(super) fn you_row_label(&self) -> String {
+        let name = self.user_label();
+        if self.user_named() { format!("{name} (you)") } else { name }
+    }
+
     /// What the Code sidebar's worker rows say under each name, for the click checks.
     #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
     pub(super) fn worker_lines(&self, cx: &gpui::App) -> Vec<String> {
         self.workers(cx)
             .into_iter()
-            .flat_map(|worker| [Some(worker.live), worker_counts(worker.doing, worker.review)])
+            .flat_map(|worker| {
+                let summary = worker_summary(worker.id == GOD, worker.worktrees, worker.running, worker.review);
+                [Some(worker.live), summary]
+            })
             .flatten()
             .filter(|line| !line.is_empty())
             .collect()
@@ -175,7 +194,25 @@ impl Shell {
                     // Nothing to do says nothing: no "no tasks" line.
                     None => (SessionStatus::Idle, String::new()),
                 };
-                Worker { id, name, role, portrait, budget, status, active: lead.is_some(), live, doing, review }
+                let worktrees = rows.len();
+                let running = rows
+                    .iter()
+                    .filter(|row| self.has_tabs(row) && self.worktree_status(&row.path, cx) == SessionStatus::Working)
+                    .count();
+                Worker {
+                    id,
+                    name,
+                    role,
+                    portrait,
+                    budget,
+                    status,
+                    active: lead.is_some(),
+                    live,
+                    doing,
+                    review,
+                    worktrees,
+                    running,
+                }
             })
             .collect()
     }
@@ -323,7 +360,7 @@ impl Shell {
         let you = worker.id == GOD;
         let needs = worker.status == SessionStatus::NeedsYou;
         let avatar =
-            if you { self.user_avatar(28.0, theme) } else { fox_avatar(&worker.name, worker.portrait.as_ref(), 28.0) };
+            if you { self.user_avatar(24.0, theme) } else { fox_avatar(&worker.name, worker.portrait.as_ref(), 24.0) };
         let budget = worker.budget.filter(|budget| show_budget || budget.warns()).map(|budget| {
             let warn = budget.warns();
             let color: Hsla = if warn { brand::apricot() } else { theme.muted_foreground };
@@ -332,11 +369,18 @@ impl Shell {
                 .flex_none()
                 .items_center()
                 .gap(px(3.0))
+                .text_size(px(11.0))
                 .text_color(color)
                 .when(warn, |this| this.child(icon(TRIANGLE_ALERT).size(px(11.0)).text_color(color)))
                 .child(format!("budget {}%", budget.percent()))
         });
-        let counts = worker_counts(worker.doing, worker.review);
+        // One line under the name: what's wrong when it needs you, else how busy it is.
+        let summary = if needs {
+            Some(SessionStatus::NeedsYou.label().to_string())
+        } else {
+            worker_summary(you, worker.worktrees, worker.running, worker.review)
+        };
+        let summary_color = if needs || worker.running > 0 { brand::apricot() } else { theme.muted_foreground };
         let id = worker.id.clone();
         let probe = format!("worker-{}", if you { "you" } else { worker.id.as_str() });
         let group = format!("worker-{ix}");
@@ -355,7 +399,7 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .px_2()
-                    .py(px(6.0))
+                    .py(px(4.0))
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .border_1()
@@ -382,53 +426,33 @@ impl Shell {
                         }),
                     )
                     .child(avatar)
+                    // One line: the name (and "(you)" or its role), then how busy it is.
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(px(1.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap_1()
-                                    .min_w_0()
-                                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(worker.name.clone()))
-                                    .when_some(worker.role.clone(), |this, role| {
-                                        this.child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(role),
-                                        )
-                                    }),
-                            )
-                            .when(!worker.live.is_empty(), |this| {
-                                this.child(
-                                    div()
-                                        .truncate()
-                                        .text_xs()
-                                        .text_color(if needs { brand::apricot() } else { theme.muted_foreground })
-                                        .child(worker.live.clone()),
-                                )
+                            .items_baseline()
+                            .gap_1()
+                            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(worker.name.clone()))
+                            .when(you && self.user_named(), |this| {
+                                this.child(div().flex_none().text_color(theme.muted_foreground).child("(you)"))
                             })
-                            .when(counts.is_some() || budget.is_some(), |this| {
+                            .when_some(worker.role.clone(), |this, role| {
                                 this.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.muted_foreground)
-                                        .children(counts.map(|counts| div().flex_none().child(counts)))
-                                        .children(budget),
+                                    div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(role),
                                 )
                             }),
                     )
+                    .children(budget)
+                    .children(summary.map(|line| {
+                        div()
+                            .flex_none()
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.0))
+                            .text_color(summary_color)
+                            .child(line)
+                    }))
                     .child(
                         div()
                             .on_children_prepainted({
@@ -695,13 +719,19 @@ impl Shell {
 }
 
 /// "Doing 2 · Review 1", leaving out the zero ones; None when both are.
-pub(super) fn worker_counts(doing: usize, review: usize) -> Option<String> {
-    let parts: Vec<String> = [("Doing", doing), ("Review", review)]
+/// What a worker row says after the name: for You how many worktrees are yours, for a worker
+/// "N running" (agents working now) and "N in review", or "idle". Never a zero count.
+pub(super) fn worker_summary(you: bool, worktrees: usize, running: usize, review: usize) -> Option<String> {
+    if you {
+        let plural = if worktrees == 1 { "" } else { "s" };
+        return (worktrees > 0).then(|| format!("{worktrees} worktree{plural}"));
+    }
+    let parts: Vec<String> = [(running, "running"), (review, "in review")]
         .into_iter()
-        .filter(|(_, n)| *n > 0)
-        .map(|(label, n)| format!("{label} {n}"))
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, label)| format!("{n} {label}"))
         .collect();
-    (!parts.is_empty()).then(|| parts.join(" · "))
+    Some(if parts.is_empty() { "idle".to_string() } else { parts.join(" · ") })
 }
 
 #[cfg(test)]
@@ -711,13 +741,16 @@ mod tests {
     use loomfox_core::WorktreeKind;
     use loomfox_core::fox::GOD;
 
-    use super::{belongs_to, shown, worker_counts};
+    use super::{belongs_to, shown, worker_summary};
 
     #[test]
     fn worker_rows_leave_out_zero_counts() {
-        assert_eq!(worker_counts(0, 0), None);
-        assert_eq!(worker_counts(2, 0).as_deref(), Some("Doing 2"));
-        assert_eq!(worker_counts(1, 3).as_deref(), Some("Doing 1 · Review 3"));
+        assert_eq!(worker_summary(false, 0, 0, 0).as_deref(), Some("idle"));
+        assert_eq!(worker_summary(false, 2, 2, 0).as_deref(), Some("2 running"), "two agents working");
+        assert_eq!(worker_summary(false, 4, 1, 3).as_deref(), Some("1 running · 3 in review"));
+        assert_eq!(worker_summary(true, 1, 0, 0).as_deref(), Some("1 worktree"));
+        assert_eq!(worker_summary(true, 3, 1, 0).as_deref(), Some("3 worktrees"));
+        assert_eq!(worker_summary(true, 0, 0, 0), None);
     }
     use crate::data::{TaskRow, WorktreeRow};
     use crate::ui_state::ViewOptions;

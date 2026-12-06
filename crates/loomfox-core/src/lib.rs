@@ -242,6 +242,9 @@ pub struct Project {
     pub hidden: bool,
     /// `removed = true`: taken out of Loomfox. Its files stay; nothing lists it.
     pub removed: bool,
+    /// `icon = { kind, value, color }`: how the sidebar and tabs draw it. None: its initials
+    /// in a colour taken from its name.
+    pub icon: Option<project::ProjectIcon>,
 }
 
 impl Project {
@@ -266,6 +269,7 @@ impl Project {
             lead: get("lead").map(str::to_string),
             hidden: flag("hidden"),
             removed: flag("removed"),
+            icon: table.get("icon").and_then(project::ProjectIcon::from_toml),
             id,
             kind,
             path,

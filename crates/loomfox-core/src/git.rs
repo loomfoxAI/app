@@ -638,6 +638,12 @@ pub fn current_branch(repo: &Path) -> Option<String> {
     (!branch.is_empty() && branch != "HEAD").then_some(branch)
 }
 
+/// HEAD's short commit id, for a checkout on a detached HEAD (no branch).
+pub fn head_short(repo: &Path) -> Option<String> {
+    let sha = git(repo, &["rev-parse", "--short", "HEAD"]).ok()?.trim().to_string();
+    (!sha.is_empty()).then_some(sha)
+}
+
 /// Checks `name` with `git check-ref-format --branch`, returning git's message if it is invalid.
 pub fn check_branch_name(repo: &Path, name: &str) -> Result<(), String> {
     if name.trim().is_empty() {

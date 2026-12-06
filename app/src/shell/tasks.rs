@@ -271,8 +271,8 @@ impl Shell {
         self.current_company()
     }
 
-    /// A project's heading: its name, New task (code projects), and its menu ("⋯"
-    /// on hover; a right-click opens it too).
+    /// A project's heading: its tile and name, then (on hover, or while its menu is open) fold,
+    /// its menu ("⋯"; a right-click opens it too) and New task for code projects.
     pub(super) fn project_header(
         &self,
         project: usize,
@@ -281,6 +281,20 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let group = format!("project-header-{project}");
+        let menu_open = self.projects.menu == Some(project);
+        let view = self.company_view().and_then(|company| company.projects.get(project));
+        let collapsed = view.is_some_and(|view| self.company_ui().collapsed_projects.contains(&view.id));
+        let fold = div()
+            .id(("project-fold-trigger", project))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_project_collapsed(project, cx)))
+            .child(icon_button(
+                ("project-fold", project),
+                format!("hdr-collapse-{project}"),
+                if collapsed { CHEVRON_RIGHT } else { CHEVRON_DOWN },
+                if collapsed { "Expand".into() } else { "Collapse".into() },
+                theme,
+            ));
         let new_task = div()
             .id(("new-task-trigger", project))
             .on_click(cx.listener(move |this, _, window, cx| this.open_new_task(project, window, cx)))
@@ -291,26 +305,81 @@ impl Shell {
                 format!("New task in {name}"),
                 theme,
             ));
+        let count = collapsed.then(|| {
+            let tasks = self.company_view().map_or(0, |company| {
+                company.rows.iter().filter(|row| row.project == project && row.task.is_some()).count()
+            });
+            format!("collapsed · {tasks}")
+        });
+        // Fold, menu and New task show on hover, and stay while the menu is open.
+        let controls = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.0))
+            .absolute()
+            .right(px(4.0))
+            .top_0()
+            .bottom_0()
+            .pl_1()
+            .bg(brand::panel_raised())
+            .when(!menu_open, |this| this.invisible().group_hover(group.clone(), |s| s.visible()))
+            .child(fold)
+            .child(self.project_menu(project, theme, cx))
+            .when(code, |this| this.child(new_task));
         div()
             .id(("project-header", project))
-            .group(format!("project-header-{project}"))
+            .group(group.clone())
+            .relative()
             .flex()
             .items_center()
-            .justify_between()
+            .gap_2()
+            .mt_1()
             .pl_2()
-            .pt_2()
-            .pb_1()
+            .pr_1()
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .when(menu_open, |this| this.bg(brand::panel_raised()))
+            .hover(|style| style.bg(brand::panel_raised()))
             .on_mouse_down(gpui::MouseButton::Right, self.on_project_right_click(project, cx))
-            .child(self.project_title(project, name, theme, cx))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(self.project_menu(project, theme, cx))
-                    .when(code, |this| this.child(new_task)),
-            )
+            // Dragged onto another project's header, it takes that place.
+            .on_drag(DraggedProject { project, name: name.to_string() }, |dragged, _, _, cx| {
+                cx.new(|_| dragged.clone())
+            })
+            .drag_over::<DraggedProject>(|style, _, _, _| style.bg(brand::panel_raised()))
+            .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
+                this.drop_project_on(dragged.project, project, cx)
+            }))
+            .children(view.map(|view| super::project_tile::project_tile(view, 22.0)))
+            .child(div().flex_1().min_w_0().child(self.project_title(project, name, theme, cx)))
+            .when_some(count, |this, count| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .font_family(self.mono.clone())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(count),
+                )
+            })
+            .child(controls)
             .into_any_element()
+    }
+
+    /// Folds a project to its header, or unfolds it (kept in ui.json).
+    pub(super) fn toggle_project_collapsed(&mut self, project: usize, cx: &mut Context<Self>) {
+        let Some(id) = self.company_view().and_then(|company| company.projects.get(project)).map(|p| p.id.clone())
+        else {
+            return;
+        };
+        self.update_company_ui(
+            move |ui| {
+                if !ui.collapsed_projects.remove(&id) {
+                    ui.collapsed_projects.insert(id);
+                }
+            },
+            cx,
+        );
     }
 
     /// The project's main checkout (or folder): your own shell there, opened by the header's name.
@@ -324,12 +393,6 @@ impl Shell {
         let main = self.project_main(project);
         let path = main.map(|row| row.path.clone());
         let selected = path.is_some() && path == self.selected;
-        let summary = main
-            .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
-            .and_then(|row| self.git.get(&row.path))
-            .map(|status| status.summary())
-            .filter(|summary| !summary.is_empty() && summary != "clean")
-            .or_else(|| self.hooks_off_on_old_git(project).then(|| loomfox_core::git::OLD_GIT_STATUS.to_string()));
         let probe = format!("hdr-project-{project}");
         div()
             .min_w_0()
@@ -346,9 +409,9 @@ impl Shell {
                     .id(("project-name", project))
                     .min_w_0()
                     .truncate()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if selected { theme.foreground } else { theme.muted_foreground })
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if selected { theme.foreground } else { theme.foreground.opacity(0.9) })
                     .when(path.is_some(), |this| {
                         this.cursor_pointer().hover(|style| style.text_color(theme.foreground))
                     })
@@ -357,11 +420,8 @@ impl Shell {
                             this.select_worktree(Some(path), window, cx);
                         }
                     }))
-                    .child(name.to_uppercase()),
+                    .child(name.to_string()),
             )
-            .when_some(summary, |this, summary| {
-                this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).opacity(0.75).child(summary))
-            })
             .into_any_element()
     }
 
@@ -369,6 +429,12 @@ impl Shell {
     /// (folded, with a count).
     pub(super) fn project_rows(&self, project: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(company) = self.company_view() else { return Vec::new() };
+        let ui = self.company_ui();
+        let Some(project_view) = company.projects.get(project) else { return Vec::new() };
+        if ui.collapsed_projects.contains(&project_view.id) {
+            return Vec::new();
+        }
+        let hide_outside = ui.hide_outside.contains(&project_view.id);
         let view = self.view_options();
         // The view's filters: only one fox's tasks, and without the work from before tasks.
         let rows: Vec<(usize, &WorktreeRow)> = company
@@ -378,8 +444,10 @@ impl Shell {
             .filter(|(_, row)| row.project == project)
             .filter(|(_, row)| super::workers::shown(&view, row))
             .filter(|(_, row)| !row.task.as_ref().is_some_and(|task| view.hide_legacy && task.legacy))
+            .filter(|(_, row)| !(hide_outside && made_outside(row)))
             .collect();
         let mut out: Vec<AnyElement> = Vec::new();
+        out.extend(self.project_main_row(project, theme, cx));
         // Your own shell in the project is its header's name now (and Workers › You).
         for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none() && row.fox.is_some()) {
             out.push(self.worktree_row(*ix, row, theme, cx).into_any_element());
@@ -477,6 +545,130 @@ impl Shell {
             }
         }
         out
+    }
+
+    /// Whether project `project` has worktrees made outside Loomfox (for its menu's toggle).
+    pub(super) fn has_outside_worktrees(&self, project: usize) -> bool {
+        self.company_view()
+            .is_some_and(|company| company.rows.iter().any(|row| row.project == project && made_outside(row)))
+    }
+
+    /// The project's main checkout as a row: its branch (or "Detached HEAD @ sha"), a "primary"
+    /// badge, and the faces of the workers with work in progress here. A click opens your shell.
+    fn project_main_row(&self, project: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let company = self.company_view()?;
+        let view = company.projects.get(project)?;
+        let main = self.project_main(project)?;
+        let path = main.path.clone();
+        let selected = self.selected.as_ref() == Some(&path);
+        let status = self.worktree_status(&path, cx);
+        // Workers with a task in Doing or Review here, each once, in the company's order.
+        let mut active: Vec<&str> = Vec::new();
+        for row in company.rows.iter().filter(|row| row.project == project) {
+            let doing = row.task.as_ref().is_some_and(|task| matches!(task.status, TaskStatus::Doing | TaskStatus::Review));
+            if let (true, Some(fox)) = (doing, row.fox.as_deref())
+                && !active.contains(&fox)
+            {
+                active.push(fox);
+            }
+        }
+        let faces = active.iter().enumerate().map(|(ix, fox)| {
+            let profile = company.profile(fox);
+            div()
+                .flex_none()
+                .when(ix > 0, |this| this.ml(px(-6.0)))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.background)
+                .child(fox_badge(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 18.0))
+        });
+        let branch: AnyElement = match &view.detached {
+            Some(sha) => div()
+                .flex()
+                .flex_none()
+                .whitespace_nowrap()
+                .items_center()
+                .px(px(6.0))
+                .py(px(1.0))
+                .rounded(px(5.0))
+                .border_1()
+                .border_color(brand::fox_orange().opacity(0.35))
+                .bg(brand::fox_orange().opacity(0.08))
+                .font_family(self.mono.clone())
+                .text_size(px(11.0))
+                .text_color(brand::apricot())
+                .child(format!("Detached HEAD @ {sha}"))
+                .on_children_prepainted({
+                    let probe = format!("detached-{project}");
+                    move |bounds, _, _| {
+                        if let Some(bounds) = bounds.first() {
+                            crate::probe::record(probe.clone(), *bounds);
+                        }
+                    }
+                })
+                .into_any_element(),
+            None => div().text_sm().truncate().child(main.label.clone()).into_any_element(),
+        };
+        // Its git line ("↑1 · 4 changed"), here rather than squeezing the project's name.
+        let summary = Some(main)
+            .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
+            .and_then(|row| self.git.get(&row.path))
+            .map(|status| status.summary())
+            .filter(|summary| !summary.is_empty() && summary != "clean")
+            .or_else(|| self.hooks_off_on_old_git(project).then(|| loomfox_core::git::OLD_GIT_STATUS.to_string()));
+        let probe = format!("project-main-{project}");
+        Some(
+            div()
+                .on_children_prepainted(move |bounds, _, _| {
+                    if let Some(bounds) = bounds.first() {
+                        crate::probe::record(probe.clone(), *bounds);
+                    }
+                })
+                .child(
+                    div()
+                        .id(("project-main", project))
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pl(px(14.0))
+                        .pr_2()
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .border_1()
+                        .when(selected, |this| this.bg(brand::panel_raised()).border_color(theme.border))
+                        .when(!selected, |this| this.border_color(gpui::transparent_black()))
+                        .hover(|style| style.bg(brand::panel_raised()))
+                        .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
+                        .child(div().flex_none().size(px(7.0)).rounded_full().bg(super::status_color(status)))
+                        .child(div().min_w_0().when(view.detached.is_some(), |this| this.flex_none()).child(branch))
+                        // A detached checkout isn't on the default branch: no "primary".
+                        .when(view.detached.is_none(), |this| this.child(
+                            div()
+                                .flex_none()
+                                .px(px(6.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(theme.border)
+                                .text_size(px(10.5))
+                                .text_color(theme.muted_foreground)
+                                .child("primary"),
+                        ))
+                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).children(summary))
+                        // Shrinks before the branch does, keeping one face whole.
+                        .child(
+                            div()
+                                .flex()
+                                .min_w(px(20.0))
+                                .overflow_hidden()
+                                .justify_end()
+                                .items_center()
+                                .children(faces),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// A task in the sidebar: its title, its fox, the agent and status, the git line and the
@@ -1894,5 +2086,33 @@ mod tests {
         assert_eq!(repo_name("https://gitlab.com/acme/tools/").as_deref(), Some("tools"));
         assert_eq!(repo_name("git@github.com:acme/site").as_deref(), Some("site"));
         assert_eq!(repo_name("").as_deref(), None);
+    }
+}
+
+/// A worktree Loomfox didn't make as a task: work from before tasks, or a worker's own checkout.
+fn made_outside(row: &WorktreeRow) -> bool {
+    match &row.task {
+        Some(task) => task.legacy,
+        None => row.fox.is_some(),
+    }
+}
+
+/// A project header being dragged to a new place.
+#[derive(Clone)]
+pub(super) struct DraggedProject {
+    project: usize,
+    name: String,
+}
+
+impl Render for DraggedProject {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded(px(6.0))
+            .bg(brand::panel_raised())
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(self.name.clone())
     }
 }
