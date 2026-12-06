@@ -572,8 +572,8 @@ impl Shell {
                 active.push(fox);
             }
         }
-        // Whole faces only: beside the wide detached chip one, else up to three, then "+N".
-        let room = if view.detached.is_some() { 1 } else { 3 };
+        // Whole faces only: up to three, then "+N".
+        let room = 3;
         let more = active.len().saturating_sub(room);
         let faces = active.iter().take(room).enumerate().map(|(ix, fox)| {
             let profile = company.profile(fox);
@@ -586,34 +586,38 @@ impl Shell {
                 .child(fox_badge(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 18.0))
         });
         let branch: AnyElement = match &view.detached {
-            // The chip's words give way before the faces do; the sha stays whole.
-            Some(sha) => div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .whitespace_nowrap()
-                .px(px(6.0))
-                .py(px(1.0))
-                .rounded(px(5.0))
-                .border_1()
-                .border_color(brand::fox_orange().opacity(0.35))
-                .bg(brand::fox_orange().opacity(0.08))
-                .font_family(self.mono.clone())
-                .text_size(px(11.0))
-                .text_color(brand::apricot())
-                .child(div().min_w_0().truncate().child("Detached HEAD @"))
-                .child(div().flex_none().pl_1().child(sha.clone()))
-                .on_children_prepainted({
-                    let probe = format!("detached-{project}");
-                    move |bounds, _, _| {
-                        if let Some(bounds) = bounds.first() {
-                            crate::probe::record(probe.clone(), *bounds);
-                        }
-                    }
-                })
-                .into_any_element(),
+            Some(_) => div().text_sm().text_color(theme.muted_foreground).child("detached").into_any_element(),
             None => div().text_sm().truncate().child(main.label.clone()).into_any_element(),
         };
+        // A detached checkout's chip, whole, on a line of its own under the label.
+        let chip = view.detached.as_ref().map(|sha| {
+            div()
+                .flex()
+                .pl(px(13.0))
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(brand::fox_orange().opacity(0.35))
+                        .bg(brand::fox_orange().opacity(0.08))
+                        .font_family(self.mono.clone())
+                        .text_size(px(11.0))
+                        .text_color(brand::apricot())
+                        .child(format!("Detached HEAD @ {sha}"))
+                        .on_children_prepainted({
+                            let probe = format!("detached-{project}");
+                            move |bounds, _, _| {
+                                if let Some(bounds) = bounds.first() {
+                                    crate::probe::record(probe.clone(), *bounds);
+                                }
+                            }
+                        }),
+                )
+        });
         // Its git line ("↑1 · 4 changed"), here rather than squeezing the project's name.
         let summary = Some(main)
             .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
@@ -634,8 +638,8 @@ impl Shell {
                         .id(("project-main", project))
                         .overflow_hidden()
                         .flex()
-                        .items_center()
-                        .gap(px(6.0))
+                        .flex_col()
+                        .gap_1()
                         .pl(px(14.0))
                         .pr_2()
                         .py(px(5.0))
@@ -646,6 +650,7 @@ impl Shell {
                         .when(!selected, |this| this.border_color(gpui::transparent_black()))
                         .hover(|style| style.bg(brand::panel_raised()))
                         .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
+                        .child(div().flex().items_center().gap(px(6.0)).min_w_0()
                         .child(div().flex_none().size(px(7.0)).rounded_full().bg(super::status_color(status)))
                         .child(div().min_w_0().flex().child(branch))
                         // A detached checkout isn't on the default branch: no "primary".
@@ -685,7 +690,8 @@ impl Shell {
                                             .child(format!("+{more}")),
                                     )
                                 }),
-                        ),
+                        ))
+                        .children(chip),
                 )
                 .into_any_element(),
         )
