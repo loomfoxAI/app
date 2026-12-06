@@ -472,7 +472,8 @@ impl Shell {
         let mut menu = DropdownMenu::new(("project-menu", ix), open)
             .side(Side::Bottom)
             .align(Align::Start)
-            .width(px(268.0))
+            // Wide enough that no item wraps ("Hide worktrees made outside Loomfox").
+            .width(px(340.0))
             .trigger(trigger)
             .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
                 this.projects.menu = open.then_some(ix);

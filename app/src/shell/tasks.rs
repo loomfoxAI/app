@@ -572,7 +572,10 @@ impl Shell {
                 active.push(fox);
             }
         }
-        let faces = active.iter().enumerate().map(|(ix, fox)| {
+        // Whole faces only: beside the wide detached chip one, else up to three, then "+N".
+        let room = if view.detached.is_some() { 1 } else { 3 };
+        let more = active.len().saturating_sub(room);
+        let faces = active.iter().take(room).enumerate().map(|(ix, fox)| {
             let profile = company.profile(fox);
             div()
                 .flex_none()
@@ -583,11 +586,12 @@ impl Shell {
                 .child(fox_badge(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 18.0))
         });
         let branch: AnyElement = match &view.detached {
+            // The chip's words give way before the faces do; the sha stays whole.
             Some(sha) => div()
+                .min_w_0()
                 .flex()
-                .flex_none()
-                .whitespace_nowrap()
                 .items_center()
+                .whitespace_nowrap()
                 .px(px(6.0))
                 .py(px(1.0))
                 .rounded(px(5.0))
@@ -597,7 +601,8 @@ impl Shell {
                 .font_family(self.mono.clone())
                 .text_size(px(11.0))
                 .text_color(brand::apricot())
-                .child(format!("Detached HEAD @ {sha}"))
+                .child(div().min_w_0().truncate().child("Detached HEAD @"))
+                .child(div().flex_none().pl_1().child(sha.clone()))
                 .on_children_prepainted({
                     let probe = format!("detached-{project}");
                     move |bounds, _, _| {
@@ -630,7 +635,7 @@ impl Shell {
                         .overflow_hidden()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap(px(6.0))
                         .pl(px(14.0))
                         .pr_2()
                         .py(px(5.0))
@@ -642,7 +647,7 @@ impl Shell {
                         .hover(|style| style.bg(brand::panel_raised()))
                         .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
                         .child(div().flex_none().size(px(7.0)).rounded_full().bg(super::status_color(status)))
-                        .child(div().min_w_0().when(view.detached.is_some(), |this| this.flex_none()).child(branch))
+                        .child(div().min_w_0().flex().child(branch))
                         // A detached checkout isn't on the default branch: no "primary".
                         .when(view.detached.is_none(), |this| this.child(
                             div()
@@ -655,16 +660,31 @@ impl Shell {
                                 .text_color(theme.muted_foreground)
                                 .child("primary"),
                         ))
-                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).children(summary))
-                        // Shrinks before the branch does, keeping one face whole.
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .when(summary.is_none(), |this| this.ml(px(-6.0)))
+                                .children(summary),
+                        )
                         .child(
                             div()
                                 .flex()
-                                .min_w(px(20.0))
-                                .overflow_hidden()
-                                .justify_end()
+                                .flex_none()
                                 .items_center()
-                                .children(faces),
+                                .children(faces)
+                                .when(more > 0, |this| {
+                                    this.child(
+                                        div()
+                                            .pl_1()
+                                            .text_size(px(11.0))
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("+{more}")),
+                                    )
+                                }),
                         ),
                 )
                 .into_any_element(),

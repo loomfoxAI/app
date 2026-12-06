@@ -15,7 +15,7 @@ use loomfox_core::{Budget, WorktreeKind};
 
 use super::foxes::fox_avatar;
 use super::tasks::icon_button;
-use super::{Shell, status_color};
+use super::Shell;
 use crate::brand;
 use crate::data::WorktreeRow;
 use crate::icons::{CHEVRON_DOWN, ELLIPSIS, PLUS, SLIDERS_HORIZONTAL, TRIANGLE_ALERT, icon};
@@ -395,9 +395,10 @@ impl Shell {
                 div()
                     .id(("worker", ix))
                     .group(group.clone())
+                    .relative()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(6.0))
                     .px_2()
                     .py(px(4.0))
                     .rounded(px(6.0))
@@ -431,16 +432,25 @@ impl Shell {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .overflow_hidden()
                             .flex()
                             .items_baseline()
                             .gap_1()
-                            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(worker.name.clone()))
+                            // The role gives way first; the name only when it can't fit beside "(you)"
+                            // and the status.
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(worker.name.clone()))
                             .when(you && self.user_named(), |this| {
                                 this.child(div().flex_none().text_color(theme.muted_foreground).child("(you)"))
                             })
                             .when_some(worker.role.clone(), |this, role| {
                                 this.child(
-                                    div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(role),
+                                    div()
+                                        .min_w_0()
+                                        .flex_shrink(1000.0)
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(role),
                                 )
                             }),
                     )
@@ -453,8 +463,16 @@ impl Shell {
                             .text_color(summary_color)
                             .child(line)
                     }))
+                    // The status says how it is, so no dot: the menu button shows over the
+                    // status on hover instead of taking room.
                     .child(
                         div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right(px(4.0))
+                            .flex()
+                            .items_center()
                             .on_children_prepainted({
                                 let probe = format!("worker-menu-{}", if you { "you" } else { worker.id.as_str() });
                                 move |bounds, _, _| {
@@ -463,24 +481,7 @@ impl Shell {
                                     }
                                 }
                             })
-                            .child(
-                                div()
-                                    .relative()
-                                    .flex_none()
-                                    .size(px(22.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(div().size(px(8.0)).rounded_full().bg(status_color(worker.status)))
-                                    // The menu button covers the dot while the row is hovered.
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .top_0()
-                                            .left_0()
-                                            .child(self.worker_menu(ix, worker, &group, theme, cx)),
-                                    ),
-                            ),
+                            .child(self.worker_menu(ix, worker, &group, theme, cx)),
                     ),
             )
             .into_any_element()
