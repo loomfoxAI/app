@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, PathPromptOptions, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px};
 use loomfox_agents::SessionStatus;
 use loomfox_agents::catalog::AgentSpec;
 use loomfox_core::project::{self, NewProject, ProjectKind, Source};
@@ -76,8 +76,6 @@ pub(super) struct NewProjectForm {
     /// The last clone progress line.
     pub progress: Option<String>,
     pub error: Option<String>,
-    /// The name last put in from the folder or URL, replaced while it hasn't been edited.
-    pub derived: Option<String>,
 }
 
 pub(super) struct MergeForm {
@@ -158,7 +156,6 @@ impl TaskUi {
                 trust_hooks: false,
                 busy: false,
                 progress: None,
-                derived: None,
                 error: None,
             },
             merge: MergeForm {
@@ -1055,22 +1052,33 @@ impl Shell {
         .detach();
     }
 
+    /// Create new project…: a name, then a git repository or a plain folder.
     pub(super) fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_project_form(SourceChoice::NewRepo, window, cx);
+        let handle = self.tasks.new_project.name.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Clone from URL…: one field, and the hooks box.
+    pub(super) fn open_clone_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_project_form(SourceChoice::Clone, window, cx);
+        let handle = self.tasks.new_project.url.read(cx).focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
+    fn reset_project_form(&mut self, source: SourceChoice, window: &mut Window, cx: &mut Context<Self>) {
         let form = &mut self.tasks.new_project;
         form.open = true;
-        form.source = SourceChoice::NewRepo;
+        form.source = source;
         form.kind = ProjectKind::Code;
         form.folder = None;
         form.trust_hooks = false;
         form.busy = false;
         form.progress = None;
         form.error = None;
-        form.derived = None;
         for input in [&form.name, &form.url] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
-        let handle = self.tasks.new_project.name.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
         cx.notify();
     }
 
@@ -1099,41 +1107,12 @@ impl Shell {
         (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|name| !taken(name))
     }
 
-    /// The source changed: its name goes in the Name field, unless one was typed there.
+    /// The URL changed: the line saying the clone's name follows it.
     pub(super) fn follow_project_source(&mut self, cx: &mut Context<Self>) {
-        let derived = self.derived_project_name(cx);
-        let form = &mut self.tasks.new_project;
-        let typed = form.name.read(cx).text().trim().to_string();
-        if typed.is_empty() || form.derived.as_deref() == Some(typed.as_str()) {
-            let text = derived.clone().unwrap_or_default();
-            form.name.update(cx, |input, cx| input.prefill(text, cx));
-            form.derived = derived;
-        }
         cx.notify();
     }
 
-    fn choose_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Use this folder".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update(cx, |this, cx| {
-                let form = &mut this.tasks.new_project;
-                form.kind = if path.join(".git").exists() { ProjectKind::Code } else { ProjectKind::Folder };
-                form.folder = Some(path);
-                form.error = None;
-                this.follow_project_source(cx);
-            });
-        })
-        .detach();
-    }
-
-    fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.company_view() else { return };
         let company_path = company.path.clone();
         let form = &self.tasks.new_project;
@@ -1216,7 +1195,11 @@ impl Shell {
                             this.select_worktree(Some(path), window, cx);
                         }
                     },
-                    Err(error) => this.tasks.new_project.error = Some(error),
+                    Err(error) => {
+                        // Browse folder… creates without a dialog: this one says why it didn't.
+                        this.tasks.new_project.open = true;
+                        this.tasks.new_project.error = Some(error);
+                    },
                 }
                 cx.notify();
             });
@@ -1533,56 +1516,14 @@ impl Shell {
 
     /// New project's choices, fields and buttons: in the dialog, and inline in a company with no
     /// projects (`inline`: no Cancel).
-    pub(super) fn new_project_form(&self, inline: bool, theme: &Theme, cx: &mut Context<Self>) -> (Div, Div) {
+    /// The add-project dialogs' body and footer: Clone from URL (the URL, the name it gives, the
+    /// hooks box), Create new project (a name, git repository or plain folder), or, after Browse
+    /// folder… failed, why.
+    pub(super) fn new_project_form(&self, theme: &Theme, cx: &mut Context<Self>) -> (Div, Div) {
         let form = &self.tasks.new_project;
         let field = |label: &'static str, input: AnyElement| {
             div().flex_1().min_w_0().flex().flex_col().gap_2().child(Label::new(label)).child(input)
         };
-        let sources = [
-            (SourceChoice::Existing, "Existing folder", "A folder on this Mac, used where it is."),
-            (SourceChoice::Clone, "Clone", "A copy of a repository from a URL."),
-            (SourceChoice::NewRepo, "New repository", "An empty git repository with a README."),
-            (SourceChoice::Plain, "Plain folder", "Files without git: notes, research, designs."),
-        ];
-        let hint = sources.iter().find(|(choice, ..)| *choice == form.source).map(|(_, _, hint)| *hint).unwrap_or("");
-        // Only a new repository or a plain folder is named here: a clone or an existing folder
-        // takes its source's name, said under the source.
-        let name_shown = matches!(form.source, SourceChoice::NewRepo | SourceChoice::Plain);
-        let named = (!name_shown).then(|| self.sourced_project_name(cx)).flatten().map(|name| {
-            div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(format!("Named {name}. Rename it any time from the project menu."))
-        });
-        let tabs = sources.into_iter().enumerate().map(|(ix, (choice, label, _))| {
-            let on = form.source == choice;
-            div()
-                .id(("np-source", ix))
-                .flex_1()
-                .min_w_0()
-                .h(px(30.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .text_sm()
-                .truncate()
-                .cursor_pointer()
-                .when(on, |this| {
-                    this.bg(brand::panel_raised()).text_color(theme.foreground).font_weight(FontWeight::MEDIUM)
-                })
-                .when(!on, |this| {
-                    this.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let form = &mut this.tasks.new_project;
-                    form.source = choice;
-                    form.kind = if choice == SourceChoice::Plain { ProjectKind::Folder } else { ProjectKind::Code };
-                    form.error = None;
-                    this.follow_project_source(cx);
-                }))
-                .child(label)
-        });
         let hooks = Checkbox::new("np-trust-hooks", form.trust_hooks)
             .label("Run this repository's own git hooks and filters")
             .description("Leave this off for code you don't know. Git still works; tasks just skip the repository's hooks and filters.")
@@ -1603,89 +1544,80 @@ impl Shell {
                 }
             })
             .child(hooks);
-        let source_detail: Option<AnyElement> = match form.source {
-            SourceChoice::Clone => Some(
+        let named = self.sourced_project_name(cx).map(|name| {
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("Named {name}. Rename it any time from the project menu."))
+        });
+        let kinds = [(SourceChoice::NewRepo, "Git repository"), (SourceChoice::Plain, "Plain folder")];
+        let kind_choice = div()
+            .flex()
+            .p(px(3.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-kind-", &bounds))
+            .children(kinds.into_iter().enumerate().map(|(ix, (choice, label))| {
+                let on = form.source == choice;
                 div()
+                    .id(("np-kind", ix))
+                    .flex_1()
+                    .h(px(28.0))
                     .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(field("Repository URL", form.url.clone().into_any_element()))
-                    .children(named)
-                    .child(hooks)
-                    .into_any_element(),
-            ),
-            SourceChoice::Existing => Some(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("np-choose", "Choose folder…")
-                                    .variant(ButtonVariant::Outline)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(
-                                        cx.listener(|this, _, window, cx| this.choose_project_folder(window, cx)),
-                                    ),
-                            )
-                            .child(match form.folder.as_ref() {
-                                Some(folder) => div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(self.mono.clone())
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(super::display_path(folder)),
-                                None => div().text_sm().text_color(theme.muted_foreground).child("No folder chosen"),
-                            })
-                            .when(form.folder.is_some(), |this| {
-                                this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(
-                                    if form.kind == ProjectKind::Code {
-                                        "· git repository"
-                                    } else {
-                                        "· plain folder"
-                                    },
-                                ))
-                            }),
-                    )
-                    .children(named)
-                    .when(form.folder.is_some() && form.kind == ProjectKind::Code, |this| this.child(hooks))
-                    .into_any_element(),
-            ),
-            SourceChoice::NewRepo | SourceChoice::Plain => None,
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(on, |this| this.bg(brand::panel_raised()).font_weight(FontWeight::MEDIUM))
+                    .when(!on, |this| this.text_color(theme.muted_foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let form = &mut this.tasks.new_project;
+                        form.source = choice;
+                        form.kind = if choice == SourceChoice::Plain { ProjectKind::Folder } else { ProjectKind::Code };
+                        cx.notify();
+                    }))
+                    .child(label)
+            }));
+        let kind_hint = if form.source == SourceChoice::Plain {
+            "Files without git: notes, research, designs."
+        } else {
+            "An empty git repository with a README, in your Loomfox folder."
+        };
+        let fields: AnyElement = match form.source {
+            SourceChoice::Clone => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(field("Repository URL", form.url.clone().into_any_element()))
+                .children(named)
+                .child(hooks)
+                .into_any_element(),
+            SourceChoice::NewRepo | SourceChoice::Plain => div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(field("Name", form.name.clone().into_any_element()))
+                .child(kind_choice)
+                .child(div().text_xs().text_color(theme.muted_foreground).child(kind_hint))
+                .into_any_element(),
+            SourceChoice::Existing => div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(match &form.folder {
+                    Some(folder) => format!("Loomfox couldn't add {}.", super::display_path(folder)),
+                    None => "Loomfox couldn't add that folder.".into(),
+                })
+                .into_any_element(),
         };
         let body = div()
             .flex()
             .flex_col()
             .gap_4()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-section-", &bounds))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .p(px(3.0))
-                            .rounded(px(8.0))
-                            .bg(theme.background)
-                            .border_1()
-                            .border_color(theme.border)
-                            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-option-", &bounds))
-                            .children(tabs),
-                    )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(hint)),
-            )
-            // Named once there is something to name: an existing folder or a clone takes its
-            // source's name, so the field waits for the source.
-            .when(name_shown, |this| this.child(field("Name", form.name.clone().into_any_element())))
-            .children(source_detail)
+            .child(fields)
             .when_some(form.progress.clone().filter(|_| form.busy), |this, line| {
                 this.child(
                     div()
@@ -1697,40 +1629,60 @@ impl Shell {
                 )
             })
             .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
+        let existing = form.source == SourceChoice::Existing;
+        let label = match (form.busy, form.source) {
+            (true, SourceChoice::Clone) => "Cloning…",
+            (true, _) => "Creating…",
+            (false, SourceChoice::Clone) => "Clone",
+            (false, _) => "Create project",
+        };
         let footer = div()
             .flex()
             .gap_2()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-footer-", &bounds))
-            .when(!inline, |this| {
-                this.child(Button::new("np-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.tasks.new_project.open = false;
-                        cx.notify();
-                    },
-                )))
-            })
-            .child(super::onboarding::pill_button(
-                "np-create",
-                if form.busy { "Creating…" } else { "Create project" }.into(),
-                false,
-                cx.listener(|this, _, window, cx| {
-                    if !this.tasks.new_project.busy {
-                        this.create_project(window, cx);
-                    }
+            .child(Button::new("np-cancel", if existing { "Close" } else { "Cancel" }).variant(ButtonVariant::Outline).on_click(
+                cx.listener(|this, _, _, cx| {
+                    this.tasks.new_project.open = false;
+                    cx.notify();
                 }),
-            ));
+            ))
+            .when(!existing, |this| {
+                this.child(super::onboarding::pill_button(
+                    "np-create",
+                    label.into(),
+                    false,
+                    cx.listener(|this, _, window, cx| {
+                        if !this.tasks.new_project.busy {
+                            this.create_project(window, cx);
+                        }
+                    }),
+                ))
+            });
         (body, footer)
     }
 
     pub(super) fn new_project_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.tasks.new_project;
-        let (body, footer) = self.new_project_form(false, theme, cx);
+        let (body, footer) = self.new_project_form(theme, cx);
         let company = self.company_view().map(|c| c.name.clone()).unwrap_or_default();
+        let (title, line, focus) = match form.source {
+            SourceChoice::Clone => (
+                "Clone from URL",
+                format!("A copy of a repository, as a project in {company}. GitHub, GitLab and Bitbucket links all work."),
+                form.url.read(cx).focus_handle(cx),
+            ),
+            SourceChoice::Existing => ("Add folder", String::new(), form.name.read(cx).focus_handle(cx)),
+            SourceChoice::NewRepo | SourceChoice::Plain => (
+                "Create new project",
+                format!("An empty project in {company}'s folder."),
+                form.name.read(cx).focus_handle(cx),
+            ),
+        };
         Dialog::new("new-project", form.open)
-            .width(px(560.0))
-            .initial_focus(form.name.read(cx).focus_handle(cx))
-            .title("New project")
-            .description(format!("A project in {company}: code to work on in tasks, or a plain folder."))
+            .width(px(480.0))
+            .initial_focus(focus)
+            .title(title)
+            .description(line)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.tasks.new_project.open = false;

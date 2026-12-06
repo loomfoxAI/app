@@ -64,6 +64,9 @@ pub struct UiState {
     /// View menu choices and File › Open Recent.
     #[serde(default)]
     pub view: AppView,
+    /// Where the window was last left, to reopen it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<crate::window_state::SavedWindow>,
     /// The user's own name and portrait, from setup's first step.
     #[serde(default, skip_serializing_if = "Profile::is_empty")]
     pub profile: Profile,

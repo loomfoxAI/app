@@ -177,6 +177,8 @@ pub struct Shell {
     /// Watches the Loomfox folder for changes made outside the app (the CLI, an agent).
     _watcher: Option<notify::RecommendedWatcher>,
     _subscriptions: Vec<Subscription>,
+    /// Saves the window's place once it has stopped moving or resizing for a moment.
+    window_save: Option<gpui::Task<()>>,
     /// Focus when nothing inside has it (Companies or Market mode, where no tab is drawn), so
     /// the menu bar's items still find their handlers.
     root_focus: gpui::FocusHandle,
@@ -278,8 +280,20 @@ impl Shell {
             seen_sessions: Default::default(),
             _watcher: None,
             _subscriptions: vec![activation, search_events, file_events],
+            window_save: None,
             root_focus: cx.focus_handle(),
         };
+        // Screenshot builds keep a fixed window, so their shots stay comparable.
+        if !cfg!(feature = "screenshot") {
+            let place = cx.observe_window_bounds(window, |this, window, cx| {
+                let saved = crate::window_state::SavedWindow::from_bounds(window.window_bounds());
+                this.window_save = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    let _ = this.update(cx, |this, _| this.remember_window(saved));
+                }));
+            });
+            shell._subscriptions.push(place);
+        }
         // Quitting hangs up on every tab's process: record it in their session files.
         let quit = cx.on_app_quit(|this, cx| {
             let views: Vec<_> =
@@ -1626,26 +1640,21 @@ fn status_color(status: SessionStatus) -> Hsla {
 
 // Main column: header, session tabs, terminal.
 impl Shell {
-    /// New project and Add folder: what to do first in a company with no projects.
+    /// Add project: what to do first in a company with no projects; opens the add-project menu.
     fn first_project_actions(&self, place: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let new_probe = format!("{place}-new-project");
-        let add_probe = format!("{place}-add-folder");
+        let probe = format!("{place}-add-project");
         div()
             .flex()
-            .gap_2()
             .pt_1()
             .child(onboarding::probed(
-                new_probe.clone(),
-                Button::new(SharedString::from(new_probe.clone()), "New project")
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_project(window, cx))),
-            ))
-            .child(onboarding::probed(
-                add_probe.clone(),
-                Button::new(SharedString::from(add_probe.clone()), "Add folder")
+                probe.clone(),
+                Button::new(SharedString::from(probe), "Add project")
                     .variant(ButtonVariant::Outline)
                     .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, window, cx| this.browse_for_project(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.projects.add_open = true;
+                        cx.notify();
+                    })),
             ))
             .into_any_element()
     }
@@ -1912,5 +1921,16 @@ impl Shell {
                         .trailing(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.foreground)),
                 )
             })
+    }
+}
+
+impl Shell {
+    /// Keeps where the window is, for the next launch to open it there.
+    pub fn remember_window(&mut self, saved: crate::window_state::SavedWindow) {
+        self.window_save = None;
+        if self.projects.state.window != Some(saved) {
+            self.projects.state.window = Some(saved);
+            self.projects.state.save();
+        }
     }
 }

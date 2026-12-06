@@ -28,6 +28,7 @@ mod host;
 mod update;
 mod ui_state;
 mod viewer;
+mod window_state;
 // Copied in from the hyuskui registry; kept as the registry has it.
 #[allow(
     clippy::collapsible_if,
@@ -93,10 +94,19 @@ fn main() {
 /// The Loomfox window.
 fn open_main_window(cx: &mut App) -> gpui::WindowHandle<shell::Shell> {
     let mono = fonts::mono(cx);
-    let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
+    let window_bounds = if cfg!(feature = "screenshot") {
+        WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))
+    } else {
+        let displays: Vec<_> = cx.displays().iter().map(|display| display.bounds()).collect();
+        let visible = cx
+            .primary_display()
+            .map(|display| display.visible_bounds())
+            .unwrap_or_else(|| Bounds::centered(None, size(px(1440.0), px(900.0)), cx));
+        window_state::opening_bounds(ui_state::UiState::load().window, &displays, visible)
+    };
     cx.open_window(
         WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             titlebar: Some(TitlebarOptions {
                 title: Some("Loomfox".into()),
                 appears_transparent: true,
@@ -111,11 +121,17 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<shell::Shell> {
         |window, cx| {
             // The close button hides Loomfox instead of closing the window: closing it would end
             // the tabs whose programs run in this app rather than in the session host.
-            window.on_window_should_close(cx, |_, cx| {
+            let shell = cx.new(|cx| shell::Shell::new(data::root(), mono, window, cx));
+            let closing = shell.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                if !cfg!(feature = "screenshot") {
+                    let saved = window_state::SavedWindow::from_bounds(window.window_bounds());
+                    let _ = closing.update(cx, |shell, _| shell.remember_window(saved));
+                }
                 cx.hide();
                 false
             });
-            cx.new(|cx| shell::Shell::new(data::root(), mono, window, cx))
+            shell
         },
     )
     .expect("failed to open the Loomfox window")
@@ -179,7 +195,17 @@ mod screenshot {
         let mut failed = false;
         for step in steps.split(';').map(str::trim).filter(|step| !step.is_empty()) {
             if let Some(ms) = step.strip_prefix("wait:") {
-                cx.background_executor().timer(Duration::from_millis(ms.parse().unwrap_or(500))).await;
+                // A shown window keeps drawing while time passes; this one only draws when asked.
+                // Drawing every frame-ish step lets exit animations (a modal a task closed) run
+                // to the end, so a closed modal no longer covers the next click.
+                const FRAME: u64 = 100;
+                let mut left: u64 = ms.parse().unwrap_or(500);
+                while left > 0 {
+                    let step = left.min(FRAME);
+                    cx.background_executor().timer(Duration::from_millis(step)).await;
+                    redraw(window, cx);
+                    left -= step;
+                }
                 continue;
             }
             if let Some(wanted) = step.strip_prefix("expect:") {

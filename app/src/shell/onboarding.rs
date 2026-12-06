@@ -2021,7 +2021,7 @@ impl Shell {
                 crate::ui::scroll_area::ScrollArea::new("setup-agents")
                     // Room for the Install panel under it while one is open.
                     .max_h(px(if self.onboarding.install_open.is_some() { 230.0 } else { 320.0 }))
-                    .child(div().pr_2().child(list)),
+                    .child(div().pr_5().child(list)),
             )
             .children(self.install_panel(theme, cx))
             .child(consent)

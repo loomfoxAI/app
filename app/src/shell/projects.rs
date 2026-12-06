@@ -371,10 +371,7 @@ impl Shell {
             )))
             .item(MenuItem::new("Clone from URL…").icon_svg(GLOBE).on_select(cx.listener(|this, _, window, cx| {
                 this.projects.add_open = false;
-                this.open_new_project(window, cx);
-                this.tasks.new_project.source = SourceChoice::Clone;
-                let handle = this.tasks.new_project.url.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
+                this.open_clone_project(window, cx);
             })))
             .item(MenuItem::new("Create new project…").icon_svg(PLUS).on_select(cx.listener(|this, _, window, cx| {
                 this.projects.add_open = false;
@@ -383,7 +380,7 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The folder picker, then New project with that folder, its name and kind filled in.
+    /// The folder picker; the picked folder becomes a project at once (see `add_existing_folder`).
     pub(super) fn browse_for_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(feature = "screenshot")]
         if let Some(path) = std::env::var_os("LOOMFOX_SCREENSHOT_PICK_FOLDER") {
@@ -404,24 +401,30 @@ impl Shell {
         .detach();
     }
 
-    fn add_existing_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_project(window, cx);
-        let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    /// Browse folder…'s folder becomes a project at once, named for it (with " 2"… when the
+    /// name is taken): a repository as code, anything else as a folder. One that already is a
+    /// project is opened instead. Repository hooks stay off until allowed from the project menu.
+    pub(super) fn add_existing_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
         let taken = self.current_company().and_then(|company| {
             company.projects.iter().find(|project| {
                 project.external.as_ref().and_then(|dir| dir.canonicalize().ok()).as_ref() == Some(&canonical)
             })
         });
-        let error =
-            taken.map(|project| format!("{} is already the project {}.", super::display_path(&path), project.name));
+        if let Some(folder) = taken.and_then(|project| project.external.clone()) {
+            let row = self.row_path(&folder).unwrap_or(folder);
+            self.select_worktree(Some(row), window, cx);
+            return;
+        }
         let form = &mut self.tasks.new_project;
+        form.open = false;
         form.source = SourceChoice::Existing;
         form.kind = if path.join(".git").exists() { ProjectKind::Code } else { ProjectKind::Folder };
         form.folder = Some(path);
-        form.error = error;
-        form.name.update(cx, |input, cx| input.set_text(&name, window, cx));
-        cx.notify();
+        form.trust_hooks = false;
+        form.error = None;
+        form.progress = None;
+        self.create_project(window, cx);
     }
 
     /// A project's menu: on its header's "⋯", or a right-click on the header.

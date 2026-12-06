@@ -314,37 +314,87 @@ impl Shell {
 
 // Code mode.
 impl Shell {
-    /// A company with no projects: New project's choices right in the main area, so adding the
-    /// first one is a single step.
+    /// A company with no projects: the add-project menu's three actions as tiles.
     pub(super) fn add_first_project(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let company = self.company_view().map(|company| company.name.clone()).unwrap_or_default();
-        let form = (!self.tasks.new_project.open).then(|| self.new_project_form(true, theme, cx));
+        type Pick = fn(&mut Shell, &mut Window, &mut Context<Shell>);
+        let tiles: [(&'static str, &'static [u8], &'static str, &'static str, Pick); 3] = [
+            ("first-project-browse", crate::icons::FOLDER_OPEN, "Browse folder", "Any folder on this Mac, with or without git.", |this, window, cx| {
+                this.browse_for_project(window, cx)
+            }),
+            ("first-project-clone", crate::icons::GLOBE, "Clone from URL", "Paste a git link and Loomfox copies it here.", |this, window, cx| {
+                this.open_clone_project(window, cx)
+            }),
+            ("first-project-new", crate::icons::PLUS, "Create new project", "An empty project in your Loomfox folder.", |this, window, cx| {
+                this.open_new_project(window, cx)
+            }),
+        ];
+        let tiles = tiles.into_iter().map(|(id, glyph, title, line, pick)| {
+            probed(
+                id,
+                div()
+                    .id(id)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel_raised())
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(theme.ring))
+                    .on_click(cx.listener(move |this, _, window, cx| pick(this, window, cx)))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(px(36.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(8.0))
+                            .bg(theme.accent)
+                            .child(crate::icons::icon(glyph).size(px(18.0)).text_color(theme.foreground)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().font_weight(FontWeight::MEDIUM).child(title))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(line)),
+                    ),
+            )
+        });
         div().flex_1().min_h_0().flex().items_center().justify_center().bg(theme.background).child(
             div()
                 .id("first-project")
-                .w(px(560.0))
+                .w(px(460.0))
                 .flex()
                 .flex_col()
-                .gap_4()
-                .p_6()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(brand::panel_raised())
-                .child(super::illustrations::panel(Art::Empty, 512.0, 120.0, None, cx))
+                .items_center()
+                .gap_6()
+                .child(super::illustrations::panel(Art::Empty, 220.0, 220.0, None, cx))
                 .child(
                     div()
                         .flex()
                         .flex_col()
+                        .items_center()
                         .gap_1()
-                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Add a project to get started"))
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                            "Projects are where {company}'s tasks run: a repository to work on, or a plain folder."
-                        ))),
+                        .child(div().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).child("Open your first project"))
+                        .child(div().text_color(theme.muted_foreground).child("Agents run in tabs right next to your code.")),
                 )
-                .when_some(form, |this, (body, footer)| {
-                    this.child(body).child(div().flex().justify_end().child(footer))
-                }),
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .on_children_prepainted(|bounds, _, _| crate::probe::record_all("first-project-tile-", &bounds))
+                        .children(tiles),
+                ),
         )
     }
 

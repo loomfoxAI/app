@@ -1194,9 +1194,12 @@ impl Shell {
                     .gap_2()
                     .child(super::onboarding::probed(
                         "agent-save",
-                        Button::new("agent-save", if settings.editing.is_some() { "Save agent" } else { "Add agent" })
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| this.save_custom_agent(window, cx))),
+                        super::onboarding::pill_button(
+                            "agent-save",
+                            if settings.editing.is_some() { "Save agent" } else { "Add agent" }.to_string(),
+                            false,
+                            cx.listener(|this, _, window, cx| this.save_custom_agent(window, cx)),
+                        ),
                     ))
                     .when(settings.editing.is_some(), |this| {
                         this.child(
@@ -1246,7 +1249,7 @@ impl Shell {
                 .child(
                     ScrollArea::new("agent-settings-list")
                         .max_h(px(360.0))
-                        .child(div().flex().flex_col().pr_3().children(rows)),
+                        .child(div().flex().flex_col().pr_5().children(rows)),
                 )
                 .child(form)
                 .into_any_element()
