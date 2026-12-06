@@ -399,33 +399,50 @@ fn driver_overrides(dir: &Path) -> Result<Vec<String>, String> {
 
 /// `git config -z {args}` in `dir`, which reads config and runs nothing.
 fn config_listing(dir: &Path, args: &[&str]) -> Result<String, String> {
+    // With `extensions.worktreeConfig` on (a sparse checkout turns it on), a checkout without its
+    // own `config.worktree` has no worktree settings, and git would fail reading the missing file.
+    // Decided from the file system, never from git's message: anything else there is read, and
+    // any failure to read it is hostile.
+    if args.contains(&"--worktree") {
+        let gitdir = checkout_git_dir(dir).ok_or(HOSTILE)?;
+        if let Err(error) = std::fs::symlink_metadata(gitdir.join("config.worktree")) {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Ok(String::new());
+            }
+            return Err(HOSTILE.into());
+        }
+    }
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)
         .args(["config", "-z"])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        // git's messages in English, for the one failure read below.
-        .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|error| format!("could not run git: {error}"))?;
-    // With `extensions.worktreeConfig` on (a sparse checkout turns it on), a checkout without
-    // its own `config.worktree` has no worktree settings: git fails to read the missing file.
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success()
-        && args.contains(&"--worktree")
-        && stderr.contains("unable to read config file")
-        && stderr.contains("config.worktree")
-        && stderr.contains("No such file or directory")
-    {
-        return Ok(String::new());
-    }
     // `--list` on a scope with no entries exits 0; any failure means config git can't read.
     if !output.status.success() {
         return Err(HOSTILE.into());
     }
     String::from_utf8(output.stdout).map_err(|_| HOSTILE.to_string())
+}
+
+/// The git dir of the checkout holding `dir`, its own for a linked worktree: `.git` itself, or
+/// where a `.git` file's `gitdir:` line points.
+fn checkout_git_dir(dir: &Path) -> Option<PathBuf> {
+    for top in dir.ancestors() {
+        let dot = top.join(".git");
+        let Ok(meta) = std::fs::symlink_metadata(&dot) else { continue };
+        if meta.is_dir() {
+            return dot.canonicalize().ok();
+        }
+        if !meta.is_file() {
+            return None;
+        }
+        return gitdir_file(&dot);
+    }
+    None
 }
 
 const HOSTILE: &str = "This repository's config can't be read safely, so Loomfox runs no git in it.";
@@ -1489,6 +1506,31 @@ prunable gitdir file points to non-existent location
         run(&shaped, &["init", "-q", "-b", "main"]);
         assert!(!trusted(&shaped));
         assert_eq!(top_level(&dir.path().join("gone")), None);
+    }
+
+    #[test]
+    fn a_missing_config_worktree_means_no_worktree_settings_and_anything_odd_is_refused() {
+        let project = project_with_repo();
+        let repo = project.path().join("repo");
+        let tree = add_worktree(project.path(), Some("ren"), "ren/docs", "main").unwrap();
+        set_sparse(&tree, &["docs".to_string()]).unwrap();
+        // The sparse worktree has its own config.worktree; the main checkout has none.
+        assert!(checkout_git_dir(&tree).unwrap().join("config.worktree").exists());
+        assert!(!checkout_git_dir(&repo).unwrap().join("config.worktree").exists());
+        driver_overrides(&tree).unwrap();
+        driver_overrides(&repo).unwrap();
+        status(&repo).unwrap();
+
+        let file = checkout_git_dir(&repo).unwrap().join("config.worktree");
+        std::os::unix::fs::symlink(project.path().join("nowhere"), &file).unwrap();
+        assert_eq!(driver_overrides(&repo).unwrap_err(), HOSTILE, "a dangling symlink is refused");
+        std::fs::remove_file(&file).unwrap();
+
+        std::fs::write(&file, "[core]\n\tsparseCheckout = true\n").unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+        let unreadable = driver_overrides(&repo);
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+        assert_eq!(unreadable.unwrap_err(), HOSTILE, "an unreadable config.worktree is refused");
     }
 
     #[test]

@@ -400,11 +400,17 @@ impl Shell {
                             cx.notify();
                         },
                     )))
-                    .child(
-                        Button::new("nt-create", if form.busy { "Creating…".to_string() } else { format!("{cta}  ⌘↵") })
-                            .disabled(form.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx))),
-                    ),
+                    .child({
+                        let busy = form.busy;
+                        let this = cx.entity().downgrade();
+                        let label = if busy { "Creating…".to_string() } else { cta.to_string() };
+                        super::onboarding::pill_button("nt-create", label, !busy, move |_, window, cx| {
+                            if !busy {
+                                let _ = this.update(cx, |this, cx| this.create_task(window, cx));
+                            }
+                        })
+                        .when(busy, |this| this.opacity(0.6).cursor_default())
+                    }),
             );
         Dialog::new("new-task", form.open)
             .width(px(600.0))
