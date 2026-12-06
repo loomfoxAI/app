@@ -991,6 +991,8 @@ mod tests {
             task: Some(TaskRow {
                 key: "1".into(),
                 n: Some(1),
+                id: None,
+                goal: None,
                 title: "Fix the calendar".into(),
                 body: String::new(),
                 status: loomfox_core::task::TaskStatus::Doing,

@@ -54,6 +54,12 @@ pub struct HomeView {
     /// Tasks in progress (Doing) and waiting for review, over all projects.
     pub doing: usize,
     pub review: usize,
+    /// The company's goals, by number.
+    pub goals: Vec<loomfox_core::goal::Goal>,
+    /// The latest events from `activity.jsonl`, newest first.
+    pub activity: Vec<loomfox_core::activity::Event>,
+    /// The id the next task gets (`ALX-9`).
+    pub next_id: String,
 }
 
 /// A live agent session, from its session file.
@@ -67,8 +73,12 @@ pub struct RunView {
     /// The project's folder name.
     pub project: String,
     pub task: Option<String>,
+    /// The task's key in its project, as the session file names it.
+    pub task_key: Option<String>,
     pub agent: String,
     pub started: u64,
+    /// When its hooks last reported (Unix seconds).
+    pub last: u64,
     pub needs_you: bool,
     /// What its hooks last said it was doing or asking.
     pub detail: Option<String>,
@@ -148,6 +158,9 @@ pub struct TaskRow {
     /// How the task is named: its number, or `old-{folder}`.
     pub key: String,
     pub n: Option<u32>,
+    /// The company's short id for it (`ALX-4`).
+    pub id: Option<String>,
+    pub goal: Option<u32>,
     pub title: String,
     pub body: String,
     pub status: TaskStatus,
@@ -265,6 +278,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             });
             let names =
                 |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or(id.to_string());
+            task::backfill_ids(&project);
             for item in task::list(&project, &foxes, &names) {
                 if item.status == TaskStatus::Discarded {
                     continue;
@@ -287,6 +301,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                     task: Some(TaskRow {
                         key: item.key,
                         n: item.n,
+                        id: item.id,
+                        goal: item.goal,
                         title: item.title,
                         body: item.body,
                         status: item.status,
@@ -362,6 +378,8 @@ fn home(company: &std::path::Path, rows: &[WorktreeRow], titles: &HashMap<(Strin
                 worktree: session.worktree,
                 usd: by_session.get(&session.id).copied().unwrap_or(0.0),
                 fox: session.fox,
+                task_key: session.task.clone(),
+                last: session.last,
                 task: session
                     .task
                     .map(|task| titles.get(&(session.project.clone(), task.clone())).cloned().unwrap_or(task)),
@@ -383,6 +401,9 @@ fn home(company: &std::path::Path, rows: &[WorktreeRow], titles: &HashMap<(Strin
         runs,
         doing: tasks().filter(|task| task.status == TaskStatus::Doing).count(),
         review: tasks().filter(|task| task.status == TaskStatus::Review).count(),
+        goals: loomfox_core::goal::list(company),
+        activity: loomfox_core::activity::recent(company, 20),
+        next_id: task::peek_id(company),
         month,
     }
 }
@@ -398,6 +419,24 @@ pub fn scan_usage(root: Option<PathBuf>) {
     for globe in loomfox.globes() {
         for company in globe.companies() {
             scanner.update(&company.path);
+            note_budget_alerts(&company);
+        }
+    }
+}
+
+/// Writes "{worker} passed N% of budget" to the activity log the first time a worker's spend
+/// reaches its soft alert in a month.
+fn note_budget_alerts(company: &loomfox_core::Company) {
+    use loomfox_core::activity::{self, Event, verb};
+    let month_start = format!("{}-01T00:00:00Z", usage::this_month());
+    for fox in company.foxes() {
+        let Some(budget) = fox.budget.filter(|budget| budget.limit > 0) else { continue };
+        if budget.used * 100 < budget.limit * budget.soft_pct.max(1) {
+            continue;
+        }
+        if !activity::has_since(&company.path, verb::BUDGET_ALERT, &fox.id, &month_start) {
+            let event = Event::new(verb::BUDGET_ALERT).fox(Some(&fox.id)).detail(format!("{}%", budget.soft_pct));
+            activity::append(&company.path, &Event { by: fox.id.clone(), ..event });
         }
     }
 }

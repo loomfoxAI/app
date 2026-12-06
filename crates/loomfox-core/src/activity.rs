@@ -1,0 +1,132 @@
+//! What happened in a company, newest last: `companies/{co}/activity.jsonl`, one JSON object a
+//! line, only ever appended to. Home's Recent activity and the task page read it.
+//!
+//! ```text
+//! {"ts":"2026-12-07T04:12:00Z","by":"GOD","verb":"started","task":"ALX-4","title":"Draft the shop page","fox":"sam"}
+//! ```
+//!
+//! `by` is who did it: the worker whose agent ran the command (`LOOMFOX_FOX`), else `GOD` (you,
+//! in the app or a shell of your own). Writing it is best effort: a failed append never fails
+//! the change it describes.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::time;
+
+/// What happened. Stored as its lowercase name.
+pub mod verb {
+    pub const CREATED: &str = "created";
+    pub const STARTED: &str = "started";
+    pub const REVIEW: &str = "review";
+    pub const DONE: &str = "done";
+    pub const DISCARDED: &str = "discarded";
+    pub const TODO: &str = "todo";
+    pub const ASSIGNED: &str = "assigned";
+    pub const HIRE_PROPOSED: &str = "hire_proposed";
+    pub const HIRED: &str = "hired";
+    pub const REMOVED: &str = "removed";
+    pub const BUDGET_ALERT: &str = "budget_alert";
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub ts: String,
+    pub by: String,
+    pub verb: String,
+    /// The task's short id (`ALX-4`), or its number where it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The worker it is about: the task's, the one hired, removed or near its budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fox: Option<String>,
+    /// A few more words: a percentage, a month.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl Event {
+    pub fn new(verb: &str) -> Self {
+        Self { ts: time::now(), by: actor(), verb: verb.to_string(), ..Self::default() }
+    }
+
+    pub fn task(mut self, id: Option<String>, title: &str) -> Self {
+        self.task = id;
+        self.title = Some(title.to_string());
+        self
+    }
+
+    pub fn fox(mut self, fox: Option<&str>) -> Self {
+        self.fox = fox.map(str::to_string).filter(|fox| !fox.is_empty());
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+}
+
+/// Who is acting: the worker an agent runs as, else you.
+pub fn actor() -> String {
+    std::env::var("LOOMFOX_FOX").ok().map(|fox| fox.trim().to_string()).filter(|fox| !fox.is_empty()).unwrap_or_else(
+        || crate::fox::GOD.to_string(),
+    )
+}
+
+pub fn file(company: &Path) -> PathBuf {
+    company.join("activity.jsonl")
+}
+
+/// Appends `event`. One `write` of one line in append mode, so lines from several writers don't
+/// interleave.
+pub fn append(company: &Path, event: &Event) {
+    let Ok(mut line) = serde_json::to_string(event) else { return };
+    line.push('\n');
+    let path = file(company);
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
+        return;
+    }
+    if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = out.write_all(line.as_bytes());
+    }
+}
+
+/// The latest `limit` events, newest first. Lines that don't parse are skipped.
+pub fn recent(company: &Path, limit: usize) -> Vec<Event> {
+    let text = crate::read_regular(&file(company)).unwrap_or_default();
+    text.lines().rev().filter_map(|line| serde_json::from_str(line).ok()).take(limit).collect()
+}
+
+/// Whether an event with `verb` about `fox` was written at or after `since` (RFC 3339).
+pub fn has_since(company: &Path, verb: &str, fox: &str, since: &str) -> bool {
+    let text = crate::read_regular(&file(company)).unwrap_or_default();
+    text.lines().rev().filter_map(|line| serde_json::from_str::<Event>(line).ok()).take_while(|event| event.ts.as_str() >= since).any(
+        |event| event.verb == verb && event.fox.as_deref() == Some(fox),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_append_and_read_back_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        append(dir.path(), &Event::new(verb::CREATED).task(Some("ALX-1".into()), "Plan").fox(Some("morgan")));
+        append(dir.path(), &Event::new(verb::STARTED).task(Some("ALX-1".into()), "Plan").fox(Some("morgan")));
+        std::fs::OpenOptions::new().append(true).open(file(dir.path())).unwrap().write_all(b"not json\n").unwrap();
+        let events = recent(dir.path(), 10);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].verb, "started");
+        assert_eq!(events[1].task.as_deref(), Some("ALX-1"));
+        assert_eq!(events[0].by, "GOD");
+        assert!(has_since(dir.path(), verb::STARTED, "morgan", "2000-01-01T00:00:00Z"));
+        assert!(!has_since(dir.path(), verb::STARTED, "sam", "2000-01-01T00:00:00Z"));
+        assert!(!has_since(dir.path(), verb::STARTED, "morgan", "9999-01-01T00:00:00Z"));
+    }
+}

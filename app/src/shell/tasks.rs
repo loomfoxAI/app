@@ -1064,6 +1064,7 @@ impl Shell {
             agent: form.agent.clone(),
             base: form.base.clone().filter(|_| code),
             branch: code.then(|| self.new_worktree_branch(cx)),
+            goal: None,
             sparse: if code && form.sparse {
                 form.folders
                     .read(cx)
@@ -2046,6 +2047,8 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
     task::Task {
         key: info.key.clone(),
         n: info.n,
+        id: info.id.clone(),
+        goal: info.goal,
         stem: String::new(),
         title: info.title.clone(),
         status: info.status,

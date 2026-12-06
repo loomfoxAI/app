@@ -702,7 +702,7 @@ impl Shell {
         )
     }
 
-    fn need_action(&mut self, action: NeedAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn need_action(&mut self, action: NeedAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             NeedAction::Approve(n) => self.decide(n, Status::Approved, None, cx),
             NeedAction::Answer(run) => {
@@ -969,7 +969,7 @@ impl Shell {
 }
 
 #[derive(Clone)]
-enum NeedAction {
+pub(super) enum NeedAction {
     Approve(u32),
     Answer(RunView),
     Raise(String, f64),

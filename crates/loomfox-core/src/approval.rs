@@ -386,6 +386,11 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
                 file.write_all(text.as_bytes()).and_then(|_| file.sync_all()).map_err(|error| error.to_string())?;
+                if let Some(hire) = &new.hire {
+                    let mut event = crate::activity::Event::new(crate::activity::verb::HIRE_PROPOSED).fox(Some(&hire.fox));
+                    event.by = new.requested_by.clone();
+                    crate::activity::append(company, &event.detail(hire.name.clone()));
+                }
                 return Ok(from(n, stem, meta, new.body.trim().to_string(), path));
             },
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -425,7 +430,11 @@ pub fn decide(
     }
     if let (Kind::Hire, Some(hire)) = (current.kind, &current.hire) {
         match status {
-            Status::Approved => crate::fox::set_pending(company, &hire.fox, false)?,
+            Status::Approved => {
+                crate::fox::set_pending(company, &hire.fox, false)?;
+                let event = crate::activity::Event::new(crate::activity::verb::HIRED).fox(Some(&hire.fox));
+                crate::activity::append(company, &event.detail(hire.name.clone()));
+            },
             Status::Declined => {
                 if let Some(trash) = trash {
                     crate::fox::trash_pending(company, &hire.fox, trash)?;

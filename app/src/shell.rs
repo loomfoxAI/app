@@ -17,6 +17,7 @@ mod commands_menu;
 mod companies;
 mod companies_pages;
 mod company_home;
+mod home_work;
 mod foxes;
 mod illustrations;
 pub(crate) mod lights;

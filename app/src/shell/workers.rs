@@ -767,6 +767,8 @@ mod tests {
             task: task.then(|| TaskRow {
                 key: "1".into(),
                 n: Some(1),
+                id: None,
+                goal: None,
                 title: "Fix the booking calendar's time zones".into(),
                 body: String::new(),
                 status: Default::default(),

@@ -18,12 +18,14 @@
 //! Listing only reads; [`fox`], [`project`], [`task`] and the git helpers write. Every listing tolerates missing pieces: a folder that is not there
 //! is an empty list, and an unreadable or missing `*.toml` falls back to the folder name.
 
+pub mod activity;
 pub mod agent_skill;
 pub mod agents;
 pub mod approval;
 pub mod fox;
 pub mod fs;
 pub mod git;
+pub mod goal;
 pub mod org;
 pub mod project;
 mod resolve;

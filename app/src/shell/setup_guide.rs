@@ -358,6 +358,8 @@ mod tests {
         let task = TaskRow {
             key: "1".into(),
             n: Some(1),
+            id: None,
+            goal: None,
             title: "Build the weekly revenue report".into(),
             body: String::new(),
             status: Default::default(),

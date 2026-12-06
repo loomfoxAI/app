@@ -1,19 +1,20 @@
 //! Companies mode's Home: the company's name and what it is building, a slim setup line while
 //! setup isn't done, then two columns. On the left, Give someone a task (a sentence, a worker,
 //! three ideas from the worker's role, Send) and the team; on the right, Needs you, Working now
-//! and This month. An empty section says in one line what will show there; once there is work,
-//! the four tiles count it.
+//! and This month. An empty section says in one line what will show there. Once there is work
+//! Home turns into the working view ([`super::home_work`]): the goal, Tasks, tiles, Needs you and
+//! Recent activity.
 
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, relative};
 use loomfox_core::task::{self, NewTask};
 
 use super::companies::{
-    Need, Page, WorkerState, counts, dollars, error_line, heading, limit_usd, manager_name, month_name, needs,
+    Need, Page, WorkerState, dollars, error_line, heading, limit_usd, manager_name, month_name, needs,
     page_scroll, quiet, worker_state,
 };
 use super::onboarding::probed;
 use super::setup_guide::Progress;
-use super::{CODE_MODE, Shell};
+use super::Shell;
 use crate::brand;
 use crate::data::{self, CompanyView, FoxView};
 use crate::icons::{CHEVRON_DOWN, PLUS, icon};
@@ -31,6 +32,9 @@ pub(super) struct HomeComposer {
     /// The worker it goes to, by id; None: the CEO, else the first worker.
     pub worker: Option<String>,
     pub worker_open: bool,
+    /// The goal the task serves: None, the first open one; Some(None), no goal.
+    pub goal: Option<Option<u32>>,
+    pub goal_open: bool,
     pub busy: bool,
 }
 
@@ -40,6 +44,8 @@ impl HomeComposer {
             text: cx.new(|cx| Textarea::new(cx).placeholder("What should get done? A sentence is enough.")),
             worker: None,
             worker_open: false,
+            goal: None,
+            goal_open: false,
             busy: false,
         }
     }
@@ -99,7 +105,42 @@ impl Shell {
         needs.retain(|need| !matches!(need, Need::Approval(item) if proposed.iter().any(|(own, _)| own.n == item.n)));
         let working = count(WorkerState::Working) + count(WorkerState::NeedsYou);
         let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();
-        let tiles = has_work.then(|| self.home_tiles(company, &states, &needs, theme, cx));
+        if has_work {
+            let alerts = self.budget_alerts(&states, theme, cx);
+            let right = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .child(self.work_tiles(company, &states, &needs, now, theme, cx))
+                .child(self.needs_card(company, &needs, now, theme, cx))
+                .child(self.activity_card(company, now, theme, cx));
+            let left = div()
+                .w(relative(0.6))
+                .flex_none()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .child(self.home_composer(company, theme, cx))
+                .child(self.tasks_card(company, now, theme, cx));
+            return page_scroll(
+                "home-scroll",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(self.home_header(company, true, theme, cx))
+                    .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
+                    .children(self.brief_editor(theme, cx))
+                    .children(self.setup_line(company, theme, cx))
+                    .when(!proposed.is_empty(), |this| this.children(self.ceo_card(company, theme, cx)))
+                    .children(banners)
+                    .children(alerts)
+                    .child(div().flex().items_start().gap_5().child(left).child(right)),
+            );
+        }
 
         let need_rows: Vec<AnyElement> = needs
             .iter()
@@ -160,19 +201,19 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_5()
-                .child(self.home_header(company, theme, cx))
+                .child(self.home_header(company, false, theme, cx))
                 .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                 .children(self.brief_editor(theme, cx))
                 .children(self.setup_line(company, theme, cx))
                 .when(!proposed.is_empty(), |this| this.children(self.ceo_card(company, theme, cx)))
                 .children(banners)
-                .children(tiles)
                 .child(div().flex().items_start().gap_5().child(left).child(right)),
         )
     }
 
     /// The company's name, "Building: {brief}" with Edit brief, and Org chart and Hire.
-    fn home_header(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn home_header(&self, company: &CompanyView, work: bool, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let goal = if work { self.goal_line(company, theme, cx) } else { None };
         let ceo = self.ceo().map(|(_, ceo)| ceo.name.clone());
         let brief = self.ceo_brief().map(|brief| brief.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" "));
         let link = |label: String| {
@@ -184,7 +225,7 @@ impl Shell {
                 .hover(|this| this.text_color(brand::fox_orange()))
                 .child(label)
         };
-        let building = ceo.map(|ceo| {
+        let building = goal.or_else(|| ceo.map(|ceo| {
             let line = div().flex().items_center().gap_2().min_w_0().text_sm().text_color(theme.muted_foreground);
             match brief {
                 Some(brief) => line
@@ -201,7 +242,7 @@ impl Shell {
                     })),
                 )),
             }
-        });
+        }));
         let pill = |id: &'static str, label: &'static str, plus: bool| {
             div()
                 .id(id)
@@ -404,6 +445,15 @@ impl Shell {
                         },
                     )));
                 }
+                let has_tasks = company.rows.iter().any(|row| row.task.is_some());
+                let goal_chip = self.goal_picker(company, theme, cx);
+                let becomes = has_tasks.then(|| {
+                    div()
+                        .text_xs()
+                        .font_family(crate::fonts::mono(cx))
+                        .text_color(gpui::rgb(0x6f6e72))
+                        .child(format!("becomes {}", company.home.next_id))
+                });
                 let ideas = ideas(worker.role.as_deref().unwrap_or_default()).map(|idea| {
                     div()
                         .id(SharedString::from(format!("home-idea-{idea}")))
@@ -442,15 +492,18 @@ impl Shell {
                             .items_center()
                             .gap_2()
                             .child(picker)
-                            .child(div().text_sm().text_color(theme.muted_foreground).child("Ideas:"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_2()
-                                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("home-idea-", &bounds))
-                                    .children(ideas),
-                            ),
+                            .children(goal_chip)
+                            .children(becomes)
+                            .when(!has_tasks, |this| {
+                                this.child(div().text_sm().text_color(theme.muted_foreground).child("Ideas:")).child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .on_children_prepainted(|bounds, _, _| crate::probe::record_all("home-idea-", &bounds))
+                                        .children(ideas),
+                                )
+                            }),
                     )
                     .child(div().flex_none().child(probed("home-send", send)))
             },
@@ -686,94 +739,68 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The four tiles, once there is work: workers, tasks, spend, and what waits on you.
-    fn home_tiles(
-        &self,
-        company: &CompanyView,
-        states: &[(&FoxView, WorkerState)],
-        needs: &[Need<'_>],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let home = &company.home;
-        let count = |state: WorkerState| states.iter().filter(|(_, s)| *s == state).count();
-        let approvals = needs.iter().filter(|need| matches!(need, Need::Approval(_))).count();
-        let questions = needs.iter().filter(|need| matches!(need, Need::Question(_))).count();
-        let budgets = needs.iter().filter(|need| matches!(need, Need::Budget(_))).count();
-        let waiting_line = counts(&[
-            (approvals, "approval", "approvals"),
-            (questions, "question", "questions"),
-            (budgets, "budget", "budgets"),
-        ])
-        .unwrap_or_default();
-        let (spend_line, spend_color) = match home.budget {
-            Some(budget) => {
-                let pct = (home.spend / budget.monthly_usd * 100.0).round() as u64;
-                let color = if pct >= budget.soft_alert_pct { brand::fox_orange() } else { theme.muted_foreground };
-                (format!("of {} budget · {pct}%", dollars(budget.monthly_usd)), color)
-            },
-            None => (String::new(), theme.muted_foreground),
-        };
-        let paused = count(WorkerState::Paused) + count(WorkerState::OverBudget);
-        let working = count(WorkerState::Working) + count(WorkerState::NeedsYou);
-        let tiles = [
-            (
-                "Workers".to_string(),
-                format!("{working} / {}", states.len()),
-                format!(
-                    "working{}",
-                    counts(&[
-                        (paused, "paused", "paused"),
-                        (count(WorkerState::Pending), "waiting for approval", "waiting for approval"),
-                    ])
-                    .map(|rest| format!(" · {rest}"))
-                    .unwrap_or_default()
-                ),
-                theme.muted_foreground,
-                Page::Org,
-            ),
-            (
-                "Tasks".to_string(),
-                home.doing.to_string(),
-                if home.review > 0 { format!("in progress · {} in review", home.review) } else { "in progress".into() },
-                theme.muted_foreground,
-                Page::Home,
-            ),
-            (format!("{} spend", month_name(&home.month)), dollars(home.spend), spend_line, spend_color, Page::Spend),
-            ("Waiting on you".to_string(), needs.len().to_string(), waiting_line, theme.muted_foreground, Page::Inbox),
-        ];
-        let tiles = tiles.into_iter().enumerate().map(|(ix, (label, value, line, color, target))| {
-            probed(
-                format!("home-tile-{ix}"),
-                div()
-                    .id(("home-tile", ix))
-                    .flex_1()
-                    .min_w(px(180.0))
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_4()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(brand::panel_raised())
-                    .cursor_pointer()
-                    .hover(|this| this.border_color(theme.ring))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(label))
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(value))
-                    .child(div().text_xs().text_color(color).truncate().child(line))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if ix == 1 {
-                            // Tasks live in Code mode.
-                            this.mode = CODE_MODE;
-                            cx.notify();
-                        } else {
-                            this.go(target.clone(), cx);
-                        }
-                    })),
-            )
-        });
-        div().flex().flex_wrap().gap_3().children(tiles).into_any_element()
+    /// The goal the composer's task serves, when the company has open goals.
+    fn composer_goal(&self, company: &CompanyView) -> Option<u32> {
+        match self.home.goal {
+            Some(choice) => choice.filter(|n| company.home.goals.iter().any(|goal| goal.n == *n && !goal.done)),
+            None => company.home.goals.iter().find(|goal| !goal.done).map(|goal| goal.n),
+        }
+    }
+
+    /// The goal chip: the chosen goal (or No goal) and a menu of the open ones.
+    fn goal_picker(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let open: Vec<&loomfox_core::goal::Goal> = company.home.goals.iter().filter(|goal| !goal.done).collect();
+        if open.is_empty() {
+            return None;
+        }
+        let chosen = self.composer_goal(company);
+        let label = chosen
+            .and_then(|n| open.iter().find(|goal| goal.n == n))
+            .map(|goal| goal.title.clone())
+            .unwrap_or_else(|| "No goal".into());
+        let chip = div()
+            .id("home-goal")
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px_3()
+            .py(px(6.0))
+            .max_w(px(260.0))
+            .rounded_full()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            .hover(|this| this.border_color(theme.ring))
+            .child(super::home_work::target_icon(12.0))
+            .child(div().min_w_0().truncate().child(label))
+            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
+        let mut menu = DropdownMenu::new("home-goal-menu", self.home.goal_open)
+            .side(Side::Bottom)
+            .width(px(260.0))
+            .trigger(probed("home-goal", chip))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.home.goal_open = *open;
+                cx.notify();
+            }));
+        for goal in open {
+            let n = goal.n;
+            menu = menu.item(MenuItem::new(goal.title.clone()).checked(chosen == Some(n)).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    this.home.goal = Some(Some(n));
+                    this.home.goal_open = false;
+                    cx.notify();
+                },
+            )));
+        }
+        menu = menu.item(MenuItem::new("No goal").checked(chosen.is_none()).on_select(cx.listener(|this, _, _, cx| {
+            this.home.goal = Some(None);
+            this.home.goal_open = false;
+            cx.notify();
+        })));
+        Some(menu.into_any_element())
     }
 
     /// Send: a task from the sentence, given to the chosen worker and started.
@@ -786,7 +813,8 @@ impl Shell {
         else {
             return;
         };
-        if self.give_task(&worker, task_title(&text), text, window, cx) {
+        let goal = self.current_company().and_then(|company| self.composer_goal(company));
+        if self.give_task(&worker, task_title(&text), text, goal, window, cx) {
             self.home.text.update(cx, |input, cx| input.prefill("", cx));
         }
     }
@@ -799,13 +827,21 @@ impl Shell {
              person, a name, a role, who they report to and why. File each one with `loomfox worker create --name … \
              --role … --reports-to … --why \"…\"`; each becomes a hire the user approves in Needs you."
         );
-        self.give_task(&ceo, "Plan the team".into(), body, window, cx);
+        self.give_task(&ceo, "Plan the team".into(), body, None, window, cx);
     }
 
     /// A task for worker `fox`, in the company's first project (a code one if there is one),
     /// started with the worker's agent. Its session opens as a tab; Home stays. False, with the
     /// reason on the page, when it can't start.
-    pub(super) fn give_task(&mut self, fox: &str, title: String, body: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn give_task(
+        &mut self,
+        fox: &str,
+        title: String,
+        body: String,
+        goal: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let refuse = |this: &mut Shell, error: String, cx: &mut Context<Shell>| {
             this.co.error = Some(error);
             cx.notify();
@@ -838,7 +874,8 @@ impl Shell {
             return refuse(self, "Install an agent first: Claude Code is the one to start with.".into(), cx);
         };
         let project = loomfox_core::Project::open(project.path.clone());
-        let new = NewTask { title, body, fox: Some(fox.to_string()), agent: Some(spec.id.clone()), ..NewTask::default() };
+        let new =
+            NewTask { title, body, fox: Some(fox.to_string()), agent: Some(spec.id.clone()), goal, ..NewTask::default() };
         let root = self.root.clone();
         self.home.busy = true;
         self.co.error = None;

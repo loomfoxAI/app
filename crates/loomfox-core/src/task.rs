@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! +++
+//! id = "KTS-3"               # the company's short id for it
 //! title = "Fix the booking calendar"
 //! status = "doing"            # todo, doing, review, done or discarded
 //! fox = "ren"                 # a fox id; absent for none
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::project::ProjectKind;
-use crate::{Project, git, time};
+use crate::{Project, activity, git, time};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -79,6 +80,8 @@ impl TaskStatus {
 /// The front matter, as stored.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Meta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
     title: String,
     #[serde(default)]
     status: TaskStatus,
@@ -102,6 +105,9 @@ struct Meta {
     /// A folder from before tasks this task took over, relative to the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<String>,
+    /// The company goal it serves (`goals/{n}-…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    goal: Option<u32>,
 }
 
 /// A task, from its file or from a folder made before tasks.
@@ -110,6 +116,10 @@ pub struct Task {
     /// How commands name it: the number, or `old-{folder}` for a folder from before tasks.
     pub key: String,
     pub n: Option<u32>,
+    /// The company's short id for it (`ALX-4`); None for a folder from before tasks.
+    pub id: Option<String>,
+    /// The company goal it serves.
+    pub goal: Option<u32>,
     /// `{n}-{slug}`: the task folder and branch name.
     pub stem: String,
     pub title: String,
@@ -177,6 +187,8 @@ pub struct NewTask {
     pub branch: Option<String>,
     /// Folders to check out on their own (a sparse checkout); empty for all of them.
     pub sparse: Vec<String>,
+    /// The company goal it serves.
+    pub goal: Option<u32>,
 }
 
 fn tasks_dir(project: &Project) -> PathBuf {
@@ -215,6 +227,8 @@ fn task_from(project: &Project, n: u32, stem: String, meta: Meta, body: String, 
     Task {
         key: n.to_string(),
         n: Some(n),
+        id: meta.id,
+        goal: meta.goal,
         stem,
         legacy: meta.folder.is_some(),
         title: meta.title,
@@ -265,6 +279,8 @@ pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> Stri
         tasks.push(Task {
             key: format!("old-{folder}"),
             n: None,
+            id: None,
+            goal: None,
             stem: folder.clone(),
             title: format!("{who}'s work (from before tasks)"),
             status: TaskStatus::Doing,
@@ -332,6 +348,8 @@ pub fn create(project: &Project, new: &NewTask) -> Result<Task, String> {
         sparse: new.sparse.iter().map(|folder| folder.trim().trim_matches('/').to_string()).filter(|f| !f.is_empty()).collect(),
         created: now.clone(),
         updated: now,
+        goal: new.goal,
+        id: company_of(project).and_then(|company| next_id(&company).ok()),
         ..Meta::default()
     };
     let text = render(&meta, &new.body)?;
@@ -343,7 +361,11 @@ pub fn create(project: &Project, new: &NewTask) -> Result<Task, String> {
         n += 1;
         let stem = format!("{n}-{slug}");
         match create_file(&dir, &stem, &text) {
-            Ok(file) => return Ok(task_from(project, n, stem, meta, new.body.trim().to_string(), file)),
+            Ok(file) => {
+                let made = task_from(project, n, stem, meta, new.body.trim().to_string(), file);
+                log(project, &made, activity::verb::CREATED);
+                return Ok(made);
+            },
             // Someone else took this number a moment ago.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(format!("{}: {error}", dir.display())),
@@ -382,11 +404,134 @@ fn update(project: &Project, task: &Task, change: impl FnOnce(&mut Meta)) -> Res
             (made.n.unwrap_or(0), made.stem, file, meta, String::new())
         },
     };
+    let (status, fox) = (meta.status, meta.fox.clone());
     change(&mut meta);
     meta.updated = time::now();
     crate::write_atomic(&file, render(&meta, &body)?.as_bytes())
         .map_err(|error| format!("{}: {error}", file.display()))?;
-    Ok(task_from(project, n, stem, meta, body, file))
+    let changed_fox = meta.fox != fox;
+    let task = task_from(project, n, stem, meta, body, file);
+    if task.status != status {
+        let verb = match task.status {
+            TaskStatus::Todo => activity::verb::TODO,
+            TaskStatus::Doing => activity::verb::STARTED,
+            TaskStatus::Review => activity::verb::REVIEW,
+            TaskStatus::Done => activity::verb::DONE,
+            TaskStatus::Discarded => activity::verb::DISCARDED,
+        };
+        log(project, &task, verb);
+    }
+    if changed_fox {
+        log(project, &task, activity::verb::ASSIGNED);
+    }
+    Ok(task)
+}
+
+/// `companies/{co}/` of a project in it.
+fn company_of(project: &Project) -> Option<PathBuf> {
+    let projects = project.path.parent()?;
+    (projects.file_name()? == "projects").then(|| projects.parent().map(Path::to_path_buf)).flatten()
+}
+
+fn log(project: &Project, task: &Task, verb: &str) {
+    if let Some(company) = company_of(project) {
+        let id = task.id.clone().or_else(|| task.n.map(|n| n.to_string()));
+        activity::append(&company, &activity::Event::new(verb).task(id, &task.title).fox(task.fox.as_deref()));
+    }
+}
+
+/// A short prefix for a company's task ids from its name: the first letter of the first word,
+/// then its consonants, then the next words' letters, three in all. "Alex's company": ALX.
+pub fn prefix_for(name: &str) -> String {
+    let words: Vec<Vec<char>> = name
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_')
+        .map(|word| word.split('\'').next().unwrap_or_default().chars().filter(char::is_ascii_alphabetic).collect::<Vec<_>>())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut out: Vec<char> = Vec::new();
+    if let Some(first) = words.first() {
+        out.push(first[0]);
+        out.extend(first[1..].iter().filter(|c| !"aeiouAEIOU".contains(**c)));
+    }
+    for word in words.iter().skip(1) {
+        out.extend(word.iter());
+    }
+    if let Some(first) = words.first() {
+        out.extend(first[1..].iter());
+    }
+    let mut prefix: String = out.into_iter().take(3).collect::<String>().to_uppercase();
+    while prefix.len() < 3 {
+        prefix.push('X');
+    }
+    prefix
+}
+
+/// The company's task id prefix: `prefix` in `company.toml`, written there from the name the
+/// first time, so renaming the company keeps its ids.
+pub fn company_prefix(company: &Path) -> String {
+    let toml = company.join("company.toml");
+    if let Some(prefix) = crate::read_toml_str(&toml, "prefix").filter(|prefix| !prefix.trim().is_empty()) {
+        return prefix.trim().to_uppercase();
+    }
+    let name = crate::read_toml_str(&toml, "name")
+        .or_else(|| company.file_name().map(|name| name.to_string_lossy().replace('_', " ")))
+        .unwrap_or_default();
+    let prefix = prefix_for(&name);
+    if let Some(text) = crate::read_regular(&toml) {
+        let _ = crate::write_atomic(&toml, format!("prefix = \"{prefix}\"\n{text}").as_bytes());
+    }
+    prefix
+}
+
+/// The next task id in the company: `{PREFIX}-{n}`, n taken exclusively from `ids/` so two
+/// writers never get the same one.
+pub fn next_id(company: &Path) -> Result<String, String> {
+    let dir = company.join("ids");
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let mut n = crate::list_dir(&dir).iter().filter_map(|entry| entry.name.parse::<u32>().ok()).max().unwrap_or(0);
+    loop {
+        n += 1;
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(n.to_string())) {
+            Ok(_) => return Ok(format!("{}-{n}", company_prefix(company))),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// What id a new task in the company would get, without taking it.
+pub fn peek_id(company: &Path) -> String {
+    let n = crate::list_dir(&company.join("ids")).iter().filter_map(|entry| entry.name.parse::<u32>().ok()).max().unwrap_or(0);
+    format!("{}-{}", company_prefix_readonly(company), n + 1)
+}
+
+fn company_prefix_readonly(company: &Path) -> String {
+    let toml = company.join("company.toml");
+    crate::read_toml_str(&toml, "prefix")
+        .filter(|prefix| !prefix.trim().is_empty())
+        .map(|prefix| prefix.trim().to_uppercase())
+        .unwrap_or_else(|| prefix_for(&crate::read_toml_str(&toml, "name").unwrap_or_default()))
+}
+
+/// Gives the project's tasks from before short ids one, in number order. Leaves `updated` alone.
+pub fn backfill_ids(project: &Project) {
+    let Some(company) = company_of(project) else { return };
+    let mut files: Vec<(u32, PathBuf)> = crate::list_dir(&tasks_dir(project))
+        .iter()
+        .filter_map(|entry| parse_name(&entry.name).map(|(n, _)| (n, tasks_dir(project).join(&entry.name))))
+        .collect();
+    files.sort();
+    for (_, file) in files {
+        let Some((mut meta, body)) = crate::read_regular(&file).as_deref().and_then(parse_file) else { continue };
+        if meta.id.is_some() {
+            continue;
+        }
+        let Ok(id) = next_id(&company) else { return };
+        meta.id = Some(id);
+        if let Ok(text) = render(&meta, &body) {
+            let _ = crate::write_atomic(&file, text.as_bytes());
+        }
+    }
 }
 
 /// Moves a task to `status` (without merging or removing anything).
@@ -556,6 +701,30 @@ mod tests {
     }
 
     #[test]
+    fn short_ids_take_a_prefix_from_the_name_and_never_repeat() {
+        assert_eq!(prefix_for("Alex's company"), "ALX");
+        assert_eq!(prefix_for("Kitsune Studio"), "KTS");
+        assert_eq!(prefix_for("Harbor Analytics"), "HRB");
+        assert_eq!(prefix_for("Io"), "IOX");
+        assert_eq!(prefix_for("A B"), "ABX");
+        let (_dir, project) = setup();
+        let company = company_of(&project).unwrap();
+        // A task from before short ids gets one, in number order; new ones carry on from there.
+        std::fs::create_dir_all(tasks_dir(&project)).unwrap();
+        std::fs::write(tasks_dir(&project).join("1-old.md"), "+++\ntitle = \"Old\"\nupdated = \"2026-01-01T00:00:00Z\"\n+++\n").unwrap();
+        backfill_ids(&project);
+        let old = std::fs::read_to_string(tasks_dir(&project).join("1-old.md")).unwrap();
+        assert!(old.contains("id = \"KTS-1\"") && old.contains("2026-01-01T00:00:00Z"), "{old}");
+        assert_eq!(peek_id(&company), "KTS-2");
+        let made = create(&project, &NewTask { title: "New".into(), goal: Some(1), ..NewTask::default() }).unwrap();
+        assert_eq!((made.id.as_deref(), made.goal), (Some("KTS-2"), Some(1)));
+        // Renaming the company keeps the prefix it was given.
+        assert!(std::fs::read_to_string(company.join("company.toml")).unwrap().starts_with("prefix = \"KTS\""));
+        let events = crate::activity::recent(&company, 5);
+        assert_eq!((events[0].verb.as_str(), events[0].task.as_deref()), ("created", Some("KTS-2")));
+    }
+
+    #[test]
     fn task_files_round_trip_and_number_up() {
         let (_dir, project) = setup();
         let first = create(
@@ -572,7 +741,7 @@ mod tests {
         assert_eq!((first.key.as_str(), first.stem.as_str()), ("1", "1-fix-the-booking-calendar"));
         let text = std::fs::read_to_string(first.file.as_ref().unwrap()).unwrap();
         assert!(
-            text.starts_with("+++\ntitle = \"Fix the booking calendar\"\nstatus = \"todo\"\nfox = \"ren\""),
+            text.starts_with("+++\nid = \"KTS-1\"\ntitle = \"Fix the booking calendar\"\nstatus = \"todo\"\nfox = \"ren\""),
             "{text}"
         );
         assert!(text.ends_with("+++\n\nDates *off by one*.\n"));
