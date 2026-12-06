@@ -527,7 +527,7 @@ impl Shell {
         };
         let id = fox.id.clone();
         let keep =
-            Button::new(("banner-keep", ix), "Keep paused").variant(ButtonVariant::Outline).on_click(cx.listener({
+            Button::new(("banner-keep", ix), "Keep paused").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| {
                     this.co.kept_paused.insert(id.clone());
@@ -535,12 +535,16 @@ impl Shell {
                 }
             }));
         let act = if budget_stop {
-            Button::new(("banner-raise", ix), format!("Raise to {} and resume", dollars(raise)))
-                .on_click(cx.listener(move |this, _, _, cx| this.raise_and_resume(&id, raise, cx)))
+            // The same size as the budget alert's Raise.
+            super::onboarding::chalk_button(("banner-raise", ix), format!("Raise to {} and resume", dollars(raise)), cx.listener(
+                move |this, _, _, cx| this.raise_and_resume(&id, raise, cx),
+            ))
         } else {
-            Button::new(("banner-raise", ix), "Resume")
-                .on_click(cx.listener(move |this, _, _, cx| this.resume(&id, cx)))
-        };
+            super::onboarding::chalk_button(("banner-raise", ix), "Resume", cx.listener(move |this, _, _, cx| this.resume(&id, cx)))
+        }
+        .h(px(32.0))
+        .px_4()
+        .text_sm();
         div()
             .flex()
             .items_center()
@@ -549,8 +553,8 @@ impl Shell {
             .py_3()
             .rounded_lg()
             .border_1()
-            .border_color(brand::fox_orange().opacity(0.4))
-            .bg(brand::fox_orange().opacity(0.08))
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
             .child(
                 div()
                     .flex_1()
@@ -604,8 +608,8 @@ impl Shell {
                         line.push(plural(hire.skills.len(), "skill", "skills"));
                     }
                 }
-                if let Some(by) = item.decide_by.as_deref().and_then(|by| by.get(..10)) {
-                    line.push(format!("decide by {by}"));
+                if let Some(by) = item.decide_by.as_deref().and_then(loomfox_core::time::parse_rfc3339) {
+                    line.push(format!("decide by {}", super::home_work::day_word(by, now)));
                 }
                 let action = if item.kind == Kind::Hire { "Approve hire" } else { "Approve" };
                 (
@@ -646,12 +650,12 @@ impl Shell {
             },
         };
         let open_action = act.clone();
-        let button = Button::new((SharedString::from(format!("{place}-act")), ix), action)
-            .size(ButtonSize::Xs)
-            .on_click(cx.listener(move |this, _, window, cx| {
+        let button = super::onboarding::chalk_button((SharedString::from(format!("{place}-act")), ix), action, cx.listener(
+            move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.need_action(act.clone(), window, cx);
-            }));
+            },
+        ));
         let row = div()
             .id((SharedString::from(format!("{place}-need")), ix))
             .cursor_pointer()

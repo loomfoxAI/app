@@ -3192,6 +3192,32 @@ pub(super) fn pill_button(
         .when(keys, |this| this.child(div().text_xs().opacity(0.6).child("⌘↵")))
 }
 
+/// The chalk pill as a row action: the size of an extra-small button, for lists where
+/// [`pill_button`] would be too large.
+pub(super) fn chalk_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<gpui::SharedString>,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .h(px(26.0))
+        .px_3()
+        .rounded_full()
+        .bg(hsla(30.0 / 360.0, 0.08, 0.96, 1.0))
+        .text_color(hsla(0.0, 0.0, 0.04, 1.0))
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .cursor_pointer()
+        .hover(|style| style.bg(hsla(30.0 / 360.0, 0.08, 0.88, 1.0)))
+        .active(|style| style.opacity(0.85))
+        .on_click(on_click)
+        .child(label.into())
+}
+
 /// "Claude Code", "Claude Code and Codex", "Claude Code, Codex and Gemini CLI".
 fn and_list(names: &[&str]) -> String {
     match names {

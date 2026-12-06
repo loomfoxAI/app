@@ -212,8 +212,11 @@ impl Shell {
                 this.child(field("If you approve", item.on_approval.clone(), theme))
             })
             .when(!item.risks.is_empty(), |this| this.child(field("Risks", item.risks.clone(), theme)))
-            .when_some(item.decide_by.as_deref().and_then(|by| by.get(..10)), |this, by| {
-                this.child(field("Decide by", by.to_string(), theme))
+            .when_some(item.decide_by.as_deref().and_then(loomfox_core::time::parse_rfc3339), |this, by| {
+                let word = super::home_work::day_word(by, loomfox_core::time::now_secs());
+                let mut chars = word.chars();
+                let word = chars.next().map(|first| first.to_uppercase().collect::<String>() + chars.as_str()).unwrap_or_default();
+                this.child(field("Decide by", word, theme))
             })
             .when(!links.is_empty(), |this| this.child(field("Links", links.join(" · "), theme)))
             .when(!item.body.trim().is_empty(), |this| this.child(field("Notes", item.body.trim().to_string(), theme)));
@@ -574,18 +577,18 @@ impl Shell {
                         theme,
                     )),
             )
-            .child(probed(
+            .child(div().flex().child(probed(
                 "budget-raise",
-                Button::new(
+                super::onboarding::chalk_button(
                     "budget-raise",
                     if paused {
                         format!("Raise to {} and resume", dollars(raise))
                     } else {
                         format!("Raise to {}", dollars(raise))
                     },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.raise_and_resume(&id, raise, cx))),
-            ))
+                    cx.listener(move |this, _, _, cx| this.raise_and_resume(&id, raise, cx)),
+                ),
+            )))
     }
 
     pub(super) fn spend_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

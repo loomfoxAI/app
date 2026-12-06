@@ -116,6 +116,54 @@ pub(super) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeTask<'_>> {
     out
 }
 
+/// "1 hire · 1 post · 2 more": the first two kinds there are, then how many more items.
+pub(super) fn short_counts(parts: &[(usize, &str, &str)]) -> String {
+    let present: Vec<&(usize, &str, &str)> = parts.iter().filter(|(n, _, _)| *n > 0).collect();
+    let mut out: Vec<String> =
+        present.iter().take(2).map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many })).collect();
+    let rest: usize = present.iter().skip(2).map(|(n, _, _)| n).sum();
+    if rest > 0 {
+        out.push(format!("{rest} more"));
+    }
+    out.join(" · ")
+}
+
+/// The local clock's offset from UTC, in seconds.
+fn local_offset(at: u64) -> i64 {
+    let Ok(time) = libc::time_t::try_from(at) else { return 0 };
+    // SAFETY: localtime_r writes only into `tm`, which lives on this stack frame.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&time, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff
+    }
+}
+
+/// A day relative to now, in local time: "today", "tomorrow", "yesterday", "Tue" within the
+/// week, else "Dec 18".
+pub(super) fn day_word(secs: u64, now: u64) -> String {
+    day_word_at(secs, now, local_offset(now))
+}
+
+fn day_word_at(secs: u64, now: u64, offset: i64) -> String {
+    let day = |at: u64| (at as i64 + offset).div_euclid(86_400);
+    let (then, today) = (day(secs), day(now));
+    match then - today {
+        0 => "today".into(),
+        1 => "tomorrow".into(),
+        -1 => "yesterday".into(),
+        2..=6 => ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][then.rem_euclid(7) as usize].into(),
+        _ => {
+            let (date, _) = loomfox_core::time::civil((then * 86_400).max(0) as u64);
+            let month: usize = date[5..7].parse().unwrap_or(1);
+            let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            format!("{} {}", names[month.clamp(1, 12) - 1], date[8..10].trim_start_matches('0'))
+        },
+    }
+}
+
 /// "2m", "14m", "1h", "3d".
 pub(super) fn ago(then: u64, now: u64) -> String {
     let secs = now.saturating_sub(then);
@@ -188,9 +236,9 @@ impl Shell {
                         div()
                             .id("home-edit-brief")
                             .flex_none()
-                            .text_color(brand::apricot())
+                            .text_color(theme.muted_foreground)
                             .cursor_pointer()
-                            .hover(|this| this.text_color(brand::fox_orange()))
+                            .hover(|this| this.text_color(theme.foreground))
                             .child("Edit brief")
                             .on_click(cx.listener(|this, _, _, cx| this.edit_ceo_brief(cx))),
                     ))
@@ -227,12 +275,14 @@ impl Shell {
                     .variant(ButtonVariant::Outline)
                     .size(ButtonSize::Sm)
                     .on_click(cx.listener(|this, _, _, cx| this.go(Page::Spend, cx)));
-                let raise_button = super::onboarding::pill_button(
-                    if ix == 0 { "alert-raise-0" } else { "alert-raise" },
+                let raise_button = super::onboarding::chalk_button(
+                    ("alert-raise", ix),
                     format!("Raise to {}", dollars(raise)),
-                    false,
                     cx.listener(move |this, _, _, cx| this.raise_budget(&id, raise, cx)),
-                );
+                )
+                .h(px(32.0))
+                .px_4()
+                .text_sm();
                 div()
                     .flex()
                     .items_center()
@@ -294,9 +344,52 @@ impl Shell {
                 .map(|flow| div().text_color(flow.text(theme)).child(format!("{} {}", count(flow), flow.label()))),
         );
         let name_of = |id: &str| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+        // Folders from before tasks have no id: one row per worker says how many there are.
+        let mut legacy: Vec<(Option<String>, Vec<std::path::PathBuf>)> = Vec::new();
+        for item in tasks.iter().filter(|item| item.task.legacy && item.flow != Flow::Done) {
+            match legacy.iter_mut().find(|(fox, _)| *fox == item.row.fox) {
+                Some((_, paths)) => paths.push(item.row.path.clone()),
+                None => legacy.push((item.row.fox.clone(), vec![item.row.path.clone()])),
+            }
+        }
+        let legacy_rows: Vec<AnyElement> = legacy
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (fox, paths))| {
+                let words = match paths.len() {
+                    1 => "1 session from before tasks".to_string(),
+                    n => format!("{n} sessions from before tasks"),
+                };
+                let who = fox.as_deref().map(name_of);
+                let path = paths[0].clone();
+                probed_wide(
+                    format!("home-legacy-{ix}"),
+                    div()
+                        .id(("home-legacy", ix))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py(px(11.0))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.accent))
+                        .text_color(theme.muted_foreground)
+                        .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).child("—"))
+                        .child(div().flex_1().min_w_0().truncate().child(join(&[Some(words), who])))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.mode = CODE_MODE;
+                            this.select_worktree(Some(path.clone()), window, cx);
+                            cx.notify();
+                        })),
+                )
+            })
+            .collect();
         let rows: Vec<AnyElement> = tasks
             .iter()
-            .filter(|item| item.flow != Flow::Done)
+            .filter(|item| item.flow != Flow::Done && !item.task.legacy)
             .take(8)
             .enumerate()
             .map(|(ix, item)| {
@@ -425,6 +518,7 @@ impl Shell {
             )
             .child(div().flex().flex_col().gap_2().px_4().pb_3().child(bar).child(legend))
             .children(rows)
+            .children(legacy_rows)
             .into_any_element()
     }
 
@@ -463,9 +557,9 @@ impl Shell {
         let budget = home.budget.map(|budget| budget.monthly_usd).or((limits > 0.0).then_some(limits));
         let by_kind = |kind: Kind| needs.iter().filter(|need| matches!(need, Need::Approval(item) if item.kind == kind)).count();
         let questions = needs.iter().filter(|need| matches!(need, Need::Question(_))).count();
-        let waiting_line = super::companies::counts(&[
+        let waiting_line = short_counts(&[
             (by_kind(Kind::Hire), "hire", "hires"),
-            (by_kind(Kind::Publish), "publish", "publishes"),
+            (by_kind(Kind::Publish), "post", "posts"),
             (by_kind(Kind::Decision), "decision", "decisions"),
             (by_kind(Kind::Budget) + needs.iter().filter(|need| matches!(need, Need::Budget(_))).count(), "budget", "budgets"),
             (questions, "question", "questions"),
@@ -509,7 +603,8 @@ impl Shell {
             )
         };
         let big = |text: String| div().text_size(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(text);
-        let small = |text: String| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(text);
+        // Wraps to a second line rather than cut a count off.
+        let small = |text: String| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
         let spend_value = div()
             .flex()
             .items_baseline()
@@ -538,7 +633,7 @@ impl Shell {
                 1,
                 "Tasks".into(),
                 big(format!("{open} open")).into_any_element(),
-                small(line(&[(doing, "in progress"), (blocked, "blocked")], 1)).into_any_element(),
+                small(line(&[(doing, "doing"), (blocked, "blocked")], 1)).into_any_element(),
                 None,
             ),
             tile(
@@ -552,9 +647,8 @@ impl Shell {
                 3,
                 "Approvals".into(),
                 big(if waiting > 0 { format!("{waiting} waiting") } else { "None waiting".into() })
-                    .when(waiting > 0, |this| this.text_color(brand::apricot()))
                     .into_any_element(),
-                small(waiting_line.unwrap_or_default()).into_any_element(),
+                small(waiting_line).into_any_element(),
                 Some(Page::Inbox),
             ),
         ];
@@ -610,10 +704,10 @@ impl Shell {
                         .py(px(1.0))
                         .rounded_full()
                         .border_1()
-                        .border_color(gpui::rgb(0x5a4630))
+                        .border_color(theme.border)
                         .text_xs()
                         .font_family(mono.clone())
-                        .text_color(brand::apricot())
+                        .text_color(theme.muted_foreground)
                         .child("Hire");
                     let decline = Button::new(("home-hire-decline", ix), "Decline")
                         .variant(ButtonVariant::Outline)
@@ -623,10 +717,9 @@ impl Shell {
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Xs)
                         .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)));
-                    let approve = super::onboarding::pill_button(
-                        "home-hire-approve",
-                        "Approve".into(),
-                        false,
+                    let approve = super::onboarding::chalk_button(
+                        ("home-hire-approve", ix),
+                        "Approve",
                         cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx)),
                     );
                     div()
@@ -777,7 +870,6 @@ impl Shell {
             .map(|(ix, event)| {
                 let (head, task, tail) = event_words(event, &name_of);
                 let when = loomfox_core::time::parse_rfc3339(&event.ts).map(|then| ago(then, now)).unwrap_or_default();
-                let alert = event.verb == verb::BUDGET_ALERT;
                 probed_wide(
                     format!("home-event-{ix}"),
                     div()
@@ -798,7 +890,6 @@ impl Shell {
                                 .items_baseline()
                                 .gap(px(4.0))
                                 .overflow_hidden()
-                                .when(alert, |this| this.text_color(brand::apricot()))
                                 .when(!head.trim().is_empty(), |this| this.child(div().flex_none().child(head.trim().to_string())))
                                 .children(task.map(|task| div().flex_none().font_family(mono.clone()).child(task)))
                                 .when(!tail.trim().is_empty(), |this| {
@@ -854,6 +945,22 @@ pub(super) fn target_icon(size: f32) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_read_relative_in_local_time() {
+        // 2026-12-07 05:00 in UTC+9 is 2026-12-06 20:00 UTC, a Monday there.
+        let now = loomfox_core::time::parse_rfc3339("2026-12-06T20:00:00Z").unwrap();
+        let at = |text: &str| loomfox_core::time::parse_rfc3339(text).unwrap();
+        let kst = 9 * 3600;
+        assert_eq!(day_word_at(at("2026-12-07T10:00:00Z"), now, kst), "today");
+        assert_eq!(day_word_at(at("2026-12-08T09:00:00Z"), now, kst), "tomorrow");
+        assert_eq!(day_word_at(at("2026-12-06T10:00:00Z"), now, kst), "yesterday");
+        assert_eq!(day_word_at(at("2026-12-09T03:00:00Z"), now, kst), "Wed");
+        assert_eq!(day_word_at(at("2026-12-18T03:00:00Z"), now, kst), "Dec 18");
+        assert_eq!(day_word_at(at("2026-12-08T09:00:00Z"), now, 0), "Tue");
+        assert_eq!(short_counts(&[(1, "hire", "hires"), (1, "post", "posts"), (0, "x", "xs"), (2, "budget", "budgets")]), "1 hire · 1 post · 2 more");
+        assert_eq!(short_counts(&[(0, "hire", "hires")]), "");
+    }
 
     #[test]
     fn ages_read_short() {
