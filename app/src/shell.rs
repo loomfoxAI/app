@@ -1410,28 +1410,9 @@ impl Shell {
         } else {
             worktrees.push(self.projects_header(theme, cx));
             if !self.company_ui().projects_collapsed {
-                let view = self.view_options();
                 worktrees.extend(self.worker_chip(theme, cx));
-                // While a worker is selected, only projects holding its tasks.
-                let listed: Vec<usize> = self
-                    .listed_projects()
-                    .into_iter()
-                    .filter(|ix| {
-                        view.fox.is_none()
-                            || company.rows.iter().any(|row| row.project == *ix && workers::shown(&view, row))
-                    })
-                    .collect();
-                if view.fox.is_some() && listed.is_empty() {
-                    worktrees.push(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("No tasks yet.")
-                            .into_any_element(),
-                    );
-                }
+                // Every project stays listed whatever the worker filter: several workers share one.
+                let listed = self.listed_projects();
                 if company.projects.is_empty() {
                     worktrees.push(
                         div()

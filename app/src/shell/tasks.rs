@@ -23,6 +23,9 @@ use crate::ui::checkbox::Checkbox;
 use crate::ui::dialog::Dialog;
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::TextInput;
+
+/// A task row's avatar: its worker's portrait, or yours.
+const TASK_AVATAR: f32 = 24.0;
 use crate::ui::label::Label;
 use crate::ui::popover::{Align, Side};
 use crate::ui::textarea::Textarea;
@@ -522,6 +525,15 @@ impl Shell {
                 super::workers::DraggedTask { path: row.path.clone(), title: task.title.clone() },
                 |task, _, _, cx| cx.new(|_| task.clone()),
             )
+            // Whose task it is, at a glance: several workers share a project.
+            .child(div().flex_none().child(match row.fox.as_deref() {
+                Some(_) => fox_badge(
+                    who.as_deref().unwrap_or_default(),
+                    profile.and_then(|p| p.portrait.as_ref()),
+                    TASK_AVATAR,
+                ),
+                None => you_avatar(TASK_AVATAR, theme),
+            }))
             .child(
                 div()
                     .flex_1()
@@ -538,7 +550,7 @@ impl Shell {
                             .min_w_0()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(self.assignee_chip(row, task.key.clone(), who.clone(), profile, theme, cx))
+                            .child(self.assignee_chip(row, task.key.clone(), who.clone(), theme, cx))
                             .child("·")
                             .child(div().truncate().child(line)),
                     )
@@ -555,13 +567,12 @@ impl Shell {
             .child(div().flex_none().size(px(8.0)).rounded_full().bg(super::status_color(status)))
     }
 
-    /// "You" or the worker's portrait and name on a task row: clicking it opens Assign to.
+    /// "You" or the worker's name on a task row: clicking it opens Assign to.
     fn assignee_chip(
         &self,
         row: &WorktreeRow,
         key: String,
         who: Option<String>,
-        profile: Option<&crate::data::FoxView>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -584,10 +595,6 @@ impl Shell {
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .hover(|style| style.text_color(theme.foreground))
-                    .child(match row.fox {
-                        Some(_) => fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 14.0),
-                        None => you_avatar(14.0, theme),
-                    })
                     .child(name)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();

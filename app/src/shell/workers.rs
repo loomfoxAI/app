@@ -201,9 +201,10 @@ impl Shell {
                     .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             }),
         }
-        let selected = ui.view.fox.clone();
+        // The worker whose work is open: a click on a worker opens its latest task.
+        let selected = self.selected_row();
         for (ix, worker) in std::iter::once(you).chain(workers).enumerate() {
-            let picked = selected.as_deref() == Some(worker.id.as_str());
+            let picked = selected.is_some_and(|row| belongs_to(&worker.id, row));
             out.push(self.worker_row(ix, &worker, picked, ui.workers.show_budget, theme, cx));
         }
         out
@@ -566,7 +567,7 @@ impl Shell {
         menu.into_any_element()
     }
 
-    /// "Showing ren's tasks ×" at the top of Projects while a worker is selected.
+    /// "Showing ren's tasks ×" at the top of Projects while View options picks one worker.
     pub(super) fn worker_chip(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let worker = self.view_options().fox?;
         let label = if worker == GOD {
@@ -625,20 +626,10 @@ impl Shell {
 
     // Actions.
 
-    /// Selects a worker (or clears it when it already is) and opens its latest task.
+    /// Opens a worker's latest task (for You, your shell). Projects are shared, so this never
+    /// narrows them: several workers work in the same project.
     pub(super) fn select_worker(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.view_options().fox.as_deref() == Some(id.as_str()) {
-            self.update_company_ui(|ui| ui.view.fox = None, cx);
-            return;
-        }
-        let worker = id.clone();
-        self.update_company_ui(
-            move |ui| {
-                ui.view.fox = Some(worker);
-                ui.projects_collapsed = false;
-            },
-            cx,
-        );
+        self.update_company_ui(|ui| ui.projects_collapsed = false, cx);
         let Some(company) = self.current_company() else { return };
         let latest = company
             .rows
