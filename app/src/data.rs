@@ -507,7 +507,7 @@ mod tests {
         loomfox_core::git::use_trust_file_on_this_thread(dir.path().join("trusted-repos.toml"));
         loomfox_core::git::trust(&repo).unwrap();
         let project = loomfox_core::Project::open(company.join("projects/booking"));
-        let new = |title: &str| NewTask { title: title.into(), body: String::new(), fox: None, agent: None };
+        let new = |title: &str| NewTask { title: title.into(), ..NewTask::default() };
         let started = task::create(&project, &new("Fix the booking calendar")).unwrap();
         let started = task::start(&project, &started).unwrap();
         task::create(&project, &new("Rewrite the onboarding copy")).unwrap();

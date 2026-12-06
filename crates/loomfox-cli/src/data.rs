@@ -689,6 +689,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
                 body: body_text(body, body_file)?.trim().to_string(),
                 fox,
                 agent,
+                ..NewTask::default()
             };
             if new.title.is_empty() {
                 return Err("Give the task a title.".into());

@@ -111,7 +111,7 @@ impl Shell {
     }
 
     /// Whether the user gave a name: their row reads "Alex (you)", else just "You".
-    fn user_named(&self) -> bool {
+    pub(super) fn user_named(&self) -> bool {
         !self.projects.state.profile.name.trim().is_empty()
     }
 
@@ -685,7 +685,7 @@ impl Shell {
         match self.new_task_project() {
             Some(project) => {
                 self.open_new_task(project, window, cx);
-                self.tasks.new_task.fox = fox;
+                self.assign_new_worktree(fox, cx);
             },
             None => self.open_new_project(window, cx),
         }

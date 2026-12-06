@@ -48,10 +48,23 @@ pub(super) struct NewTaskForm {
     pub body: Entity<TextInput>,
     /// A fox id; None for nobody.
     pub fox: Option<String>,
+    /// The agent to start in it; None for a blank terminal.
     pub agent: Option<String>,
-    pub agent_open: bool,
-    /// Create the folder and launch the agent right away.
-    pub start: bool,
+    pub project_open: bool,
+    /// Create from: the branch to make it from, the repository's branches, and the one checked
+    /// out now.
+    pub base: Option<String>,
+    pub base_open: bool,
+    pub branches: Vec<String>,
+    pub current: Option<String>,
+    pub advanced: bool,
+    /// A sparse checkout of the folders listed in `folders`.
+    pub sparse: bool,
+    pub folders: Entity<TextInput>,
+    /// Create more: stays open for the next one.
+    pub more: bool,
+    /// The composer's body, focused when a chip in it is clicked, so ⌘↵ still reaches it.
+    pub focus: gpui::FocusHandle,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -139,12 +152,23 @@ impl TaskUi {
             new_task: NewTaskForm {
                 open: false,
                 project: 0,
-                title: cx.new(|cx| TextInput::new(cx).placeholder("What needs doing")),
-                body: cx.new(|cx| Textarea::new(cx).placeholder("What should be done, and how to tell it's done.")),
+                title: cx.new(|cx| TextInput::new(cx).placeholder("quiet-otter")),
+                body: cx.new(|cx| {
+                    Textarea::new(cx)
+                        .placeholder("What this worktree is for. The agent gets it as its first message.")
+                }),
                 fox: None,
                 agent: None,
-                agent_open: false,
-                start: true,
+                project_open: false,
+                base: None,
+                base_open: false,
+                branches: Vec::new(),
+                current: None,
+                advanced: false,
+                sparse: false,
+                folders: cx.new(|cx| TextInput::new(cx).placeholder("Folders, like docs, app/web")),
+                more: false,
+                focus: cx.focus_handle(),
                 busy: false,
                 error: None,
             },
@@ -302,7 +326,7 @@ impl Shell {
                 ("new-task-button", project),
                 format!("hdr-newtask-{project}"),
                 PLUS,
-                format!("New task in {name}"),
+                format!("Create new worktree for {name}"),
                 theme,
             ));
         let count = collapsed.then(|| {
@@ -996,37 +1020,74 @@ impl Shell {
             .or_else(|| self.installed_agents().first().map(|spec| spec.id.clone()));
         let form = &mut self.tasks.new_task;
         form.open = true;
-        form.project = project;
-        form.fox = None;
         form.agent = agent;
-        form.start = true;
+        form.project_open = false;
+        form.base_open = false;
+        form.advanced = false;
+        form.sparse = false;
         form.busy = false;
         form.error = None;
-        for input in [&form.title, &form.body] {
-            input.update(cx, |input, cx| input.set_text("", window, cx));
-        }
+        self.reset_new_worktree_fields(window, cx);
+        self.pick_new_worktree_project(project, window, cx);
+        self.assign_new_worktree(None, cx);
         let handle = self.tasks.new_task.title.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
         cx.notify();
     }
 
-    fn create_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// A new name (all selected, to keep or type over), and an empty note and folder list.
+    fn reset_new_worktree_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|time| time.as_nanos() as u64)
+            .unwrap_or_default();
+        let form = &self.tasks.new_task;
+        form.title.update(cx, |input, cx| {
+            input.set_text(super::new_worktree::random_name(seed), window, cx);
+            input.select_all(window, cx);
+        });
+        for input in [&form.body, &form.folders] {
+            input.update(cx, |input, cx| input.set_text("", window, cx));
+        }
+    }
+
+    pub(super) fn create_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.company_view() else { return };
         let form = &self.tasks.new_task;
         let Some(project) = company.projects.get(form.project) else { return };
         let project = loomfox_core::Project::open(project.path.clone());
+        let code = project.repo().is_some();
         let new = NewTask {
             title: form.title.read(cx).text().trim().to_string(),
             body: form.body.read(cx).text().trim().to_string(),
             fox: form.fox.clone(),
             agent: form.agent.clone(),
+            base: form.base.clone().filter(|_| code),
+            branch: code.then(|| self.new_worktree_branch(cx)),
+            sparse: if code && form.sparse {
+                form.folders
+                    .read(cx)
+                    .text()
+                    .split([',', ' ', '\n'])
+                    .map(str::trim)
+                    .filter(|folder| !folder.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                Vec::new()
+            },
         };
         if new.title.is_empty() {
-            self.tasks.new_task.error = Some("Give the task a title.".into());
+            self.tasks.new_task.error = Some("Give it a name.".into());
             cx.notify();
             return;
         }
-        let start = form.start;
+        if form.sparse && new.sparse.is_empty() && code {
+            self.tasks.new_task.error = Some("List the folders to check out, or turn off Sparse checkout.".into());
+            cx.notify();
+            return;
+        }
+        let more = form.more;
         let spec = form.agent.as_deref().and_then(|id| self.agents.specs.iter().find(|spec| spec.id == id).cloned());
         let root = self.root.clone();
         self.tasks.new_task.busy = true;
@@ -1034,7 +1095,7 @@ impl Shell {
         cx.notify();
         let job = cx.background_executor().spawn(async move {
             let made = task::create(&project, &new)?;
-            let made = if start { task::start(&project, &made)? } else { made };
+            let made = task::start(&project, &made)?;
             let companies = data::load(root);
             let git = data::statuses(&companies);
             Ok::<_, String>((made, companies, git))
@@ -1045,14 +1106,20 @@ impl Shell {
                 this.tasks.new_task.busy = false;
                 match result {
                     Ok((made, companies, git)) => {
-                        this.tasks.new_task.open = false;
+                        this.tasks.new_task.open = more;
                         this.apply(companies, git, cx);
                         let path = this.row_path(&made.dir).unwrap_or(made.dir.clone());
-                        if start && let Some(spec) = spec {
-                            let spec = with_prompt(spec, &made.title, &made.body);
-                            this.open_tab(&path, Launch::Agent(spec), made.fox.clone(), cx);
+                        let launch = match spec {
+                            Some(spec) => Launch::Agent(with_prompt(spec, &made.title, &made.body)),
+                            None => Launch::Shell,
+                        };
+                        this.open_tab(&path, launch, made.fox.clone(), cx);
+                        if more {
+                            // Create more: the same project, worker and agent, a new name.
+                            this.reset_new_worktree_fields(window, cx);
+                        } else {
+                            this.select_worktree(Some(path), window, cx);
                         }
-                        this.select_worktree(Some(path), window, cx);
                     },
                     Err(error) => this.tasks.new_task.error = Some(error),
                 }
@@ -1641,103 +1708,6 @@ impl Shell {
     }
 
     // Dialogs.
-
-    pub(super) fn new_task_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(company) = self.company_view() else { return div().into_any_element() };
-        let form = &self.tasks.new_task;
-        let field = |label: &'static str, input: AnyElement| {
-            div().flex_1().min_w_0().flex().flex_col().gap_2().child(Label::new(label)).child(input)
-        };
-        let installed = self.installed_agents();
-        let agent_label = form.agent.as_deref().map(|id| self.agent_label(id)).unwrap_or_else(|| "None".into());
-        let mut agents_menu = DropdownMenu::new("nt-agent", form.agent_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(220.0))
-            .trigger(
-                Button::new("nt-agent-trigger", agent_label)
-                    .variant(ButtonVariant::Outline)
-                    .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
-            )
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.tasks.new_task.agent_open = *open;
-                cx.notify();
-            }));
-        if installed.is_empty() {
-            agents_menu = agents_menu.item(MenuItem::new("No agents found on this Mac").disabled(true));
-        }
-        for spec in installed {
-            let id = spec.id.clone();
-            agents_menu = agents_menu.item(
-                MenuItem::new(spec.name.clone()).checked(form.agent.as_deref() == Some(&id)).on_select(cx.listener(
-                    move |this, _, _, cx| {
-                        this.tasks.new_task.agent = Some(id.clone());
-                        this.tasks.new_task.agent_open = false;
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        let project_name = company.projects.get(form.project).map(|p| p.name.clone()).unwrap_or_default();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-section-", &bounds))
-            .child(field("Title", form.title.clone().into_any_element()))
-            .child(field("Description", form.body.clone().into_any_element()))
-            .child(div().flex().gap_3().child(field("Agent", agents_menu.into_any_element())))
-            .child(
-                Checkbox::new("nt-start", form.start)
-                    .label("Start now")
-                    .description("Makes the task's folder and branch, and gives the agent the title and description.")
-                    .on_toggle({
-                        let this = cx.entity().downgrade();
-                        move |on, _, cx| {
-                            let on = *on;
-                            let _ = this.update(cx, |this, cx| {
-                                this.tasks.new_task.start = on;
-                                cx.notify();
-                            });
-                        }
-                    }),
-            )
-            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
-        let footer = div()
-            .flex()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-footer-", &bounds))
-            .child(Button::new("nt-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.tasks.new_task.open = false;
-                    cx.notify();
-                },
-            )))
-            .child(
-                Button::new("nt-create", if form.busy { "Creating…" } else { "Create task" })
-                    .disabled(form.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx))),
-            );
-        Dialog::new("new-task", form.open)
-            .width(px(520.0))
-            .initial_focus(form.title.read(cx).focus_handle(cx))
-            .title("New task")
-            .description(match form.fox.as_deref() {
-                Some(fox) => {
-                    format!("For {} in {project_name}, on its own branch until you merge it.", company.fox_name(fox))
-                },
-                None => format!("Work in {project_name}, on its own branch until you merge it."),
-            })
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.tasks.new_task.open = false;
-                    cx.notify();
-                }
-            }))
-            .child(body)
-            .footer(footer)
-            .into_any_element()
-    }
 
     /// New project's choices, fields and buttons: in the dialog, and inline in a company with no
     /// projects (`inline`: no Cancel).

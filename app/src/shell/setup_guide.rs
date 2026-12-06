@@ -185,12 +185,11 @@ impl Shell {
         };
         self.open_new_task(project, window, cx);
         let installed = self.installed_agents().iter().any(|spec| spec.id == agent);
+        self.assign_new_worktree(Some(fox.to_string()), cx);
         let form = &mut self.tasks.new_task;
-        form.fox = Some(fox.to_string());
         if installed {
             form.agent = Some(agent);
         }
-        form.start = true;
         cx.notify();
     }
 }

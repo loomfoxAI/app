@@ -215,12 +215,12 @@ pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Co
 /// files, which can resolve differently (`includeIf "onbranch:…"`, `gitdir:`, `hasconfig:`)
 /// when the overrides are listed than when checkout, merge or commit run.
 pub const INCLUDES: &str = "This repository's settings pull in other files, so Loomfox won't change anything here \
-                            until you allow repository hooks (⋯ › Allow repository hooks…, or loomfox project trust).";
+                            until you trust it (Settings › the project › Trust repository, or loomfox project trust).";
 
 /// Git older than 2.41 (or whose version can't be read) can't be told to read no attributes
 /// ([`untrusted_overrides`]), so runs nothing in a repository that isn't trusted.
-pub const OLD_GIT: &str = "Update git to 2.41 or later to see git status here, or allow repository hooks \
-                           (⋯ › Allow repository hooks…, or loomfox project trust).";
+pub const OLD_GIT: &str = "Update git to 2.41 or later to see git status here, or trust the repository \
+                           (Settings › the project › Trust repository, or loomfox project trust).";
 
 /// Git can't run in a repository that isn't trusted ([`OLD_GIT`]): older than 2.41, or unknown.
 pub fn too_old_for_untrusted() -> bool {
@@ -405,9 +405,22 @@ fn config_listing(dir: &Path, args: &[&str]) -> Result<String, String> {
         .args(["config", "-z"])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // git's messages in English, for the one failure read below.
+        .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|error| format!("could not run git: {error}"))?;
+    // With `extensions.worktreeConfig` on (a sparse checkout turns it on), a checkout without
+    // its own `config.worktree` has no worktree settings: git fails to read the missing file.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success()
+        && args.contains(&"--worktree")
+        && stderr.contains("unable to read config file")
+        && stderr.contains("config.worktree")
+        && stderr.contains("No such file or directory")
+    {
+        return Ok(String::new());
+    }
     // `--list` on a scope with no entries exits 0; any failure means config git can't read.
     if !output.status.success() {
         return Err(HOSTILE.into());
@@ -803,6 +816,21 @@ pub fn top_level(dir: &Path) -> Option<PathBuf> {
         return None;
     }
     locate(dir).map(|(top, _)| top)
+}
+
+/// The repository's local branches, the most recently committed to first.
+pub fn local_branches(repo: &Path) -> Vec<String> {
+    git(repo, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/heads"])
+        .map(|text| text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+/// Checks out only `folders` (and the files at the top) in the worktree at `dir`: git's
+/// cone-mode sparse checkout.
+pub fn set_sparse(dir: &Path, folders: &[String]) -> Result<(), String> {
+    let mut args = vec!["sparse-checkout", "set", "--cone", "--"];
+    args.extend(folders.iter().map(String::as_str));
+    git(dir, &args).map(|_| ())
 }
 
 /// Whether `branch` exists in `repo`.

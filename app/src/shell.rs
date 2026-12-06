@@ -22,6 +22,7 @@ pub(crate) mod lights;
 mod live;
 mod menu;
 mod menu_bar;
+mod new_worktree;
 mod onboarding;
 mod org_chart;
 mod pane_view;
@@ -1109,7 +1110,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} {}",
+             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1172,6 +1173,12 @@ impl Shell {
             self.projects.group_edit,
             self.welcome_company_name(cx),
             self.shown_counts(cx).iter().any(|label| onboarding::shows_zero(label)),
+            (
+                &self.tasks.new_task.fox,
+                &self.tasks.new_task.agent,
+                self.tasks.new_task.more,
+                self.tasks.new_task.open.then(|| self.new_worktree_branch(cx)),
+            ),
             self.install_summary(),
         )
     }
@@ -1496,7 +1503,7 @@ impl Shell {
         worktrees.push(self.new_fox_dialog(theme, cx));
         worktrees.push(self.profile_dialog(theme, cx));
         worktrees.push(self.skills_sheet_dialog(theme, cx));
-        worktrees.push(self.new_task_dialog(theme, cx));
+        worktrees.push(self.new_worktree_dialog(theme, cx));
         worktrees.push(self.new_project_dialog(theme, cx));
         worktrees.push(self.merge_dialog(theme, cx));
         worktrees.push(self.discard_dialog(theme, cx));

@@ -379,7 +379,7 @@ impl Shell {
             .child(self.stop_dialog(theme, cx))
             .child(self.changes_dialog(theme, cx))
             .child(self.new_fox_dialog(theme, cx))
-            .child(self.new_task_dialog(theme, cx))
+            .child(self.new_worktree_dialog(theme, cx))
             .into_any_element()
     }
 

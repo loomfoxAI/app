@@ -96,6 +96,9 @@ struct Meta {
     updated: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     merged_commit: Option<String>,
+    /// The only folders its worktree checks out (a sparse checkout); empty for all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sparse: Vec<String>,
     /// A folder from before tasks this task took over, relative to the project.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     folder: Option<String>,
@@ -168,6 +171,12 @@ pub struct NewTask {
     pub body: String,
     pub fox: Option<String>,
     pub agent: Option<String>,
+    /// The branch to make it from; None: the repository's current branch.
+    pub base: Option<String>,
+    /// Its branch's name; None: `task/{n}-{slug}`.
+    pub branch: Option<String>,
+    /// Folders to check out on their own (a sparse checkout); empty for all of them.
+    pub sparse: Vec<String>,
 }
 
 fn tasks_dir(project: &Project) -> PathBuf {
@@ -314,7 +323,13 @@ pub fn create(project: &Project, new: &NewTask) -> Result<Task, String> {
         status: TaskStatus::Todo,
         fox: new.fox.clone().filter(|fox| !fox.is_empty()),
         agent: new.agent.clone().filter(|agent| !agent.is_empty()),
-        base: project.repo().as_deref().and_then(git::current_branch),
+        base: new
+            .base
+            .clone()
+            .filter(|base| !base.trim().is_empty())
+            .or_else(|| project.repo().as_deref().and_then(git::current_branch)),
+        branch: new.branch.clone().map(|branch| branch.trim().to_string()).filter(|branch| !branch.is_empty()),
+        sparse: new.sparse.iter().map(|folder| folder.trim().trim_matches('/').to_string()).filter(|f| !f.is_empty()).collect(),
         created: now.clone(),
         updated: now,
         ..Meta::default()
@@ -395,6 +410,11 @@ pub fn set_agent(project: &Project, task: &Task, agent: Option<&str>) -> Result<
 pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
     let mut base = task.base.clone();
     let mut branch = task.branch.clone();
+    let sparse = match &task.file {
+        Some(file) => crate::read_regular(file).as_deref().and_then(parse_file).map(|(meta, _)| meta.sparse),
+        None => None,
+    }
+    .unwrap_or_default();
     if project.kind == ProjectKind::Code && !task.started() {
         if task.legacy {
             return Err(format!("{}'s folder is gone.", task.title));
@@ -404,6 +424,9 @@ pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
         let name = branch.clone().unwrap_or_else(|| format!("task/{}", task.stem));
         std::fs::create_dir_all(project.path.join("work")).map_err(|error| error.to_string())?;
         git::add_branch_worktree(&repo, &task.dir, &name, &from)?;
+        if !sparse.is_empty() {
+            git::set_sparse(&task.dir, &sparse)?;
+        }
         base = Some(from);
         branch = Some(name);
     }
@@ -542,6 +565,7 @@ mod tests {
                 body: "Dates *off by one*.".into(),
                 fox: Some("ren".into()),
                 agent: Some("claude".into()),
+                ..NewTask::default()
             },
         )
         .unwrap();
@@ -591,6 +615,32 @@ mod tests {
         assert!(log.starts_with("Merge task 1: Add terms page "), "{log}");
         assert_eq!(log.split_whitespace().count(), 8, "a merge commit with two parents: {log}");
         assert_eq!(done.merged_commit.as_deref(), Some(git::tests::run(&repo, &["rev-parse", "HEAD"]).trim()));
+    }
+
+    #[test]
+    fn a_task_can_name_its_branch_and_check_out_some_folders() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        for folder in ["docs", "app"] {
+            std::fs::create_dir_all(repo.join(folder)).unwrap();
+        }
+        write(&repo, "docs/guide.md", "# Guide\n");
+        write(&repo, "app/main.rs", "fn main() {}\n");
+        git::commit_all(&repo, "Docs and app").unwrap();
+        let new = NewTask {
+            title: "Guide".into(),
+            branch: Some("alex/guide".into()),
+            sparse: vec!["docs/".into()],
+            ..NewTask::default()
+        };
+        let task = start(&project, &create(&project, &new).unwrap()).unwrap();
+        assert_eq!(task.branch.as_deref(), Some("alex/guide"));
+        // A sparse checkout turns on worktree config; git still runs in the repository.
+        assert!(git::has_branch(&repo, "alex/guide"), "{:?}", git::status(&repo));
+        assert!(git::status(&task.dir).is_ok());
+        assert!(task.dir.join("docs/guide.md").is_file());
+        assert!(!task.dir.join("app").exists(), "only docs/ is checked out");
+        assert!(git::local_branches(&repo).contains(&"alex/guide".to_string()));
     }
 
     #[test]
