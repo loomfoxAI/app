@@ -23,10 +23,8 @@ use crate::search::{self, Candidate, Group};
 use crate::terminal_view::Launch;
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::dialog::Dialog;
 use crate::ui::input::TextInput;
 use crate::ui::label::Label;
-use crate::ui::scroll_area::ScrollArea;
 use crate::ui::switch::{Switch, SwitchSize};
 use crate::ui::tooltip::Tooltip;
 
@@ -1002,6 +1000,7 @@ impl Shell {
         self.agent_settings.open = true;
         self.agent_settings.error = None;
         self.onboarding.settings_page = false;
+        self.projects.settings_project = None;
         // Pick up agents installed since the PATH was read.
         self.agents.path = None;
         self.detect_agents(cx);
@@ -1065,7 +1064,17 @@ impl Shell {
         self.save_agents(cx);
     }
 
-    pub(super) fn agent_settings_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// agents.toml, as Settings › Agents names it.
+    pub(super) fn agents_file(&self) -> String {
+        self.agents
+            .globe
+            .as_deref()
+            .map(|globe| super::display_path(&AgentsFile::path(globe)))
+            .unwrap_or_else(|| "agents.toml".into())
+    }
+
+    /// Settings › Agents: each agent with its switch, then Add agent.
+    pub(super) fn agents_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         let mut installs: HashMap<String, AnyElement> = self
             .agents
@@ -1213,60 +1222,12 @@ impl Shell {
                         )
                     }),
             );
-        let file = self
-            .agents
-            .globe
-            .as_deref()
-            .map(|globe| super::display_path(&AgentsFile::path(globe)))
-            .unwrap_or_else(|| "agents.toml".into());
         let rows: Vec<_> = rows.collect();
-        let setup = self.onboarding.settings_page;
-        let page_tab = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-            Button::new(id, label)
-                .variant(if on { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
-                .size(ButtonSize::Sm)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.onboarding.settings_page = id == "settings-tab-setup";
-                    if this.onboarding.settings_page {
-                        this.check_setup(cx);
-                    }
-                    cx.notify();
-                }))
-        };
-        let tabs = div()
+        div()
             .flex()
-            .gap_1()
-            .pb_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("settings-tab-", &bounds))
-            .child(page_tab("settings-tab-agents", "Agents", !setup, cx))
-            .child(page_tab("settings-tab-setup", "Setup", setup, cx));
-        let page = if setup {
-            self.setup_page(theme, cx)
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .child(
-                    ScrollArea::new("agent-settings-list")
-                        .max_h(px(360.0))
-                        .child(div().flex().flex_col().pr_5().children(rows)),
-                )
-                .child(form)
-                .into_any_element()
-        };
-        Dialog::new("agent-settings", settings.open)
-            .width(px(620.0))
-            .title("Settings")
-            .description(if setup {
-                "The loomfox command, the Loomfox skill and the rest of first-run setup.".to_string()
-            } else {
-                format!("Agents the + menu can start. Saved in {file}.")
-            })
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.agent_settings.open = *open;
-                cx.notify();
-            }))
-            .child(div().flex().flex_col().child(tabs).child(page))
+            .flex_col()
+            .child(div().flex().flex_col().children(rows))
+            .child(form)
             .into_any_element()
     }
 }

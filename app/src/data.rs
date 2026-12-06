@@ -122,6 +122,8 @@ pub struct ProjectView {
     /// Its repository isn't trusted: git runs with the repository's own hooks and filters off
     /// (`git::trusted`). The project's menu offers to allow them.
     pub hooks_off: bool,
+    /// The editor Open in Settings uses, if one was picked.
+    pub editor: Option<String>,
 }
 
 /// A row of a code project in the sidebar: "You" (the repo checkout) or a task.
@@ -308,6 +310,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             external: project.external,
             hidden: project.hidden,
             icon: project.icon.clone(),
+            editor: project.editor.clone(),
             detached,
         });
     }

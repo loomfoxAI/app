@@ -245,6 +245,8 @@ pub struct Project {
     /// `icon = { kind, value, color }`: how the sidebar and tabs draw it. None: its initials
     /// in a colour taken from its name.
     pub icon: Option<project::ProjectIcon>,
+    /// `editor = "Zed"`: the app Open in Settings opens it in. None: the first one installed.
+    pub editor: Option<String>,
 }
 
 impl Project {
@@ -270,6 +272,7 @@ impl Project {
             hidden: flag("hidden"),
             removed: flag("removed"),
             icon: table.get("icon").and_then(project::ProjectIcon::from_toml),
+            editor: get("editor").map(str::to_string),
             id,
             kind,
             path,

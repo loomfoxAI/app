@@ -13,7 +13,7 @@ use super::tasks::{SourceChoice, error_box, icon_button};
 use crate::brand;
 use crate::data::{self, ProjectView};
 use crate::icons::{
-    BELL, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GLOBE, LAYERS, PALETTE, PLUS, SHIELD,
+    BELL, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GLOBE, LAYERS, PALETTE, PLUS,
     SLIDERS_HORIZONTAL, TRASH_2, icon,
 };
 use crate::theme::Theme;
@@ -22,20 +22,23 @@ use crate::ui::checkbox::Checkbox;
 use crate::ui::dialog::Dialog;
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
 use crate::ui::input::TextInput;
-use crate::ui::label::Label;
 use crate::ui::popover::{Align, Side};
 use crate::ui::tooltip::Tooltip;
 use crate::ui_state::{CompanyUi, GroupBy, ProjectOrder, UiState, ViewOptions};
 
-/// Editors "Open in" looks for, first found wins.
+/// Editors "Open in" looks for, in this order.
 const EDITORS: [&str; 4] = ["Cursor", "Visual Studio Code", "Zed", "Windsurf"];
 
-pub(super) struct RenameForm {
-    pub open: bool,
-    pub project: usize,
-    pub name: Entity<TextInput>,
-    pub error: Option<String>,
+/// The editors in /Applications. Checks name theirs in `LOOMFOX_SCREENSHOT_EDITORS`.
+pub(super) fn installed_editors() -> Vec<&'static str> {
+    #[cfg(feature = "screenshot")]
+    if let Some(names) = std::env::var_os("LOOMFOX_SCREENSHOT_EDITORS") {
+        let names = names.to_string_lossy().to_string();
+        return EDITORS.into_iter().filter(|name| names.split(',').any(|n| n.trim() == *name)).collect();
+    }
+    EDITORS.into_iter().filter(|name| Path::new("/Applications").join(format!("{name}.app")).exists()).collect()
 }
+
 
 pub(super) struct RemoveForm {
     pub open: bool,
@@ -46,12 +49,6 @@ pub(super) struct RemoveForm {
     pub error: Option<String>,
 }
 
-/// Allow repository hooks…: the confirm for project `project`.
-pub(super) struct AllowHooksForm {
-    pub open: bool,
-    pub project: usize,
-    pub error: Option<String>,
-}
 
 pub(super) struct ProjectsUi {
     pub state: UiState,
@@ -59,16 +56,20 @@ pub(super) struct ProjectsUi {
     pub options_open: bool,
     pub add_open: bool,
     pub menu: Option<usize>,
-    pub rename: RenameForm,
     pub remove: RemoveForm,
-    pub allow_hooks: AllowHooksForm,
     /// The group whose name is being edited in the sidebar, and its field.
     pub group_edit: Option<usize>,
     pub group_name: Entity<TextInput>,
-    /// The first editor found, for "Open in".
-    // Read by Project settings' Open in, which replaces the menu's item.
-    #[allow(dead_code)]
-    pub editor: Option<&'static str>,
+    /// The project Settings shows, if it shows one.
+    pub settings_project: Option<usize>,
+    pub settings_search: Entity<TextInput>,
+    pub settings_name: Entity<TextInput>,
+    pub settings_letters: Entity<TextInput>,
+    pub settings_hex: Entity<TextInput>,
+    /// The icon kind tab: Letters, Avatar, Icon or Emoji.
+    pub settings_tab: usize,
+    /// A line under the project's heading: why a save failed, or "Path copied."
+    pub settings_error: Option<String>,
 }
 
 impl ProjectsUi {
@@ -78,17 +79,16 @@ impl ProjectsUi {
             options_open: false,
             add_open: false,
             menu: None,
-            rename: RenameForm {
-                open: false,
-                project: 0,
-                name: cx.new(|cx| TextInput::new(cx).placeholder("Project name")),
-                error: None,
-            },
             remove: RemoveForm { open: false, project: 0, trash: false, busy: false, error: None },
-            allow_hooks: AllowHooksForm { open: false, project: 0, error: None },
             group_edit: None,
             group_name: cx.new(|cx| TextInput::new(cx).bare().placeholder("Group name")),
-            editor: EDITORS.into_iter().find(|name| Path::new("/Applications").join(format!("{name}.app")).exists()),
+            settings_project: None,
+            settings_search: cx.new(|cx| TextInput::new(cx).bare().placeholder("Search settings")),
+            settings_name: cx.new(|cx| TextInput::new(cx).placeholder("Project name")),
+            settings_letters: cx.new(|cx| TextInput::new(cx).placeholder("AB")),
+            settings_hex: cx.new(|cx| TextInput::new(cx).placeholder("#ff9a4b")),
+            settings_tab: 0,
+            settings_error: None,
         }
     }
 }
@@ -482,13 +482,13 @@ impl Shell {
             .item(MenuItem::new("Project settings").icon_svg(SLIDERS_HORIZONTAL).on_select(cx.listener(
                 move |this, _, window, cx| {
                     close(this);
-                    this.open_project_settings(ix, false, window, cx);
+                    this.open_project_settings(ix, window, cx);
                 },
             )))
             .item(MenuItem::new("Change project icon").icon_svg(PALETTE).on_select(cx.listener(
                 move |this, _, window, cx| {
                     close(this);
-                    this.open_project_settings(ix, true, window, cx);
+                    this.open_project_settings(ix, window, cx);
                 },
             )))
             .item(
@@ -544,16 +544,6 @@ impl Shell {
             }
         })));
         menu = menu.submenu(move_to).separator();
-        // Until Project settings has its trust section, untrusted projects keep this here.
-        if project.hooks_off {
-            menu = menu.item(MenuItem::new("Allow repository hooks…").icon_svg(SHIELD).on_select(cx.listener(
-                move |this, _, _, cx| {
-                    close(this);
-                    this.projects.allow_hooks = AllowHooksForm { open: true, project: ix, error: None };
-                    cx.notify();
-                },
-            )));
-        }
         menu.item(MenuItem::new("Hide from sidebar").icon_svg(EYE_OFF).on_select(cx.listener(move |this, _, _, cx| {
             close(this);
             this.set_project_hidden(ix, true, cx);
@@ -567,10 +557,9 @@ impl Shell {
         .into_any_element()
     }
 
-    /// Project settings (or, with `icon`, its icon). Until the settings page has a project
-    /// section, this is the rename dialog.
-    pub(super) fn open_project_settings(&mut self, ix: usize, _icon: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_rename_project(ix, window, cx);
+    /// Settings at project `ix`'s page.
+    pub(super) fn open_project_settings(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings_section(super::settings_page::SettingsSection::Project(ix), window, cx);
     }
 
     /// Puts group `ix`'s name in an inline field, all of it selected.
@@ -798,83 +787,6 @@ impl Shell {
 
     // Rename.
 
-    pub(super) fn open_rename_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.current_company().and_then(|company| company.projects.get(ix)).map(|p| p.name.clone())
-        else {
-            return;
-        };
-        let form = &mut self.projects.rename;
-        form.open = true;
-        form.project = ix;
-        form.error = None;
-        form.name.update(cx, |input, cx| input.set_text(&name, window, cx));
-        let handle = form.name.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-        cx.notify();
-    }
-
-    fn confirm_rename(&mut self, cx: &mut Context<Self>) {
-        let Some(company) = self.current_company() else { return };
-        let form = &self.projects.rename;
-        let Some(project) = company.projects.get(form.project) else { return };
-        let name = form.name.read(cx).text().to_string();
-        match project::set_name(&company.path, &project.id, &name) {
-            Ok(_) => {
-                self.projects.rename.open = false;
-                self.reload(cx);
-            },
-            Err(error) => self.projects.rename.error = Some(error),
-        }
-        cx.notify();
-    }
-
-    pub(super) fn rename_project_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let form = &self.projects.rename;
-        let id = self
-            .current_company()
-            .and_then(|company| company.projects.get(form.project))
-            .map(|project| project.id.clone())
-            .unwrap_or_default();
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(Label::new("Name"))
-            .child(form.name.clone())
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("Only the name changes: its folder ({id}), tasks and agents stay as they are.")),
-            )
-            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
-        let footer = div()
-            .flex()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("rename-footer-", &bounds))
-            .child(Button::new("rename-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.projects.rename.open = false;
-                    cx.notify();
-                },
-            )))
-            .child(
-                Button::new("rename-save", "Rename").on_click(cx.listener(|this, _, _, cx| this.confirm_rename(cx))),
-            );
-        Dialog::new("rename-project", form.open)
-            .width(px(420.0))
-            .title("Rename project")
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.projects.rename.open = false;
-                    cx.notify();
-                }
-            }))
-            .child(body)
-            .footer(footer)
-            .into_any_element()
-    }
-
     // Remove.
 
     pub(super) fn open_remove_project(&mut self, ix: usize, _window: &mut Window, cx: &mut Context<Self>) {
@@ -927,64 +839,6 @@ impl Shell {
             Err(error) => self.projects.remove.error = Some(error),
         }
         cx.notify();
-    }
-
-    /// The confirm behind "Allow repository hooks…" in a project's menu: the only place trust is
-    /// given after a project was added.
-    pub(super) fn allow_hooks_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let form = &self.projects.allow_hooks;
-        let project = self.current_company().and_then(|company| company.projects.get(form.project));
-        let name = project.map(|project| project.name.clone()).unwrap_or_default();
-        let repo = project.and_then(|project| project.repo.clone());
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child(
-                "Its own git hooks and filters will run when you start, commit or merge tasks, as they do \
-                 when you use git yourself. Allow this only for code you trust.",
-            )
-            .child(div().text_xs().child("Background status never runs them, allowed or not."))
-            .when_some(form.error.clone(), |this, error| this.child(error_box(error, theme)));
-        let footer = div()
-            .flex()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("hooks-footer-", &bounds))
-            .child(Button::new("hooks-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.projects.allow_hooks.open = false;
-                    cx.notify();
-                },
-            )))
-            .child(Button::new("hooks-allow", "Allow hooks").on_click(cx.listener(move |this, _, _, cx| {
-                let Some(repo) = repo.clone() else { return };
-                // Checks keep the user's own settings untouched: trust needs a folder of their own.
-                let result = if cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_STATE_DIR").is_none() {
-                    Err("Set LOOMFOX_STATE_DIR to keep trust in a check.".to_string())
-                } else {
-                    loomfox_core::git::trust(&repo).map(|_| ())
-                };
-                match result {
-                    Ok(()) => this.projects.allow_hooks.open = false,
-                    Err(error) => this.projects.allow_hooks.error = Some(error),
-                }
-                this.reload(cx);
-                cx.notify();
-            })));
-        Dialog::new("allow-hooks", form.open)
-            .width(px(480.0))
-            .title(format!("Allow {name}'s repository hooks?"))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.projects.allow_hooks.open = false;
-                    cx.notify();
-                }
-            }))
-            .child(body)
-            .footer(footer)
-            .into_any_element()
     }
 
     pub(super) fn remove_project_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1121,6 +975,7 @@ mod tests {
             hidden: false,
             hooks_off: false,
             icon: None,
+            editor: None,
             detached: None,
         }
     }

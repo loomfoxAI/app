@@ -532,6 +532,18 @@ pub fn trust(dir: &Path) -> Result<PathBuf, String> {
     Ok(top)
 }
 
+/// Takes back [`trust`]: `dir`'s repository runs with its hooks and filters off again.
+pub fn untrust(dir: &Path) -> Result<(), String> {
+    let (_, common) = locate(dir).ok_or_else(|| format!("{} isn't a git repository.", dir.display()))?;
+    let Some(key) = trust_key(&common) else { return Ok(()) };
+    let keys = read_trusted();
+    if keys.contains(&key) {
+        let kept: Vec<(String, i64)> = keys.into_iter().filter(|kept| *kept != key).collect();
+        write_trusted(&kept)?;
+    }
+    Ok(())
+}
+
 /// Drops trusted repositories whose folder is gone (a project removed or moved to the Trash).
 /// Returns how many. The inode check already keeps a new repository in the same place from
 /// being trusted; this keeps the file from growing stale.
@@ -1483,6 +1495,10 @@ prunable gitdir file points to non-existent location
         assert_eq!(trust(&repo.join(".")).unwrap(), repo.canonicalize().unwrap());
         assert!(trusted(&repo) && trusted(&repo.join("src")));
         assert_eq!(status(&repo).unwrap().branch.as_deref(), Some("main"));
+        // Taken back, then given again.
+        untrust(&repo).unwrap();
+        assert!(!trusted(&repo));
+        trust(&repo).unwrap();
         // Another repository at the same path isn't the one trusted.
         std::fs::remove_dir_all(repo.join(".git")).unwrap();
         tests::run(&repo, &["init", "-q", "-b", "main"]);

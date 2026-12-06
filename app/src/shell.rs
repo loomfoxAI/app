@@ -29,6 +29,7 @@ mod plans;
 mod portraits;
 mod project_tile;
 mod projects;
+mod settings_page;
 mod setup_guide;
 mod skills_sheet;
 mod tasks;
@@ -312,6 +313,25 @@ impl Shell {
             }
         });
         shell._subscriptions.push(group_named);
+        // Settings › a project: Return saves its name, its letters, or its colour.
+        for (input, save) in [
+            (shell.projects.settings_name.clone(), Shell::save_settings_name as fn(&mut Shell, &mut Context<Shell>)),
+            (shell.projects.settings_letters.clone(), Shell::save_settings_letters),
+            (shell.projects.settings_hex.clone(), Shell::save_settings_hex),
+        ] {
+            let saved = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Submit(_) = event {
+                    save(this, cx);
+                }
+            });
+            shell._subscriptions.push(saved);
+        }
+        let searched = cx.subscribe(&shell.projects.settings_search, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change(_) = event {
+                cx.notify();
+            }
+        });
+        shell._subscriptions.push(searched);
         let group_handle = gpui::Focusable::focus_handle(shell.projects.group_name.read(cx), cx);
         let group_blur = cx.on_blur(&group_handle, window, |this, _, cx| this.finish_group_edit(true, cx));
         shell._subscriptions.push(group_blur);
@@ -1001,10 +1021,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// Rename… and Move down for project `ix`, as its menu would (the checks can't click
-    /// menu items in the sidebar).
-    pub fn show_rename_project(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_rename_project(ix, window, cx);
+    /// Settings at project `ix`, and Move down for it, as its menu would (the checks can't
+    /// click menu items in the sidebar).
+    pub fn show_project_settings(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_project_settings(ix, window, cx);
     }
 
     pub fn move_project_down(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -1086,9 +1106,9 @@ impl Shell {
         format!(
             "menu={} submenu={:?} settings={} new_fox={} reports={} reports_to={} skills={:?} new_task={} \
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
-             add={} project_menu={:?} rename={} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
+             add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
-             setup_done={:?} projects={} tab_sets={} allow_hooks={} np_source={:?} np_trust={} assign_menu={} \
+             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} np_source={:?} np_trust={} assign_menu={} \
              assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} {}",
             self.menu.open,
             self.menu.submenu,
@@ -1114,7 +1134,6 @@ impl Shell {
             self.projects.options_open,
             self.projects.add_open,
             self.projects.menu,
-            self.projects.rename.open,
             self.projects.remove.open,
             self.company_ui().projects_collapsed,
             self.view_options(),
@@ -1138,7 +1157,11 @@ impl Shell {
             self.projects.state.setup.as_ref().map(|record| record.outcome.as_str()),
             self.company_view().map(|company| company.projects.len()).unwrap_or_default(),
             self.tab_sets.len(),
-            self.projects.allow_hooks.open,
+            self.projects.settings_project,
+            self.projects
+                .settings_project
+                .and_then(|ix| self.company_view()?.projects.get(ix))
+                .map(|project| project.repo.is_some() && !project.hooks_off),
             self.tasks.new_project.source,
             self.tasks.new_project.trust_hooks,
             self.tasks.assign_menu.is_some(),
@@ -1215,6 +1238,8 @@ impl Render for Shell {
             .into_any_element()
         } else if self.mode == COMPANIES_MODE {
             self.companies_mode(&theme, window, cx)
+        } else if self.agent_settings.open {
+            self.settings_page(&theme, cx)
         } else {
             div()
                 .flex_1()
@@ -1270,7 +1295,6 @@ impl Render for Shell {
                         .when_some(chip, |footer, chip| footer.child(chip)),
                 )
             })
-            .when(code, |this| this.child(self.agent_settings_dialog(&theme, cx)))
             .children(dialogs)
             .map(|this| match self.update_card(&theme, cx) {
                 Some(card) => this.child(card),
@@ -1476,12 +1500,10 @@ impl Shell {
         worktrees.push(self.new_project_dialog(theme, cx));
         worktrees.push(self.merge_dialog(theme, cx));
         worktrees.push(self.discard_dialog(theme, cx));
-        worktrees.push(self.rename_project_dialog(theme, cx));
         worktrees.push(self.rename_tab_dialog(cx));
         worktrees.push(self.command_dialog(theme, cx));
         worktrees.push(self.command_confirm_dialog(theme, cx));
         worktrees.push(self.remove_project_dialog(theme, cx));
-        worktrees.push(self.allow_hooks_dialog(theme, cx));
         worktrees.push(self.assign_confirm_dialog(theme, cx));
 
         div()

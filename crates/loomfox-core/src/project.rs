@@ -235,6 +235,13 @@ pub fn set_name(company: &Path, id: &str, name: &str) -> Result<Project, String>
     Ok(Project::open(project.path))
 }
 
+/// Sets the editor project `id` opens in (an app's name, such as "Zed").
+pub fn set_editor(company: &Path, id: &str, editor: &str) -> Result<Project, String> {
+    let project = listed_project(company, id)?;
+    fox::set_top_level(&project.path.join("project.toml"), "editor", editor.trim())?;
+    Ok(Project::open(project.path))
+}
+
 /// Hides project `id` from the sidebar, or shows it again.
 pub fn set_hidden(company: &Path, id: &str, hidden: bool) -> Result<Project, String> {
     let project = listed_project(company, id)?;

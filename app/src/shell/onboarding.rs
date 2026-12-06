@@ -391,7 +391,7 @@ impl SetupStatus {
         self.skills.iter().any(|row| matches!(row.state, SkillState::Outdated(_)))
     }
 
-    fn found(&self) -> impl Iterator<Item = &AgentFound> {
+    pub(super) fn found(&self) -> impl Iterator<Item = &AgentFound> {
         self.agents.iter().filter(|agent| agent.path.is_some())
     }
 
