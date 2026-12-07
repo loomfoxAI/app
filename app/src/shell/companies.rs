@@ -469,7 +469,23 @@ impl Shell {
                         })),
                 )
             });
-        let channels: Vec<AnyElement> = channels.collect();
+        let mut channels: Vec<AnyElement> = channels.collect();
+        // Until Channels arrive, the goal's channel from New company shows where it will be.
+        if channels.is_empty()
+            && let Some(first) = loomfox_core::company_new::first_channel(&company.path)
+        {
+                channels.push(probed(
+                    "co-first-channel",
+                    div()
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .text_color(theme.muted_foreground)
+                        .opacity(0.6)
+                        .child(div().truncate().child(format!("# {first}")))
+                        .child(div().text_xs().truncate().child("Coming with Channels")),
+                ));
+        }
         div()
             .flex_none()
             .w(px(SIDEBAR))

@@ -295,7 +295,14 @@ impl Shell {
         }
         let first = self.projects.state.profile.name.split_whitespace().next().map(str::to_string);
         let brief = self.ceo_brief();
+        let kickoff = self.kickoff.as_ref().filter(|kick| kick.company == company.path && proposal.is_empty());
         let says = match (&brief, proposal.is_empty()) {
+            _ if kickoff.is_some_and(|kick| kick.error.is_some()) => {
+                format!("I couldn’t draft your first tasks: {}", kickoff.and_then(|kick| kick.error.clone()).unwrap_or_default())
+            },
+            _ if kickoff.is_some() => {
+                "I’m drafting your first tasks and the people we need. Nothing runs until you approve.".to_string()
+            },
             (_, false) => format!(
                 "I read your brief. Here’s who I’d start with: {}. Tick the ones you want and I’ll get them going.",
                 plural_people(proposal.len())
@@ -327,7 +334,17 @@ impl Shell {
                     )
                     .child(div().text_color(theme.foreground).child(says)),
             );
-        let reply_open = brief.is_none() || self.co.ceo_reply;
+        let retry = kickoff.filter(|kick| kick.error.is_some()).map(|_| {
+            div().child(probed(
+                "home-kickoff-retry",
+                Button::new("home-kickoff-retry", "Try again")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, window, cx| this.start_kickoff(window, cx))),
+            ))
+        });
+        let drafting = kickoff.is_some_and(|kick| kick.error.is_none()).then(|| probed("home-kickoff", div().text_xs().text_color(theme.muted_foreground).child("Drafting…")));
+        let reply_open = kickoff.is_none() && (brief.is_none() || self.co.ceo_reply);
         let send_label = format!("Send to {}", ceo.name);
         let reply = reply_open.then(|| {
             div()
@@ -360,7 +377,7 @@ impl Shell {
                         )),
                 )
         });
-        let brief_block = (brief.is_some() && proposal.is_empty() && !self.co.ceo_reply).then(|| {
+        let brief_block = (brief.is_some() && proposal.is_empty() && !self.co.ceo_reply && kickoff.is_none()).then(|| {
             div()
                 .flex()
                 .flex_col()
@@ -481,6 +498,8 @@ impl Shell {
                 .border_color(theme.border)
                 .bg(brand::panel_raised())
                 .child(message)
+                .children(drafting)
+                .children(retry)
                 .children(brief_block)
                 .children(hires)
                 .children(reply)

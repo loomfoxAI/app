@@ -22,6 +22,7 @@ pub mod activity;
 pub mod agent_skill;
 pub mod agents;
 pub mod approval;
+pub mod company_new;
 pub mod fox;
 pub mod fs;
 pub mod hire;
@@ -162,6 +163,22 @@ impl Company {
     /// Up to two letters for the company rail: see [`initials`].
     pub fn initials(&self) -> String {
         initials(&self.name)
+    }
+
+    /// `[icon]` in `company.toml`, a picture's path made whole (it is kept as `icon.{ext}` in
+    /// the company folder). None: its initials.
+    pub fn icon(&self) -> Option<project::ProjectIcon> {
+        let table: toml::Table = read_regular(&self.path.join("company.toml"))?.parse().ok()?;
+        let mut icon = project::ProjectIcon::from_toml(table.get("icon")?)?;
+        if icon.kind == project::IconKind::Avatar {
+            let file = self.path.join(&icon.value);
+            // Only a file of the company's own, so a cloned company can't point elsewhere.
+            if icon.value.contains(['/', '\\']) || !file.is_file() {
+                return None;
+            }
+            icon.value = file.to_string_lossy().to_string();
+        }
+        Some(icon)
     }
 }
 
@@ -326,9 +343,17 @@ impl Project {
         let listed = git::list_worktrees(&repo)?;
         let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let repo_canonical = canonical(&repo);
+        // A repository shared by projects in several companies: each lists only its own task
+        // folders, never another project's.
+        let root = self.path.parent().and_then(Path::parent).and_then(project::loomfox_root);
+        let own = canonical(&self.path);
+        let elsewhere = |path: &Path| {
+            let path = canonical(path);
+            path != repo_canonical && root.as_ref().is_some_and(|root| path.starts_with(root)) && !path.starts_with(&own)
+        };
         let mut trees: Vec<CodeWorktree> = listed
             .into_iter()
-            .filter(|tree| !tree.bare)
+            .filter(|tree| !tree.bare && !elsewhere(&tree.path))
             .map(|tree| {
                 let main = canonical(&tree.path) == repo_canonical;
                 let fox = if main {

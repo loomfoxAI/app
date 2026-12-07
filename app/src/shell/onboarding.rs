@@ -983,6 +983,11 @@ impl Shell {
 
     /// Makes company `name` in the first globe (one named for this Mac's user when none exists).
     pub(super) fn make_company(&self, name: &str) -> Result<PathBuf, String> {
+        loomfox_core::project::create_company(&self.first_globe()?, name)
+    }
+
+    /// The first globe, or the folder for one named for this Mac's user when there is none.
+    pub(super) fn first_globe(&self) -> Result<PathBuf, String> {
         let root = self.root.clone().ok_or("No home folder for Loomfox.")?;
         std::fs::create_dir_all(&root).map_err(|error| format!("Could not make {}: {error}", root.display()))?;
         let loomfox = loomfox_core::Loomfox::open(&root).map_err(|error| error.to_string())?;
@@ -997,7 +1002,7 @@ impl Shell {
                 root.join("globes").join(if account.is_empty() { "me".into() } else { account })
             },
         };
-        loomfox_core::project::create_company(&globe, name)
+        Ok(globe)
     }
 
     /// The company step: makes the first company from the name typed (else "{first name}'s

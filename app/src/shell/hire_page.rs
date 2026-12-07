@@ -28,7 +28,7 @@ use crate::ui::switch::Switch;
 use crate::ui::textarea::Textarea;
 
 /// How long a draft may take.
-const DRAFT_TIMEOUT: Duration = Duration::from_secs(120);
+pub(super) const DRAFT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Briefs offered under "Try:".
 const TRIES: [&str; 3] = [
@@ -123,7 +123,7 @@ fn library() -> Vec<LevelSkill> {
 /// Where an agent's program is, and the PATH to run it with. With `LOOMFOX_AGENT_PATH` set (tests
 /// and screenshots) only those folders are searched, so a missing stub never falls back to a
 /// real agent.
-fn agent_program(command: &str) -> Result<(PathBuf, String), String> {
+pub(super) fn agent_program(command: &str) -> Result<(PathBuf, String), String> {
     let missing = || format!("{command} isn't installed. Install it in Settings › Agents, or fill the form yourself.");
     if let Some(stubs) = std::env::var("LOOMFOX_AGENT_PATH").ok().map(|path| path.trim().to_string()).filter(|path| !path.is_empty()) {
         let program = loomfox_agents::catalog::find_on_path(command, &stubs).ok_or_else(missing)?;
@@ -136,12 +136,12 @@ fn agent_program(command: &str) -> Result<(PathBuf, String), String> {
 
 /// Who writes a draft: (who, for the progress line), the agent id, its program's command, model
 /// and instructions.
-struct Writer {
-    who: String,
-    agent: String,
-    command: String,
-    model: String,
-    system: String,
+pub(super) struct Writer {
+    pub who: String,
+    pub agent: String,
+    pub command: String,
+    pub model: String,
+    pub system: String,
 }
 
 impl Shell {
@@ -200,7 +200,7 @@ impl Shell {
     }
 
     /// The CEO worker when the company has one, else the chosen agent (Claude Code or Codex).
-    fn hire_writer(&self) -> Result<Writer, String> {
+    pub(super) fn hire_writer(&self) -> Result<Writer, String> {
         let company = self.current_company().ok_or("Open a company first.")?;
         if let Some(ceo) = company.profiles.iter().find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo"))) {
             let agent = if ceo.agent.is_empty() { "claude".to_string() } else { ceo.agent.clone() };

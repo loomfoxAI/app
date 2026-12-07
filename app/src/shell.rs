@@ -25,6 +25,7 @@ pub(crate) mod lights;
 mod live;
 mod menu;
 mod menu_bar;
+mod new_company;
 mod new_worktree;
 mod onboarding;
 mod org_chart;
@@ -66,7 +67,6 @@ use crate::simulator::SimulatorView;
 use crate::tabs::{Mark, OpenTab, Tab};
 use crate::terminal_view::{Exited, Launch, Record, TerminalView};
 use crate::theme::{ActiveTheme, Theme};
-use crate::ui::avatar::Avatar;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::kbd::Kbd;
@@ -157,6 +157,10 @@ pub struct Shell {
     hire: hire_page::HireUi,
     /// The menu bar's state and dialogs.
     bar: menu_bar::MenuBarUi,
+    /// New company, while it is open: a full page in place of the mode.
+    new_co: Option<new_company::NewCo>,
+    /// The new company's CEO drafting its first hires and tasks.
+    kickoff: Option<new_company::KickoffRun>,
     /// Each AI agent's plan usage: the status bar's Plans and its popover.
     plans: plans::PlansUi,
     /// The selected worktree's folder.
@@ -257,6 +261,8 @@ impl Shell {
             ws: worker_settings::WorkerSettingsUi::new(cx),
             hire: hire_page::HireUi::new(cx),
             bar: Default::default(),
+            new_co: None,
+            kickoff: None,
             plans: Default::default(),
             selected: None,
             right_tab: 0,
@@ -872,7 +878,7 @@ impl Shell {
             || self.commands.confirm.is_some()
             || self.bar.notice.is_some()
             || self.bar.shortcuts
-            || self.bar.new_company.is_some()
+            || self.new_co.is_some()
             || self.bar.settings.is_some()
             || self.bar.pause_all.is_some()
             || self.plans.open
@@ -1163,7 +1169,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} {}",
+             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} mode={} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1241,6 +1247,8 @@ impl Shell {
             },
             self.tp.tab,
             self.tp.panel,
+            self.new_co.as_ref().map(|new| new.step),
+            self.mode,
             self.install_summary(),
         )
     }
@@ -1295,7 +1303,9 @@ impl Render for Shell {
         }
         self.sync_menus(window, cx);
         self.place_browsers(cx);
-        let body = if self.mode == MARKET_MODE {
+        let body = if self.new_co.is_some() {
+            self.new_company_page(&theme, window, cx)
+        } else if self.mode == MARKET_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
         } else if self.companies.is_empty() {
             let root = self.root.as_deref().map(display_path).unwrap_or_else(|| "~/loomfox".into());
@@ -1320,7 +1330,8 @@ impl Render for Shell {
                 .when(self.projects.state.view.files_panel, |this| this.child(self.right_panel(&theme, cx)))
                 .into_any_element()
         };
-        let code = self.mode == CODE_MODE && !self.companies.is_empty();
+        // New company is the whole page: no status bar or setup card over it.
+        let code = self.mode == CODE_MODE && !self.companies.is_empty() && self.new_co.is_none();
         let status_bar = self.projects.state.view.status_bar;
         let dialogs = self.menu_dialogs(&theme, window, cx);
         let root = self.menu_actions(div().track_focus(&self.root_focus), cx);
@@ -1471,7 +1482,7 @@ impl Shell {
                 .border_2()
                 .border_color(if selected { brand::fox_orange() } else { gpui::transparent_black() })
                 .cursor_pointer()
-                .child(Avatar::new(company.initials.clone()).size(px(32.0)).radius(px(8.0)))
+                .child(project_tile::company_tile(company, 32.0))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_company(ix, window, cx);
                     cx.notify();

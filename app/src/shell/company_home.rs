@@ -87,6 +87,8 @@ impl Shell {
         let now = loomfox_core::time::now_secs();
         let home = &company.home;
         let proposed = self.ceo_proposal(company);
+        // A new company's CEO drafting its first hires and tasks (or having failed to).
+        let drafting = self.kickoff.as_ref().is_some_and(|kick| kick.company == company.path);
         let states: Vec<(&FoxView, WorkerState)> =
             company.profiles.iter().map(|fox| (fox, worker_state(fox, home))).collect();
         let count = |state: WorkerState| states.iter().filter(|(_, s)| *s == state).count();
@@ -135,7 +137,7 @@ impl Shell {
                     .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                     .children(self.brief_editor(theme, cx))
                     .children(self.setup_line(company, theme, cx))
-                    .when(!proposed.is_empty(), |this| this.children(self.ceo_card(company, theme, cx)))
+                    .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                     .children(banners)
                     .children(alerts)
                     .child(div().flex().items_start().gap_5().child(left).child(right)),
@@ -205,7 +207,7 @@ impl Shell {
                 .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                 .children(self.brief_editor(theme, cx))
                 .children(self.setup_line(company, theme, cx))
-                .when(!proposed.is_empty(), |this| this.children(self.ceo_card(company, theme, cx)))
+                .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                 .children(banners)
                 .child(div().flex().items_start().gap_5().child(left).child(right)),
         )
@@ -351,14 +353,16 @@ impl Shell {
     fn setup_line(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let progress = Progress::of(company);
         let done = progress.done();
-        if done >= Progress::STEPS || self.company_ui().setup_hidden {
+        // While the CEO drafts the first tasks, "give it a first task" would contradict the card.
+        if done >= Progress::STEPS || self.company_ui().setup_hidden || self.drafting_ceo(&company.path).is_some() {
             return None;
         }
         let (lead, next) = match progress.worker {
             Some(worker) => (format!("{} is ready.", worker.name), format!("Next: give {} a first task.", worker.name)),
             None => (format!("Welcome to {}.", company.name), "Next: hire your first worker.".to_string()),
         };
-        Some(
+        Some(probed(
+            "home-setup",
             div()
                 .id("setup-card")
                 .flex()
@@ -385,9 +389,8 @@ impl Shell {
                         .hover(|this| this.text_color(theme.foreground))
                         .child("Hide")
                         .on_click(cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.setup_hidden = true, cx))),
-                ))
-                .into_any_element(),
-        )
+                )),
+        ))
     }
 
     /// Who Give someone a task goes to: the chosen worker, else the CEO, else the first one who
@@ -539,7 +542,9 @@ impl Shell {
                 Some(role) => format!("{role} · {manager}"),
                 None => manager,
             };
+            let drafting = self.drafting_ceo(&company.path) == Some(fox.id.as_str());
             let status = match state {
+                _ if drafting => "drafting first tasks".to_string(),
                 WorkerState::Idle if !company.rows.iter().any(|row| row.fox.as_deref() == Some(fox.id.as_str()) && row.task.is_some()) => {
                     "waiting for your direction".to_string()
                 },

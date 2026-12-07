@@ -472,6 +472,54 @@ pub fn mark_asked(approval: &Approval, fox: &str) -> Result<Approval, String> {
 }
 
 /// The pending hire approval for `fox`, if one is open.
+/// Proposes `new` for hire: its folder made now as a pending fox (so the chart shows it waiting)
+/// and a hire approval filed for it, asked by `requested_by`. If the approval can't be filed,
+/// the pending fox goes to `trash` rather than wait with nothing to decide it.
+pub fn file_hire(
+    company: &Path,
+    new: &crate::fox::NewFox,
+    why: &str,
+    budget_usd: Option<u32>,
+    requested_by: &str,
+    trash: Option<&Path>,
+) -> Result<(Approval, String), String> {
+    let dir = crate::fox::create_fox(company, &crate::fox::NewFox { pending: true, ..new.clone() })?;
+    let id = dir.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let hire = Hire {
+        fox: id.clone(),
+        name: new.name.clone(),
+        role: new.role.clone(),
+        reports_to: new.reports_to.clone(),
+        skills: new.skills.iter().map(|skill| skill.name.clone()).collect(),
+        connectors: new.connectors.clone(),
+        budget_usd: budget_usd.map(f64::from),
+        why: why.trim().to_string(),
+    };
+    let role = if new.role.is_empty() { new.name.clone() } else { new.role.clone() };
+    let article = if role.chars().next().is_some_and(|ch| "AEIOUaeiou".contains(ch)) { "an" } else { "a" };
+    let filed = create(
+        company,
+        &NewApproval {
+            kind: Kind::Hire,
+            title: format!("Hire {article} {role} worker"),
+            summary: why.trim().to_string(),
+            on_approval: format!("{} joins the company and can be given tasks.", new.name),
+            requested_by: requested_by.to_string(),
+            hire: Some(hire),
+            ..NewApproval::default()
+        },
+    );
+    match filed {
+        Ok(filed) => Ok((filed, id)),
+        Err(error) => {
+            if let Some(trash) = trash {
+                let _ = crate::fox::trash_pending(company, &id, trash);
+            }
+            Err(error)
+        },
+    }
+}
+
 pub fn hire_for(company: &Path, fox: &str) -> Option<Approval> {
     list(company).into_iter().find(|approval| {
         approval.kind == Kind::Hire

@@ -1,0 +1,1340 @@
+//! New company: a full page in four short steps (name, what you're building, first team, bring
+//! in your work) with a live preview of the company on the right that follows what is typed,
+//! the part that just changed outlined. Nothing is made until the last button; × and Esc leave
+//! with nothing made, and Back keeps what was typed.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use gpui::{AnyElement, Context, Div, Entity, FocusHandle, FontWeight, Hsla, SharedString, Subscription, Window, div, img, prelude::*, px};
+use loomfox_core::company_new::{self, NewCompany, Team};
+use loomfox_core::project::{IconKind, ProjectIcon, initials};
+
+use super::onboarding::{pill_button, probed};
+use super::project_tile::{SWATCHES, auto_swatch, tile};
+use super::{COMPANIES_MODE, Shell};
+use crate::brand;
+use crate::icons::{CHECK, CHEVRON_DOWN, X, icon};
+use crate::theme::Theme;
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::input::{InputEvent, TextInput};
+use crate::ui::popover::Side;
+
+const STEPS: [&str; 4] = ["Name", "What you’re building", "First team", "Connect"];
+const PREVIEW_W: f32 = 520.0;
+const CEO_NAME: &str = "Morgan";
+const STARTERS: [&str; 5] =
+    ["Ship a new app", "Grow a newsletter", "Run support for a product", "Research a market", "Maintain an open-source repo"];
+/// Connectors shown as rows before More.
+const FIRST_CONNECTORS: usize = 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum TeamChoice {
+    #[default]
+    Ceo,
+    Pick,
+    JustMe,
+}
+
+/// The part of the preview that just changed, outlined.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Spot {
+    #[default]
+    Name,
+    Icon,
+    Goal,
+    Channel,
+    Team,
+    Projects,
+    Connectors,
+}
+
+/// The CEO's first plan for a new company, running or failed.
+pub(super) struct KickoffRun {
+    pub company: PathBuf,
+    pub ceo: String,
+    pub goal: String,
+    pub error: Option<String>,
+    pub run: u64,
+}
+
+impl Shell {
+    /// The CEO of the company at `path` while it is still drafting the first plan: its id.
+    pub(super) fn drafting_ceo(&self, path: &std::path::Path) -> Option<&str> {
+        self.kickoff.as_ref().filter(|kick| kick.company == path && kick.error.is_none()).map(|kick| kick.ceo.as_str())
+    }
+}
+
+pub(super) struct NewCo {
+    pub step: usize,
+    pub name: Entity<TextInput>,
+    /// A swatch picked; None: the name's own colour.
+    pub swatch: Option<usize>,
+    pub image: Option<PathBuf>,
+    /// The company whose settings are copied.
+    pub copy_from: Option<PathBuf>,
+    pub goal: Entity<TextInput>,
+    pub goal_skipped: bool,
+    pub channel: Entity<TextInput>,
+    /// The channel was typed in, so it no longer follows the goal.
+    pub channel_typed: bool,
+    pub team: TeamChoice,
+    pub agent: String,
+    pub agent_open: bool,
+    pub budget: Entity<TextInput>,
+    /// Projects of other companies to share, by folder.
+    pub projects: BTreeSet<PathBuf>,
+    /// Folders of your own to add as projects.
+    pub folders: Vec<PathBuf>,
+    pub clone: Option<Entity<TextInput>>,
+    pub connectors: BTreeSet<String>,
+    pub all_connectors: bool,
+    pub work_skipped: bool,
+    pub spot: Spot,
+    pub error: Option<String>,
+    /// The mode to go back to on cancel.
+    pub back: usize,
+    pub focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl Shell {
+    /// Opens New company (the menu's New Company…, the rail's +).
+    pub(super) fn open_new_company(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = |placeholder: &'static str, cx: &mut Context<Self>| cx.new(|cx| TextInput::new(cx).placeholder(placeholder));
+        let name = input("Company name", cx);
+        let goal = input("One sentence about what you’re working on", cx);
+        let channel = input("channel-name", cx);
+        let budget = cx.new(|cx| TextInput::new(cx).placeholder("No limit").default_value("100"));
+        let mut subscriptions = Vec::new();
+        for (field, spot) in [(&name, Spot::Name), (&goal, Spot::Goal), (&channel, Spot::Channel), (&budget, Spot::Team)] {
+            subscriptions.push(cx.subscribe_in(field, window, move |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Submit(_) => this.new_company_continue(window, cx),
+                InputEvent::Change(_) => this.new_company_typed(spot, cx),
+            }));
+        }
+        let agent = self.installed_agents().first().map(|spec| spec.id.clone()).unwrap_or_else(|| "claude".into());
+        let focus = cx.focus_handle();
+        self.new_co = Some(NewCo {
+            step: 0,
+            name,
+            swatch: None,
+            image: None,
+            copy_from: None,
+            goal,
+            goal_skipped: false,
+            channel,
+            channel_typed: false,
+            team: TeamChoice::Ceo,
+            agent,
+            agent_open: false,
+            budget,
+            projects: BTreeSet::new(),
+            folders: Vec::new(),
+            clone: None,
+            connectors: BTreeSet::new(),
+            all_connectors: false,
+            work_skipped: false,
+            spot: Spot::Name,
+            error: None,
+            back: self.mode,
+            focus,
+            _subscriptions: subscriptions,
+        });
+        self.new_company_focus(window, cx);
+        cx.notify();
+    }
+
+    /// × and Esc: nothing was made, so nothing to undo.
+    pub(super) fn cancel_new_company(&mut self, cx: &mut Context<Self>) {
+        if let Some(new) = self.new_co.take() {
+            self.mode = new.back;
+        }
+        cx.notify();
+    }
+
+    fn new_company_typed(&mut self, spot: Spot, cx: &mut Context<Self>) {
+        let Some(new) = self.new_co.as_mut() else { return };
+        new.error = None;
+        match spot {
+            // The channel follows the goal until it is typed in.
+            Spot::Goal if !new.channel_typed => {
+                new.goal_skipped = false;
+                let derived = company_new::channel_name(&new.goal.read(cx).text());
+                let channel = new.channel.clone();
+                channel.update(cx, |input, cx| input.prefill(derived, cx));
+            },
+            Spot::Channel => {
+                let typed = new.channel.read(cx).text().to_string();
+                let derived = company_new::channel_name(&new.goal.read(cx).text());
+                // The goal filling it in isn't the channel being typed.
+                if typed == derived {
+                    cx.notify();
+                    return;
+                }
+                new.channel_typed = true;
+            },
+            _ => {},
+        }
+        new.spot = spot;
+        cx.notify();
+    }
+
+    /// Focus for the step: its first field, else the page (so Enter and Esc still work).
+    fn new_company_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = self.new_co.as_ref() else { return };
+        let handle = match new.step {
+            0 => gpui::Focusable::focus_handle(new.name.read(cx), cx),
+            1 => gpui::Focusable::focus_handle(new.goal.read(cx), cx),
+            _ => new.focus.clone(),
+        };
+        window.focus(&handle, cx);
+    }
+
+    /// The names of the companies already there, for the name check before the last step.
+    fn new_company_name_error(&self, cx: &gpui::App) -> Option<String> {
+        let new = self.new_co.as_ref()?;
+        let name = new.name.read(cx).text().trim().to_string();
+        if name.is_empty() {
+            return Some("Give the company a name.".into());
+        }
+        let others: Vec<String> = self.companies.iter().map(|company| company.name.clone()).collect();
+        loomfox_core::fox::validate_display_name(&name, &others)
+            .err()
+            .map(|error| error.replace("a worker called", "a company called"))
+    }
+
+    pub(super) fn new_company_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.new_co.as_ref().map(|new| new.step) else { return };
+        let name_error = if step == 0 { self.new_company_name_error(cx) } else { None };
+        if let Some(error) = name_error {
+            if let Some(new) = self.new_co.as_mut() {
+                new.error = Some(error);
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(new) = self.new_co.as_mut().filter(|_| step == 1) {
+            new.goal_skipped = new.goal.read(cx).text().trim().is_empty();
+        }
+        if step == 2 && self.new_company_budget(cx).is_err() {
+            if let Some(new) = self.new_co.as_mut() {
+                new.error = Some("The budget is a number of dollars, or leave it empty for no limit.".into());
+            }
+            cx.notify();
+            return;
+        }
+        if step + 1 >= STEPS.len() {
+            self.new_company_create(window, cx);
+            return;
+        }
+        self.new_company_step(step + 1, window, cx);
+    }
+
+    fn new_company_step(&mut self, step: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = self.new_co.as_mut() else { return };
+        new.step = step;
+        new.error = None;
+        new.spot = [Spot::Name, Spot::Goal, Spot::Team, Spot::Projects][step.min(3)];
+        if step == 3 {
+            new.work_skipped = false;
+        }
+        self.new_company_focus(window, cx);
+        cx.notify();
+    }
+
+    fn new_company_skip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new) = self.new_co.as_mut() else { return };
+        match new.step {
+            1 => {
+                new.goal_skipped = true;
+                self.new_company_step(2, window, cx);
+            },
+            3 => {
+                new.work_skipped = true;
+                self.new_company_create(window, cx);
+            },
+            _ => {},
+        }
+    }
+
+    /// The budget field: None when empty (no limit).
+    fn new_company_budget(&self, cx: &gpui::App) -> Result<Option<f64>, ()> {
+        let Some(new) = self.new_co.as_ref() else { return Ok(None) };
+        let text = new.budget.read(cx).text().trim().trim_start_matches('$').replace(',', "");
+        if text.is_empty() {
+            return Ok(None);
+        }
+        text.parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.0).map(Some).ok_or(())
+    }
+
+    /// The company as the page has it now.
+    fn new_company_spec(&self, cx: &gpui::App) -> Option<NewCompany> {
+        let new = self.new_co.as_ref()?;
+        let name = new.name.read(cx).text().trim().to_string();
+        let icon = match &new.image {
+            Some(path) => Some(ProjectIcon { kind: IconKind::Avatar, value: path.to_string_lossy().to_string(), color: None }),
+            None => new.swatch.map(|ix| ProjectIcon {
+                kind: IconKind::Letters,
+                value: String::new(),
+                color: Some(SWATCHES[ix].0.to_string()),
+            }),
+        };
+        let (goal, channel) = if new.goal_skipped {
+            (String::new(), String::new())
+        } else {
+            (new.goal.read(cx).text().trim().to_string(), new.channel.read(cx).text().to_string())
+        };
+        let team = match new.team {
+            TeamChoice::Ceo => Team::Ceo {
+                name: CEO_NAME.into(),
+                agent: new.agent.clone(),
+                portrait: loomfox_core::fox::Portrait::from_bytes(super::portraits::SAMPLES[0].to_vec()).ok(),
+            },
+            TeamChoice::Pick => Team::Pick,
+            TeamChoice::JustMe => Team::JustMe,
+        };
+        let (projects, folders, connectors) = if new.work_skipped {
+            (Vec::new(), Vec::new(), Vec::new())
+        } else {
+            (new.projects.iter().cloned().collect(), new.folders.clone(), new.connectors.iter().cloned().collect())
+        };
+        Some(NewCompany {
+            name,
+            icon,
+            copy_from: new.copy_from.clone(),
+            goal,
+            channel,
+            team,
+            monthly_usd: self.new_company_budget(cx).ok().flatten(),
+            projects,
+            folders,
+            connectors,
+        })
+    }
+
+    /// The last button: makes the company, then lands on its Home.
+    fn new_company_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(spec) = self.new_company_spec(cx) else { return };
+        let globe = match self.current_company().map(|company| company.globe.clone()) {
+            Some(globe) => Ok(globe),
+            None => self.first_globe(),
+        };
+        let made = globe.and_then(|globe| company_new::create(&globe, &spec));
+        let made = match made {
+            Ok(made) => made,
+            Err(error) => {
+                if let Some(new) = self.new_co.as_mut() {
+                    new.error = Some(error);
+                }
+                cx.notify();
+                return;
+            },
+        };
+        let Some(new) = self.new_co.take() else { return };
+        let clone_url = (!new.work_skipped)
+            .then(|| new.clone.as_ref().map(|url| url.read(cx).text().trim().to_string()))
+            .flatten()
+            .filter(|url| !url.is_empty());
+        let companies = crate::data::load(self.root.clone());
+        let git = crate::data::statuses(&companies);
+        self.apply(companies, git, cx);
+        if let Some(ix) = self.companies.iter().position(|company| company.path == made.dir) {
+            self.select_company(ix, window, cx);
+        }
+        self.mode = COMPANIES_MODE;
+        self.go(super::companies::Page::Home, cx);
+        if let Some(ceo) = made.ceo.clone().filter(|_| !spec.goal.is_empty()) {
+            self.kickoff = Some(KickoffRun { company: made.dir.clone(), ceo, goal: spec.goal.clone(), error: None, run: 0 });
+            self.start_kickoff(window, cx);
+        }
+        if spec.team == Team::Pick {
+            self.open_hire(None, window, cx);
+            let goal = spec.goal.clone();
+            self.hire.brief.update(cx, |input, cx| input.set_text(goal, window, cx));
+        }
+        // A clone takes a while and asks about the repository's hooks: the usual Clone from URL,
+        // filled in (over Hire a worker when that opened too).
+        if let Some(url) = clone_url {
+            self.go_code(cx);
+            self.open_clone_project(window, cx);
+            self.tasks.new_project.url.update(cx, |input, cx| input.set_text(url, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The CEO drafts the first hires and tasks in one sandboxed call (no tools, read-only, a
+    /// time limit) and files each as an approval. Nothing else runs.
+    pub(super) fn start_kickoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kick) = self.kickoff.as_mut() else { return };
+        kick.run += 1;
+        kick.error = None;
+        let (run, company, ceo, goal) = (kick.run, kick.company.clone(), kick.ceo.clone(), kick.goal.clone());
+        let mine = company.clone();
+        let fail = |this: &mut Self, error: String, cx: &mut Context<Self>| {
+            if let Some(kick) = this.kickoff.as_mut() {
+                kick.error = Some(error);
+            }
+            cx.notify();
+        };
+        let writer = match self.hire_writer() {
+            Ok(writer) => writer,
+            Err(error) => return fail(self, error, cx),
+        };
+        let args = match loomfox_core::hire::one_shot_args(&writer.agent, &writer.model, &writer.system) {
+            Ok(args) => args,
+            Err(error) => return fail(self, error, cx),
+        };
+        let name = self.current_company().map(|company| company.name.clone()).unwrap_or_default();
+        let taken: Vec<String> = self
+            .current_company()
+            .map(|company| company.profiles.iter().map(|fox| fox.name.clone()).collect())
+            .unwrap_or_default();
+        let prompt = loomfox_core::hire::full_prompt(&writer.agent, &writer.system, &company_new::kickoff_prompt(&name, &goal, &taken));
+        let scratch = loomfox_core::hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
+        let command = writer.command.clone();
+        let task = cx.background_executor().spawn(async move {
+            let (program, path) = super::hire_page::agent_program(&command)?;
+            let reply = loomfox_core::hire::run(&program, &args, &prompt, &path, &scratch, super::hire_page::DRAFT_TIMEOUT)?;
+            let kickoff = company_new::parse_kickoff(&reply)?;
+            let channel = company_new::first_channel(&company);
+            let trash = loomfox_core::project::trash_dir();
+            company_new::file_kickoff(&company, &ceo, &kickoff, channel.as_deref(), trash.as_deref())
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |this, _, cx| {
+                // Only this company's latest call: another company made meanwhile has its own.
+                if this.kickoff.as_ref().is_none_or(|kick| kick.run != run || kick.company != mine) {
+                    return;
+                }
+                match result {
+                    Ok(_) => {
+                        this.kickoff = None;
+                        this.reload(cx);
+                    },
+                    Err(error) => fail(this, error, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_company_image(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Use as icon".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| {
+                if let Some(new) = this.new_co.as_mut() {
+                    new.image = Some(path);
+                    new.spot = Spot::Icon;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn pick_company_folder(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Add".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| {
+                if let Some(new) = this.new_co.as_mut() {
+                    if !new.folders.contains(&path) {
+                        new.folders.push(path);
+                    }
+                    new.spot = Spot::Projects;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+}
+
+// Drawing.
+impl Shell {
+    pub(super) fn new_company_page(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(new) = self.new_co.as_ref() else { return div().into_any_element() };
+        let step = new.step;
+        let (title, line) = match step {
+            0 => ("Name your company", "A company is a team of workers with its own goals, channels and budget."),
+            1 => ("What are you building?", "One sentence is enough. Workers see this as the reason they’re here."),
+            2 => ("Who should work on it?", "Start with a CEO who builds the team with you, or set it up yourself."),
+            _ => ("Bring in your work", "Pick the code and tools this company can use. Everything here is optional."),
+        };
+        let body = match step {
+            0 => self.new_company_name_step(new, theme, cx),
+            1 => self.new_company_goal_step(new, theme, cx),
+            2 => self.new_company_team_step(new, theme, window, cx),
+            _ => self.new_company_work_step(new, theme, cx),
+        };
+        let name = new.name.read(cx).text().trim().to_string();
+        let primary = if step + 1 == STEPS.len() {
+            format!("Create {}", if name.is_empty() { "company".into() } else { name })
+        } else {
+            "Continue ↵".into()
+        };
+        let ghost = |id: &'static str, label: &'static str, border: bool| {
+            div()
+                .id(id)
+                .px_3()
+                .py(px(6.0))
+                .rounded_full()
+                .when(border, |this| this.border_1().border_color(theme.border))
+                .text_sm()
+                .text_color(if border { theme.foreground } else { theme.muted_foreground })
+                .cursor_pointer()
+                .hover(|this| this.text_color(theme.foreground))
+                .child(label)
+        };
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(step > 0, |this| {
+                this.child(probed(
+                    "nc-back",
+                    ghost("nc-back", "Back", true).on_click(cx.listener(move |this, _, window, cx| {
+                        this.new_company_step(step - 1, window, cx);
+                    })),
+                ))
+            })
+            .when(step == 1 || step == 3, |this| {
+                let label = if step == 1 { "Skip for now" } else { "Skip, I’ll do it later" };
+                this.child(probed(
+                    "nc-skip",
+                    ghost("nc-skip", label, false)
+                        .on_click(cx.listener(|this, _, window, cx| this.new_company_skip(window, cx))),
+                ))
+            })
+            .child(div().flex_1())
+            .child(probed(
+                "nc-next",
+                pill_button("nc-next", primary, false, cx.listener(|this, _, window, cx| this.new_company_continue(window, cx))),
+            ));
+        let form = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .px(px(56.0))
+            .py(px(28.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("New company")
+                    .child(div().flex_1())
+                    .child(probed(
+                        "nc-cancel",
+                        div()
+                            .id("nc-cancel")
+                            .p_1()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.muted))
+                            .child(icon(X).size(px(16.0)).text_color(theme.muted_foreground))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_new_company(cx))),
+                    )),
+            )
+            .child(div().mt(px(22.0)).child(self.new_company_stepper(step, theme, cx)))
+            .child(
+                div()
+                    .mt(px(40.0))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .font_family(crate::fonts::headline())
+                            .text_size(px(32.0))
+                            .line_height(px(36.0))
+                            .text_color(brand::cream())
+                            .child(title),
+                    )
+                    .child(div().text_color(theme.muted_foreground).child(line)),
+            )
+            .child(
+                div()
+                    .id("nc-body")
+                    .mt(px(28.0))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(18.0))
+                    .child(body)
+                    .when_some(new.error.clone(), |this, error| {
+                        this.child(probed("nc-error", div().text_sm().text_color(theme.destructive).child(error)))
+                    }),
+            )
+            .child(div().pt_4().child(footer));
+        div()
+            .id("new-company")
+            .track_focus(&new.focus)
+            .key_context("NewCompany")
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => this.cancel_new_company(cx),
+                    "enter" if this.new_co.as_ref().is_some_and(|new| new.focus.is_focused(window)) => {
+                        this.new_company_continue(window, cx)
+                    },
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .bg(theme.background)
+            .child(form)
+            .child(self.new_company_preview(new, theme, cx))
+            .into_any_element()
+    }
+
+    fn new_company_stepper(&self, step: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut row = div().flex().items_center().gap(px(10.0));
+        for (ix, label) in STEPS.iter().enumerate() {
+            if ix > 0 {
+                row = row.child(div().flex_1().min_w(px(16.0)).h(px(1.0)).bg(theme.border));
+            }
+            let done = ix < step;
+            let here = ix == step;
+            let dot = div()
+                .size(px(20.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border(px(1.5))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .map(|this| {
+                    if done {
+                        this.bg(theme.foreground).border_color(theme.foreground).child(icon(CHECK).size(px(11.0)).text_color(theme.background))
+                    } else if here {
+                        this.border_color(theme.foreground).text_color(theme.foreground).child((ix + 1).to_string())
+                    } else {
+                        this.border_color(theme.border).text_color(theme.muted_foreground).child((ix + 1).to_string())
+                    }
+                });
+            let item = div()
+                .id(("nc-step", ix))
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if here { theme.foreground } else { theme.muted_foreground })
+                .child(dot)
+                .child(*label)
+                .when(done, |this| {
+                    this.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.new_company_step(ix, window, cx)))
+                });
+            row = row.child(probed(format!("nc-step-{ix}"), item));
+        }
+        row
+    }
+
+    fn new_company_name_step(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let name = new.name.read(cx).text().trim().to_string();
+        let letters = if name.is_empty() { "?".to_string() } else { initials(&name) };
+        let big = match &new.image {
+            Some(path) => img(path.clone()).size(px(44.0)).rounded(px(10.0)).into_any_element(),
+            None => tile(&letters, swatch_icon(new.swatch).as_ref(), 44.0),
+        };
+        let swatches = SWATCHES.iter().enumerate().map(|(ix, (key, _, fg))| {
+            let on = new.image.is_none() && new.swatch.unwrap_or_else(|| auto_swatch(&letters)) == ix;
+            let color: Hsla = gpui::rgb(*fg).into();
+            probed(
+                format!("nc-swatch-{ix}"),
+                div()
+                    .id(SharedString::from(format!("nc-swatch-{key}")))
+                    .size(px(26.0))
+                    .rounded(px(7.0))
+                    .bg(color)
+                    .cursor_pointer()
+                    .when(on, |this| this.border_2().border_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(new) = this.new_co.as_mut() {
+                            new.swatch = Some(ix);
+                            new.image = None;
+                            new.spot = Spot::Icon;
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
+        let upload = chip("nc-upload", "Upload image", false, theme)
+            .on_click(cx.listener(|this, _, _, cx| this.pick_company_image(cx)));
+        let blank = chip("nc-copy-none", "Nothing, a blank company", new.copy_from.is_none(), theme).on_click(cx.listener(
+            |this, _, _, cx| {
+                if let Some(new) = this.new_co.as_mut() {
+                    new.copy_from = None;
+                }
+                cx.notify();
+            },
+        ));
+        let copies = self.companies.iter().enumerate().map(|(ix, company)| {
+            let path = company.path.clone();
+            let monthly = company.home.budget.as_ref().map(|budget| budget.monthly_usd);
+            probed(
+                format!("nc-copy-{ix}"),
+                chip(("nc-copy", ix), &format!("Copy settings from {}", company.name), new.copy_from.as_ref() == Some(&path), theme)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(new) = this.new_co.as_mut() {
+                            new.copy_from = Some(path.clone());
+                            if let Some(monthly) = monthly {
+                                let budget = new.budget.clone();
+                                budget.update(cx, |input, cx| input.set_text(format!("{}", monthly.round() as i64), window, cx));
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(field(
+                "Company name",
+                probed("nc-name", div().w_full().max_w(px(480.0)).child(new.name.clone())),
+                Some("You can change it later. Your projects and workers stay where they are."),
+                theme,
+            ))
+            .child(field(
+                "Icon",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(big)
+                    .children(swatches)
+                    .child(div().ml(px(6.0)).child(probed("nc-upload", upload))),
+                None,
+                theme,
+            ))
+            .child(field(
+                "Start from",
+                div().flex().flex_wrap().gap_2().child(probed("nc-copy-none", blank)).children(copies),
+                Some("Copying brings skills, connectors and budget rules. Never its tasks or chats."),
+                theme,
+            ))
+            .into_any_element()
+    }
+
+    fn new_company_goal_step(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let starters = STARTERS.iter().enumerate().map(|(ix, text)| {
+            probed(
+                format!("nc-starter-{ix}"),
+                chip(("nc-starter", ix), text, false, theme).on_click(cx.listener(move |this, _, window, cx| {
+                    let Some(goal) = this.new_co.as_ref().map(|new| new.goal.clone()) else { return };
+                    goal.update(cx, |input, cx| input.set_text(text.to_string(), window, cx));
+                    this.new_company_typed(Spot::Goal, cx);
+                })),
+            )
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(field(
+                "What are you working on right now?",
+                probed("nc-goal", div().w_full().max_w(px(560.0)).child(new.goal.clone())),
+                Some("This becomes the company’s first goal and its first channel. Your CEO plans from it."),
+                theme,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("OR PICK ONE"))
+                    .child(div().flex().flex_wrap().gap_2().children(starters)),
+            )
+            .child(field(
+                "First channel",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(theme.muted_foreground).child("#"))
+                    .child(probed("nc-channel", div().w(px(240.0)).child(new.channel.clone())))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("from your answer · edit if you like")),
+                None,
+                theme,
+            ))
+            .into_any_element()
+    }
+
+    fn new_company_team_step(&self, new: &NewCo, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let option = |choice: TeamChoice, ix: usize, title: &'static str, line: &'static str, extra: Option<AnyElement>| {
+            let on = new.team == choice;
+            probed(
+                format!("nc-team-{ix}"),
+                div()
+                    .id(("nc-team", ix))
+                    .w_full()
+                    .max_w(px(620.0))
+                    .flex()
+                    .gap(px(14.0))
+                    .px_4()
+                    .py(px(14.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(if on { brand::fox_orange() } else { theme.border })
+                    .bg(if on { gpui::rgb(0x1a1510).into() } else { theme.card })
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .mt(px(2.0))
+                            .size(px(16.0))
+                            .flex_none()
+                            .rounded_full()
+                            .map(|this| {
+                                if on {
+                                    this.border(px(5.0)).border_color(brand::fox_orange())
+                                } else {
+                                    this.border(px(1.5)).border_color(theme.muted_foreground.opacity(0.5))
+                                }
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(line))
+                            .children(extra.filter(|_| on)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(new) = this.new_co.as_mut() {
+                            new.team = choice;
+                            new.spot = Spot::Team;
+                        }
+                        cx.notify();
+                    })),
+            )
+        };
+        let label = self.agent_label(&new.agent);
+        let trigger = div()
+            .id("nc-agent")
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .rounded_full()
+            .border_1()
+            .border_color(theme.border)
+            .text_sm()
+            .cursor_pointer()
+            .child(crate::logos::agent_mark(&new.agent, &label, 14.0))
+            .child(label)
+            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
+        let mut menu = DropdownMenu::new("nc-agent-menu", new.agent_open)
+            .side(Side::Bottom)
+            .width(px(200.0))
+            .trigger(probed("nc-agent", trigger))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if let Some(new) = this.new_co.as_mut() {
+                    new.agent_open = *open;
+                }
+                cx.notify();
+            }));
+        let installed = self.installed_agents();
+        let agents: Vec<String> = if installed.is_empty() {
+            super::worker_settings::AGENTS.iter().map(|id| id.to_string()).collect()
+        } else {
+            installed.iter().map(|spec| spec.id.clone()).collect()
+        };
+        for id in agents {
+            let label = self.agent_label(&id);
+            menu = menu.item(MenuItem::new(label).checked(new.agent == id).on_select(cx.listener(move |this, _, _, cx| {
+                if let Some(new) = this.new_co.as_mut() {
+                    new.agent = id.clone();
+                    new.agent_open = false;
+                }
+                cx.notify();
+            })));
+        }
+        let ceo = div()
+            .mt_2()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .text_sm()
+                    .child(img(super::portraits::sample_image(0)).size(px(24.0)).rounded(px(6.0)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(CEO_NAME))
+                    .child(div().text_color(theme.muted_foreground).child("CEO · plans and hands out work"))
+                    .child(div().flex_1())
+                    .child(menu),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{CEO_NAME} suggests the rest from your goal. You approve each hire.")),
+            )
+            .into_any_element();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(option(
+                TeamChoice::Ceo,
+                0,
+                "Hire a CEO to start",
+                "Recommended. Morgan reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve.",
+                Some(ceo),
+            ))
+            .child(option(TeamChoice::Pick, 1, "Pick workers myself", "Opens Hire a worker, with your goal filled in.", None))
+            .child(option(TeamChoice::JustMe, 2, "Just me for now", "An empty company. Hire anyone later from the org chart.", None))
+            .child(
+                div()
+                    .mt_1()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(div().w(px(130.0)).text_sm().font_weight(FontWeight::SEMIBOLD).child("Monthly budget"))
+                    .child(div().text_color(theme.muted_foreground).child("$"))
+                    .child(probed("nc-budget", div().w(px(90.0)).child(new.budget.clone())))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("for the whole company · workers pause at the limit"),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn new_company_work_step(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        // Other companies' projects that can be shared, once each by their files.
+        let mut seen = BTreeSet::new();
+        let shareable: Vec<(PathBuf, String)> = self
+            .companies
+            .iter()
+            .flat_map(|company| company.projects.iter())
+            .filter_map(|project| {
+                let opened = loomfox_core::Project::open(project.path.clone());
+                let files = company_new::shared_files(&opened)?;
+                seen.insert(files).then(|| (project.path.clone(), project.name.clone()))
+            })
+            .collect();
+        let shared = shareable.into_iter().enumerate().map(|(ix, (path, name))| {
+            let on = new.projects.contains(&path);
+            probed(
+                format!("nc-project-{ix}"),
+                chip(("nc-project", ix), &if on { format!("✓ {name}") } else { name }, on, theme).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(new) = this.new_co.as_mut() {
+                            if !new.projects.remove(&path) {
+                                new.projects.insert(path.clone());
+                            }
+                            new.spot = Spot::Projects;
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
+        });
+        let folders = new.folders.iter().enumerate().map(|(ix, path)| {
+            let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+            probed(
+                format!("nc-folder-{ix}"),
+                chip(("nc-folder", ix), &format!("✓ {name}"), true, theme).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(new) = this.new_co.as_mut().filter(|new| ix < new.folders.len()) {
+                        new.folders.remove(ix);
+                    }
+                    cx.notify();
+                })),
+            )
+        });
+        let add_folder =
+            chip("nc-add-folder", "+ Add a folder", false, theme).on_click(cx.listener(|this, _, _, cx| this.pick_company_folder(cx)));
+        let add_clone = chip("nc-add-clone", "+ Clone from URL", new.clone.is_some(), theme).on_click(cx.listener(
+            |this, _, window, cx| {
+                let Some(new) = this.new_co.as_mut() else { return };
+                if new.clone.take().is_none() {
+                    let url = cx.new(|cx| TextInput::new(cx).placeholder("https://github.com/you/repo.git"));
+                    let handle = gpui::Focusable::focus_handle(url.read(cx), cx);
+                    window.focus(&handle, cx);
+                    new.clone = Some(url);
+                }
+                new.spot = Spot::Projects;
+                cx.notify();
+            },
+        ));
+        let catalog = loomfox_core::worker::catalog();
+        let shown = if new.all_connectors { catalog.len() } else { FIRST_CONNECTORS.min(catalog.len()) };
+        let rows = catalog.iter().take(shown).enumerate().map(|(ix, entry)| {
+            let on = new.connectors.contains(&entry.id);
+            let id = entry.id.clone();
+            let button = if on {
+                chip(("nc-connector", ix), "✓ Added", true, theme)
+            } else {
+                chip(("nc-connector", ix), "Add", false, theme)
+            }
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(new) = this.new_co.as_mut() {
+                    if !new.connectors.remove(&id) {
+                        new.connectors.insert(id.clone());
+                    }
+                    new.spot = Spot::Connectors;
+                }
+                cx.notify();
+            }));
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .child(crate::logos::connector_mark(&entry.id, &entry.name, 30.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(entry.name.clone()))
+                        .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(entry.description.clone())),
+                )
+                .child(probed(format!("nc-connector-{ix}"), button))
+        });
+        let more = (!new.all_connectors && catalog.len() > FIRST_CONNECTORS).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .py(px(10.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .child(div().text_sm().text_color(theme.muted_foreground).child("More"))
+                .children(catalog.iter().skip(FIRST_CONNECTORS).map(|entry| crate::logos::connector_mark(&entry.id, &entry.name, 26.0)))
+                .child(div().flex_1())
+                .child(probed(
+                    "nc-browse-all",
+                    chip("nc-browse-all", "Browse all", false, theme).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(new) = this.new_co.as_mut() {
+                            new.all_connectors = true;
+                        }
+                        cx.notify();
+                    })),
+                ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .child(field(
+                "Projects",
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(shared)
+                            .children(folders)
+                            .child(probed("nc-add-folder", add_folder))
+                            .child(probed("nc-add-clone", add_clone)),
+                    )
+                    .when_some(new.clone.clone(), |this, url| {
+                        this.child(probed("nc-clone-url", div().w_full().max_w(px(480.0)).child(url)))
+                    }),
+                Some("Workers can only work in projects you add. Your projects in other companies are listed; adding one shares it."),
+                theme,
+            ))
+            .child(
+                div()
+                    .max_w(px(620.0))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .mb(px(6.0))
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Connectors"))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("optional · per company")),
+                    )
+                    .children(rows)
+                    .children(more),
+            )
+            .into_any_element()
+    }
+
+    /// The company as it will look: a mini rail, sidebar and Home, the part just changed outlined.
+    fn new_company_preview(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let name = new.name.read(cx).text().trim().to_string();
+        let shown_name = if name.is_empty() { "Your company".to_string() } else { name.clone() };
+        let goal = if new.goal_skipped { String::new() } else { new.goal.read(cx).text().trim().to_string() };
+        let channel = if new.goal_skipped { String::new() } else { company_new::clean_channel(&new.channel.read(cx).text()) };
+        let spot = new.spot;
+        let outline = |this: Div, at: Spot| {
+            if spot == at {
+                this.border_1().border_dashed().border_color(brand::fox_orange()).rounded(px(6.0))
+            } else {
+                this.border_1().border_color(gpui::transparent_black())
+            }
+        };
+        let letters = if name.is_empty() { "?".to_string() } else { initials(&name) };
+        let own_tile = match &new.image {
+            Some(path) => img(path.clone()).size(px(26.0)).rounded(px(7.0)).into_any_element(),
+            None => tile(&letters, swatch_icon(new.swatch).as_ref(), 26.0),
+        };
+        let rail = div()
+            .w(px(44.0))
+            .flex_none()
+            .border_r_1()
+            .border_color(theme.border)
+            .py(px(10.0))
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_2()
+            .children(self.companies.iter().map(|company| super::project_tile::company_tile(company, 26.0)))
+            .child(outline(div().p(px(2.0)), Spot::Icon).child(own_tile));
+        let quiet = theme.muted_foreground.opacity(0.6);
+        let label = |text: &'static str| div().px_2().pt(px(10.0)).pb(px(2.0)).text_size(px(10.5)).text_color(theme.muted_foreground).child(text);
+        let item = |text: String, color: Hsla| div().px_2().py(px(3.0)).text_size(px(12.5)).text_color(color).child(text);
+        // The team shows once the step that picks it is reached.
+        let team = match new.team {
+            _ if new.step < 2 => item("Just you".into(), quiet),
+            TeamChoice::Ceo => div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .text_size(px(12.5))
+                .child(img(super::portraits::sample_image(0)).size(px(16.0)).rounded(px(4.0)))
+                .child(CEO_NAME)
+                .child(div().flex_1())
+                .child(div().text_size(px(11.0)).text_color(theme.muted_foreground).child("CEO")),
+            TeamChoice::Pick => item("You pick the team".into(), theme.muted_foreground),
+            TeamChoice::JustMe => item("Just you".into(), quiet),
+        };
+        let projects: Vec<String> = if new.work_skipped {
+            Vec::new()
+        } else {
+            self.companies
+                .iter()
+                .flat_map(|company| company.projects.iter())
+                .filter(|project| new.projects.contains(&project.path))
+                .map(|project| project.name.clone())
+                .chain(new.folders.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().to_string())))
+                .collect()
+        };
+        let sidebar = div()
+            .w(px(150.0))
+            .flex_none()
+            .border_r_1()
+            .border_color(theme.border)
+            .px(px(6.0))
+            .py(px(12.0))
+            .flex()
+            .flex_col()
+            .child(
+                outline(div().mx_1().mb_2().px_1(), Spot::Name)
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .truncate()
+                    .child(shown_name.clone()),
+            )
+            .child(item("Needs you".into(), theme.foreground))
+            .child(item("Home".into(), theme.foreground).bg(theme.muted).rounded(px(6.0)))
+            .child(label("Channels"))
+            .when(!channel.is_empty(), |this| {
+                this.child(outline(div(), Spot::Channel).child(item(format!("# {channel}"), theme.muted_foreground)))
+            })
+            .child(item("# general".into(), quiet))
+            .when(!projects.is_empty(), |this| {
+                this.child(label("Projects")).child(
+                    outline(div().flex().flex_col(), Spot::Projects)
+                        .children(projects.iter().map(|name| item(name.clone(), theme.muted_foreground).truncate())),
+                )
+            })
+            .child(label("Team"))
+            .child(outline(div(), Spot::Team).child(team));
+        let connectors: Vec<AnyElement> = if new.work_skipped {
+            Vec::new()
+        } else {
+            loomfox_core::worker::catalog()
+                .iter()
+                .filter(|entry| new.connectors.contains(&entry.id))
+                .map(|entry| crate::logos::connector_mark(&entry.id, &entry.name, 18.0).into_any_element())
+                .collect()
+        };
+        let card = match new.team {
+            TeamChoice::Ceo if !goal.is_empty() && new.step >= 2 => div()
+                .flex()
+                .gap_2()
+                .p(px(10.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border)
+                .child(img(super::portraits::sample_image(0)).size(px(20.0)).rounded(px(5.0)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .line_height(px(17.0))
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "{CEO_NAME} will draft the first tasks for “{goal}”{}.",
+                            if channel.is_empty() { String::new() } else { format!(" and post them in #{channel}") }
+                        )),
+                ),
+            _ => div()
+                .p(px(14.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_dashed()
+                .border_color(theme.border)
+                .text_xs()
+                .text_center()
+                .text_color(theme.muted_foreground)
+                .child("Your Home fills in as you answer."),
+        };
+        let home = div()
+            .flex_1()
+            .min_w_0()
+            .px(px(14.0))
+            .py(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .font_family(crate::fonts::headline())
+                    .text_size(px(20.0))
+                    .text_color(brand::cream())
+                    .truncate()
+                    .child(shown_name),
+            )
+            .child(outline(div().px_1(), Spot::Goal).text_xs().truncate().map(|this| {
+                if goal.is_empty() {
+                    this.text_color(quiet).child("◎ Add a goal")
+                } else {
+                    this.child(div().flex().gap_1().child(div().text_color(brand::apricot()).child("◎")).child(goal.clone()))
+                }
+            }))
+            .child(card)
+            .when(!connectors.is_empty(), |this| {
+                this.child(outline(div().flex().gap_1().p_1(), Spot::Connectors).children(connectors))
+            })
+            .child(div().h(px(8.0)).rounded(px(4.0)).bg(theme.card))
+            .child(div().h(px(8.0)).w(gpui::relative(0.7)).rounded(px(4.0)).bg(theme.card));
+        div()
+            .w(px(PREVIEW_W))
+            .flex_none()
+            .border_l_1()
+            .border_color(theme.border)
+            .bg(gpui::rgb(0x0d0d0e))
+            .p(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_xs()
+                    .font_family(self.mono.clone())
+                    .text_color(theme.muted_foreground)
+                    .child("PREVIEW · updates as you type"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .overflow_hidden()
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .child(rail)
+                    .child(sidebar)
+                    .child(home),
+            )
+            .into_any_element()
+    }
+}
+
+fn swatch_icon(swatch: Option<usize>) -> Option<ProjectIcon> {
+    swatch.map(|ix| ProjectIcon { kind: IconKind::Letters, value: String::new(), color: Some(SWATCHES[ix].0.to_string()) })
+}
+
+/// A label, the control, and a hint under it.
+fn field(label: &str, control: impl IntoElement, hint: Option<&str>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label.to_string()))
+        .child(control)
+        .when_some(hint, |this, hint| this.child(div().text_xs().text_color(theme.muted_foreground).child(hint.to_string())))
+}
+
+/// A round chip: chalk when on.
+fn chip(id: impl Into<gpui::ElementId>, label: &str, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px_3()
+        .py(px(6.0))
+        .rounded_full()
+        .border_1()
+        .text_sm()
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .map(|this| {
+            if on {
+                this.bg(theme.foreground).border_color(theme.foreground).text_color(theme.background)
+            } else {
+                this.border_color(theme.border).text_color(theme.muted_foreground).hover(|this| this.text_color(theme.foreground))
+            }
+        })
+        .child(label.to_string())
+}

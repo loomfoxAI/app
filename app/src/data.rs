@@ -20,6 +20,8 @@ pub fn root() -> Option<PathBuf> {
 pub struct CompanyView {
     pub name: String,
     pub initials: String,
+    /// `[icon]` in `company.toml`; None: its initials.
+    pub icon: Option<loomfox_core::project::ProjectIcon>,
     pub path: PathBuf,
     /// The globe folder (`globes/{account}/`) the company is in, where `agents.toml` lives.
     pub globe: PathBuf,
@@ -350,6 +352,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
     CompanyView {
         initials: company.initials(),
+        icon: company.icon(),
         name: company.name,
         path: company.path,
         globe,

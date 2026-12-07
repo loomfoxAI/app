@@ -67,6 +67,17 @@ pub(super) fn project_tile(project: &ProjectView, size: f32) -> AnyElement {
     tile(&project.name, project.icon.as_ref(), size)
 }
 
+/// A company's tile: its icon when it has one, else its initials as before.
+pub(super) fn company_tile(company: &crate::data::CompanyView, size: f32) -> AnyElement {
+    match &company.icon {
+        Some(choice) => tile(&company.name, Some(choice), size),
+        None => crate::ui::avatar::Avatar::new(company.initials.clone())
+            .size(px(size))
+            .radius(px(size / 4.0))
+            .into_any_element(),
+    }
+}
+
 /// The tile for a project called `name` drawn with `icon` (None: its initials).
 pub(super) fn tile(name: &str, icon_choice: Option<&ProjectIcon>, size: f32) -> AnyElement {
     let (bg, fg) = colors(name, icon_choice.and_then(|icon| icon.color.as_deref()));

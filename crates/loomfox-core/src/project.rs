@@ -86,7 +86,7 @@ pub fn project_dir(company: &Path, id: &str) -> Result<PathBuf, String> {
 }
 
 /// `globes/{account}/companies/{company}` → the Loomfox root, when the company sits in one.
-fn loomfox_root(company: &Path) -> Option<PathBuf> {
+pub(crate) fn loomfox_root(company: &Path) -> Option<PathBuf> {
     let root = company.parent()?.parent()?.parent()?.parent()?;
     root.join("globes").is_dir().then(|| root.canonicalize().ok()).flatten()
 }
@@ -293,7 +293,7 @@ impl ProjectIcon {
         Some(ProjectIcon { kind, value, color: text("color").map(str::to_string) })
     }
 
-    fn to_toml(&self) -> toml::Value {
+    pub(crate) fn to_toml(&self) -> toml::Value {
         let mut table = toml::Table::new();
         table.insert("kind".into(), toml::Value::String(self.kind.key().into()));
         table.insert("value".into(), toml::Value::String(self.value.clone()));

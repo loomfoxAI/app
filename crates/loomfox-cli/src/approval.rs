@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use loomfox_core::approval::{self, Approval, Hire, Kind, NewApproval, Status};
+use loomfox_core::approval::{self, Approval, Kind, NewApproval, Status};
 use loomfox_core::{fox, time, usage};
 use serde_json::{Value, json};
 
@@ -146,42 +146,8 @@ pub fn request_hire(
     if new.reports_to != fox::GOD {
         here.fox(&new.reports_to)?;
     }
-    let dir = fox::create_fox(&here.company.path, &new)?;
-    let id = dir.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-    let hire = Hire {
-        fox: id.clone(),
-        name: new.name.clone(),
-        role: new.role.clone(),
-        reports_to: new.reports_to.clone(),
-        skills: new.skills.iter().map(|skill| skill.name.clone()).collect(),
-        connectors: new.connectors.clone(),
-        budget_usd: budget_usd.map(f64::from),
-        why: why.trim().to_string(),
-    };
-    let role = if new.role.is_empty() { new.name.clone() } else { new.role.clone() };
-    let article = if role.chars().next().is_some_and(|ch| "AEIOUaeiou".contains(ch)) { "an" } else { "a" };
-    let filed = approval::create(
-        &here.company.path,
-        &NewApproval {
-            kind: Kind::Hire,
-            title: format!("Hire {article} {role} worker"),
-            summary: why.trim().to_string(),
-            on_approval: format!("{} joins the company and can be given tasks.", new.name),
-            requested_by: from,
-            hire: Some(hire),
-            ..NewApproval::default()
-        },
-    );
-    let filed = match filed {
-        Ok(filed) => filed,
-        Err(error) => {
-            // Don't leave a pending fox with no approval to decide it.
-            if let Some(trash) = loomfox_core::project::trash_dir() {
-                let _ = fox::trash_pending(&here.company.path, &id, &trash);
-            }
-            return Err(error.into());
-        },
-    };
+    let trash = loomfox_core::project::trash_dir();
+    let (filed, id) = approval::file_hire(&here.company.path, &new, &why, budget_usd, &from, trash.as_deref())?;
     Ok(Out::new(
         format!(
             "Hiring needs the user's approval: filed approval #{} ({}). {} ({id}) waits until it is approved; \

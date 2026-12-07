@@ -1015,6 +1015,7 @@ mod tests {
         let company = CompanyView {
             name: "Kitsune Studio".into(),
             initials: "KS".into(),
+            icon: None,
             path: PathBuf::new(),
             globe: PathBuf::new(),
             foxes: Vec::new(),

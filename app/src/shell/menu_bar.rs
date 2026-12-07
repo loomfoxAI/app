@@ -1,7 +1,8 @@
 //! What the menu bar's items do ([`crate::app_menu`] builds the bar). Each handler is
 //! registered on the Shell's root only while its item applies, so macOS greys the item out the
-//! rest of the time. The menu-only dialogs live here too: About and other notices, New company,
-//! Company settings, Pause or Resume all workers, and Keyboard Shortcuts.
+//! rest of the time. The menu-only dialogs live here too: About and other notices, Company
+//! settings, Pause or Resume all workers, and Keyboard Shortcuts. New Company… opens a page of its
+//! own ([`super::new_company`]).
 
 use std::path::PathBuf;
 
@@ -31,7 +32,6 @@ pub(super) struct MenuBarUi {
     /// A short message in a dialog: (title, text).
     pub notice: Option<(String, String)>,
     pub shortcuts: bool,
-    pub new_company: Option<Entity<TextInput>>,
     /// Company settings: monthly budget and alert percentage.
     pub settings: Option<(Entity<TextInput>, Entity<TextInput>)>,
     pub error: Option<String>,
@@ -198,38 +198,6 @@ impl Shell {
             Ok(()) => {
                 self.bar.settings = None;
                 self.reload(cx);
-            },
-            Err(error) => self.bar.error = Some(error),
-        }
-        cx.notify();
-    }
-
-    fn open_new_company(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| TextInput::new(cx).placeholder("Company name"));
-        let handle = gpui::Focusable::focus_handle(input.read(cx), cx);
-        window.focus(&handle, cx);
-        self.bar.error = None;
-        self.bar.new_company = Some(input);
-        cx.notify();
-    }
-
-    fn create_new_company(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(input) = self.bar.new_company.clone() else { return };
-        let name = input.read(cx).text().trim().to_string();
-        if name.is_empty() {
-            self.bar.error = Some("Give the company a name.".into());
-            cx.notify();
-            return;
-        }
-        match self.make_company(&name) {
-            Ok(path) => {
-                self.bar.new_company = None;
-                let companies = crate::data::load(self.root.clone());
-                let git = crate::data::statuses(&companies);
-                self.apply(companies, git, cx);
-                if let Some(ix) = self.companies.iter().position(|company| company.path == path) {
-                    self.select_company(ix, window, cx);
-                }
             },
             Err(error) => self.bar.error = Some(error),
         }
@@ -480,7 +448,6 @@ impl Shell {
         vec![
             self.notice_dialog(theme, cx),
             self.shortcuts_dialog(theme, window, cx),
-            self.new_company_dialog(theme, cx),
             self.company_settings_dialog(theme, cx),
             self.pause_all_dialog(theme, cx),
         ]
@@ -581,39 +548,6 @@ impl Shell {
                     .child(div().flex().flex_wrap().gap_x_6().gap_y_4().children(columns).child(elsewhere))
                     .child(terminal),
             )
-            .into_any_element()
-    }
-
-    fn new_company_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let footer = div()
-            .flex()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nc-footer-", &bounds))
-            .child(Button::new("nc-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.bar.new_company = None;
-                    cx.notify();
-                },
-            )))
-            .child(
-                Button::new("nc-create", "Create company")
-                    .on_click(cx.listener(|this, _, window, cx| this.create_new_company(window, cx))),
-            );
-        Dialog::new("new-company", self.bar.new_company.is_some())
-            .width(px(440.0))
-            .title("New company")
-            .description("A company has its own workers, projects and budget.")
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.bar.new_company = None;
-                    cx.notify();
-                }
-            }))
-            .children(self.bar.new_company.clone())
-            .when_some(self.bar.error.clone().filter(|_| self.bar.new_company.is_some()), |this, error| {
-                this.child(div().text_xs().text_color(theme.destructive).child(error))
-            })
-            .footer(footer)
             .into_any_element()
     }
 
