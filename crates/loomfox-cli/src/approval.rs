@@ -174,6 +174,13 @@ fn decide(here: &Here, key: &str, status: Status, note: Option<String>) -> Resul
     let trash = loomfox_core::project::trash_dir();
     let decided = approval::decide(&here.company.path, &item, status, note.as_deref(), trash.as_deref())?;
     let mut text = format!("You {} #{} {}.", decided_word(status), decided.n, decided.title);
+    // A held message to everyone goes out once you approve it.
+    if status == Status::Approved
+        && let Some(held) = &decided.mail
+    {
+        let n = loomfox_core::orchestrate::send_held(&here.company, held, &crate::agent::live_session_files())?;
+        text.push_str(&format!(" The message went to {n} running session{}.", if n == 1 { "" } else { "s" }));
+    }
     let mut reached = Vec::new();
     if status != Status::Approved || note.is_some() {
         let message = match (&note, status) {

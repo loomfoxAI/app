@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use loomfox_agents::SessionStatus;
 use loomfox_agents::catalog;
 use loomfox_agents::session::{self, SessionFile};
+use loomfox_core::dispatch;
 use loomfox_core::project::ProjectKind;
 use loomfox_core::task::{self, TaskStatus};
 use loomfox_host::client::Host;
@@ -98,6 +99,18 @@ pub fn live_folders() -> Option<Vec<std::path::PathBuf>> {
             .filter_map(|info| info.meta["worktree"].as_str().map(std::path::PathBuf::from))
             .collect(),
     )
+}
+
+/// The session files of running sessions, for the mailbox's handles. Empty when no host runs.
+pub fn live_session_files() -> Vec<std::path::PathBuf> {
+    let Some(host) = running_host() else { return Vec::new() };
+    let sessions = host.list().unwrap_or_default();
+    host.close();
+    sessions
+        .iter()
+        .filter(|info| info.exited.is_none())
+        .filter_map(|info| info.meta["session"].as_str().map(std::path::PathBuf::from))
+        .collect()
 }
 
 /// Waits until the terminal's output has been quiet for `quiet` (at most `limit`).
@@ -367,7 +380,7 @@ fn installed(global: &Global) -> Result<Out> {
     Ok(Out::new(text, Value::Array(items)))
 }
 
-fn launch_agent(
+pub fn launch_agent(
     here: &Here,
     task_key: Option<String>,
     project_id: &str,
@@ -441,7 +454,30 @@ fn launch_agent(
 
     let file =
         SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
+    // Every launched agent is a dispatch: a number other sessions can mail, and (with a worker)
+    // a private copy of the worker's memory, merged back at `done`.
+    let by = crate::orchestrate::sender(here).ok().and_then(|sender| match sender {
+        loomfox_core::orchestrate::Sender::Run(run) => run.worker,
+        loomfox_core::orchestrate::Sender::You => None,
+    });
+    let run = dispatch::start(
+        &here.company.path,
+        dispatch::NewRun {
+            project: &project,
+            task: task.as_ref().map(|item| item.id.clone().unwrap_or_else(|| item.key.clone())),
+            worker: fox.clone(),
+            by: Some(by.unwrap_or_else(|| loomfox_core::fox::GOD.to_string())),
+            goal: task.as_ref().and_then(|item| item.goal),
+            agent: spec.id.clone(),
+            session_id: file.id.clone(),
+            session_file: file.path.clone(),
+        },
+    )?;
     let mut env = HashMap::new();
+    env.insert("LOOMFOX_DISPATCH".to_string(), run.n.to_string());
+    if let Some(memory) = &run.memory {
+        env.insert("LOOMFOX_MEMORY".to_string(), memory.to_string_lossy().into_owned());
+    }
     env.insert("LOOMFOX_COMPANY".to_string(), here.company.name.clone());
     env.insert("LOOMFOX_PROJECT".to_string(), project.id.clone());
     if let Some(fox) = &fox {
@@ -463,9 +499,16 @@ fn launch_agent(
         .map_err(|error| format!("Could not write {}: {error}", file.path.display()))?;
     let meta = launch::meta(&plan, &context);
     let host = host()?;
-    let (_terminal, info) = host
-        .spawn(&plan.spec, GridSize::default(), meta)
-        .map_err(|error| Fail::from(format!("Could not start {}: {error}", spec.name)))?;
+    let spawned = host.spawn(&plan.spec, GridSize::default(), meta);
+    let (_terminal, info) = match spawned {
+        Ok(spawned) => spawned,
+        Err(error) => {
+            let mut run = run;
+            run.ended = Some(loomfox_core::time::now());
+            let _ = dispatch::save(&run);
+            return Err(format!("Could not start {}: {error}", spec.name).into());
+        },
+    };
     if let Some(item) = &task
         && item.agent.as_deref() != Some(spec.id.as_str())
     {
@@ -485,13 +528,15 @@ fn launch_agent(
     };
     Ok(Out::new(
         format!(
-            "Started {} in {where_}: session {} (pid {}).\nFolder: {}",
+            "Started {} in {where_}: session {} (pid {}), dispatch:{}.\nFolder: {}",
             spec.name,
             info.id,
             info.pid,
+            run.n,
             folder.display()
         ),
         json!({
+            "dispatch": run.n,
             "session": info.id,
             "pid": info.pid,
             "agent": spec.id,

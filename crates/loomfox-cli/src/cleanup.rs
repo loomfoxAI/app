@@ -22,7 +22,7 @@ pub fn cleanup(command: CleanupCommand) -> Result<Out> {
                 let verdict = match (&candidate.rule, &candidate.keep) {
                     (None, _) => "fits no rule".to_string(),
                     (Some(_), Some(reason)) => format!("kept: {reason}"),
-                    (Some(rule), None) if rules.on(*rule) => "will be cleared".to_string(),
+                    (Some(_), None) if candidate.on => "will be cleared".to_string(),
                     (Some(_), None) => "would be cleared (rule off)".to_string(),
                 };
                 lines.push(format!(
@@ -37,7 +37,7 @@ pub fn cleanup(command: CleanupCommand) -> Result<Out> {
                     "project": candidate.project_name,
                     "task": candidate.task,
                     "rule": candidate.rule,
-                    "rule_on": candidate.rule.is_some_and(|rule| rules.on(rule)),
+                    "rule_on": candidate.on,
                     "keep": candidate.keep,
                     "bytes": candidate.bytes,
                 }));

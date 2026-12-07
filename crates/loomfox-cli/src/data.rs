@@ -490,7 +490,11 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
 pub fn task_json(here: &Here, task: &Task) -> Value {
     json!({
         "key": task.key,
+        "id": task.id,
         "number": task.n,
+        "goal": task.goal,
+        "parent": task.parent,
+        "deps": task.deps,
         "title": task.title,
         "status": task.status.as_str(),
         "fox": task.fox,
@@ -534,9 +538,13 @@ fn clip(text: &str, width: usize) -> String {
 
 /// A task key as commands take it: a number, or `old-…` for work from before tasks.
 fn check_key(key: &str) -> Result<()> {
+    let short_id = key.split_once('-').is_some_and(|(prefix, n)| {
+        !prefix.is_empty() && prefix.chars().all(|ch| ch.is_ascii_alphabetic()) && !n.is_empty() && n.chars().all(|ch| ch.is_ascii_digit())
+    });
     let ok = key.chars().all(|ch| ch.is_ascii_digit()) && !key.is_empty()
+        || short_id
         || key.strip_prefix("old-").is_some_and(|rest| !rest.is_empty() && !rest.contains(['/', '\\']) && rest != "..");
-    if ok { Ok(()) } else { Err(format!("\"{key}\" isn't a task number.").into()) }
+    if ok { Ok(()) } else { Err(format!("\"{key}\" isn't a task number or id.").into()) }
 }
 
 /// The project and task `key` names: in `project`, else in the one project that has it.
@@ -675,7 +683,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             value["project"] = project.id.into();
             Ok(Out::new(task_line(&here, &task), value))
         },
-        TaskCommand::Create { project, title, body, body_file, fox, agent, start } => {
+        TaskCommand::Create { project, title, body, body_file, fox, agent, start, deps, goal, parent } => {
             let project = here.project(&project)?;
             if let Some(fox) = &fox {
                 here.assignable(fox)?;
@@ -685,11 +693,26 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             {
                 return Err(format!("No agent \"{agent}\"; see `loomfox agent installed`.").into());
             }
+            if let Some(goal) = goal
+                && !loomfox_core::goal::list(&here.company.path).iter().any(|item| item.n == goal)
+            {
+                return Err(format!("There is no goal {goal}; see `loomfox goal list`.").into());
+            }
+            // Dependencies and the parent are kept as short ids (KTS-3), whatever was typed.
+            let id_of = |key: &str| -> Result<String> {
+                let (_, found) = find_task(&here, None, key.trim())?;
+                Ok(found.id.clone().unwrap_or(found.key.clone()))
+            };
+            let deps = deps.iter().filter(|dep| !dep.trim().is_empty()).map(|dep| id_of(dep)).collect::<Result<Vec<_>>>()?;
+            let parent = parent.as_deref().map(id_of).transpose()?;
             let new = NewTask {
                 title: title.trim().to_string(),
                 body: body_text(body, body_file)?.trim().to_string(),
                 fox,
                 agent,
+                goal,
+                parent,
+                deps,
                 ..NewTask::default()
             };
             if new.title.is_empty() {
@@ -702,7 +725,44 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let started = if start { format!(", started in {}", made.dir.display()) } else { String::new() };
             Ok(Out::new(format!("Created task {} in {}: {}{started}.", made.key, project.id, made.title), value))
         },
-        TaskCommand::Start { task, project } => {
+        TaskCommand::Start { task, project, agent: Some(agent), prompt } => {
+            let (project, item) = find_task(&here, project.as_deref(), &task)?;
+            crate::agent::launch_agent(&here, Some(item.key.clone()), &project.id, Some(agent), None, prompt)
+        },
+        TaskCommand::Ready { project } => {
+            let projects = match &project {
+                Some(id) => vec![here.project(id)?],
+                None => here.company.projects(),
+            };
+            let ids = here.fox_ids();
+            let all: Vec<(String, Task)> = here
+                .company
+                .projects()
+                .into_iter()
+                .flat_map(|project| task::list(&project, &ids, &|id: &str| id.to_string()).into_iter().map(move |task| (project.id.clone(), task)))
+                .collect();
+            let done = |dep: &str| {
+                all.iter().any(|(_, task)| {
+                    (task.id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(dep)) || task.key == dep) && task.status == TaskStatus::Done
+                })
+            };
+            let wanted: Vec<String> = projects.iter().map(|project| project.id.clone()).collect();
+            let ready: Vec<&(String, Task)> = all
+                .iter()
+                .filter(|(project, task)| wanted.contains(project) && task.status == TaskStatus::Todo && !task.legacy)
+                .filter(|(_, task)| task.deps.iter().all(|dep| done(dep)))
+                .collect();
+            let lines: Vec<String> = ready
+                .iter()
+                .map(|(project, task)| format!("{:<8} {project}  {}", task.id.clone().unwrap_or(task.key.clone()), task.title))
+                .collect();
+            let text = if lines.is_empty() { "No task is ready to start.".to_string() } else { lines.join("\n") };
+            Ok(Out::new(
+                text,
+                json!({ "tasks": ready.iter().map(|(project, task)| { let mut value = task_json(&here, task); value["project"] = project.clone().into(); value }).collect::<Vec<_>>() }),
+            ))
+        },
+        TaskCommand::Start { task, project, agent: None, prompt: _ } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             let started = task::start(&project, &item)?;
             Ok(Out::new(

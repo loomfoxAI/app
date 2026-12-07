@@ -751,7 +751,15 @@ impl Shell {
             if status == Status::Declined && item.kind == Kind::Hire && trash.is_none() {
                 return Err("Loomfox can't find the Trash to put the declined worker's folder in.".to_string());
             }
-            loomfox_core::approval::decide(&company, &item, status, note, trash.as_deref())
+            let decided = loomfox_core::approval::decide(&company, &item, status, note, trash.as_deref())?;
+            // A held message to everyone goes out once you approve it.
+            if status == Status::Approved
+                && let Some(held) = &decided.mail
+                && let Some(view) = loomfox_core::Company::open(&company)
+            {
+                loomfox_core::orchestrate::send_held(&view, held, &crate::shell::live_session_files())?;
+            }
+            Ok(decided)
         });
         self.co.error = result.err();
         self.reload(cx);

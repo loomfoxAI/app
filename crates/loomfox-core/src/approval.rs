@@ -147,6 +147,18 @@ pub struct Hire {
     pub why: String,
 }
 
+/// A message to every running session (`send --to @company` from an agent), held until you
+/// approve it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HeldMail {
+    pub from: String,
+    pub from_name: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub body: String,
+}
+
 /// The front matter, as stored.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Meta {
@@ -184,6 +196,8 @@ struct Meta {
     created: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hire: Option<Hire>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mail: Option<HeldMail>,
 }
 
 /// An approval, read from its file.
@@ -210,6 +224,7 @@ pub struct Approval {
     pub decided_at: Option<String>,
     pub created: String,
     pub hire: Option<Hire>,
+    pub mail: Option<HeldMail>,
     pub body: String,
     pub file: PathBuf,
 }
@@ -246,6 +261,7 @@ pub struct NewApproval {
     pub files: Vec<String>,
     pub decide_by: Option<String>,
     pub hire: Option<Hire>,
+    pub mail: Option<HeldMail>,
     pub body: String,
 }
 
@@ -296,6 +312,7 @@ fn from(n: u32, stem: String, meta: Meta, body: String, file: PathBuf) -> Approv
         decided_at: meta.decided_at,
         created: meta.created,
         hire: meta.hire,
+        mail: meta.mail,
         body,
         file,
     }
@@ -372,6 +389,7 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
         status: Status::Pending,
         created: time::now(),
         hire: new.hire.clone(),
+        mail: new.mail.clone(),
         ..Meta::default()
     };
     let text = render(&meta, &new.body)?;

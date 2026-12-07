@@ -381,12 +381,12 @@ fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// The task named `key` (a number, or `old-{folder}`).
+/// The task named `key`: a number, its short id (KTS-3), or `old-{folder}`.
 pub fn get(project: &Project, foxes: &[String], key: &str) -> Result<Task, String> {
     let key = key.trim().trim_start_matches('#');
     list(project, foxes, &|fox| fox.to_string())
         .into_iter()
-        .find(|task| task.key == key)
+        .find(|task| task.key == key || task.id.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(key)))
         .ok_or_else(|| format!("There is no task {key} in {}.", project.name))
 }
 

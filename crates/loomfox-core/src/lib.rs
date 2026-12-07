@@ -23,6 +23,9 @@ pub mod agent_skill;
 pub mod agents;
 pub mod approval;
 pub mod cleanup;
+pub mod dispatch;
+pub mod mail;
+pub mod orchestrate;
 pub mod company_new;
 pub mod fox;
 pub mod fs;
@@ -105,6 +108,16 @@ pub struct Company {
 }
 
 impl Company {
+    /// The company in folder `path`, if it is one.
+    pub fn open(path: &Path) -> Option<Company> {
+        let id = path.file_name()?.to_string_lossy().into_owned();
+        path.join("company.toml").is_file().then(|| Company {
+            name: read_toml_str(&path.join("company.toml"), "name").unwrap_or_else(|| id.clone()),
+            id,
+            path: path.to_path_buf(),
+        })
+    }
+
     pub fn foxes(&self) -> Vec<Fox> {
         let spend = usage::spend_by_fox(&self.path, &usage::this_month());
         subdirs(&self.path.join("foxes"))

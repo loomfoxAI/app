@@ -1,0 +1,243 @@
+//! `loomfox goal`, `dispatch`, `send`, `ask`, `reply`, `done` and `inbox`: the mailbox
+//! (`loomfox_core::mail`) and the verbs on it (`loomfox_core::orchestrate`).
+//!
+//! Who is sending comes from `LOOMFOX_SESSION`: a dispatch's session file names its run; any
+//! other session, or none, is you.
+
+use std::path::{Path, PathBuf};
+
+use loomfox_core::dispatch::{self, Merge};
+use loomfox_core::mail::{self, Mailbox};
+use loomfox_core::orchestrate::{self, Message, Sender, Sent};
+use loomfox_core::{Loomfox, goal};
+use serde_json::{Value, json};
+
+use crate::cli::{DispatchCommand, GoalCommand};
+use crate::context::{self, Global, Here};
+use crate::{Out, Result};
+
+/// The run this command is called from, if it is a dispatch in `here`'s company.
+pub fn sender(here: &Here) -> Result<Sender> {
+    let Some(file) = std::env::var_os("LOOMFOX_SESSION").filter(|file| !file.is_empty()) else {
+        return Ok(Sender::You);
+    };
+    let root = context::root()?;
+    let loomfox = Loomfox::open(&root).map_err(|error| format!("{}: {error}", root.display()))?;
+    Ok(match dispatch::find_session(&loomfox, Path::new(&file)) {
+        Some((company, run)) if company.path == here.company.path => Sender::Run(Box::new(run)),
+        _ => Sender::You,
+    })
+}
+
+fn body_of(body: Option<String>, file: Option<PathBuf>) -> Result<String> {
+    let text = match (body, file) {
+        (Some(body), _) => body,
+        (None, Some(file)) if file.as_os_str() == "-" => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map_err(|error| format!("stdin: {error}"))?;
+            text
+        },
+        (None, Some(file)) => std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?,
+        (None, None) => String::new(),
+    };
+    Ok(text)
+}
+
+fn sent_out(sent: Sent, what: &str) -> Out {
+    match sent {
+        Sent::Posted(posted) => {
+            let to: Vec<String> = posted.iter().map(|(mailbox, _)| mailbox.handle()).collect();
+            let ids: Vec<&str> = posted.iter().map(|(_, mail)| mail.id.as_str()).collect();
+            Out::new(
+                format!(
+                    "{what} to {}. It arrives at the end of their current turn; an answer comes to you the same way, so carry on.",
+                    to.join(", ")
+                ),
+                json!({ "to": to, "ids": ids }),
+            )
+        },
+        Sent::Approval(n) => Out::new(
+            format!("Messaging everyone needs the user's approval first: filed as approval {n}. It is sent once they approve."),
+            json!({ "approval": n }),
+        ),
+    }
+}
+
+pub fn send(
+    global: &Global,
+    to: String,
+    subject: String,
+    body: Option<String>,
+    body_file: Option<PathBuf>,
+    task: Option<String>,
+    interrupt: bool,
+) -> Result<Out> {
+    let here = context::company(global)?;
+    let sender = sender(&here)?;
+    let body = body_of(body, body_file)?;
+    if body.trim().is_empty() && subject.trim().is_empty() {
+        return Err("Write something: --body, --body-file or --subject.".into());
+    }
+    let live = crate::agent::live_session_files();
+    let message = Message { to: &to, kind: mail::Kind::Message, subject, body, reply_to: None, task, interrupt };
+    let sent = orchestrate::send(&here.company, &sender, message, &live)?;
+    Ok(sent_out(sent, "Sent"))
+}
+
+pub fn ask(global: &Global, subject: String, body: Option<String>, body_file: Option<PathBuf>) -> Result<Out> {
+    let here = context::company(global)?;
+    let Sender::Run(run) = sender(&here)? else {
+        return Err("`loomfox ask` is for a session started on a task; you can message a worker with `loomfox send`.".into());
+    };
+    let body = body_of(body, body_file)?;
+    if body.trim().is_empty() {
+        return Err("Write the question: --body or --body-file.".into());
+    }
+    let live = crate::agent::live_session_files();
+    let sent = orchestrate::ask(&here.company, &run, subject, body, &live)?;
+    Ok(sent_out(sent, "Asked"))
+}
+
+pub fn reply(global: &Global, id: String, body: Option<String>, body_file: Option<PathBuf>) -> Result<Out> {
+    let here = context::company(global)?;
+    let sender = sender(&here)?;
+    let body = body_of(body, body_file)?;
+    if body.trim().is_empty() {
+        return Err("Write the answer: --body or --body-file.".into());
+    }
+    let live = crate::agent::live_session_files();
+    let sent = orchestrate::reply(&here.company, &sender, &id, body, &live)?;
+    Ok(sent_out(sent, "Replied"))
+}
+
+pub fn done(global: &Global, report: Option<PathBuf>) -> Result<Out> {
+    let here = context::company(global)?;
+    let Sender::Run(mut run) = sender(&here)? else {
+        return Err("`loomfox done` is for a session started on a task; it marks that run finished.".into());
+    };
+    if run.ended.is_some() {
+        return Err(format!("dispatch:{} is already done.", run.n).into());
+    }
+    let live = crate::agent::live_session_files();
+    let done = orchestrate::done(&here.company, &mut run, report.as_deref(), &live)?;
+    let memory = match &done.memory {
+        Merge::Nothing => "",
+        Merge::Clean => " Your memory was merged.",
+        Merge::Conflict(_) => " Your memory changes clash with another run's; the user will settle them.",
+    };
+    let task = done.task.as_deref().map(|task| format!("{task} is in review. ")).unwrap_or_default();
+    Ok(Out::new(
+        format!("{task}Told {}.{memory}", done.sent_to),
+        json!({
+            "dispatch": run.n,
+            "task": done.task,
+            "report": done.report,
+            "sent_to": done.sent_to,
+            "memory": match done.memory { Merge::Nothing => json!("unchanged"), Merge::Clean => json!("merged"), Merge::Conflict(file) => json!({ "conflict": file }) },
+        }),
+    ))
+}
+
+fn mail_json(mail: &mail::Mail) -> Value {
+    json!({
+        "id": mail.id,
+        "from": mail.from,
+        "from_name": mail.from_name,
+        "type": mail.kind.as_str(),
+        "subject": mail.subject,
+        "body": mail.body,
+        "task": mail.task,
+        "reply_to": mail.reply_to,
+        "at": mail.at,
+    })
+}
+
+pub fn inbox(global: &Global) -> Result<Out> {
+    let here = context::company(global)?;
+    let waiting = mail::waiting(&here.company.path, &Mailbox::God);
+    if waiting.is_empty() {
+        return Ok(Out::new("Nothing from workers waits on you.", json!({ "messages": [] })));
+    }
+    let lines: Vec<String> = waiting
+        .iter()
+        .map(|mail| {
+            let subject = if mail.subject.is_empty() { String::new() } else { format!(" · {}", mail.subject) };
+            format!("{}  {} ({}){subject}\n    {}", mail.id, mail.from_name, mail.kind.as_str(), mail.body.lines().next().unwrap_or_default())
+        })
+        .collect();
+    Ok(Out::new(
+        format!("{}\nAnswer with `loomfox reply --id <id> --body …`.", lines.join("\n")),
+        json!({ "messages": waiting.iter().map(mail_json).collect::<Vec<_>>() }),
+    ))
+}
+
+pub fn goal(global: &Global, command: GoalCommand) -> Result<Out> {
+    let here = context::company(global)?;
+    let company = &here.company.path;
+    match command {
+        GoalCommand::List => {
+            let mut goals = goal::list(company);
+            goals.sort_by_key(|goal| (goal.done, goal.n));
+            let lines: Vec<String> =
+                goals.iter().map(|goal| format!("{:>3}  {}  {}", goal.n, if goal.done { "done" } else { "open" }, goal.title)).collect();
+            let text = if lines.is_empty() { "No goals yet.".to_string() } else { lines.join("\n") };
+            Ok(Out::new(
+                text,
+                json!({ "goals": goals.iter().map(|goal| json!({ "n": goal.n, "title": goal.title, "done": goal.done, "body": goal.body })).collect::<Vec<_>>() }),
+            ))
+        },
+        GoalCommand::Create { title, body } => {
+            if title.trim().is_empty() {
+                return Err("Give the goal a title.".into());
+            }
+            let made = goal::create(company, title.trim(), body.trim())?;
+            Ok(Out::new(format!("Created goal {}: {}.", made.n, made.title), json!({ "n": made.n, "title": made.title })))
+        },
+        GoalCommand::Done { goal: n, reopen } => {
+            goal::set_done(company, n, !reopen)?;
+            Ok(Out::new(
+                format!("Goal {n} is {}.", if reopen { "open again" } else { "done" }),
+                json!({ "n": n, "done": !reopen }),
+            ))
+        },
+    }
+}
+
+pub fn dispatches(global: &Global, command: DispatchCommand) -> Result<Out> {
+    let here = context::company(global)?;
+    let DispatchCommand::List { live: only_live } = command;
+    let live = crate::agent::live_session_files();
+    let runs = dispatch::list(&here.company);
+    let mut lines = Vec::new();
+    let mut items = Vec::new();
+    for run in &runs {
+        let running = orchestrate::is_live(run, &live);
+        if only_live && !running {
+            continue;
+        }
+        let waiting = mail::waiting(&here.company.path, &Mailbox::Dispatch(run.n)).len();
+        let who = run.worker.as_deref().map(|id| here.fox_name(id)).unwrap_or_else(|| "you".into());
+        let state = if running { "running" } else if run.ended.is_some() { "done" } else { "stopped" };
+        lines.push(format!(
+            "dispatch:{:<3} {state:<8} {who}  {}  {}{}",
+            run.n,
+            run.task.as_deref().unwrap_or("-"),
+            run.agent,
+            if waiting > 0 { format!("  ({waiting} waiting)") } else { String::new() }
+        ));
+        items.push(json!({
+            "n": run.n,
+            "handle": run.handle(),
+            "running": running,
+            "ended": run.ended,
+            "worker": run.worker,
+            "task": run.task,
+            "project": run.project,
+            "goal": run.goal,
+            "agent": run.agent,
+            "waiting": waiting,
+        }));
+    }
+    let text = if lines.is_empty() { "No dispatches.".to_string() } else { lines.join("\n") };
+    Ok(Out::new(text, json!({ "dispatches": items })))
+}

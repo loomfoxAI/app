@@ -15,6 +15,7 @@ mod cleanup;
 mod cli;
 mod context;
 mod data;
+mod orchestrate;
 mod schema;
 
 use std::process::ExitCode;
@@ -124,5 +125,14 @@ fn run(cli: Cli) -> Result<Out> {
         Command::Skills { command } => context::skills(command),
         Command::Setup { command } => context::setup(command),
         Command::Cleanup { command } => cleanup::cleanup(command),
+        Command::Goal { command } => orchestrate::goal(&global, command),
+        Command::Dispatch { command } => orchestrate::dispatches(&global, command),
+        Command::Send { to, subject, body, body_file, task, interrupt } => {
+            orchestrate::send(&global, to, subject, body, body_file, task, interrupt)
+        },
+        Command::Ask { subject, body, body_file } => orchestrate::ask(&global, subject, body, body_file),
+        Command::Reply { id, body, body_file } => orchestrate::reply(&global, id, body, body_file),
+        Command::Done { report } => orchestrate::done(&global, report),
+        Command::Inbox => orchestrate::inbox(&global),
     }
 }

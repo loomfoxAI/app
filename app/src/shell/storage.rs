@@ -54,6 +54,17 @@ fn live_folders() -> Option<Vec<PathBuf>> {
     )
 }
 
+/// The session files of running sessions, for the mailbox; empty when the host can't be asked.
+pub(crate) fn live_session_files() -> Vec<PathBuf> {
+    let Some(host) = crate::host::shared() else { return Vec::new() };
+    host.list()
+        .unwrap_or_default()
+        .iter()
+        .filter(|info| info.exited.is_none())
+        .filter_map(|info| info.meta["session"].as_str().map(PathBuf::from))
+        .collect()
+}
+
 impl Shell {
     pub(super) fn cleanup_rules(&self) -> Rules {
         self.root.as_deref().map(cleanup::rules).unwrap_or_default()

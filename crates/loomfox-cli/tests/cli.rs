@@ -202,10 +202,20 @@ fn agent_context_is_json_covering_every_command() {
         "setup status",
         "cleanup scan",
         "cleanup run",
+        "task ready",
+        "goal list",
+        "goal create",
+        "goal done",
+        "dispatch list",
+        "send",
+        "ask",
+        "reply",
+        "done",
+        "inbox",
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 51, "a command was added: list it above too");
+    assert_eq!(commands.len(), 61, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -829,4 +839,122 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
     assert!(env.ok(&["approval", "snooze", "4", "--until", "2099-01-01T09:00:00Z"]).contains("Snoozed #4"));
     assert!(!env.ok(&["approval", "list"]).contains("caption"));
     assert!(env.ok(&["approval", "list", "--all"]).contains("caption"));
+}
+
+/// 5a: goals and dependencies, dispatches, the mailbox's handles, ask going up to you, reply,
+/// done with a memory merge, and `@company` held for your approval. The user's own agent
+/// settings are never touched.
+#[test]
+fn dispatches_mail_each_other_and_done_merges_memory() {
+    let env = Env::new();
+    env.booking();
+    // A Claude that just stays running.
+    env.stub("claude", "sleep 60");
+    let claude_settings = env.home.join(".claude/settings.json");
+    let codex_config = env.home.join(".codex/config.toml");
+    for (file, text) in [(&claude_settings, "{\"theme\":\"dark\"}\n"), (&codex_config, "model = \"o4\"\n")] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    assert_eq!(env.json(&["goal", "create", "--title", "Launch online booking"])["n"], 1);
+    let first = env.json(&["task", "create", "--project", "booking", "--title", "Calendar API", "--fox", "ren", "--goal", "1"]);
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let second = env.json(&[
+        "task", "create", "--project", "booking", "--title", "Booking page", "--fox", "sora", "--goal", "1", "--deps", &first_id,
+    ]);
+    let second_id = second["id"].as_str().unwrap().to_string();
+    assert_eq!(second["deps"][0], first_id.as_str());
+    let ready = env.json(&["task", "ready"]);
+    let ready: Vec<&str> = ready["tasks"].as_array().unwrap().iter().map(|task| task["id"].as_str().unwrap()).collect();
+    assert_eq!(ready, vec![first_id.as_str()], "the page waits for the API");
+    assert!(env.fails(&["task", "create", "--project", "booking", "--title", "x", "--goal", "9"], 1).contains("no goal 9"));
+
+    // Two dispatches under the goal; the short id works as the task.
+    let ren = env.json(&["task", "start", &first_id, "--agent", "claude"]);
+    let sora = env.json(&["task", "start", &second_id, "--agent", "claude"]);
+    assert_eq!((ren["dispatch"].as_u64(), sora["dispatch"].as_u64()), (Some(1), Some(2)));
+    let ren_file = ren["session_file"].as_str().unwrap().to_string();
+    let sora_file = sora["session_file"].as_str().unwrap().to_string();
+    let as_run = |file: &str, args: &[&str]| -> Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let output = env.cmd(&all).env("LOOMFOX_SESSION", file).output().unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}\nruns: {:?}",
+            String::from_utf8_lossy(&output.stderr),
+            std::fs::read_dir(env.company().join("projects/booking/sessions/runs"))
+                .map(|dir| dir.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "toml")).map(|e| std::fs::read_to_string(e.path()).unwrap()).collect::<Vec<_>>())
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let live = env.json(&["dispatch", "list", "--live"]);
+    assert_eq!(live["dispatches"].as_array().unwrap().len(), 2, "{live}");
+
+    // @all from sora: everyone else under the goal, which is ren's run.
+    let sent = as_run(&sora_file, &["send", "--to", "@all", "--subject", "API shape", "--body", "Is /slots paged?"]);
+    assert_eq!(sent["to"], serde_json::json!(["dispatch:1"]));
+    let mailbox = env.company().join("mail/dispatch-1/new");
+    let posted = std::fs::read_dir(&mailbox).unwrap().count();
+    assert_eq!(posted, 1);
+    // A worker with nothing running: held for its next run.
+    assert_eq!(env.json(&["send", "--to", "worker:kit", "--body", "Logo ideas?"])["to"], serde_json::json!(["worker:kit"]));
+    assert!(env.fails(&["send", "--to", "worker:nobody", "--body", "hi"], 1).contains("no worker"));
+
+    // ask: sora was handed the work by you, so it comes to your inbox; your reply goes back.
+    let asked = as_run(&sora_file, &["ask", "--subject", "Colours", "--body", "Brand orange or cream?"]);
+    assert_eq!(asked["to"], serde_json::json!(["GOD"]));
+    let inbox = env.json(&["inbox"]);
+    let question = &inbox["messages"][0];
+    assert_eq!((question["type"].as_str(), question["from_name"].as_str()), (Some("question"), Some("Sora")));
+    let id = question["id"].as_str().unwrap();
+    assert_eq!(env.json(&["reply", "--id", id, "--body", "Cream."])["to"], serde_json::json!(["dispatch:2"]));
+    assert!(env.fails(&["ask", "--body", "hi"], 1).contains("session started on a task"));
+
+    // done: ren's memory copy and MEMORY.md both changed, on different lines: merged cleanly.
+    let memory = env.company().join("foxes/ren/memories/MEMORY.md");
+    std::fs::write(&memory, "# Memory\n\nline one\n\nline two\n\nline three\n").unwrap();
+    // The run's base is what MEMORY.md was at its start (empty here), so make a fresh run.
+    let third = env.json(&["task", "create", "--project", "booking", "--title", "Slots cache", "--fox", "ren"]);
+    let third_run = env.json(&["task", "start", third["id"].as_str().unwrap(), "--agent", "claude"]);
+    let third_file = third_run["session_file"].as_str().unwrap().to_string();
+    let runs = env.company().join("projects/booking/sessions/runs");
+    let copy = runs.join(format!("{}.MEMORY.md", third_run["dispatch"]));
+    std::fs::write(&copy, "# Memory\n\nline one, learned\n\nline two\n\nline three\n").unwrap();
+    std::fs::write(&memory, "# Memory\n\nline one\n\nline two\n\nline three, elsewhere\n").unwrap();
+    let report = env.home.join("report.md");
+    std::fs::write(&report, "Cached slots for 60s.").unwrap();
+    let done = as_run(&third_file, &["done", "--report", report.to_str().unwrap()]);
+    assert_eq!(done["memory"], "merged", "{done}");
+    assert_eq!(
+        std::fs::read_to_string(&memory).unwrap(),
+        "# Memory\n\nline one, learned\n\nline two\n\nline three, elsewhere\n"
+    );
+    assert_eq!(env.json(&["task", "show", third["id"].as_str().unwrap()])["status"], "review");
+    let done_mail = env.json(&["inbox"])["messages"].as_array().unwrap().iter().any(|mail| mail["type"] == "done");
+    assert!(done_mail, "the done report reached you");
+
+    // A clash: the same line changed in both.
+    let fourth = env.json(&["task", "create", "--project", "booking", "--title", "Retry", "--fox", "ren"]);
+    let fourth_run = env.json(&["task", "start", fourth["id"].as_str().unwrap(), "--agent", "claude"]);
+    let fourth_file = fourth_run["session_file"].as_str().unwrap().to_string();
+    let copy = runs.join(format!("{}.MEMORY.md", fourth_run["dispatch"]));
+    let before = std::fs::read_to_string(&memory).unwrap();
+    std::fs::write(&copy, before.replace("line two", "line two, mine")).unwrap();
+    std::fs::write(&memory, before.replace("line two", "line two, theirs")).unwrap();
+    let done = as_run(&fourth_file, &["done"]);
+    assert!(done["memory"]["conflict"].is_string(), "{done}");
+    assert!(std::fs::read_to_string(&memory).unwrap().contains("line two, theirs"), "MEMORY.md untouched");
+
+    // @company from an agent waits on your approval; approving sends it to the running sessions.
+    let held = as_run(&ren_file, &["send", "--to", "@company", "--subject", "Freeze", "--body", "No deploys today."]);
+    let n = held["approval"].as_u64().unwrap().to_string();
+    let approved = env.ok(&["approval", "approve", &n]);
+    assert!(approved.contains("running session"), "{approved}");
+    assert!(std::fs::read_dir(env.company().join("mail/dispatch-2/new")).unwrap().count() >= 1);
+
+    // The user's own settings files are byte for byte what they were.
+    assert_eq!(std::fs::read_to_string(&claude_settings).unwrap(), "{\"theme\":\"dark\"}\n");
+    assert_eq!(std::fs::read_to_string(&codex_config).unwrap(), "model = \"o4\"\n");
 }

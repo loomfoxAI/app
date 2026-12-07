@@ -84,6 +84,64 @@ pub enum Command {
         #[command(subcommand)]
         command: SetupCommand,
     },
+    /// Goals: what a group of tasks is for. `--goal N` puts a task under one; `@all` reaches the
+    /// sessions working under yours.
+    Goal {
+        #[command(subcommand)]
+        command: GoalCommand,
+    },
+    /// Running sessions started on tasks (dispatches), and their handles (`dispatch:<n>`).
+    Dispatch {
+        #[command(subcommand)]
+        command: DispatchCommand,
+    },
+    /// Send a message: to `dispatch:<n>`, `worker:<id>`, `GOD` (you), `@all` (the sessions under
+    /// your goal), `@project:<id>` or `@company`. It arrives at the end of the receiver's turn.
+    Send {
+        #[arg(long)]
+        to: String,
+        #[arg(long, default_value = "")]
+        subject: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read the message from this file (`-` for stdin).
+        #[arg(long, value_name = "FILE")]
+        body_file: Option<PathBuf>,
+        /// The task it is about (a number or id).
+        #[arg(long)]
+        task: Option<String>,
+        /// Stop the receiver's current turn and deliver now.
+        #[arg(long)]
+        interrupt: bool,
+    },
+    /// Ask whoever handed you this work; if they aren't running, it goes up the reporting line,
+    /// and finally to you. The answer arrives as a message: don't wait or check for it.
+    Ask {
+        #[arg(long, default_value = "")]
+        subject: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        #[arg(long, value_name = "FILE")]
+        body_file: Option<PathBuf>,
+    },
+    /// Answer a message by its id (from the `[Reply: …]` line).
+    Reply {
+        #[arg(long)]
+        id: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        #[arg(long, value_name = "FILE")]
+        body_file: Option<PathBuf>,
+    },
+    /// Finish this session's task: the report is kept with it, the task moves to Review, your
+    /// memory is merged, and whoever handed it out is told.
+    Done {
+        /// A markdown report of what you did and what is left.
+        #[arg(long, value_name = "FILE")]
+        report: Option<PathBuf>,
+    },
+    /// Messages to you (GOD) from workers: questions, reports and replies.
+    Inbox,
     /// Worktrees nobody needs any more: what each cleanup rule matches, and clearing them.
     Cleanup {
         #[command(subcommand)]
@@ -382,12 +440,34 @@ pub enum TaskCommand {
         /// Make its folder and branch now and move it to Doing.
         #[arg(long)]
         start: bool,
+        /// Tasks it waits for: numbers or ids, comma separated (`--deps KTS-3,KTS-4`).
+        #[arg(long, value_delimiter = ',')]
+        deps: Vec<String>,
+        /// The goal it is part of (a number).
+        #[arg(long)]
+        goal: Option<u32>,
+        /// A task this one is part of (a number or id).
+        #[arg(long)]
+        parent: Option<String>,
     },
-    /// Make the task's folder and branch, and move it to Doing.
+    /// Tasks ready to start: To do, and every task they wait for is Done (whatever its report
+    /// says).
+    Ready {
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Make the task's folder and branch, and move it to Doing. With --agent, also start a
+    /// session on it (a dispatch); with no worker on the task, the session is yours.
     Start {
         task: String,
         #[arg(long)]
         project: Option<String>,
+        /// Start this agent on it (a catalog id, e.g. claude or codex).
+        #[arg(long)]
+        agent: Option<String>,
+        /// The first prompt. Default: the task's title and description.
+        #[arg(long)]
+        prompt: Option<String>,
     },
     /// Move the task to another status.
     Move {
@@ -551,4 +631,33 @@ pub enum SetupCommand {
     },
     /// Whether the command is linked, on the login shell's PATH, and the skills installed.
     Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GoalCommand {
+    /// Goals, open first.
+    List,
+    /// Add a goal.
+    Create {
+        #[arg(long)]
+        title: String,
+        #[arg(long, default_value = "")]
+        body: String,
+    },
+    /// Mark a goal done (or open again with --reopen).
+    Done {
+        goal: u32,
+        #[arg(long)]
+        reopen: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DispatchCommand {
+    /// Dispatches, with whether each is running and its waiting mail.
+    List {
+        /// Only running ones.
+        #[arg(long)]
+        live: bool,
+    },
 }
