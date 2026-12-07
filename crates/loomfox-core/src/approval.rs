@@ -172,6 +172,17 @@ pub struct HeldMail {
     pub reply_to: Option<String>,
 }
 
+/// Plain words for who asked, when it isn't a worker or you: an agent session's handle, as an
+/// agent's held message files it (`agent:unregistered`, or `dispatch:<n>` for a run with no
+/// worker). None for a worker id or GOD.
+pub fn requester_words(requested_by: &str) -> Option<String> {
+    if requested_by == crate::orchestrate::UNREGISTERED_HANDLE {
+        return Some("An unregistered agent session".into());
+    }
+    let n: u32 = requested_by.strip_prefix("dispatch:")?.parse().ok()?;
+    Some(format!("Run #{n} (no worker)"))
+}
+
 /// The front matter, as stored.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Meta {

@@ -32,6 +32,9 @@ pub enum Sender {
     You,
 }
 
+/// The handle an unregistered agent's mail and approvals carry.
+pub const UNREGISTERED_HANDLE: &str = "agent:unregistered";
+
 /// The name an unregistered agent's mail carries.
 pub const UNREGISTERED: &str = "agent (unregistered)";
 
@@ -42,7 +45,7 @@ impl Sender {
     fn handle(&self) -> String {
         match self {
             Sender::Run(run) => run.handle(),
-            Sender::Unregistered => "agent:unregistered".into(),
+            Sender::Unregistered => UNREGISTERED_HANDLE.into(),
             Sender::You => GOD.into(),
         }
     }
@@ -219,7 +222,12 @@ fn send_to(company: &Company, sender: &Sender, message: Message, live: Live, fre
                     format!("The message goes to {}.", boxes.iter().map(Mailbox::handle).collect::<Vec<_>>().join(", "))
                 },
                 risks: "Each session stops to read it at the end of its turn.".into(),
-                requested_by: sender.run().and_then(|run| run.worker.clone()).unwrap_or_else(|| GOD.into()),
+                // Never you for an agent: its worker, else its own handle (see
+                // `approval::requester_words`).
+                requested_by: match sender {
+                    Sender::Run(run) => run.worker.clone().unwrap_or_else(|| run.handle()),
+                    Sender::Unregistered | Sender::You => sender.handle(),
+                },
                 channel: None,
                 project: sender.run().map(|run| run.project.clone()),
                 task: message.task.clone(),
@@ -408,6 +416,27 @@ pub fn report_file(project: &Project, task: &crate::task::Task) -> PathBuf {
 /// A task by number or short id (KTS-3).
 pub fn find_task(project: &Project, foxes: &[String], key: &str) -> Result<crate::task::Task, String> {
     crate::task::get(project, foxes, key)
+}
+
+/// The end of a session's turn: the run it belongs to and its waiting mail, now marked delivered.
+/// None for a session that isn't a running dispatch, or with nothing waiting: the hook then lets
+/// the turn end as usual. Taking moves the mail to `cur/` first, so the next turn's end finds
+/// nothing and can't be held again for the same mail.
+pub fn take_at_turn_end(session_file: &Path) -> Option<(Run, Vec<Mail>)> {
+    let (company, run) = dispatch::by_session_file(session_file)?;
+    if run.ended.is_some() {
+        return None;
+    }
+    let mails = mail::take(&company, &Mailbox::Dispatch(run.n));
+    (!mails.is_empty()).then_some((run, mails))
+}
+
+/// Mail waiting for a session's run (the tab's "N messages waiting").
+pub fn waiting_for_session(session_file: &Path) -> usize {
+    dispatch::by_session_file(session_file)
+        .filter(|(_, run)| run.ended.is_none())
+        .map(|(company, run)| mail::waiting(&company, &Mailbox::Dispatch(run.n)).len())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -607,5 +636,19 @@ mod tests {
         }
         let held = crate::approval::list(&company.path);
         assert!(held.iter().all(|item| item.mail.as_ref().is_some_and(|mail| mail.from_name == UNREGISTERED)));
+        // Asked by the agent session, never by you, and said plainly on the card.
+        assert!(held.iter().all(|item| item.requested_by == UNREGISTERED_HANDLE), "{held:?}");
+        assert_eq!(crate::approval::requester_words(&held[0].requested_by).as_deref(), Some("An unregistered agent session"));
+
+        // A run with no worker (an agent tab of your own) asks as itself, not as you.
+        let mut bare = run(&company, 7, "sam", None);
+        bare.worker = None;
+        let Sent::Approval(n) = send(&company, &Sender::Run(Box::new(bare)), note("@company", "x"), &live).unwrap() else { panic!("sent") };
+        let item = crate::approval::get(&company.path, &n.to_string()).unwrap();
+        assert_eq!(item.requested_by, "dispatch:7");
+        assert_ne!(item.requested_by, GOD);
+        assert_eq!(crate::approval::requester_words(&item.requested_by).as_deref(), Some("Run #7 (no worker)"));
+        assert_eq!(crate::approval::requester_words("sam"), None);
+        assert_eq!(crate::approval::requester_words(GOD), None);
     }
 }

@@ -898,6 +898,21 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     let mailbox = env.company().join("mail/dispatch-1/new");
     let posted = std::fs::read_dir(&mailbox).unwrap().count();
     assert_eq!(posted, 1);
+    // Ren's turn ends: its Stop hook hands the message over as the next turn, once; the turn
+    // after ends normally even though Claude says it was held.
+    let stop = |file: &str, active: bool| -> String {
+        let payload = format!(r#"{{"hook_event_name":"Stop","stop_hook_active":{active}}}"#);
+        let output = env.cmd(&["hook", "--session", file, "--claude", "Stop"]).write_stdin(payload).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let held: Value = serde_json::from_str(&stop(&ren_file, false)).expect("held for the mail");
+    assert_eq!(held["decision"], "block");
+    assert!(held["reason"].as_str().unwrap().contains("Is /slots paged?"), "{held}");
+    assert_eq!(std::fs::read_dir(&mailbox).unwrap().count(), 0, "delivered once");
+    assert_eq!(stop(&ren_file, true), "");
+    // Sora has nothing waiting: never held.
+    assert_eq!(stop(&sora_file, false), "");
     // A worker with nothing running: held for its next run.
     assert_eq!(env.json(&["send", "--to", "worker:kit", "--body", "Logo ideas?"])["to"], serde_json::json!(["worker:kit"]));
     assert!(env.fails(&["send", "--to", "worker:nobody", "--body", "hi"], 1).contains("no worker"));
@@ -962,6 +977,9 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
         let session = session.to_str().unwrap();
         let held = as_run(session, &["send", "--to", "@company", "--body", "Everyone stop."]);
         assert!(held["approval"].is_u64(), "{held}");
+        let filed = env.json(&["approval", "show", &held["approval"].to_string()]);
+        assert_eq!(filed["requested_by"], "agent:unregistered", "{filed}");
+        assert_eq!(filed["requested_by_name"], "An unregistered agent session");
         let posted = as_run(session, &["send", "--to", "GOD", "--subject", "Odd", "--body", "Hello?"]);
         assert_eq!(posted["to"], serde_json::json!(["GOD"]));
         assert!(as_run(session, &["send", "--to", &format!("dispatch:{}", ren["dispatch"]), "--body", "x"])["approval"].is_u64());

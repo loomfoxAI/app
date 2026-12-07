@@ -3572,6 +3572,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "loomfox-agents",
+ "loomfox-core",
  "loomfox-term",
  "serde_json",
  "tempfile",

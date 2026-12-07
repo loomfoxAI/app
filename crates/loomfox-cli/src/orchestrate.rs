@@ -52,17 +52,37 @@ fn body_of(body: Option<String>, file: Option<PathBuf>) -> Result<String> {
     Ok(text)
 }
 
-fn sent_out(sent: Sent, what: &str) -> Out {
+/// Types the new mail into the receiving dispatches that sit idle with nobody typing; the rest
+/// get it at the end of their turn. Returns the handles reached now.
+fn wake(here: &Here, posted: &[(Mailbox, mail::Mail)], interrupt: bool) -> Vec<String> {
+    let Some(dir) = loomfox_host::dir() else { return Vec::new() };
+    let mut reached = Vec::new();
+    for (mailbox, _) in posted {
+        let Mailbox::Dispatch(n) = mailbox else { continue };
+        let Some(run) = dispatch::get(&here.company, *n) else { continue };
+        if let loomfox_host::wake::Delivery::Typed(_) = loomfox_host::wake::deliver(&dir, &run.session_file, interrupt) {
+            reached.push(mailbox.handle());
+        }
+    }
+    reached
+}
+
+fn sent_out(here: &Here, sent: Sent, what: &str, interrupt: bool) -> Out {
     match sent {
         Sent::Posted(posted) => {
             let to: Vec<String> = posted.iter().map(|(mailbox, _)| mailbox.handle()).collect();
             let ids: Vec<&str> = posted.iter().map(|(_, mail)| mail.id.as_str()).collect();
+            let now = wake(here, &posted, interrupt);
+            let when = if now.len() == to.len() {
+                "They have it now".to_string()
+            } else if now.is_empty() {
+                "It arrives at the end of their current turn".to_string()
+            } else {
+                format!("{} have it now; the rest get it at the end of their current turn", now.join(", "))
+            };
             Out::new(
-                format!(
-                    "{what} to {}. It arrives at the end of their current turn; an answer comes to you the same way, so carry on.",
-                    to.join(", ")
-                ),
-                json!({ "to": to, "ids": ids }),
+                format!("{what} to {}. {when}; an answer comes to you the same way, so carry on.", to.join(", ")),
+                json!({ "to": to, "ids": ids, "delivered_now": now }),
             )
         },
         Sent::Approval(n) => Out::new(
@@ -90,7 +110,7 @@ pub fn send(
     let live = crate::agent::live_session_files();
     let message = Message { to: &to, kind: mail::Kind::Message, subject, body, reply_to: None, task, interrupt };
     let sent = orchestrate::send(&here.company, &sender, message, &live)?;
-    Ok(sent_out(sent, "Sent"))
+    Ok(sent_out(&here, sent, "Sent", interrupt))
 }
 
 pub fn ask(global: &Global, subject: String, body: Option<String>, body_file: Option<PathBuf>) -> Result<Out> {
@@ -104,7 +124,7 @@ pub fn ask(global: &Global, subject: String, body: Option<String>, body_file: Op
     }
     let live = crate::agent::live_session_files();
     let sent = orchestrate::ask(&here.company, &run, subject, body, &live)?;
-    Ok(sent_out(sent, "Asked"))
+    Ok(sent_out(&here, sent, "Asked", false))
 }
 
 pub fn reply(global: &Global, id: String, body: Option<String>, body_file: Option<PathBuf>) -> Result<Out> {
@@ -116,7 +136,7 @@ pub fn reply(global: &Global, id: String, body: Option<String>, body_file: Optio
     }
     let live = crate::agent::live_session_files();
     let sent = orchestrate::reply(&here.company, &sender, &id, body, &live)?;
-    Ok(sent_out(sent, "Replied"))
+    Ok(sent_out(&here, sent, "Replied", false))
 }
 
 pub fn done(global: &Global, report: Option<PathBuf>) -> Result<Out> {
@@ -129,6 +149,10 @@ pub fn done(global: &Global, report: Option<PathBuf>) -> Result<Out> {
     }
     let live = crate::agent::live_session_files();
     let done = orchestrate::done(&here.company, &mut run, report.as_deref(), &live)?;
+    // Whoever handed the work out may be sitting idle, waiting for exactly this.
+    if let Some(dir) = loomfox_host::dir() {
+        loomfox_host::wake::deliver_all(&dir, &here.company.path, false);
+    }
     let memory = match &done.memory {
         Merge::Nothing => "",
         Merge::Clean => " Your memory was merged.",

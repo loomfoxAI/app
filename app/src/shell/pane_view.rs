@@ -14,7 +14,7 @@ use gpui::{
 
 use super::{Shell, TabSet, foxes, status_icon, tab_mark};
 use crate::brand;
-use crate::icons::{CHEVRON_LEFT, CHEVRON_RIGHT, COLUMNS_2, ELLIPSIS, IMAGE, PLAY, PLUS, X, icon};
+use crate::icons::{CHEVRON_LEFT, CHEVRON_RIGHT, COLUMNS_2, ELLIPSIS, IMAGE, MAIL, PLAY, PLUS, X, icon};
 use crate::panes::{Axis, Edge, Layout, Node, PaneId};
 use crate::tabs::{Mark, OpenTab, Tab};
 use crate::theme::Theme;
@@ -613,6 +613,7 @@ impl Shell {
         let view = &pane.tabs[ix];
         let selected = ix == pane.active;
         let (title, status, mark, fox) = (view.title(cx), view.status(cx), view.mark(cx), view.fox.clone());
+        let waiting = view.terminal().map_or(0, |terminal| terminal.read(cx).waiting_mail());
         let letter = self.file_letter(view, cx);
         let bar = matches!(target, Some(Target::Strip(pane, at)) if pane == id && at == ix);
         let dragged = DraggedTab { path: path.to_path_buf(), pane: id, ix, title: title.clone(), mark: mark.clone() };
@@ -709,6 +710,30 @@ impl Shell {
             )
             .when(bar, |this| {
                 this.child(div().absolute().top_0().bottom_0().left_0().w(px(2.0)).bg(Hsla::from(rgba(DROP_BAR))))
+            })
+            // Last, and placed over the title's end, so the parts before it keep their probes.
+            .when(waiting > 0, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .right(px(26.0))
+                        .top_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .bg(if selected { theme.background } else { brand::panel() })
+                        .text_size(px(10.0))
+                        .text_color(brand::fox_orange())
+                        .child(icon(MAIL).size(px(11.0)).text_color(brand::fox_orange()))
+                        .child(waiting.to_string())
+                        .on_children_prepainted(move |bounds, _, _| {
+                            if let Some(first) = bounds.first() {
+                                crate::probe::record(format!("ptab-{id}-{ix}-mail"), *first);
+                            }
+                        }),
+                )
             });
         let probed = div().flex_none().h_full().child(tab);
         if self.panes.tab_menu == Some((id, ix)) {
@@ -1178,7 +1203,10 @@ impl TabCard {
                     crate::terminal_view::Launch::Agent(agent) => agent.name.clone(),
                 };
                 let status = view.status().label();
-                let detail = view.status_detail().map(str::to_string).unwrap_or_else(|| status.to_string());
+                let mut detail = view.status_detail().map(str::to_string).unwrap_or_else(|| status.to_string());
+                if let Some(waiting) = waiting_words(view.waiting_mail()) {
+                    detail = format!("{detail} · {waiting}");
+                }
                 (program, Some(detail))
             },
             Tab::Viewer(view) => ("File".into(), Some(super::display_path(view.read(cx).path()))),
@@ -1218,5 +1246,14 @@ impl Render for TabCard {
                 this.child(div().text_xs().text_color(theme.muted_foreground).child(detail))
             })
             .child(div().text_xs().text_color(theme.muted_foreground).child(self.program.clone()))
+    }
+}
+
+/// "1 message waiting", for a tab whose agent has mail it hasn't been given yet.
+fn waiting_words(waiting: usize) -> Option<String> {
+    match waiting {
+        0 => None,
+        1 => Some("1 message waiting".into()),
+        n => Some(format!("{n} messages waiting")),
     }
 }

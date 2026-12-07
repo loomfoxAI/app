@@ -129,7 +129,9 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let who = company.profile(&item.requested_by).map(|fox| fox.name.clone()).unwrap_or(item.requested_by.clone());
+        let who = loomfox_core::approval::requester_words(&item.requested_by)
+            .or_else(|| company.profile(&item.requested_by).map(|fox| fox.name.clone()))
+            .unwrap_or(item.requested_by.clone());
         let portrait = company.profile(&item.requested_by).and_then(|fox| fox.portrait.clone());
         let when = item.decided_at.as_deref().and_then(|at| at.get(..10)).unwrap_or_default();
         let n = item.n;
@@ -163,7 +165,9 @@ impl Shell {
         let Some(item) = company.home.approvals.iter().find(|item| item.n == n) else {
             return page_scroll("approval-scroll", div().child(quiet("This approval is gone.", theme)));
         };
-        let who = company.profile(&item.requested_by).map(|fox| fox.name.clone()).unwrap_or(item.requested_by.clone());
+        let who = loomfox_core::approval::requester_words(&item.requested_by)
+            .or_else(|| company.profile(&item.requested_by).map(|fox| fox.name.clone()))
+            .unwrap_or(item.requested_by.clone());
         let portrait = company.profile(&item.requested_by).and_then(|fox| fox.portrait.clone());
         let kind = match item.kind {
             Kind::Publish => "Publish",

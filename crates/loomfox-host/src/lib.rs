@@ -19,6 +19,7 @@
 pub mod client;
 pub mod launch;
 pub mod server;
+pub mod wake;
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -44,6 +45,9 @@ pub mod kind {
     pub const KILL: u8 = 7;
     /// This app becomes the one whose input reaches the session (it was typed into).
     pub const TAKE: u8 = 8;
+    /// Input `loomfox` types in for an agent (mail): taken like `TAKE` + `INPUT`, but not counted
+    /// as a person typing. Sent only to a host that reports `input_idle_ms`, which knows it.
+    pub const INJECT: u8 = 9;
 
     pub const WELCOME: u8 = 101;
     pub const SESSIONS: u8 = 102;
@@ -112,6 +116,10 @@ pub struct Info {
     pub exited: Option<Option<i32>>,
     /// The app's description of the tab.
     pub meta: Value,
+    /// How long since someone last typed into it, in ms: keystrokes and pastes, including
+    /// `loomfox agent send`, but not the terminal's own answers or mail typed in with `INJECT`.
+    /// None from a host too old to say.
+    pub input_idle_ms: Option<u64>,
 }
 
 impl Info {
@@ -123,6 +131,7 @@ impl Info {
             "size": size_json(self.size),
             "exited": self.exited.map(|code| json!({ "code": code })),
             "meta": self.meta,
+            "input_idle_ms": self.input_idle_ms,
         })
     }
 
@@ -138,6 +147,7 @@ impl Info {
             size: size_from(&value["size"])?,
             exited,
             meta: value["meta"].clone(),
+            input_idle_ms: value["input_idle_ms"].as_u64(),
         })
     }
 }
@@ -201,7 +211,12 @@ mod tests {
             size: GridSize { cols: 120, rows: 40, cell_width: 8, cell_height: 18 },
             exited: Some(None),
             meta: json!({ "launch": "shell", "fox": "ren" }),
+            input_idle_ms: Some(1500),
         };
+        // An older host says nothing: unknown, never "idle".
+        let mut old = info.to_json();
+        old.as_object_mut().unwrap().remove("input_idle_ms");
+        assert_eq!(Info::from_json(&old).unwrap().input_idle_ms, None);
         assert_eq!(Info::from_json(&info.to_json()), Some(info.clone()));
         let running = Info { exited: None, ..info.clone() };
         assert_eq!(Info::from_json(&running.to_json()), Some(running));
@@ -280,6 +295,30 @@ mod tests {
             server::run(&dir).unwrap();
             assert!(dir.join("host.sock").exists());
             assert_eq!(connect(&dir).host_pid, std::process::id());
+        }
+
+        #[test]
+        fn typing_counts_as_someone_at_the_keys_and_mail_typed_in_does_not() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            let (spec, meta) = sh("while read line; do echo got-$line; done", json!({}));
+            let (terminal, info) = app.spawn(&spec, GridSize::default(), meta).unwrap();
+            let idle = |host: &Arc<Host>| host.list().unwrap().into_iter().find(|s| s.id == info.id).unwrap().input_idle_ms;
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(idle(&app).unwrap() >= 250, "a fresh session has had nobody typing");
+
+            // Mail typed in by `loomfox` reaches the program without counting as typing.
+            let other = connect(&dir);
+            let _watching = other.attach(&info).unwrap();
+            other.inject(info.id, b"mail\r").unwrap();
+            wait_for("the injected line", || screen(&terminal).contains("got-mail"));
+            assert!(idle(&app).unwrap() >= 250);
+
+            // A person typing in the app resets it.
+            terminal.write(b"me\r".to_vec());
+            wait_for("the typed line", || screen(&terminal).contains("got-me"));
+            assert!(u128::from(idle(&app).unwrap()) < crate::wake::QUIET_FOR.as_millis());
+            terminal.kill();
         }
 
         #[test]

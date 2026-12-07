@@ -45,9 +45,19 @@ fn main() {
     // `loomfox hook ...`: an agent reporting its state into a session file (see loomfox-agents).
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("hook") {
-        if let Err(error) = loomfox_agents::hook::run(&args[1..], std::io::stdin()) {
-            eprintln!("loomfox hook: {error}");
-            std::process::exit(1);
+        match loomfox_agents::hook::run(&args[1..], std::io::stdin()) {
+            Ok(output) => {
+                if let Some(print) = output.print {
+                    println!("{print}");
+                }
+                if let (Some(session), Some(dir)) = (output.deliver_to, host::dir()) {
+                    host::wake::deliver(&dir, &session, false);
+                }
+            },
+            Err(error) => {
+                eprintln!("loomfox hook: {error}");
+                std::process::exit(1);
+            },
         }
         return;
     }

@@ -704,10 +704,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let mono: SharedString = crate::fonts::mono(cx);
-        let name_of = |id: &str| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+        let name_of = |id: &str| loomfox_core::approval::requester_words(id).or_else(|| company.profile(id).map(|fox| fox.name.clone())).unwrap_or_else(|| id.to_string());
         let face_of = |id: &str, size: f32| {
             let fox = company.profile(id);
-            super::foxes::fox_avatar(&fox.map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string()), fox.and_then(|fox| fox.portrait.as_ref()), size)
+            let name = loomfox_core::approval::requester_words(id).or_else(|| fox.map(|fox| fox.name.clone())).unwrap_or_else(|| id.to_string());
+            super::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), size)
         };
         let rows: Vec<AnyElement> = needs
             .iter()

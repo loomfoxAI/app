@@ -179,6 +179,9 @@ fn decide(here: &Here, key: &str, status: Status, note: Option<String>) -> Resul
         && let Some(held) = &decided.mail
     {
         let n = loomfox_core::orchestrate::send_held(&here.company, held, &crate::agent::live_session_files())?;
+        if let Some(dir) = loomfox_host::dir() {
+            loomfox_host::wake::deliver_all(&dir, &here.company.path, false);
+        }
         text.push_str(&format!(" The message went to {n} running session{}.", if n == 1 { "" } else { "s" }));
     }
     let mut reached = Vec::new();

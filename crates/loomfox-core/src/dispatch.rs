@@ -132,7 +132,8 @@ pub fn save(run: &Run) -> Result<(), String> {
     crate::write_atomic(&run.file, text.as_bytes()).map_err(|error| format!("{}: {error}", run.file.display()))
 }
 
-fn read(file: &Path) -> Option<Run> {
+/// The run recorded in `file`.
+pub fn read(file: &Path) -> Option<Run> {
     let mut run: Run = toml::from_str(&crate::read_regular(file)?).ok()?;
     run.file = file.to_path_buf();
     Some(run)
@@ -185,6 +186,21 @@ pub fn find_session(loomfox: &crate::Loomfox, session_file: &Path) -> Option<(cr
         }
     }
     None
+}
+
+/// The run and its company for a session file, found from the file's own folder
+/// (`companies/{co}/projects/{p}/sessions/`), so a hook needs no Loomfox root. None for a
+/// session that isn't a dispatch.
+pub fn by_session_file(session_file: &Path) -> Option<(PathBuf, Run)> {
+    let wanted = canonical(session_file);
+    let sessions = wanted.parent()?;
+    let company = sessions.parent()?.parent()?.parent()?.to_path_buf();
+    let run = crate::list_dir(&sessions.join("runs"))
+        .into_iter()
+        .filter(|entry| entry.path.extension().is_some_and(|ext| ext == "toml"))
+        .filter_map(|entry| read(&entry.path))
+        .find(|run| canonical(&run.session_file) == wanted)?;
+    Some((company, run))
 }
 
 pub fn memory_file(company: &Path, worker: &str) -> PathBuf {

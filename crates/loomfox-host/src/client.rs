@@ -119,6 +119,12 @@ impl Host {
         self.send(Frame::new(kind::INPUT, id, bytes.to_vec()))
     }
 
+    /// Types `bytes` into session `id` on `loomfox`'s behalf, not counted as someone typing. Only
+    /// for a host that reports `input_idle_ms` (an older one ignores it).
+    pub fn inject(&self, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.send(Frame::new(kind::INJECT, id, bytes.to_vec()))
+    }
+
     /// Ends session `id`'s program, as closing its tab does.
     pub fn kill_session(&self, id: u64) -> io::Result<()> {
         self.send(Frame::new(kind::KILL, id, Vec::new()))

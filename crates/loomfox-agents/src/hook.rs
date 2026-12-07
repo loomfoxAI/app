@@ -71,8 +71,23 @@ pub fn codex_notify_override(loomfox: &Path, session: &Path) -> String {
     format!("notify=[{}]", items.join(","))
 }
 
+/// What a hook run leaves for the caller.
+#[derive(Debug, Default, PartialEq)]
+pub struct HookOutput {
+    /// Printed to stdout: Claude Code reads it (the Stop hook's "block" with mail as the reason).
+    pub print: Option<String>,
+    /// A Codex turn just ended in this session file: the caller may type its waiting mail in
+    /// (`loomfox_host::wake::deliver`), if nobody is typing.
+    pub deliver_to: Option<std::path::PathBuf>,
+}
+
 /// Runs hook mode with the arguments after `hook`. Reads stdin only for `--claude`.
-pub fn run(args: &[String], stdin: impl Read) -> Result<(), String> {
+///
+/// Claude Code's Stop hook hands waiting mail over as the next turn: it prints
+/// `{"decision":"block","reason":<the messages>}`, having first marked the mail delivered. So it
+/// blocks only when the session is a dispatch with new mail; the turn after finds none and ends
+/// normally, whatever `stop_hook_active` says. A session that isn't a dispatch is never held.
+pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
     let mut session = None;
     let mut claude = None;
     let mut codex = None;
@@ -91,10 +106,11 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<(), String> {
         }
     }
     let session = session.ok_or("--session is required")?;
+    let mut output = HookOutput::default();
 
     let event = if let Some(event) = claude {
         let Some(status) = claude_status(&event) else {
-            return Ok(());
+            return Ok(output);
         };
         let mut input = String::new();
         let _ = stdin.take(1 << 20).read_to_string(&mut input);
@@ -109,14 +125,26 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<(), String> {
                     .map_err(|error| format!("{session}: {error}"))?;
             }
         }
+        if event == "Stop"
+            && let Some((_, mails)) = loomfox_core::orchestrate::take_at_turn_end(Path::new(&session))
+        {
+            let reason = loomfox_core::mail::banners(&mails, "loomfox");
+            output.print = Some(json!({ "decision": "block", "reason": reason }).to_string());
+            let from: Vec<&str> = mails.iter().map(|mail| mail.from_name.as_str()).collect();
+            let detail = format!("Reading a message from {}", from.join(", "));
+            session::append(Path::new(&session), SessionEvent::Status { status: SessionStatus::Working, detail: Some(detail) })
+                .map_err(|error| format!("{session}: {error}"))?;
+            return Ok(output);
+        }
         let detail = payload.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or(event);
         SessionEvent::Status { status, detail: Some(detail) }
     } else if let Some(payload) = codex {
         let payload: Value = serde_json::from_str(&payload).map_err(|error| format!("codex payload: {error}"))?;
         // Codex documents only `agent-turn-complete` so far.
         if payload.get("type").and_then(Value::as_str) != Some("agent-turn-complete") {
-            return Ok(());
+            return Ok(output);
         }
+        output.deliver_to = Some(session.clone().into());
         let detail = payload.get("last-assistant-message").and_then(Value::as_str).map(|text| truncate(text, 200));
         SessionEvent::Status { status: SessionStatus::Ready, detail }
     } else if let Some(status) = status {
@@ -126,7 +154,8 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<(), String> {
     } else {
         return Err("one of --claude, --codex or --status is required".into());
     };
-    session::append(Path::new(&session), event).map_err(|error| format!("{session}: {error}"))
+    session::append(Path::new(&session), event).map_err(|error| format!("{session}: {error}"))?;
+    Ok(output)
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -216,6 +245,120 @@ mod tests {
         assert!(run(&args(&["--session", session, "--status", "sleepy"]), "".as_bytes()).is_err());
         assert!(run(&args(&["--status", "ready"]), "".as_bytes()).is_err());
         assert!(run(&args(&["--session"]), "".as_bytes()).is_err());
+    }
+
+    /// A fixture company with one dispatch (`dispatch:1`) running in `sessions/s.jsonl`.
+    fn dispatch_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        use loomfox_core::dispatch::{Run, save};
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("companies/co");
+        let sessions = company.join("projects/p/sessions");
+        std::fs::create_dir_all(sessions.join("runs")).unwrap();
+        let file = sessions.join("s.jsonl");
+        std::fs::write(&file, "").unwrap();
+        save(&Run {
+            n: 1,
+            project: "p".into(),
+            task: None,
+            worker: None,
+            by: None,
+            goal: None,
+            agent: "claude".into(),
+            session_id: "s".into(),
+            session_file: file.clone(),
+            started: String::new(),
+            ended: None,
+            memory_base: None,
+            memory: None,
+            memory_conflict: None,
+            file: sessions.join("runs/1.toml"),
+        })
+        .unwrap();
+        (dir, company, file)
+    }
+
+    fn post(company: &Path, body: &str) {
+        use loomfox_core::mail::{Kind, Mailbox, NewMail, post};
+        let new = NewMail {
+            from: "dispatch:2".into(),
+            from_name: "Fern".into(),
+            to: "dispatch:1".into(),
+            kind: Kind::Message,
+            subject: "API".into(),
+            body: body.into(),
+            reply_to: None,
+            task: None,
+            interrupt: false,
+        };
+        post(company, &Mailbox::Dispatch(1), new).unwrap();
+    }
+
+    #[test]
+    fn stop_hands_waiting_mail_over_once_and_never_holds_an_empty_turn() {
+        use loomfox_core::mail::{Mailbox, delivered, waiting};
+        let (_dir, company, file) = dispatch_fixture();
+        let session = file.to_str().unwrap();
+        let stop = |active: bool| {
+            let stdin = format!(r#"{{"hook_event_name":"Stop","stop_hook_active":{active}}}"#);
+            run(&args(&["--session", session, "--claude", "Stop"]), stdin.as_bytes()).unwrap()
+        };
+
+        // Nothing waiting: the turn ends as usual.
+        assert_eq!(stop(false).print, None);
+        assert_eq!(latest_status(&read(&file).unwrap()), Some(SessionStatus::Ready));
+
+        // Mail waiting: the turn is held with the mail as its reason, and the mail is delivered.
+        post(&company, "The login route moved to /v2/login.");
+        let printed = stop(false).print.expect("held for the mail");
+        let decision: Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(decision["decision"], "block");
+        let reason = decision["reason"].as_str().unwrap();
+        assert!(reason.contains("/v2/login") && reason.contains("Fern") && reason.contains("not by the user"));
+        assert!(waiting(&company, &Mailbox::Dispatch(1)).is_empty());
+        assert_eq!(delivered(&company, &Mailbox::Dispatch(1)).len(), 1);
+        assert_eq!(latest_status(&read(&file).unwrap()), Some(SessionStatus::Working));
+
+        // The turn that reads it ends with stop_hook_active set and nothing new: never held again.
+        for _ in 0..3 {
+            assert_eq!(stop(true).print, None);
+        }
+        assert_eq!(latest_status(&read(&file).unwrap()), Some(SessionStatus::Ready));
+
+        // New mail during that turn is still handed over, once.
+        post(&company, "One more thing.");
+        assert!(stop(true).print.is_some());
+        assert_eq!(stop(true).print, None);
+    }
+
+    #[test]
+    fn stop_never_holds_a_session_that_isnt_a_running_dispatch() {
+        use loomfox_core::dispatch::{read as read_run, save};
+        let (dir, company, file) = dispatch_fixture();
+        // Another session in the same folder, not a dispatch: mail for dispatch 1 isn't its.
+        let other = file.with_file_name("other.jsonl");
+        post(&company, "hello");
+        let held = run(&args(&["--session", other.to_str().unwrap(), "--claude", "Stop"]), "{}".as_bytes()).unwrap();
+        assert_eq!(held.print, None);
+        // A session file outside any company.
+        let loose = dir.path().join("loose.jsonl");
+        assert_eq!(run(&args(&["--session", loose.to_str().unwrap(), "--claude", "Stop"]), "{}".as_bytes()).unwrap().print, None);
+        // The dispatch has finished: its late mail waits for `loomfox inbox`, it isn't forced in.
+        let mut ended = read_run(&company.join("projects/p/sessions/runs/1.toml")).unwrap();
+        ended.ended = Some("2026-12-07T00:00:00Z".into());
+        save(&ended).unwrap();
+        assert_eq!(run(&args(&["--session", file.to_str().unwrap(), "--claude", "Stop"]), "{}".as_bytes()).unwrap().print, None);
+    }
+
+    #[test]
+    fn codex_turn_end_offers_delivery_and_claude_events_never_do() {
+        let (_dir, _company, file) = dispatch_fixture();
+        let session = file.to_str().unwrap();
+        let done = run(&args(&["--session", session, "--codex", r#"{"type":"agent-turn-complete"}"#]), "".as_bytes()).unwrap();
+        assert_eq!(done.deliver_to.as_deref(), Some(file.as_path()));
+        let other = run(&args(&["--session", session, "--codex", r#"{"type":"other"}"#]), "".as_bytes()).unwrap();
+        assert_eq!(other.deliver_to, None);
+        let claude = run(&args(&["--session", session, "--claude", "Notification"]), "{}".as_bytes()).unwrap();
+        assert_eq!(claude, HookOutput::default());
     }
 
     #[test]

@@ -35,6 +35,11 @@ struct Session {
     active: Option<u64>,
     /// Closed by the app: forget it once the program is gone.
     killed: bool,
+    /// When someone last typed into it. Typing arrives as `TAKE` then `INPUT` from one client;
+    /// an `INPUT` alone is the terminal answering the program's queries.
+    last_typed: Instant,
+    /// The client whose `TAKE` was its last frame for this session: its next `INPUT` is typing.
+    taking: Option<u64>,
 }
 
 #[derive(Default)]
@@ -189,7 +194,14 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
             let _ = sender.send(Frame::json(kind::WELCOME, 0, &welcome));
         },
         kind::LIST => {
-            let list: Vec<Value> = lock(state).sessions.values().map(|session| session.info.to_json()).collect();
+            let list: Vec<Value> = lock(state)
+                .sessions
+                .values()
+                .map(|session| {
+                    let idle = session.last_typed.elapsed().as_millis().min(u64::MAX as u128) as u64;
+                    Info { input_idle_ms: Some(idle), ..session.info.clone() }.to_json()
+                })
+                .collect();
             let _ = sender.send(Frame::json(kind::SESSIONS, 0, &Value::Array(list)));
         },
         kind::SPAWN => spawn(state, client, sender, frame.id, &frame.value()),
@@ -199,14 +211,34 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
                 && session.watchers.iter().any(|(watcher, _)| *watcher == client)
             {
                 session.active = Some(client);
+                session.taking = Some(client);
             }
         },
         kind::INPUT => {
             let input = lock(state)
                 .sessions
-                .get(&frame.id)
+                .get_mut(&frame.id)
                 .filter(|session| session.active == Some(client))
-                .and_then(|session| session.input.as_ref()?.try_clone().ok());
+                .and_then(|session| {
+                    if session.taking == Some(client) {
+                        session.taking = None;
+                        session.last_typed = Instant::now();
+                    }
+                    session.input.as_ref()?.try_clone().ok()
+                });
+            if let Some(mut input) = input {
+                let _ = input.write_all(&frame.body);
+            }
+        },
+        kind::INJECT => {
+            let input = lock(state)
+                .sessions
+                .get_mut(&frame.id)
+                .filter(|session| session.watchers.iter().any(|(watcher, _)| *watcher == client))
+                .and_then(|session| {
+                    session.active = Some(client);
+                    session.input.as_ref()?.try_clone().ok()
+                });
             if let Some(mut input) = input {
                 let _ = input.write_all(&frame.body);
             }
@@ -250,7 +282,8 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
     let mut guard = lock(state);
     guard.next_id += 1;
     let id = guard.next_id;
-    let info = Info { id, pid, program: spec.program.clone(), size, exited: None, meta: request["meta"].clone() };
+    let info =
+        Info { id, pid, program: spec.program.clone(), size, exited: None, meta: request["meta"].clone(), input_idle_ms: None };
     reply(json!({ "info": info.to_json() }));
     guard.sessions.insert(
         id,
@@ -262,6 +295,8 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
             watchers: vec![(client, sender.clone())],
             active: Some(client),
             killed: false,
+            last_typed: Instant::now(),
+            taking: None,
         },
     );
     drop(guard);

@@ -209,6 +209,16 @@ pub fn take(company: &Path, mailbox: &Mailbox) -> Vec<Mail> {
         .collect()
 }
 
+/// Puts taken mail back to waiting (from `cur/` to `new/`): it couldn't be handed over after all.
+pub fn put_back(company: &Path, mailbox: &Mailbox, mails: &[Mail]) {
+    let new = box_dir(company, mailbox).join("new");
+    for mail in mails {
+        if let Some(name) = mail.file.file_name() {
+            let _ = std::fs::rename(&mail.file, new.join(name));
+        }
+    }
+}
+
 /// Moves `from`'s waiting mail into `to` (a worker's held mail to its new run).
 pub fn hand_over(company: &Path, from: &Mailbox, to: &Mailbox) -> Result<(), String> {
     let mails = waiting(company, from);

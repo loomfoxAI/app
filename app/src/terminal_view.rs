@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable, FontStyle, FontWeight, Hsla,
@@ -59,7 +59,14 @@ struct Session {
     tail: Tail,
     reported: Option<SessionStatus>,
     detail: Option<String>,
+    /// Messages from other agents waiting for this one (a dispatch's mailbox), and when that was
+    /// last looked at.
+    waiting: usize,
+    mail_checked: Option<Instant>,
 }
+
+/// How often a tab looks at its agent's mailbox.
+const MAIL_CHECK: Duration = Duration::from_secs(2);
 
 /// The tab's process ended; the shell refreshes git status then.
 pub struct Exited;
@@ -126,7 +133,14 @@ impl TerminalView {
         if let Err(error) = crate::host::launch::record_start(&plan, &context) {
             eprintln!("loomfox: could not write its session file: {error}");
         }
-        let session = session_path.map(|path| Session { tail: Tail::new(&path), path, reported: None, detail: None });
+        let session = session_path.map(|path| Session {
+            tail: Tail::new(&path),
+            path,
+            reported: None,
+            detail: None,
+            waiting: 0,
+            mail_checked: None,
+        });
         // The session host keeps the program running past this app (quit, update); without
         // one, the tab runs it itself. The shell's meta (the row's folder and fox) gains what
         // runs and the session file.
@@ -195,6 +209,8 @@ impl TerminalView {
             path,
             reported: None,
             detail: None,
+            waiting: 0,
+            mail_checked: None,
         });
         let terminal = host.attach(info).map_err(|error| format!("Could not show {name}: {error}"));
         let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
@@ -359,9 +375,21 @@ impl TerminalView {
                 session.detail = detail;
             }
         }
+        if session.mail_checked.is_none_or(|at| at.elapsed() >= MAIL_CHECK) {
+            session.mail_checked = Some(Instant::now());
+            let waiting = loomfox_core::orchestrate::waiting_for_session(&session.path);
+            changed |= waiting != session.waiting;
+            session.waiting = waiting;
+        }
         if changed {
             cx.notify();
         }
+    }
+
+    /// Messages from other agents waiting for this one: typed in when it is between turns and
+    /// nobody is typing, else at the end of its turn.
+    pub fn waiting_mail(&self) -> usize {
+        self.session.as_ref().map_or(0, |session| session.waiting)
     }
 
     pub fn launch(&self) -> &Launch {

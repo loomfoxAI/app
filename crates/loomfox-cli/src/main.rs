@@ -65,7 +65,15 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("hook") => {
             return match loomfox_agents::hook::run(&args[1..], std::io::stdin()) {
-                Ok(()) => ExitCode::SUCCESS,
+                Ok(output) => {
+                    if let Some(print) = output.print {
+                        println!("{print}");
+                    }
+                    if let (Some(session), Some(dir)) = (output.deliver_to, loomfox_host::dir()) {
+                        loomfox_host::wake::deliver(&dir, &session, false);
+                    }
+                    ExitCode::SUCCESS
+                },
                 Err(error) => {
                     eprintln!("loomfox hook: {error}");
                     ExitCode::FAILURE

@@ -607,7 +607,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let name_of = |id: &str| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+        let name_of = |id: &str| loomfox_core::approval::requester_words(id).or_else(|| company.profile(id).map(|fox| fox.name.clone())).unwrap_or_else(|| id.to_string());
         let portrait_of = |id: &str| company.profile(id).and_then(|fox| fox.portrait.clone());
         let (who, portrait, title, line, action): (String, _, String, String, &'static str) = match need {
             Need::Approval(item) => {
@@ -758,6 +758,11 @@ impl Shell {
                 && let Some(view) = loomfox_core::Company::open(&company)
             {
                 loomfox_core::orchestrate::send_held(&view, held, &crate::shell::live_session_files())?;
+                // Typed into idle sessions off the UI thread: it waits on the host.
+                if let Some(dir) = crate::host::dir() {
+                    let company = company.clone();
+                    std::thread::spawn(move || crate::host::wake::deliver_all(&dir, &company, false));
+                }
             }
             Ok(decided)
         });
