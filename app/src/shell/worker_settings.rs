@@ -28,6 +28,7 @@ use crate::ui::input::TextInput;
 use crate::ui::popover::Side;
 use crate::ui::switch::Switch;
 use crate::ui::textarea::Textarea;
+use crate::ui::tooltip::Tooltip;
 
 /// The worker page's sections, in order, as its jump tabs name them.
 pub(super) const SECTIONS: [&str; 7] = ["Identity", "Agent", "Skills", "Connectors", "Memory", "Budget", "Remove"];
@@ -1014,26 +1015,28 @@ impl Shell {
                     ),
                 )
             };
-            let mut line = entry.description.clone();
-            if let Some(local) = entry.server.local.as_ref().filter(|local| !local.secrets.is_empty()) {
-                line.push_str(&format!(" Run locally needs {} in your shell.", local.secrets.join(", ")));
-            }
-            row(
+            // What Run locally means, on its tooltip rather than in the row.
+            let local_tip = entry.server.local.as_ref().map(|local| match local.secrets.as_slice() {
+                [] => "Runs on your Mac".to_string(),
+                secrets => format!("Runs on your Mac · needs {} in your shell", secrets.join(", ")),
+            });
+            text_row(
                 crate::logos::connector_mark(&entry.id, &entry.name, 28.0).into_any_element(),
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().text_sm().child(entry.name.clone()))
-                    .child(tag(if entry.status == "verified" { "verified" } else { "community" }, theme)),
-                line,
+                    .child(tag(if entry.status == "verified" { "Verified" } else { "Community" }, theme)),
+                entry.description.clone(),
                 div()
                     .flex()
                     .gap_1()
-                    .when(entry.server.local.is_some(), |this| this.child(add("Run locally", format!("catalog-local-{ix}"), true)))
+                    .children(local_tip.map(|tip| {
+                        Tooltip::new(("catalog-local-tip", ix), tip).trigger(add("Run locally", format!("catalog-local-{ix}"), true))
+                    }))
                     .child(add("Add", format!("catalog-add-{ix}"), false))
                     .into_any_element(),
-                &mono,
                 theme,
             )
         });
@@ -1077,18 +1080,16 @@ impl Shell {
             let users: Vec<String> = company
                 .map(|c| c.profiles.iter().filter(|p| p.skills.iter().any(|(n, _)| *n == skill.name)).map(|p| p.name.clone()).collect())
                 .unwrap_or_default();
-            row(
-                initials_tile(&skill.name, theme),
-                div().text_sm().child(skill.name.clone()),
-                skill.description.clone().unwrap_or_else(|| super::display_path(&skill.path)),
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(if users.is_empty() { "no worker".to_string() } else { users.join(", ") })
-                    .into_any_element(),
-                &mono,
-                theme,
-            )
+            let users = div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(if users.is_empty() { "no worker".to_string() } else { users.join(", ") })
+                .into_any_element();
+            let title = div().text_sm().child(skill.name.clone());
+            match &skill.description {
+                Some(description) => text_row(initials_tile(&skill.name, theme), title, description.clone(), users, theme),
+                None => row(initials_tile(&skill.name, theme), title, super::display_path(&skill.path), users, &mono, theme),
+            }
         });
         div()
             .flex()
@@ -1145,11 +1146,13 @@ fn where_line(connector: &Connector) -> String {
     match connector.server() {
         Some(Server::Http { url }) => url,
         Some(Server::Stdio { command, args, secrets, .. }) => {
-            let mut line = std::iter::once(command).chain(args).collect::<Vec<_>>().join(" ");
-            if !secrets.is_empty() {
-                line.push_str(&format!(" · needs {} in your shell", secrets.join(", ")));
+            let command = std::iter::once(command).chain(args).collect::<Vec<_>>().join(" ");
+            // The part that matters first, so a narrow row keeps it.
+            match secrets.as_slice() {
+                [] if connector.local => format!("Runs on your Mac · {command}"),
+                [] => command,
+                secrets => format!("Runs on your Mac · needs {} in your shell · {command}", secrets.join(", ")),
             }
-            line
         },
         None => "not in the connectors list any more".into(),
     }
@@ -1204,8 +1207,17 @@ pub(super) fn initials_tile(name: &str, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A settings row: tile, title, a mono subline, and a control on the right.
+/// A settings row whose subline is prose (a description), in the body font.
+pub(super) fn text_row(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, theme: &Theme) -> AnyElement {
+    row_in(tile, title, line, control, None, theme)
+}
+
+/// A settings row: tile, title, a mono subline (a command or path), and a control on the right.
 pub(super) fn row(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, mono: &SharedString, theme: &Theme) -> AnyElement {
+    row_in(tile, title, line, control, Some(mono.clone()), theme)
+}
+
+fn row_in(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, font: Option<SharedString>, theme: &Theme) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -1221,7 +1233,14 @@ pub(super) fn row(tile: AnyElement, title: impl IntoElement, line: String, contr
                 .flex()
                 .flex_col()
                 .child(title)
-                .child(div().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line)),
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .when_some(font, |this, font| this.font_family(font))
+                        .text_color(theme.muted_foreground)
+                        .child(line),
+                ),
         )
         .child(control)
         .into_any_element()

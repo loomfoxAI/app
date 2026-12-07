@@ -118,7 +118,8 @@ impl RenderOnce for Tooltip {
                             .text_color(text)
                             .text_xs()
                             .line_height(px(16.0))
-                            .child(self.text)
+                            // Long text wraps inside the 320px cap rather than running past it.
+                            .child(div().min_w_0().child(self.text))
                             .when_some(self.shortcut, |this, keys| {
                                 // One cap per space-separated key, like shadcn's `KbdGroup` of `Kbd`s.
                                 let caps = keys.split_whitespace().map(|key| {

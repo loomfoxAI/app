@@ -13,7 +13,7 @@ use super::Shell;
 use super::onboarding::probed;
 use super::project_tile::{ICONS, SWATCHES, auto_swatch, tile};
 use crate::brand;
-use crate::icons::{ARROW_LEFT, COPY, FOLDER_OPEN, IMAGE, ROTATE_CCW, SEARCH, SETTINGS, SQUARE_TERMINAL, TRASH_2, icon};
+use crate::icons::{ARROW_LEFT, BOOK_OPEN, COPY, FOLDER_OPEN, IMAGE, ROTATE_CCW, PLUG, SEARCH, SETTINGS, SQUARE_TERMINAL, TRASH_2, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::scroll_area::ScrollArea;
@@ -310,7 +310,7 @@ impl Shell {
                 nav_row(
                     "settings-tab-2".into(),
                     section == SettingsSection::Connectors,
-                    icon(SETTINGS).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
+                    icon(PLUG).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
                     "Connectors".into(),
                     None,
                 )
@@ -324,7 +324,7 @@ impl Shell {
                 nav_row(
                     "settings-tab-3".into(),
                     section == SettingsSection::Library,
-                    icon(SQUARE_TERMINAL).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
+                    icon(BOOK_OPEN).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
                     "Skills library".into(),
                     None,
                 )

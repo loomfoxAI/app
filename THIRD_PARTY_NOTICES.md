@@ -93,6 +93,6 @@ SOFTWARE.
 ## Loomfox connectors list
 
 `crates/loomfox-core/assets/connectors-index.json` is a copy of `dist/index.json`
-from https://github.com/loomfoxSI/connectors (commit e6b790c), MIT licensed.
+from https://github.com/loomfoxSI/connectors (commit 7cc19c5), MIT licensed.
 Its logos come from Simple Icons (https://simpleicons.org, CC0 1.0). Brand names
 and logos belong to their owners and are used only to identify the service.

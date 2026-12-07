@@ -16,7 +16,7 @@ use loomfox_core::worker::{self, ASK_BEFORE};
 use super::Shell;
 use super::onboarding::{chalk_button, probed};
 use super::settings_page::SettingsSection;
-use super::worker_settings::{AGENTS, initials_tile, models, row, section, suggested, tag};
+use super::worker_settings::{AGENTS, initials_tile, models, row, section, suggested, tag, text_row};
 use crate::brand;
 use crate::icons::{CHEVRON_DOWN, SPARKLES, icon};
 use crate::theme::Theme;
@@ -33,7 +33,7 @@ const DRAFT_TIMEOUT: Duration = Duration::from_secs(120);
 /// Briefs offered under "Try:".
 const TRIES: [&str; 3] = [
     "Someone to keep our docs and changelog up to date",
-    "A backend engineer for the booking API, careful with migrations",
+    "A backend engineer for our API, careful with migrations",
     "A researcher who reads competitors' launches every week",
 ];
 
@@ -496,7 +496,7 @@ impl Shell {
             .child(self.hire_identity(company, theme, cx))
             .child(self.hire_agent(theme, cx))
             .child(self.hire_skills(&mono, theme, cx))
-            .child(self.hire_connectors(company, &mono, theme, cx))
+            .child(self.hire_connectors(company, theme, cx))
             .child(
                 section("First memory", None, theme)
                     .child(div().text_xs().text_color(theme.muted_foreground).child("Optional. Something it should always remember."))
@@ -697,7 +697,7 @@ impl Shell {
                 .gap_2()
                 .child(div().text_sm().child(skill.name.clone()))
                 .when(wanted.contains(&skill.name.as_str()), |this| this.child(tag("suggested", theme)));
-            row(
+            text_row(
                 initials_tile(&skill.name, theme),
                 title,
                 if on { "linked on hire".into() } else { skill.description.clone().unwrap_or_else(|| "from skills.sh".into()) },
@@ -713,7 +713,6 @@ impl Shell {
                     })),
                 )
                 .into_any_element(),
-                mono,
                 theme,
             )
         });
@@ -726,7 +725,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn hire_connectors(&self, company: &crate::data::CompanyView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn hire_connectors(&self, company: &crate::data::CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let have = worker::connectors(&company.path);
         let mut items: Vec<(String, String, String, bool)> =
             have.iter().map(|c| (c.id.clone(), c.name.clone(), c.catalog.clone(), true)).collect();
@@ -762,7 +761,7 @@ impl Shell {
                     cx.notify();
                 }
             }));
-            row(
+            text_row(
                 crate::logos::connector_mark(&catalog, &name, 28.0).into_any_element(),
                 div()
                     .flex()
@@ -778,7 +777,6 @@ impl Shell {
                     .when(on, |this| this.child(probed(format!("hire-access-{ix}"), access)))
                     .child(probed(format!("hire-connector-{ix}"), toggle))
                     .into_any_element(),
-                mono,
                 theme,
             )
         });
