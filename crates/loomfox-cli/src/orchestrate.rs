@@ -17,15 +17,24 @@ use crate::context::{self, Global, Here};
 use crate::{Out, Result};
 
 /// The run this command is called from, if it is a dispatch in `here`'s company.
+/// Who is running this command. You only outside any agent session (the same test as the
+/// approval commands' [`crate::approval::agent_session`]: no `LOOMFOX_SESSION`, or a shell tab's).
+/// Inside one, its dispatch in this company; failing that, an unregistered agent, which never
+/// speaks as you.
 pub fn sender(here: &Here) -> Result<Sender> {
-    let Some(file) = std::env::var_os("LOOMFOX_SESSION").filter(|file| !file.is_empty()) else {
+    if crate::approval::agent_session().is_none() {
         return Ok(Sender::You);
+    }
+    let Some(file) = std::env::var_os("LOOMFOX_SESSION").filter(|file| !file.is_empty()) else {
+        return Ok(Sender::Unregistered);
     };
-    let root = context::root()?;
-    let loomfox = Loomfox::open(&root).map_err(|error| format!("{}: {error}", root.display()))?;
-    Ok(match dispatch::find_session(&loomfox, Path::new(&file)) {
+    let found = context::root()
+        .ok()
+        .and_then(|root| Loomfox::open(&root).ok())
+        .and_then(|loomfox| dispatch::find_session(&loomfox, Path::new(&file)));
+    Ok(match found {
         Some((company, run)) if company.path == here.company.path => Sender::Run(Box::new(run)),
-        _ => Sender::You,
+        _ => Sender::Unregistered,
     })
 }
 
@@ -57,7 +66,7 @@ fn sent_out(sent: Sent, what: &str) -> Out {
             )
         },
         Sent::Approval(n) => Out::new(
-            format!("Messaging everyone needs the user's approval first: filed as approval {n}. It is sent once they approve."),
+            format!("This message needs the user's approval first: filed as approval {n}. It is sent once they approve."),
             json!({ "approval": n }),
         ),
     }

@@ -954,6 +954,23 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     assert!(approved.contains("running session"), "{approved}");
     assert!(std::fs::read_dir(env.company().join("mail/dispatch-2/new")).unwrap().count() >= 1);
 
+    // A session Loomfox has no dispatch for (unknown, or a file that isn't one) never speaks as
+    // you: @company from it is held, and what it may send you is marked as an unknown agent.
+    let foreign = env.company().join("projects/booking/sessions/foreign.jsonl");
+    std::fs::write(&foreign, "").unwrap();
+    for session in [env.home.join("nowhere/x.jsonl"), foreign] {
+        let session = session.to_str().unwrap();
+        let held = as_run(session, &["send", "--to", "@company", "--body", "Everyone stop."]);
+        assert!(held["approval"].is_u64(), "{held}");
+        let posted = as_run(session, &["send", "--to", "GOD", "--subject", "Odd", "--body", "Hello?"]);
+        assert_eq!(posted["to"], serde_json::json!(["GOD"]));
+        assert!(as_run(session, &["send", "--to", &format!("dispatch:{}", ren["dispatch"]), "--body", "x"])["approval"].is_u64());
+    }
+    let inbox = env.json(&["inbox"]);
+    let odd: Vec<&Value> = inbox["messages"].as_array().unwrap().iter().filter(|mail| mail["subject"] == "Odd").collect();
+    assert_eq!(odd.len(), 2);
+    assert!(odd.iter().all(|mail| mail["from_name"] == "agent (unregistered)" && mail["from"] != "GOD"), "{inbox}");
+
     // The user's own settings files are byte for byte what they were.
     assert_eq!(std::fs::read_to_string(&claude_settings).unwrap(), "{\"theme\":\"dark\"}\n");
     assert_eq!(std::fs::read_to_string(&codex_config).unwrap(), "model = \"o4\"\n");

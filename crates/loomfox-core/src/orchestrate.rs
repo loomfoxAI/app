@@ -23,16 +23,26 @@ fn live_runs(company: &Company, live: Live) -> Vec<Run> {
     dispatch::list(company).into_iter().filter(|run| is_live(run, live)).collect()
 }
 
-/// Who is sending: a dispatch (from `LOOMFOX_SESSION`), or you.
+/// Who is sending: a dispatch (from `LOOMFOX_SESSION`), an agent session that isn't one, or you.
 pub enum Sender {
     Run(Box<Run>),
+    /// An agent session Loomfox has no dispatch for (a foreign or unreadable `LOOMFOX_SESSION`):
+    /// never you, and it can reach only you without your approval.
+    Unregistered,
     You,
 }
+
+/// The name an unregistered agent's mail carries.
+pub const UNREGISTERED: &str = "agent (unregistered)";
+
+/// The most messages an agent sends in a minute before the rest wait for your approval.
+pub const RATE_PER_MINUTE: usize = 20;
 
 impl Sender {
     fn handle(&self) -> String {
         match self {
             Sender::Run(run) => run.handle(),
+            Sender::Unregistered => "agent:unregistered".into(),
             Sender::You => GOD.into(),
         }
     }
@@ -48,6 +58,7 @@ impl Sender {
                     .unwrap_or_else(|| worker.clone()),
                 None => format!("Your session {}", run.n),
             },
+            Sender::Unregistered => UNREGISTERED.into(),
             Sender::You => "You".into(),
         }
     }
@@ -55,22 +66,19 @@ impl Sender {
     fn run(&self) -> Option<&Run> {
         match self {
             Sender::Run(run) => Some(&**run),
-            Sender::You => None,
+            Sender::Unregistered | Sender::You => None,
         }
+    }
+
+    fn is_agent(&self) -> bool {
+        !matches!(self, Sender::You)
     }
 }
 
-/// Where a message to `to` goes.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Route {
-    Boxes(Vec<Mailbox>),
-    /// `@company` from an agent: it waits on your approval first.
-    NeedsApproval,
-}
-
-/// Resolves a handle: `dispatch:<n>`, `worker:<id>`, `GOD` (or `you`), `@all` (the live
-/// dispatches under the sender's goal), `@project:<id>`, `@company` (every live dispatch).
-pub fn route(company: &Company, sender: &Sender, to: &str, live: Live) -> Result<Route, String> {
+/// Resolves a handle to mailboxes: `dispatch:<n>`, `worker:<id>`, `GOD` (or `you`), `@all` (the
+/// live dispatches under the sender's goal), `@project:<id>`, `@company` (every live dispatch).
+/// Whether the sender may reach them without your approval is [`needs_approval`]'s call.
+pub fn route(company: &Company, sender: &Sender, to: &str, live: Live) -> Result<Vec<Mailbox>, String> {
     let to = to.trim();
     let others = |runs: Vec<Run>| -> Vec<Mailbox> {
         runs.into_iter().filter(|run| sender.run().is_none_or(|me| me.n != run.n)).map(|run| Mailbox::Dispatch(run.n)).collect()
@@ -99,16 +107,71 @@ pub fn route(company: &Company, sender: &Sender, to: &str, live: Live) -> Result
         }
         others(live_runs(company, live).into_iter().filter(|run| run.project == project).collect())
     } else if to == "@company" {
-        if sender.run().is_some() {
-            return Ok(Route::NeedsApproval);
-        }
         others(live_runs(company, live))
     } else {
         return Err(format!(
             "\"{to}\" isn't someone to send to: use dispatch:<n>, worker:<id>, GOD, @all, @project:<id> or @company."
         ));
     };
-    Ok(Route::Boxes(boxes))
+    Ok(boxes)
+}
+
+/// The workers `run` answers to: whoever handed it the work, then its worker's `reports_to`
+/// chain up to you.
+fn line_of(company: &Company, run: &Run) -> Vec<String> {
+    let foxes = company.foxes();
+    let mut line: Vec<String> = run.by.iter().filter(|id| *id != GOD).cloned().collect();
+    let mut next = run.worker.as_ref().and_then(|id| foxes.iter().find(|fox| fox.id == *id)).map(|fox| fox.reports_to.clone());
+    while let Some(id) = next.filter(|id| id != GOD && !id.is_empty() && !line.contains(id) && run.worker.as_ref() != Some(id)) {
+        next = foxes.iter().find(|fox| fox.id == id).map(|fox| fox.reports_to.clone());
+        line.push(id);
+    }
+    line
+}
+
+/// Why a message from `sender` to `boxes` has to wait for your approval, if it does. You never
+/// wait. An unregistered agent reaches only you freely. A dispatch freely reaches you, the
+/// sessions under its own goal, and the workers it answers to ([`line_of`]); anything past them,
+/// or more than [`RATE_PER_MINUTE`] messages a minute, waits. `free` is a mailbox it may reach
+/// anyway (a reply's original sender).
+pub fn needs_approval(company: &Company, sender: &Sender, to: &str, boxes: &[Mailbox], free: Option<&Mailbox>) -> Option<String> {
+    let outside = |mailbox: &&Mailbox| -> bool {
+        if **mailbox == Mailbox::God || Some(*mailbox) == free {
+            return false;
+        }
+        let Some(me) = sender.run() else { return true };
+        let line = line_of(company, me);
+        match mailbox {
+            Mailbox::God => false,
+            Mailbox::Worker(id) => !line.contains(id),
+            Mailbox::Dispatch(n) => match dispatch::get(company, *n) {
+                Some(run) => {
+                    let same_goal = me.goal.is_some() && run.goal == me.goal;
+                    let up_the_line = run.worker.as_ref().is_some_and(|worker| line.contains(worker));
+                    !(same_goal || up_the_line)
+                },
+                None => true,
+            },
+        }
+    };
+    match sender {
+        Sender::You => None,
+        Sender::Unregistered => boxes
+            .iter()
+            .any(|mailbox| outside(&mailbox))
+            .then(|| "It comes from an agent session Loomfox has no record of, so it can only reach you on its own.".into()),
+        Sender::Run(me) => {
+            if to == "@company" {
+                return Some(format!("{} wants to message every running session.", sender.name(company)));
+            }
+            if mail::sent_since(&company.path, &me.handle(), 60) + boxes.len() > RATE_PER_MINUTE {
+                return Some(format!("{} has sent more than {RATE_PER_MINUTE} messages in the last minute.", sender.name(company)));
+            }
+            boxes.iter().any(|mailbox| outside(&mailbox)).then(|| {
+                format!("It reaches sessions outside {}'s goal and the people it answers to.", sender.name(company))
+            })
+        },
+    }
 }
 
 /// What a send did.
@@ -130,35 +193,51 @@ pub struct Message<'a> {
 }
 
 pub fn send(company: &Company, sender: &Sender, message: Message, live: Live) -> Result<Sent, String> {
-    let boxes = match route(company, sender, message.to, live)? {
-        Route::Boxes(boxes) => boxes,
-        Route::NeedsApproval => {
-            let approval = crate::approval::create(
-                &company.path,
-                &crate::approval::NewApproval {
-                    kind: crate::approval::Kind::Decision,
-                    title: format!("Message everyone: {}", if message.subject.is_empty() { "(no subject)" } else { &message.subject }),
-                    summary: format!("{} wants to message every running session in {}.", sender.name(company), company.name),
-                    on_approval: "The message goes to every running session.".into(),
-                    risks: "Every worker stops to read it at the end of its turn.".into(),
-                    requested_by: sender.run().and_then(|run| run.worker.clone()).unwrap_or_else(|| GOD.into()),
-                    channel: None,
-                    project: sender.run().map(|run| run.project.clone()),
-                    task: message.task.clone(),
-                    mail: Some(crate::approval::HeldMail {
-                        from: sender.handle(),
-                        from_name: sender.name(company),
-                        subject: message.subject,
-                        body: message.body,
-                    }),
-                    ..Default::default()
-                },
-            )?;
-            return Ok(Sent::Approval(approval.n));
-        },
-    };
+    send_to(company, sender, message, live, None)
+}
+
+fn send_to(company: &Company, sender: &Sender, message: Message, live: Live, free: Option<&Mailbox>) -> Result<Sent, String> {
+    let boxes = route(company, sender, message.to, live)?;
     if boxes.is_empty() {
         return Err(format!("Nobody running matches {}.", message.to));
+    }
+    if sender.is_agent() && message.interrupt && boxes.len() > 1 {
+        return Err(format!("An agent can interrupt one session at a time, and {} means {}.", message.to, boxes.len()));
+    }
+    if let Some(why) = needs_approval(company, sender, message.to.trim(), &boxes, free) {
+        let everyone = message.to.trim() == "@company";
+        let who = if everyone { "everyone".to_string() } else { message.to.trim().to_string() };
+        let approval = crate::approval::create(
+            &company.path,
+            &crate::approval::NewApproval {
+                kind: crate::approval::Kind::Decision,
+                title: format!("Message {who}: {}", if message.subject.is_empty() { "(no subject)" } else { &message.subject }),
+                summary: why,
+                on_approval: if everyone {
+                    "The message goes to every running session.".into()
+                } else {
+                    format!("The message goes to {}.", boxes.iter().map(Mailbox::handle).collect::<Vec<_>>().join(", "))
+                },
+                risks: "Each session stops to read it at the end of its turn.".into(),
+                requested_by: sender.run().and_then(|run| run.worker.clone()).unwrap_or_else(|| GOD.into()),
+                channel: None,
+                project: sender.run().map(|run| run.project.clone()),
+                task: message.task.clone(),
+                mail: Some(crate::approval::HeldMail {
+                    from: sender.handle(),
+                    from_name: sender.name(company),
+                    subject: message.subject,
+                    body: message.body,
+                    to: message.to.trim().to_string(),
+                    boxes: if everyone { Vec::new() } else { boxes.iter().map(Mailbox::handle).collect() },
+                    kind: Some(message.kind),
+                    task: message.task,
+                    reply_to: message.reply_to,
+                }),
+                ..Default::default()
+            },
+        )?;
+        return Ok(Sent::Approval(approval.n));
     }
     let mut posted = Vec::new();
     for mailbox in boxes {
@@ -182,29 +261,34 @@ pub fn send(company: &Company, sender: &Sender, message: Message, live: Live) ->
     Ok(Sent::Posted(posted))
 }
 
-/// Sends an approved `@company` message: to every live session, from whoever asked.
+/// Sends a held message you approved: to the mailboxes it was sent to, or (for `@company`) to
+/// every live session but its sender's. Returns how many it went to.
 pub fn send_held(company: &Company, held: &crate::approval::HeldMail, live: Live) -> Result<usize, String> {
     let from_run = held.from.strip_prefix("dispatch:").and_then(|n| n.parse::<u32>().ok());
-    let mut n = 0;
-    for run in live_runs(company, live).into_iter().filter(|run| Some(run.n) != from_run) {
+    let boxes: Vec<Mailbox> = if held.boxes.is_empty() {
+        live_runs(company, live).into_iter().filter(|run| Some(run.n) != from_run).map(|run| Mailbox::Dispatch(run.n)).collect()
+    } else {
+        held.boxes.iter().filter_map(|handle| Mailbox::parse(handle)).collect()
+    };
+    let to = if held.to.is_empty() { "@company".to_string() } else { held.to.clone() };
+    for mailbox in &boxes {
         mail::post(
             &company.path,
-            &Mailbox::Dispatch(run.n),
+            mailbox,
             NewMail {
                 from: held.from.clone(),
                 from_name: held.from_name.clone(),
-                to: "@company".into(),
-                kind: Kind::Message,
+                to: to.clone(),
+                kind: held.kind.unwrap_or(Kind::Message),
                 subject: held.subject.clone(),
                 body: held.body.clone(),
-                reply_to: None,
-                task: None,
+                reply_to: held.reply_to.clone(),
+                task: held.task.clone(),
                 interrupt: false,
             },
         )?;
-        n += 1;
     }
-    Ok(n)
+    Ok(boxes.len())
 }
 
 /// Who a question or report from `run` goes to: whoever handed the work out, if one of its runs
@@ -234,7 +318,9 @@ pub fn ask(company: &Company, run: &Run, subject: String, body: String, live: Li
 }
 
 /// Answers message `id`: back to its sender (its run if still live, else its worker's next run,
-/// else you).
+/// else you). A dispatch answering a message delivered to its own mailbox needs no approval for
+/// that one answer, wherever the asker is; a second answer, or any other message, follows the
+/// usual rule ([`needs_approval`]).
 pub fn reply(company: &Company, sender: &Sender, id: &str, body: String, live: Live) -> Result<Sent, String> {
     let original = mail::find(&company.path, id).ok_or_else(|| format!("There is no message {id}."))?;
     let to = match original.from.strip_prefix("dispatch:").and_then(|n| n.parse::<u32>().ok()) {
@@ -250,12 +336,17 @@ pub fn reply(company: &Company, sender: &Sender, id: &str, body: String, live: L
     } else {
         format!("Re: {}", original.subject)
     };
-    send(
-        company,
-        sender,
-        Message { to: &to, kind: Kind::Reply, subject, body, reply_to: Some(original.id), task: original.task, interrupt: false },
-        live,
-    )
+    let mine = sender.run().is_some_and(|me| {
+        mail::is_in(&company.path, &original, &Mailbox::Dispatch(me.n))
+            || me.worker.as_ref().is_some_and(|worker| mail::is_in(&company.path, &original, &Mailbox::Worker(worker.clone())))
+    });
+    let free = (mine && !original.answered).then(|| Mailbox::parse(&to)).flatten();
+    let message = Message { to: &to, kind: Kind::Reply, subject, body, reply_to: Some(original.id.clone()), task: original.task.clone(), interrupt: false };
+    let sent = send_to(company, sender, message, live, free.as_ref())?;
+    if free.is_some() && matches!(sent, Sent::Posted(_)) {
+        mail::mark_answered(&original)?;
+    }
+    Ok(sent)
 }
 
 /// What `done` did.
@@ -377,5 +468,144 @@ mod tests {
         // A loop in reports_to can't hang it.
         let odd = run(&company, 3, "sam", Some("sam"));
         assert_eq!(upward(&company, &odd, &[]), GOD);
+    }
+
+    /// A live run of `worker` under `goal`, saved in project `p`.
+    fn saved(company: &Company, n: u32, worker: &str, goal: Option<u32>) -> Run {
+        let project = company.path.join("projects/p");
+        std::fs::create_dir_all(project.join("sessions/runs")).unwrap();
+        let mut run = run(company, n, worker, None);
+        run.goal = goal;
+        run.file = project.join(format!("sessions/runs/{n}.toml"));
+        dispatch::save(&run).unwrap();
+        run
+    }
+
+    fn note<'a>(to: &'a str, body: &str) -> Message<'a> {
+        Message { to, kind: Kind::Message, subject: "s".into(), body: body.into(), reply_to: None, task: None, interrupt: false }
+    }
+
+    #[test]
+    fn an_agent_needs_approval_to_reach_past_its_goal() {
+        let (_dir, company) = company();
+        let sam = saved(&company, 1, "sam", Some(1));
+        let fern = saved(&company, 2, "fern", Some(1));
+        let other = saved(&company, 3, "kit", Some(2));
+        let live = vec![sam.session_file.clone(), fern.session_file.clone(), other.session_file.clone()];
+        let from_sam = Sender::Run(Box::new(sam.clone()));
+
+        // @all under its own goal: straight through, to Fern only.
+        let Sent::Posted(posted) = send(&company, &from_sam, note("@all", "hi"), &live).unwrap() else { panic!("held") };
+        assert_eq!(posted.iter().map(|(mailbox, _)| mailbox.clone()).collect::<Vec<_>>(), vec![Mailbox::Dispatch(2)]);
+        // @project reaches Kit's run under another goal: held for approval, nothing posted.
+        assert!(matches!(send(&company, &from_sam, note("@project:p", "hi"), &live).unwrap(), Sent::Approval(_)));
+        assert!(mail::waiting(&company.path, &Mailbox::Dispatch(3)).is_empty());
+        // So is a direct message to it.
+        assert!(matches!(send(&company, &from_sam, note("dispatch:3", "hi"), &live).unwrap(), Sent::Approval(_)));
+        // Up the line (Fern is Sam's manager) and you: free, whatever the goal.
+        let mut sam_no_goal = sam.clone();
+        sam_no_goal.goal = None;
+        let free = Sender::Run(Box::new(sam_no_goal));
+        assert!(matches!(send(&company, &free, note("worker:fern", "q"), &live).unwrap(), Sent::Posted(_)));
+        assert!(matches!(send(&company, &free, note("GOD", "q"), &live).unwrap(), Sent::Posted(_)));
+        // @company from an agent always waits; from you it doesn't.
+        assert!(matches!(send(&company, &from_sam, note("@company", "x"), &live).unwrap(), Sent::Approval(_)));
+        assert!(matches!(send(&company, &Sender::You, note("@company", "x"), &live).unwrap(), Sent::Posted(_)));
+
+        // An agent interrupts one session at a time.
+        let mut loud = note("@project:p", "stop");
+        loud.interrupt = true;
+        assert!(send(&company, &from_sam, loud, &live).unwrap_err().contains("one session at a time"));
+        let mut one = note("dispatch:2", "stop");
+        one.interrupt = true;
+        assert!(matches!(send(&company, &from_sam, one, &live).unwrap(), Sent::Posted(_)));
+
+        // Approved, the held message goes to just the mailboxes it named.
+        let held = crate::approval::list(&company.path).into_iter().find(|item| item.title.starts_with("Message @project:p")).unwrap();
+        let n = send_held(&company, held.mail.as_ref().unwrap(), &live).unwrap();
+        assert_eq!(n, 2);
+        let released = mail::waiting(&company.path, &Mailbox::Dispatch(3));
+        assert_eq!(released.iter().filter(|mail| mail.to == "@project:p" && mail.from == "dispatch:1").count(), 1);
+    }
+
+    #[test]
+    fn too_many_messages_a_minute_wait_for_approval() {
+        let (_dir, company) = company();
+        let sam = saved(&company, 1, "sam", Some(1));
+        let fern = saved(&company, 2, "fern", Some(1));
+        let live = vec![sam.session_file.clone(), fern.session_file.clone()];
+        let from_sam = Sender::Run(Box::new(sam));
+        for _ in 0..RATE_PER_MINUTE {
+            assert!(matches!(send(&company, &from_sam, note("dispatch:2", "ping"), &live).unwrap(), Sent::Posted(_)));
+        }
+        assert!(matches!(send(&company, &from_sam, note("dispatch:2", "ping"), &live).unwrap(), Sent::Approval(_)));
+        // You are never limited.
+        assert!(matches!(send(&company, &Sender::You, note("dispatch:2", "ping"), &live).unwrap(), Sent::Posted(_)));
+    }
+
+    #[test]
+    fn one_free_answer_to_a_message_in_its_own_mailbox() {
+        let (_dir, company) = company();
+        let sam = saved(&company, 1, "sam", Some(1));
+        let kit = saved(&company, 3, "kit", Some(2));
+        let live = vec![sam.session_file.clone(), kit.session_file.clone()];
+        // Kit (another goal) asked Sam something; it was approved and delivered.
+        let asked = mail::post(
+            &company.path,
+            &Mailbox::Dispatch(1),
+            NewMail {
+                from: "dispatch:3".into(),
+                from_name: "KIT".into(),
+                to: "dispatch:1".into(),
+                kind: Kind::Question,
+                subject: "Port?".into(),
+                body: "Which port?".into(),
+                reply_to: None,
+                task: None,
+                interrupt: false,
+            },
+        )
+        .unwrap();
+        let from_sam = Sender::Run(Box::new(sam));
+        // One answer goes straight back to Kit.
+        let Sent::Posted(posted) = reply(&company, &from_sam, &asked.id, "8080".into(), &live).unwrap() else { panic!("held") };
+        assert_eq!(posted[0].0, Mailbox::Dispatch(3));
+        assert!(mail::find(&company.path, &asked.id).unwrap().answered);
+        // A second answer to the same message, or a plain send to Kit, follows the usual rule.
+        assert!(matches!(reply(&company, &from_sam, &asked.id, "or 9090".into(), &live).unwrap(), Sent::Approval(_)));
+        assert!(matches!(send(&company, &from_sam, note("dispatch:3", "also"), &live).unwrap(), Sent::Approval(_)));
+        // A message that wasn't delivered to Sam gives no free answer.
+        let elsewhere = mail::post(
+            &company.path,
+            &Mailbox::God,
+            NewMail {
+                from: "dispatch:3".into(),
+                from_name: "KIT".into(),
+                to: "GOD".into(),
+                kind: Kind::Question,
+                subject: String::new(),
+                body: "?".into(),
+                reply_to: None,
+                task: None,
+                interrupt: false,
+            },
+        )
+        .unwrap();
+        assert!(matches!(reply(&company, &from_sam, &elsewhere.id, "!".into(), &live).unwrap(), Sent::Approval(_)));
+    }
+
+    #[test]
+    fn an_unregistered_agent_reaches_only_you_and_never_speaks_as_you() {
+        let (_dir, company) = company();
+        let sam = saved(&company, 1, "sam", Some(1));
+        let live = vec![sam.session_file.clone()];
+        let Sent::Posted(posted) = send(&company, &Sender::Unregistered, note("GOD", "hello"), &live).unwrap() else { panic!("held") };
+        assert_eq!(posted[0].1.from_name, UNREGISTERED);
+        assert_ne!(posted[0].1.from, GOD);
+        for to in ["dispatch:1", "@company", "@project:p", "worker:sam"] {
+            assert!(matches!(send(&company, &Sender::Unregistered, note(to, "x"), &live).unwrap(), Sent::Approval(_)), "{to}");
+        }
+        let held = crate::approval::list(&company.path);
+        assert!(held.iter().all(|item| item.mail.as_ref().is_some_and(|mail| mail.from_name == UNREGISTERED)));
     }
 }

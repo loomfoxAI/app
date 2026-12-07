@@ -147,8 +147,8 @@ pub struct Hire {
     pub why: String,
 }
 
-/// A message to every running session (`send --to @company` from an agent), held until you
-/// approve it.
+/// A message from an agent held until you approve it: one that reaches past its goal, goes to
+/// everyone, comes too fast, or comes from an agent session Loomfox doesn't know.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HeldMail {
     pub from: String,
@@ -157,6 +157,19 @@ pub struct HeldMail {
     pub subject: String,
     #[serde(default)]
     pub body: String,
+    /// The handle it was sent to (`@company` when missing: the first held messages).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub to: String,
+    /// The mailboxes it goes to (handles), as resolved when it was sent. Empty: every running
+    /// session at the time you approve.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boxes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<crate::mail::Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 /// The front matter, as stored.

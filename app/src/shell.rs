@@ -656,6 +656,34 @@ impl Shell {
                 None
             },
         };
+        // Every agent tab is a dispatch, as with `loomfox task start --agent`: a number other
+        // sessions can mail, and (with a worker) a private copy of its memory. Its mail then
+        // comes from a known sender rather than an unregistered agent.
+        if let (Launch::Agent(spec), Some(record)) = (&launch, &record) {
+            let core_project = loomfox_core::Project::open(&project.path);
+            let started = loomfox_core::dispatch::start(
+                &company.path,
+                loomfox_core::dispatch::NewRun {
+                    project: &core_project,
+                    task: row.task.as_ref().map(|task| task.id.clone().unwrap_or_else(|| task.key.clone())),
+                    worker: tab_fox.clone(),
+                    by: Some(loomfox_core::fox::GOD.to_string()),
+                    goal: row.task.as_ref().and_then(|task| task.goal),
+                    agent: spec.id.clone(),
+                    session_id: record.file.id.clone(),
+                    session_file: record.file.path.clone(),
+                },
+            );
+            match started {
+                Ok(run) => {
+                    env.insert("LOOMFOX_DISPATCH".to_string(), run.n.to_string());
+                    if let Some(memory) = &run.memory {
+                        env.insert("LOOMFOX_MEMORY".to_string(), memory.to_string_lossy().into_owned());
+                    }
+                },
+                Err(error) => eprintln!("loomfox: the tab wasn't recorded as a dispatch: {error}"),
+            }
+        }
         // The worker's model, instructions and connectors, ahead of the agent's own arguments.
         let mut launch = launch;
         if let (Launch::Agent(spec), Some(fox)) = (&mut launch, &tab_fox) {

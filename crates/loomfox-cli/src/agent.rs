@@ -458,7 +458,7 @@ pub fn launch_agent(
     // a private copy of the worker's memory, merged back at `done`.
     let by = crate::orchestrate::sender(here).ok().and_then(|sender| match sender {
         loomfox_core::orchestrate::Sender::Run(run) => run.worker,
-        loomfox_core::orchestrate::Sender::You => None,
+        loomfox_core::orchestrate::Sender::Unregistered | loomfox_core::orchestrate::Sender::You => None,
     });
     let run = dispatch::start(
         &here.company.path,
