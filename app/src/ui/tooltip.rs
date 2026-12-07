@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::time::{Duration, Instant};
+
 use gpui::{
     anchored, canvas, deferred, div, point, prelude::*, px, AnyElement, App, Bounds, ElementId,
     FontWeight, Hsla, PathBuilder, Pixels, Point, SharedString, Window,
@@ -6,7 +9,20 @@ use gpui::{
 use crate::theme::ActiveTheme;
 use crate::ui::popover::{animate_overlay, placement, Align, Presence, Side, Transition, SLIDE_IN};
 
-/// A short label shown next to its trigger while the pointer is over it.
+/// How long the pointer rests on a trigger before its label shows (Radix's `delayDuration` is
+/// 700ms; a little quicker suits an app full of icon buttons).
+const OPEN_DELAY: Duration = Duration::from_millis(450);
+/// Moving from one trigger to the next within this long shows the next label at once, so
+/// running along a row of icons doesn't wait at each one (Radix's `skipDelayDuration`).
+const SKIP_DELAY: Duration = Duration::from_millis(300);
+
+thread_local! {
+    /// When a label last closed because the pointer left its trigger.
+    static LAST_CLOSED: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// A short label shown next to its trigger while the pointer rests on it. A press hides it
+/// until the pointer leaves, so it never sits over what the click opened.
 ///
 /// GPUI's built-in `.tooltip()` places the label at the cursor; this one sits on a fixed side of
 /// the trigger like shadcn's.
@@ -24,6 +40,12 @@ pub struct Tooltip {
 #[derive(Default)]
 struct TooltipState {
     hovered: bool,
+    /// Shown: the pointer rested long enough, or came straight from another label.
+    open: bool,
+    /// Pressed since the pointer came in: hidden until it leaves.
+    dismissed: bool,
+    /// Counts entries, so the open timer of an earlier one does nothing.
+    entry: u64,
     trigger_bounds: Option<Bounds<Pixels>>,
     /// Keeps the label up while it fades out.
     presence: Presence,
@@ -63,7 +85,7 @@ impl RenderOnce for Tooltip {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = window.use_keyed_state(self.id.clone(), cx, |_, _| TooltipState::default());
         let (trigger_bounds, frame) = state.update(cx, |state, cx| {
-            let frame = state.presence.update(state.hovered, Transition::POPOVER, window, cx);
+            let frame = state.presence.update(state.open && !state.dismissed, Transition::POPOVER, window, cx);
             (state.trigger_bounds, frame)
         });
         let theme = cx.theme();
@@ -125,13 +147,49 @@ impl RenderOnce for Tooltip {
         });
 
         let hover_state = state.clone();
+        let press_state = state.clone();
         let trigger = div()
             .id("tooltip-trigger")
             .on_hover(move |hovered, _, cx| {
                 hover_state.update(cx, |state, cx| {
                     state.hovered = *hovered;
+                    if *hovered {
+                        state.entry += 1;
+                        let quick = LAST_CLOSED.get().is_some_and(|at| at.elapsed() < SKIP_DELAY);
+                        if quick {
+                            state.open = true;
+                        } else {
+                            let entry = state.entry;
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(OPEN_DELAY).await;
+                                let _ = this.update(cx, |state, cx| {
+                                    if state.hovered && state.entry == entry {
+                                        state.open = true;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    } else {
+                        if state.open && !state.dismissed {
+                            LAST_CLOSED.set(Some(Instant::now()));
+                        }
+                        state.open = false;
+                        state.dismissed = false;
+                    }
                     cx.notify();
                 });
+            })
+            // Seen before the trigger's own handler, which may stop the event going further.
+            .capture_any_mouse_down(move |_, _, cx| {
+                press_state.update(cx, |state, cx| {
+                    state.dismissed = true;
+                    state.open = false;
+                    cx.notify();
+                });
+                // The next label waits its delay again.
+                LAST_CLOSED.set(None);
             })
             .children(self.trigger);
 
