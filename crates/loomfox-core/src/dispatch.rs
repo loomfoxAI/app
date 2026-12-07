@@ -188,6 +188,59 @@ pub fn find_session(loomfox: &crate::Loomfox, session_file: &Path) -> Option<(cr
     None
 }
 
+/// Removes the records of runs that ended more than `days` ago: `runs/{n}.toml` and its memory
+/// snapshot and copy. A run whose memory clash isn't settled stays. Numbers are never reused (the
+/// claims in `.dispatches/` stay), and session files stay: Spend reads them. Returns how many.
+pub fn trim_ended(company: &crate::Company, days: u64) -> usize {
+    let cutoff = crate::time::now_secs().saturating_sub(days * 86_400);
+    let mut removed = 0;
+    for run in list(company) {
+        let old = run.ended.as_deref().and_then(crate::time::parse_rfc3339).is_some_and(|at| at < cutoff);
+        if !old || run.memory_conflict.is_some() {
+            continue;
+        }
+        let Some(dir) = run.file.parent() else { continue };
+        if std::fs::remove_file(&run.file).is_ok() {
+            removed += 1;
+        }
+        for file in [&run.memory_base, &run.memory].into_iter().flatten() {
+            if file.parent() == Some(dir) {
+                let _ = std::fs::remove_file(file);
+            }
+        }
+    }
+    removed
+}
+
+/// A tab's view of its session's mailbox, cheap to ask every few seconds: the run is looked up
+/// once (and again only when the `runs/` folder changes); between changes only `new/` is counted.
+#[derive(Debug, Default)]
+pub struct MailWatch {
+    runs_changed: Option<std::time::SystemTime>,
+    found: Option<(PathBuf, u32, bool)>,
+}
+
+impl MailWatch {
+    /// Messages waiting for the session in `session_file`; 0 when it isn't a running dispatch.
+    pub fn waiting(&mut self, session_file: &Path) -> usize {
+        let runs = session_file.parent().map(|dir| dir.join("runs"));
+        let changed = runs.as_deref().and_then(|dir| std::fs::metadata(dir).ok()?.modified().ok());
+        if changed.is_none() || changed != self.runs_changed {
+            self.runs_changed = changed;
+            self.found = by_session_file(session_file).map(|(company, run)| (company, run.n, run.ended.is_some()));
+        }
+        match &self.found {
+            Some((company, n, false)) => crate::mail::waiting_count(company, &crate::mail::Mailbox::Dispatch(*n)),
+            _ => 0,
+        }
+    }
+
+    /// Whether the session is a dispatch still running, as last looked up.
+    pub fn is_dispatch(&self) -> bool {
+        matches!(self.found, Some((_, _, false)))
+    }
+}
+
 /// The run and its company for a session file, found from the file's own folder
 /// (`companies/{co}/projects/{p}/sessions/`), so a hook needs no Loomfox root. None for a
 /// session that isn't a dispatch.
@@ -285,4 +338,92 @@ pub fn resolve_conflict(company: &Path, run: &mut Run, keep_run: bool) -> Result
     }
     let _ = std::fs::remove_file(file);
     save(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::{Kind, Mailbox, NewMail, post};
+
+    fn fixture() -> (tempfile::TempDir, crate::Company, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("companies/co");
+        let sessions = company.join("projects/p/sessions");
+        std::fs::create_dir_all(sessions.join("runs")).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
+        (dir, crate::Company::open(&company).unwrap(), sessions)
+    }
+
+    fn saved(sessions: &Path, n: u32, ended: Option<&str>, conflict: bool) -> Run {
+        let file = sessions.join(format!("s{n}.jsonl"));
+        std::fs::write(&file, "").unwrap();
+        let runs = sessions.join("runs");
+        let base = runs.join(format!("{n}.memory-base.md"));
+        std::fs::write(&base, "").unwrap();
+        let run = Run {
+            n,
+            project: "p".into(),
+            task: None,
+            worker: Some("sam".into()),
+            by: None,
+            goal: None,
+            agent: "claude".into(),
+            session_id: format!("s{n}"),
+            session_file: file,
+            started: String::new(),
+            ended: ended.map(str::to_string),
+            memory_base: Some(base),
+            memory: None,
+            memory_conflict: conflict.then(|| runs.join(format!("{n}.conflict.md"))),
+            file: runs.join(format!("{n}.toml")),
+        };
+        save(&run).unwrap();
+        run
+    }
+
+    #[test]
+    fn only_old_settled_runs_are_trimmed() {
+        let (_dir, company, sessions) = fixture();
+        let old = saved(&sessions, 1, Some("2020-01-01T00:00:00Z"), false);
+        let clash = saved(&sessions, 2, Some("2020-01-01T00:00:00Z"), true);
+        let recent = saved(&sessions, 3, Some(&crate::time::now()), false);
+        let running = saved(&sessions, 4, None, false);
+        assert_eq!(trim_ended(&company, 90), 1);
+        assert!(!old.file.exists() && !old.memory_base.as_ref().unwrap().exists());
+        assert!(old.session_file.exists(), "Spend still reads the session");
+        for kept in [&clash, &recent, &running] {
+            assert!(kept.file.exists());
+        }
+    }
+
+    #[test]
+    fn a_tab_counts_its_mail_and_notices_its_run_ending() {
+        let (_dir, company, sessions) = fixture();
+        let mut run = saved(&sessions, 5, None, false);
+        let mut watch = MailWatch::default();
+        assert_eq!(watch.waiting(&run.session_file), 0);
+        assert!(watch.is_dispatch());
+        let mail = || NewMail {
+            from: "GOD".into(),
+            from_name: "You".into(),
+            to: "dispatch:5".into(),
+            kind: Kind::Message,
+            subject: String::new(),
+            body: "hi".into(),
+            reply_to: None,
+            task: None,
+            interrupt: false,
+        };
+        post(&company.path, &Mailbox::Dispatch(5), mail()).unwrap();
+        post(&company.path, &Mailbox::Dispatch(5), mail()).unwrap();
+        assert_eq!(watch.waiting(&run.session_file), 2);
+        // The run ends: saving its record changes runs/, and the tab stops counting.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        run.ended = Some(crate::time::now());
+        save(&run).unwrap();
+        assert_eq!(watch.waiting(&run.session_file), 0);
+        assert!(!watch.is_dispatch());
+        // A session that isn't a dispatch.
+        assert_eq!(MailWatch::default().waiting(&sessions.join("other.jsonl")), 0);
+    }
 }

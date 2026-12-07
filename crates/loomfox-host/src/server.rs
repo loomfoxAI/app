@@ -38,6 +38,8 @@ struct Session {
     /// When someone last typed into it. Typing arrives as `TAKE` then `INPUT` from one client;
     /// an `INPUT` alone is the terminal answering the program's queries.
     last_typed: Instant,
+    /// The same, as a wall-clock time (None until someone types), to compare with turn ends.
+    typed_at: Option<std::time::SystemTime>,
     /// The client whose `TAKE` was its last frame for this session: its next `INPUT` is typing.
     taking: Option<u64>,
 }
@@ -199,7 +201,11 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
                 .values()
                 .map(|session| {
                     let idle = session.last_typed.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                    Info { input_idle_ms: Some(idle), ..session.info.clone() }.to_json()
+                    let typed_at = session
+                        .typed_at
+                        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |at| at.as_millis().min(u64::MAX as u128) as u64);
+                    Info { input_idle_ms: Some(idle), last_input_ms: Some(typed_at), ..session.info.clone() }.to_json()
                 })
                 .collect();
             let _ = sender.send(Frame::json(kind::SESSIONS, 0, &Value::Array(list)));
@@ -223,6 +229,7 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
                     if session.taking == Some(client) {
                         session.taking = None;
                         session.last_typed = Instant::now();
+                        session.typed_at = Some(std::time::SystemTime::now());
                     }
                     session.input.as_ref()?.try_clone().ok()
                 });
@@ -283,7 +290,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
     guard.next_id += 1;
     let id = guard.next_id;
     let info =
-        Info { id, pid, program: spec.program.clone(), size, exited: None, meta: request["meta"].clone(), input_idle_ms: None };
+        Info { id, pid, program: spec.program.clone(), size, exited: None, meta: request["meta"].clone(), input_idle_ms: None, last_input_ms: None };
     reply(json!({ "info": info.to_json() }));
     guard.sessions.insert(
         id,
@@ -296,6 +303,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
             active: Some(client),
             killed: false,
             last_typed: Instant::now(),
+            typed_at: None,
             taking: None,
         },
     );

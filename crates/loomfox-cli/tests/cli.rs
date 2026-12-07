@@ -925,6 +925,8 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     assert_eq!((question["type"].as_str(), question["from_name"].as_str()), (Some("question"), Some("Sora")));
     let id = question["id"].as_str().unwrap();
     assert_eq!(env.json(&["reply", "--id", id, "--body", "Cream."])["to"], serde_json::json!(["dispatch:2"]));
+    let left = env.json(&["inbox"]);
+    assert!(!left["messages"].as_array().unwrap().iter().any(|mail| mail["id"] == id), "answered: off your list");
     assert!(env.fails(&["ask", "--body", "hi"], 1).contains("session started on a task"));
 
     // done: ren's memory copy and MEMORY.md both changed, on different lines: merged cleanly.

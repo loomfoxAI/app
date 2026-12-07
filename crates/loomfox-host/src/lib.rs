@@ -120,6 +120,10 @@ pub struct Info {
     /// `loomfox agent send`, but not the terminal's own answers or mail typed in with `INJECT`.
     /// None from a host too old to say.
     pub input_idle_ms: Option<u64>,
+    /// When someone last typed into it, in ms since the Unix epoch; `Some(0)` if nobody has.
+    /// Compared with the agent's last turn end: typing after it is a draft not yet sent. None
+    /// from a host too old to say.
+    pub last_input_ms: Option<u64>,
 }
 
 impl Info {
@@ -132,6 +136,7 @@ impl Info {
             "exited": self.exited.map(|code| json!({ "code": code })),
             "meta": self.meta,
             "input_idle_ms": self.input_idle_ms,
+            "last_input_ms": self.last_input_ms,
         })
     }
 
@@ -148,6 +153,7 @@ impl Info {
             exited,
             meta: value["meta"].clone(),
             input_idle_ms: value["input_idle_ms"].as_u64(),
+            last_input_ms: value["last_input_ms"].as_u64(),
         })
     }
 }
@@ -212,11 +218,14 @@ mod tests {
             exited: Some(None),
             meta: json!({ "launch": "shell", "fox": "ren" }),
             input_idle_ms: Some(1500),
+            last_input_ms: Some(1_765_000_000_000),
         };
         // An older host says nothing: unknown, never "idle".
         let mut old = info.to_json();
         old.as_object_mut().unwrap().remove("input_idle_ms");
+        old.as_object_mut().unwrap().remove("last_input_ms");
         assert_eq!(Info::from_json(&old).unwrap().input_idle_ms, None);
+        assert_eq!(Info::from_json(&old).unwrap().last_input_ms, None);
         assert_eq!(Info::from_json(&info.to_json()), Some(info.clone()));
         let running = Info { exited: None, ..info.clone() };
         assert_eq!(Info::from_json(&running.to_json()), Some(running));
@@ -306,6 +315,8 @@ mod tests {
             let idle = |host: &Arc<Host>| host.list().unwrap().into_iter().find(|s| s.id == info.id).unwrap().input_idle_ms;
             std::thread::sleep(Duration::from_millis(300));
             assert!(idle(&app).unwrap() >= 250, "a fresh session has had nobody typing");
+            let typed_at = |host: &Arc<Host>| host.list().unwrap().into_iter().find(|s| s.id == info.id).unwrap().last_input_ms;
+            assert_eq!(typed_at(&app), Some(0));
 
             // Mail typed in by `loomfox` reaches the program without counting as typing.
             let other = connect(&dir);
@@ -313,11 +324,15 @@ mod tests {
             other.inject(info.id, b"mail\r").unwrap();
             wait_for("the injected line", || screen(&terminal).contains("got-mail"));
             assert!(idle(&app).unwrap() >= 250);
+            assert_eq!(typed_at(&app), Some(0));
 
             // A person typing in the app resets it.
             terminal.write(b"me\r".to_vec());
             wait_for("the typed line", || screen(&terminal).contains("got-me"));
             assert!(u128::from(idle(&app).unwrap()) < crate::wake::QUIET_FOR.as_millis());
+            let typed_at = app.list().unwrap().into_iter().find(|s| s.id == info.id).unwrap().last_input_ms.unwrap();
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+            assert!(typed_at > 0 && now - typed_at < 5_000, "the host says when the typing was");
             terminal.kill();
         }
 

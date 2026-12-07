@@ -198,10 +198,12 @@ pub(super) enum InboxFilter {
     Questions,
     Budgets,
     Decided,
+    /// Mail to you and the task chats: read and unread, newest first.
+    Messages,
 }
 
 impl InboxFilter {
-    pub(super) const ALL: [Self; 5] = [Self::All, Self::Approvals, Self::Questions, Self::Budgets, Self::Decided];
+    pub(super) const ALL: [Self; 6] = [Self::All, Self::Approvals, Self::Questions, Self::Budgets, Self::Decided, Self::Messages];
 
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -210,6 +212,7 @@ impl InboxFilter {
             Self::Questions => "Questions",
             Self::Budgets => "Budgets",
             Self::Decided => "Decided",
+            Self::Messages => "Messages",
         }
     }
 }
@@ -225,6 +228,8 @@ pub(super) struct CompaniesUi {
     pub stop: Option<RunView>,
     /// Request changes: the approval and its note.
     pub changes: Option<(u32, Entity<TextInput>)>,
+    /// Answering a message to you: the message and the answer being written.
+    pub answer: Option<(loomfox_core::mail::Mail, Entity<TextInput>)>,
     /// The last action's error, shown on the page.
     pub error: Option<String>,
     /// The CEO's proposed hires unchecked on Home, by approval number.
@@ -338,6 +343,10 @@ fn signal_group(pid: u32, paused: bool) {
 pub(super) enum Need<'a> {
     Approval(&'a Approval),
     Question(&'a RunView),
+    /// A message to you from a worker's session: a question, a message, a reply or a done report.
+    Mail(&'a loomfox_core::mail::Mail),
+    /// A run's memory changes clash with another run's.
+    Memory(&'a loomfox_core::dispatch::Run),
     Budget(&'a FoxView),
 }
 
@@ -348,6 +357,8 @@ pub(super) fn needs(company: &CompanyView, now: u64) -> Vec<Need<'_>> {
     waiting.sort_by_key(|item| item.n);
     out.extend(waiting.into_iter().map(Need::Approval));
     out.extend(company.home.runs.iter().filter(|run| run.needs_you).map(Need::Question));
+    out.extend(company.home.mail.iter().map(Need::Mail));
+    out.extend(company.home.conflicts.iter().map(Need::Memory));
     out.extend(company.profiles.iter().filter(|fox| over_budget(fox)).map(Need::Budget));
     out
 }
@@ -356,7 +367,7 @@ impl Need<'_> {
     pub(super) fn filter(&self) -> InboxFilter {
         match self {
             Need::Approval(_) => InboxFilter::Approvals,
-            Need::Question(_) => InboxFilter::Questions,
+            Need::Question(_) | Need::Mail(_) | Need::Memory(_) => InboxFilter::Questions,
             Need::Budget(_) => InboxFilter::Budgets,
         }
     }
@@ -389,6 +400,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(page))
             .child(self.stop_dialog(theme, cx))
             .child(self.changes_dialog(theme, cx))
+            .child(self.answer_dialog(theme, cx))
             .child(self.org_dialogs(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
             .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
@@ -641,6 +653,33 @@ impl Shell {
                 let portrait = run.fox.as_deref().and_then(portrait_of);
                 (who.clone(), portrait, format!("Answer {who}: {ask}"), run_line(run, now), "Answer")
             },
+            Need::Mail(mail) => {
+                let who = mail_sender(mail);
+                let about = mail_about(mail);
+                let title = match mail.kind {
+                    MailKind::Question => format!("{who} asks: {about}"),
+                    MailKind::Done => format!("{who} finished: {about}"),
+                    MailKind::Reply => format!("{who} replied: {about}"),
+                    MailKind::Message => format!("{who}: {about}"),
+                };
+                let mut line = vec![first_line(&mail.body)];
+                if let Some(task) = &mail.task {
+                    line.push(task.clone());
+                }
+                let action = if mail.kind == MailKind::Done { "Mark read" } else { "Answer" };
+                (who, None, title, line.join(" · "), action)
+            },
+            Need::Memory(run) => {
+                let worker = run.worker.as_deref().unwrap_or_default();
+                let who = name_of(worker);
+                (
+                    who.clone(),
+                    portrait_of(worker),
+                    format!("Settle {who}'s memory"),
+                    format!("Run #{} changed the same lines as another run", run.n),
+                    "Settle",
+                )
+            },
             Need::Budget(fox) => {
                 let limit = limit_usd(fox).unwrap_or_default();
                 (
@@ -660,6 +699,12 @@ impl Shell {
         let (open, act): (Page, NeedAction) = match need {
             Need::Approval(item) => (Page::Approval(item.n), NeedAction::Approve(item.n)),
             Need::Question(run) => (Page::Home, NeedAction::Answer((*run).clone())),
+            Need::Mail(mail) if mail.kind == MailKind::Done => (Page::Inbox, NeedAction::Read((*mail).clone())),
+            Need::Mail(mail) => (Page::Inbox, NeedAction::Reply((*mail).clone())),
+            Need::Memory(run) => {
+                let worker = run.worker.clone().unwrap_or_default();
+                (Page::Worker(worker.clone()), NeedAction::Settle(worker))
+            },
             Need::Budget(fox) => {
                 (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), limit_usd(fox).unwrap_or_default()))
             },
@@ -680,8 +725,10 @@ impl Shell {
                     .child(probed(format!("{place}-act-{ix}"), button)),
             )
             .on_click(cx.listener(move |this, _, window, cx| match &open_action {
-                // A question's detail is its session.
-                NeedAction::Answer(_) => this.need_action(open_action.clone(), window, cx),
+                // A question's detail is its session; a message's is answering it.
+                NeedAction::Answer(_) | NeedAction::Reply(_) | NeedAction::Read(_) | NeedAction::Settle(_) => {
+                    this.need_action(open_action.clone(), window, cx)
+                },
                 _ => {
                     if matches!(open, Page::Worker(_)) {
                         this.co.worker_tab = 1;
@@ -739,7 +786,102 @@ impl Shell {
                 cx.notify();
             },
             NeedAction::Raise(id, limit) => self.raise_and_resume(&id, loomfox_core::usage::suggested_raise(limit), cx),
+            NeedAction::Reply(mail) => {
+                let input = cx.new(|cx| TextInput::new(cx).placeholder("Your answer"));
+                window.focus(&input.focus_handle(cx), cx);
+                self.co.answer = Some((mail, input));
+                cx.notify();
+            },
+            NeedAction::Read(mail) => {
+                loomfox_core::mail::mark_read(&mail);
+                self.reload(cx);
+                cx.notify();
+            },
+            NeedAction::Settle(worker) => {
+                self.co.worker_tab = 0;
+                self.go(Page::Worker(worker), cx);
+            },
         }
+    }
+
+    /// Sends your answer to the message being answered: to its sender's mailbox, typed in at
+    /// once if that session sits idle.
+    fn send_answer(&mut self, cx: &mut Context<Self>) {
+        let Some((mail, input)) = self.co.answer.clone() else { return };
+        let text = input.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            self.co.error = Some("Write your answer first.".into());
+            cx.notify();
+            return;
+        }
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        let result = loomfox_core::Company::open(&company).ok_or_else(|| "The company is gone.".to_string()).and_then(|view| {
+            loomfox_core::orchestrate::reply(
+                &view,
+                &loomfox_core::orchestrate::Sender::You,
+                &mail.id,
+                text,
+                &crate::shell::live_session_files(),
+            )
+        });
+        match result {
+            Ok(_) => {
+                self.co.answer = None;
+                self.co.error = None;
+                if let Some(dir) = crate::host::dir() {
+                    std::thread::spawn(move || crate::host::wake::deliver_all(&dir, &company, false));
+                }
+            },
+            Err(error) => self.co.error = Some(error),
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    fn answer_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.co.answer.is_some();
+        let (asked, input) = match &self.co.answer {
+            Some((mail, input)) => (Some(mail.clone()), Some(input.clone())),
+            None => (None, None),
+        };
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("answer-footer-", &bounds))
+            .child(Button::new("answer-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.co.answer = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("answer-send", "Send").on_click(cx.listener(|this, _, _, cx| this.send_answer(cx))));
+        let title = asked.as_ref().map(|mail| format!("Answer {}", mail_sender(mail))).unwrap_or_default();
+        Dialog::new("answer-mail", open)
+            .width(px(520.0))
+            .title(title)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.co.answer = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(asked.map(|mail| {
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .max_h(px(160.0))
+                            .overflow_hidden()
+                            .child(if mail.subject.is_empty() { mail.body.clone() } else { format!("{}\n\n{}", mail.subject, mail.body) })
+                    }))
+                    .children(input.map(|input| probed("answer-text", input))),
+            )
+            .footer(footer)
+            .into_any_element()
     }
 
     /// Decides approval `n` as you, from the app: a hire's worker is made able to work, or (on
@@ -1011,6 +1153,35 @@ pub(super) enum NeedAction {
     Approve(u32),
     Answer(RunView),
     Raise(String, f64),
+    /// Answer a message to you.
+    Reply(loomfox_core::mail::Mail),
+    /// Mark a done report read.
+    Read(loomfox_core::mail::Mail),
+    /// Open the worker whose memory changes clash.
+    Settle(String),
+}
+
+use loomfox_core::mail::Kind as MailKind;
+
+/// Who a message is from, as one line.
+pub(super) fn mail_sender(mail: &loomfox_core::mail::Mail) -> String {
+    let name = mail.from_name.split_whitespace().collect::<Vec<_>>().join(" ");
+    name.chars().take(60).collect()
+}
+
+/// A message's subject, else its first line.
+pub(super) fn mail_about(mail: &loomfox_core::mail::Mail) -> String {
+    if mail.subject.trim().is_empty() { first_line(&mail.body) } else { first_line(&mail.subject) }
+}
+
+/// The first line of `text`, cut to a row's length.
+pub(super) fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let mut cut: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        cut.push('…');
+    }
+    cut
 }
 
 /// "Fix the signup form's time zones · 4 min · $0.38 so far".

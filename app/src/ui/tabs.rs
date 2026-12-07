@@ -257,7 +257,10 @@ impl RenderOnce for Tabs {
             }
         });
 
+        // Each tab is probed as `{id}-{ix}` for the screenshot clicks.
+        let probe = format!("{}-", self.id);
         div()
+            .on_children_prepainted(move |bounds, _, _| crate::probe::record_all(&probe, &bounds))
             .id(self.id)
             .flex()
             .p(INSET)

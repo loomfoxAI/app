@@ -60,9 +60,11 @@ struct Session {
     reported: Option<SessionStatus>,
     detail: Option<String>,
     /// Messages from other agents waiting for this one (a dispatch's mailbox), and when that was
-    /// last looked at.
+    /// last looked at. The looking happens off the UI thread, one check at a time.
     waiting: usize,
     mail_checked: Option<Instant>,
+    watch: std::sync::Arc<std::sync::Mutex<loomfox_core::dispatch::MailWatch>>,
+    checking: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// How often a tab looks at its agent's mailbox.
@@ -140,6 +142,8 @@ impl TerminalView {
             detail: None,
             waiting: 0,
             mail_checked: None,
+            watch: Default::default(),
+            checking: Default::default(),
         });
         // The session host keeps the program running past this app (quit, update); without
         // one, the tab runs it itself. The shell's meta (the row's folder and fox) gains what
@@ -211,6 +215,8 @@ impl TerminalView {
             detail: None,
             waiting: 0,
             mail_checked: None,
+            watch: Default::default(),
+            checking: Default::default(),
         });
         let terminal = host.attach(info).map_err(|error| format!("Could not show {name}: {error}"));
         let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
@@ -375,11 +381,39 @@ impl TerminalView {
                 session.detail = detail;
             }
         }
-        if session.mail_checked.is_none_or(|at| at.elapsed() >= MAIL_CHECK) {
+        use std::sync::atomic::Ordering;
+        if session.mail_checked.is_none_or(|at| at.elapsed() >= MAIL_CHECK) && !session.checking.swap(true, Ordering::AcqRel) {
             session.mail_checked = Some(Instant::now());
-            let waiting = loomfox_core::orchestrate::waiting_for_session(&session.path);
-            changed |= waiting != session.waiting;
-            session.waiting = waiting;
+            let (watch, checking, path) = (session.watch.clone(), session.checking.clone(), session.path.clone());
+            let between_turns = matches!(session.reported, Some(SessionStatus::Ready | SessionStatus::Idle));
+            // Counted off the UI thread; mail that waited is typed in again once the agent is
+            // between turns and the keys have been quiet a while.
+            let check = cx.background_executor().spawn(async move {
+                let count = || watch.lock().map(|mut watch| watch.waiting(&path)).unwrap_or(0);
+                let mut waiting = count();
+                if waiting > 0
+                    && between_turns
+                    && let Some(dir) = crate::host::dir()
+                    && let crate::host::wake::Delivery::Typed(_) =
+                        crate::host::wake::deliver_after(&dir, &path, false, crate::host::wake::RETRY_QUIET)
+                {
+                    waiting = count();
+                }
+                checking.store(false, Ordering::Release);
+                waiting
+            });
+            cx.spawn(async move |this, cx| {
+                let waiting = check.await;
+                let _ = this.update(cx, |view, cx| {
+                    if let Some(session) = &mut view.session
+                        && session.waiting != waiting
+                    {
+                        session.waiting = waiting;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
         if changed {
             cx.notify();

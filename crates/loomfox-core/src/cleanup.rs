@@ -40,6 +40,39 @@ pub struct Rules {
     pub delete_history: bool,
     /// The one-time offer to turn on the merged rule was dismissed.
     pub offer_dismissed: bool,
+    /// Remove the records of runs that ended over [`RUN_LOG_DAYS`] ago.
+    pub trim_runs: bool,
+    /// Remove delivered mail older than [`MAIL_DAYS`].
+    pub trim_mail: bool,
+}
+
+/// How long an ended run's record is kept when trimming is on.
+pub const RUN_LOG_DAYS: u64 = 90;
+/// How long delivered mail is kept when trimming is on.
+pub const MAIL_DAYS: u64 = 30;
+
+/// What [`trim_records`] removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Trimmed {
+    pub runs: usize,
+    pub mail: usize,
+}
+
+/// Trims run records and delivered mail in every company, as far as the switches allow.
+pub fn trim_records(loomfox: &Loomfox, rules: &Rules) -> Trimmed {
+    let mut trimmed = Trimmed::default();
+    if !rules.trim_runs && !rules.trim_mail {
+        return trimmed;
+    }
+    for company in loomfox.globes().iter().flat_map(|globe| globe.companies()) {
+        if rules.trim_runs {
+            trimmed.runs += crate::dispatch::trim_ended(&company, RUN_LOG_DAYS);
+        }
+        if rules.trim_mail {
+            trimmed.mail += crate::mail::trim_delivered(&company.path, MAIL_DAYS);
+        }
+    }
+    trimmed
 }
 
 impl Default for Rules {
@@ -53,6 +86,8 @@ impl Default for Rules {
             trash_ignored: true,
             delete_history: false,
             offer_dismissed: false,
+            trim_runs: false,
+            trim_mail: false,
         }
     }
 }
@@ -69,6 +104,11 @@ impl Rules {
 
     pub fn any_on(&self) -> bool {
         Rule::ALL.iter().any(|rule| self.on(*rule))
+    }
+
+    /// A worktree rule or record trimming is on: the hourly check has something to do.
+    pub fn anything_on(&self) -> bool {
+        self.any_on() || self.trim_runs || self.trim_mail
     }
 }
 
@@ -536,7 +576,7 @@ impl Places {
 /// Whether any rule is on, Loomfox-wide or in a project's own rules: the hourly run only
 /// happens then.
 pub fn any_on_anywhere(loomfox: &Loomfox, rules: &Rules) -> bool {
-    rules.any_on()
+    rules.anything_on()
         || loomfox.globes().iter().flat_map(|globe| globe.companies()).any(|company| {
             company.projects().iter().any(|project| {
                 let setting = project_rules(&project.path);
@@ -790,6 +830,43 @@ pub fn human_bytes(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn record_trimming_follows_its_two_switches() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("globes/a/companies/co");
+        std::fs::create_dir_all(&company).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
+        let loomfox = Loomfox::open(dir.path()).unwrap();
+        let mail = crate::mail::post(
+            &company,
+            &crate::mail::Mailbox::God,
+            crate::mail::NewMail {
+                from: "dispatch:1".into(),
+                from_name: "Sam".into(),
+                to: "GOD".into(),
+                kind: crate::mail::Kind::Done,
+                subject: String::new(),
+                body: "done".into(),
+                reply_to: None,
+                task: None,
+                interrupt: false,
+            },
+        )
+        .unwrap();
+        let mut read = crate::mail::mark_read(&mail).unwrap();
+        read.at = "2020-01-01T00:00:00Z".into();
+        std::fs::write(&read.file, toml::to_string(&read).unwrap()).unwrap();
+        let mut rules = Rules::default();
+        assert_eq!(trim_records(&loomfox, &rules), Trimmed::default());
+        assert!(!any_on_anywhere(&loomfox, &rules));
+        rules.trim_mail = true;
+        assert!(any_on_anywhere(&loomfox, &rules));
+        assert_eq!(trim_records(&loomfox, &rules), Trimmed { runs: 0, mail: 1 });
+        // Old files without the switches still read.
+        let old: Rules = toml::from_str("merged = true\n").unwrap();
+        assert!(old.merged && !old.trim_runs && !old.trim_mail);
+    }
+
     use super::*;
     use crate::task::NewTask;
 

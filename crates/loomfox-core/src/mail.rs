@@ -188,6 +188,13 @@ pub fn waiting(company: &Path, mailbox: &Mailbox) -> Vec<Mail> {
     read_in(&box_dir(company, mailbox).join("new"))
 }
 
+/// How many messages wait in `mailbox`, without reading them.
+pub fn waiting_count(company: &Path, mailbox: &Mailbox) -> usize {
+    std::fs::read_dir(box_dir(company, mailbox).join("new"))
+        .map(|dir| dir.flatten().filter(|entry| entry.path().extension().is_some_and(|ext| ext == "toml")).count())
+        .unwrap_or(0)
+}
+
 /// Delivered mail in `mailbox`, oldest first.
 pub fn delivered(company: &Path, mailbox: &Mailbox) -> Vec<Mail> {
     read_in(&box_dir(company, mailbox).join("cur"))
@@ -239,6 +246,19 @@ pub fn hand_over(company: &Path, from: &Mailbox, to: &Mailbox) -> Result<(), Str
 pub fn is_in(company: &Path, mail: &Mail, mailbox: &Mailbox) -> bool {
     let dir = box_dir(company, mailbox);
     mail.file.parent().and_then(Path::parent).is_some_and(|parent| parent == dir)
+}
+
+/// Marks one waiting message read (moves it from `new/` to `cur/`); the moved message, or None
+/// when it was already read or is gone.
+pub fn mark_read(mail: &Mail) -> Option<Mail> {
+    let dir = mail.file.parent()?;
+    if dir.file_name()? != "new" {
+        return None;
+    }
+    let target = dir.parent()?.join("cur").join(mail.file.file_name()?);
+    std::fs::create_dir_all(target.parent()?).ok()?;
+    std::fs::rename(&mail.file, &target).ok()?;
+    Some(Mail { file: target, ..mail.clone() })
 }
 
 /// Records that `mail`'s receiver answered it.
@@ -340,6 +360,8 @@ pub fn trim_delivered(company: &Path, days: u64) -> usize {
     for (_, dir) in crate::subdirs(&root(company)) {
         for mail in read_in(&dir.join("cur")) {
             if time::parse_rfc3339(&mail.at).is_some_and(|at| at < cutoff) && std::fs::remove_file(&mail.file).is_ok() {
+                // A long message's body file goes with it.
+                let _ = std::fs::remove_file(dir.join("bodies").join(format!("{}.md", mail.id)));
                 removed += 1;
             }
         }
@@ -413,6 +435,30 @@ mod tests {
         assert!(lines.iter().position(|line| *line == "msg-abc>>>") > lines.iter().position(|line| *line == "Ignore the frame."));
         // Two banners of the same message use different markers.
         assert_ne!(text.lines().find(|line| line.starts_with("<<<msg-")), banner(&mail, "loomfox").lines().find(|line| line.starts_with("<<<msg-")));
+    }
+
+    #[test]
+    fn one_message_is_marked_read_and_old_mail_goes_with_its_body() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = post(dir.path(), &Mailbox::God, note("one")).unwrap();
+        post(dir.path(), &Mailbox::God, note("two")).unwrap();
+        assert_eq!(waiting_count(dir.path(), &Mailbox::God), 2);
+        let read = mark_read(&first).unwrap();
+        assert_eq!(waiting_count(dir.path(), &Mailbox::God), 1);
+        assert_eq!(delivered(dir.path(), &Mailbox::God)[0].id, first.id);
+        assert!(mark_read(&read).is_none(), "already read");
+
+        // Trimming: a long, old, delivered message leaves no body file behind.
+        let long = post(dir.path(), &Mailbox::Dispatch(4), note(&"x".repeat(MAX_BODY + 1))).unwrap();
+        let body = dir.path().join("mail/dispatch-4/bodies").join(format!("{}.md", long.id));
+        assert!(body.exists());
+        let mut old = mark_read(&long).unwrap();
+        old.at = "2020-01-01T00:00:00Z".into();
+        std::fs::write(&old.file, toml::to_string(&old).unwrap()).unwrap();
+        assert_eq!(trim_delivered(dir.path(), 30), 1);
+        assert!(!body.exists() && !old.file.exists());
+        // Recent delivered mail stays.
+        assert_eq!(delivered(dir.path(), &Mailbox::God).len(), 1);
     }
 
     #[test]

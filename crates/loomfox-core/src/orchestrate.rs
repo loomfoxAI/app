@@ -354,6 +354,10 @@ pub fn reply(company: &Company, sender: &Sender, id: &str, body: String, live: L
     if free.is_some() && matches!(sent, Sent::Posted(_)) {
         mail::mark_answered(&original)?;
     }
+    // Your answer settles the question: it leaves what waits on you.
+    if matches!(sender, Sender::You) && matches!(sent, Sent::Posted(_)) && mail::is_in(&company.path, &original, &Mailbox::God) {
+        mail::mark_read(&original);
+    }
     Ok(sent)
 }
 
@@ -621,6 +625,20 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(reply(&company, &from_sam, &elsewhere.id, "!".into(), &live).unwrap(), Sent::Approval(_)));
+    }
+
+    #[test]
+    fn your_answer_takes_the_question_off_your_list() {
+        let (_dir, company) = company();
+        let sam = saved(&company, 1, "sam", Some(1));
+        let live = vec![sam.session_file.clone()];
+        let Sent::Posted(asked) = ask(&company, &sam, "Port?".into(), "Which port?".into(), &live).unwrap() else { panic!("held") };
+        assert_eq!(asked[0].0, Mailbox::God);
+        assert_eq!(mail::waiting(&company.path, &Mailbox::God).len(), 1);
+        let Sent::Posted(answer) = reply(&company, &Sender::You, &asked[0].1.id, "8080".into(), &live).unwrap() else { panic!("held") };
+        assert_eq!(answer[0].0, Mailbox::Dispatch(1));
+        assert!(mail::waiting(&company.path, &Mailbox::God).is_empty());
+        assert_eq!(mail::delivered(&company.path, &Mailbox::God).len(), 1);
     }
 
     #[test]

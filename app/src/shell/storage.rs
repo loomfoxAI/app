@@ -79,7 +79,7 @@ impl Shell {
             }
             loop {
                 cx.background_executor().timer(EVERY).await;
-                let on = this.update(cx, |this, _| this.storage.any_on || this.cleanup_rules().any_on());
+                let on = this.update(cx, |this, _| this.storage.any_on || this.cleanup_rules().anything_on());
                 match on {
                     Ok(true) => {
                         if this.update(cx, |this, cx| this.run_cleanup(cx)).is_err() {
@@ -142,7 +142,9 @@ impl Shell {
             let loomfox = Loomfox::open(&root).map_err(|error| error.to_string())?;
             let rules = cleanup::rules(&root);
             let live = live_folders();
-            Ok::<_, String>(cleanup::run(&loomfox, &rules, live.as_deref(), &Places::from_env(), false))
+            let outcomes = cleanup::run(&loomfox, &rules, live.as_deref(), &Places::from_env(), false);
+            cleanup::trim_records(&loomfox, &rules);
+            Ok::<_, String>(outcomes)
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -366,7 +368,7 @@ impl Shell {
         let log = self.root.as_deref().map(cleanup::history).unwrap_or_default();
         let last = log.last().and_then(|last| loomfox_core::time::parse_rfc3339(&last.at));
         let now = loomfox_core::time::now_secs();
-        let any_on = rules.any_on() || self.storage.any_on;
+        let any_on = rules.anything_on() || self.storage.any_on;
         let when = if any_on {
             match last {
                 Some(last) => format!("Checks every hour while Loomfox is open. Last run {} ago.", super::home_work::ago(last, now)),
@@ -452,8 +454,30 @@ impl Shell {
 
         // Runs and agent history.
         let history_rows = vec![
-            disabled_row("Trim run logs after 90 days", "Comes with Orchestration.", theme),
-            disabled_row("Clear delivered mail after 30 days", "Comes with Orchestration.", theme),
+            switch_row(
+                "storage-trim-runs",
+                rules.trim_runs,
+                "Trim run logs after 90 days",
+                "The records of finished runs and their memory copies. Run numbers aren't reused, and a run whose memory you haven't settled stays.",
+                None,
+                theme,
+                cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change_rules(cx, |rules| rules.trim_runs = on);
+                }),
+            ),
+            switch_row(
+                "storage-trim-mail",
+                rules.trim_mail,
+                "Clear delivered mail after 30 days",
+                "Messages between workers and to you, once read. Unread mail always stays.",
+                None,
+                theme,
+                cx.listener(|this, on: &bool, _, cx| {
+                    let on = *on;
+                    this.change_rules(cx, |rules| rules.trim_mail = on);
+                }),
+            ),
             switch_row(
                 "storage-history",
                 rules.delete_history,

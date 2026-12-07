@@ -70,6 +70,7 @@ impl Shell {
         let count = |f: InboxFilter| match f {
             InboxFilter::All => all.len(),
             InboxFilter::Decided => company.home.approvals.iter().filter(|item| item.status.decided()).count(),
+            InboxFilter::Messages => company.home.mail.len(),
             _ => all.iter().filter(|need| need.filter() == f).count(),
         };
         let tabs = InboxFilter::ALL
@@ -82,7 +83,9 @@ impl Shell {
                 this.co.inbox = InboxFilter::ALL[*ix];
                 cx.notify();
             }));
-        let body = if filter == InboxFilter::Decided {
+        let body = if filter == InboxFilter::Messages {
+            self.messages(company, theme)
+        } else if filter == InboxFilter::Decided {
             let rows: Vec<AnyElement> = company
                 .home
                 .approvals
@@ -119,6 +122,59 @@ impl Shell {
                 .child(probed("inbox-tabs", tabs))
                 .child(body),
         )
+    }
+
+    /// Mail to you, read and unread, and the task chats' lines, newest first: what workers and
+    /// you have said, in one place. Unread mail is marked; answering it is in Needs you.
+    fn messages(&self, company: &CompanyView, theme: &Theme) -> AnyElement {
+        use super::companies::{first_line, mail_about, mail_sender};
+        let name_of = |id: &str| {
+            if id == GOD { "You".to_string() } else { company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string()) }
+        };
+        // (when, who, where, what, unread)
+        let mut lines: Vec<(String, String, String, String, bool)> = Vec::new();
+        for (mail, unread) in company.home.mail.iter().map(|mail| (mail, true)).chain(company.home.read_mail.iter().map(|mail| (mail, false))) {
+            let place = match &mail.task {
+                Some(task) => format!("to you · {task}"),
+                None => "to you".to_string(),
+            };
+            lines.push((mail.at.clone(), mail_sender(mail), place, mail_about(mail), unread));
+        }
+        for chat in &company.home.chats {
+            lines.push((chat.at.clone(), name_of(&chat.by), format!("{} · {}", chat.project, chat.task), first_line(&chat.text), false));
+        }
+        lines.sort_by(|a, b| b.0.cmp(&a.0));
+        if lines.is_empty() {
+            return quiet("No messages yet. What workers send you, and what's said on tasks, shows here.", theme);
+        }
+        let rows: Vec<AnyElement> = lines
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (at, who, place, what, unread))| {
+                let when = at.get(..16).map(|at| at.replace('T', " ")).unwrap_or_default();
+                probed_wide(
+                    format!("inbox-message-{ix}"),
+                    list_row(fox_badge(&who, None, 28.0), &what, &format!("{who} · {place} · {when}"), theme)
+                        .when(unread, |this| {
+                            this.child(div().flex_none().size(px(8.0)).rounded_full().bg(brand::fox_orange()))
+                        })
+                        .w_full(),
+                )
+            })
+            .collect();
+        card(rows, theme)
+    }
+
+    /// Settles run `n`'s memory clash: its version, or the one there now.
+    fn settle_memory(&mut self, n: u32, take_run: bool, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        let result = loomfox_core::Company::open(&company)
+            .and_then(|view| loomfox_core::dispatch::get(&view, n))
+            .ok_or_else(|| format!("Run #{n} is gone."))
+            .and_then(|mut run| loomfox_core::dispatch::resolve_conflict(&company, &mut run, take_run));
+        self.co.error = result.err();
+        self.reload(cx);
+        cx.notify();
     }
 
     fn decided_row(
@@ -477,10 +533,43 @@ impl Shell {
                 })
                 .collect();
             let skills: Vec<String> = fox.skills.iter().map(|(name, _)| name.clone()).collect();
+            // Memory changes from its runs that clash with another run's: you pick a side.
+            let clashes: Vec<AnyElement> = company
+                .home
+                .conflicts
+                .iter()
+                .filter(|run| run.worker.as_deref() == Some(&fox.id))
+                .enumerate()
+                .map(|(ix, run)| {
+                    let n = run.n;
+                    let pick = |id: &'static str, label: &'static str, n: u32, take_run: bool, cx: &mut Context<Self>| {
+                        probed(
+                            format!("{id}-{ix}"),
+                            Button::new((id, ix), label).variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                                cx.listener(move |this, _, _, cx| this.settle_memory(n, take_run, cx)),
+                            ),
+                        )
+                    };
+                    list_row(
+                        div().into_any_element(),
+                        &format!("Run #{} changed the same lines as another run", run.n),
+                        "Use this run's version of the memory, or keep the one there now.",
+                        theme,
+                    )
+                    .child(pick("worker-merge-run", "Use this run's", n, true, cx))
+                    .child(pick("worker-merge-keep", "Keep current", n, false, cx))
+                    .into_any_element()
+                })
+                .collect();
+            let clash_count = clashes.len();
             div()
                 .flex()
                 .flex_col()
                 .gap_4()
+                .when(clash_count > 0, |this| {
+                    this.child(heading("Edits to merge", Some(clash_count), None))
+                    .child(card(clashes, theme))
+                })
                 .child(heading("Now", None, None))
                 .child(if runs.is_empty() { quiet("Not running.", theme) } else { card(runs, theme) })
                 .child(heading("Tasks", Some(tasks.len()), None))

@@ -55,8 +55,9 @@ pub fn cleanup(command: CleanupCommand) -> Result<Out> {
                 ));
             }
             let outcomes = cleanup::run(&loomfox, &rules, live.as_deref(), &Places::from_env(), dry_run);
-            let text = if outcomes.is_empty() {
-                "Nothing to clear.".to_string()
+            let trimmed = if dry_run { cleanup::Trimmed::default() } else { cleanup::trim_records(&loomfox, &rules) };
+            let mut text = if outcomes.is_empty() {
+                "No worktrees to clear.".to_string()
             } else {
                 outcomes
                     .iter()
@@ -67,7 +68,16 @@ pub fn cleanup(command: CleanupCommand) -> Result<Out> {
                     .collect::<Vec<_>>()
                     .join("\n")
             };
-            Ok(Out::new(text, json!({ "dry_run": dry_run, "outcomes": outcomes })))
+            if trimmed.runs + trimmed.mail > 0 {
+                text.push_str(&format!(
+                    "\nRemoved {} old run record{} and {} old delivered message{}.",
+                    trimmed.runs,
+                    if trimmed.runs == 1 { "" } else { "s" },
+                    trimmed.mail,
+                    if trimmed.mail == 1 { "" } else { "s" },
+                ));
+            }
+            Ok(Out::new(text, json!({ "dry_run": dry_run, "outcomes": outcomes, "trimmed": trimmed })))
         },
     }
 }
