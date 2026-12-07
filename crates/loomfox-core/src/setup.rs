@@ -208,7 +208,6 @@ pub fn rc_has_block(rc: &Path) -> bool {
 /// symlinked rc file stays a symlink and its target gets the line; anything that isn't a file
 /// (a folder, a broken link) is refused.
 pub fn add_rc_block(rc: &Path, line: &str) -> Result<bool, String> {
-    use std::io::Write;
     if rc_has_block(rc) {
         return Ok(false);
     }
@@ -222,14 +221,16 @@ pub fn add_rc_block(rc: &Path, line: &str) -> Result<bool, String> {
     if let Some(dir) = rc.parent() {
         std::fs::create_dir_all(dir).map_err(|error| format!("Could not make {}: {error}", dir.display()))?;
     }
-    let existing = std::fs::read(rc).unwrap_or_default();
+    // A dotfiles manager's link is followed once, here, on purpose; the append itself then
+    // refuses any link, so nothing can be swapped in between.
+    let target = if std::fs::symlink_metadata(rc).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        rc.canonicalize().map_err(|error| format!("Could not follow {}: {error}", rc.display()))?
+    } else {
+        rc.to_path_buf()
+    };
+    let existing = std::fs::read(&target).unwrap_or_default();
     let lead = if existing.is_empty() || existing.ends_with(b"\n") { "\n" } else { "\n\n" };
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(rc)
-        .map_err(|error| format!("Could not open {}: {error}", rc.display()))?;
-    file.write_all(format!("{lead}{RC_MARK}\n{line}\n").as_bytes())
+    crate::fs::append_line(&target, format!("{lead}{RC_MARK}\n{line}\n").as_bytes())
         .map_err(|error| format!("Could not write {}: {error}", rc.display()))?;
     Ok(true)
 }

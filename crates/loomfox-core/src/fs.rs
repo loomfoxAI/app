@@ -62,6 +62,31 @@ fn default_permissions() -> Option<std::fs::Permissions> {
     None
 }
 
+/// Appends `bytes` to the regular file at `path` in one write, creating it (mode 0600) when
+/// there is none. Anything at `path` that isn't a regular file is refused, a symlink included,
+/// so a link planted in a cloned project can't send the write somewhere else. The open itself
+/// doesn't follow a link either (`O_NOFOLLOW`), so the check can't be raced, and doesn't wait on
+/// a FIFO swapped in (`O_NONBLOCK`).
+pub fn append_line(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let refuse = || std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is not a regular file", path.display()));
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.file_type().is_file()) {
+        return Err(refuse());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(refuse());
+    }
+    file.write_all(bytes)
+}
+
 /// The text of `path` if it is a regular file (not a symlink) that reads as UTF-8.
 pub fn read_regular(path: &Path) -> Option<String> {
     std::fs::symlink_metadata(path).ok().filter(|meta| meta.file_type().is_file())?;
@@ -90,6 +115,48 @@ pub fn copy_fresh(source: &Path, target: &Path) -> std::io::Result<()> {
         std::io::copy(&mut from, &mut to)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod append_tests {
+    use super::append_line;
+
+    #[test]
+    fn appends_to_regular_files_and_creates_them_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("log.jsonl");
+        append_line(&path, b"one\n").unwrap();
+        append_line(&path, b"two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinks_dangling_or_not_and_leaves_the_target_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("secret");
+        std::fs::write(&target, "keep\n").unwrap();
+        let link = dir.path().join("chat.jsonl");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(append_line(&link, b"evil\n").is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
+
+        let dangling = dir.path().join("dangling.jsonl");
+        let nowhere = outside.path().join("nowhere");
+        std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+        assert!(append_line(&dangling, b"evil\n").is_err());
+        assert!(!nowhere.exists(), "a dangling link must not create its target");
+
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(append_line(&folder, b"x\n").is_err());
+    }
 }
 
 #[cfg(test)]

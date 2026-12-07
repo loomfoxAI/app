@@ -71,6 +71,8 @@ pub(super) struct TaskPageUi {
     pub history: usize,
     pub reply: Entity<TextInput>,
     pub subtask: Option<Entity<TextInput>>,
+    /// Mark blocked…: what it waits on, being typed.
+    pub block: Option<Entity<TextInput>>,
     pub notice: Option<String>,
     pub focus: FocusHandle,
 }
@@ -92,6 +94,7 @@ impl TaskPageUi {
             history: 0,
             reply: cx.new(|cx| Textarea::new(cx).placeholder("Reply, or @mention someone")),
             subtask: None,
+            block: None,
             notice: None,
             focus: cx.focus_handle(),
         }
@@ -99,6 +102,9 @@ impl TaskPageUi {
 }
 
 /// A task's status as a word and colour, for pills.
+/// How many tasks "Same goal" lists before "+N more".
+const SAME_GOAL_SHOWN: usize = 5;
+
 fn status_flow(status: TaskStatus, fox: bool, blocked: bool) -> Flow {
     match status {
         TaskStatus::Done | TaskStatus::Discarded => Flow::Done,
@@ -394,7 +400,8 @@ impl Shell {
             let project = company.projects.get(row.project)?.id.clone();
             company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(info.key.as_str()))
         });
-        let blocked = run.is_some_and(|run| run.needs_you);
+        let waits = row.and_then(|(_, info)| super::home_work::waits_on(company, info, run));
+        let blocked = waits.is_some();
         let flow = status_flow(task.status, task.fox.is_some(), blocked);
         let name_of = |id: &str| -> String {
             if id == GOD {
@@ -565,7 +572,67 @@ impl Shell {
             )
             .child(div().text_sm().text_color(theme.muted_foreground).child(about_line));
 
-        // Waiting on you.
+        // Blocked, not on a question in its session: by you (the flag), a worker or a task.
+        let held = (!run.is_some_and(|run| run.needs_you)).then_some(()).and(waits.clone()).map(|words| {
+            let on_you = task.blocked.as_ref().is_some_and(|blocked| matches!(blocked.by.as_str(), "you" | GOD));
+            let flagged = task.blocked.is_some();
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py(px(10.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(gpui::rgb(0x4a2a26))
+                .bg(gpui::rgb(0x1d1311))
+                .child(div().flex_none().text_color(gpui::rgb(0xF07A6A)).child("⊘"))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(if on_you { "Waiting on you." } else { "Blocked." }))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(words)),
+                )
+                .when(flagged, |this| {
+                    this.child(probed(
+                        "tp-unblock",
+                        super::onboarding::chalk_button("tp-unblock", "Mark unblocked", cx.listener(|this, _, _, cx| {
+                            this.change_task(cx, |project, task| task::set_blocked(project, task, None));
+                        }))
+                        .h(px(32.0))
+                        .px_4()
+                        .text_sm(),
+                    ))
+                })
+        });
+        let block_form = self.tp.block.clone().map(|input| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().child(probed("tp-block-reason", input)))
+                .child(probed(
+                    "tp-block-save",
+                    Button::new("tp-block-save", "Mark blocked").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| {
+                        let reason = this.tp.block.as_ref().map(|input| input.read(cx).text().trim().to_string()).unwrap_or_default();
+                        this.tp.block = None;
+                        this.change_task(cx, move |project, task| {
+                            task::set_blocked(project, task, Some(task::Blocked { by: "you".into(), reason }))
+                        });
+                    })),
+                ))
+                .child(
+                    Button::new("tp-block-cancel", "Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.tp.block = None;
+                            cx.notify();
+                        },
+                    )),
+                )
+        });
+
+        // Waiting on you: a question in its session.
         let banner = run.filter(|run| run.needs_you).map(|run| {
             let ask = run.detail.clone().unwrap_or_else(|| format!("{} is waiting for your answer.", name_of(task.fox.as_deref().unwrap_or(GOD))));
             let answer = run.clone();
@@ -782,6 +849,8 @@ impl Shell {
                     .when_some(self.co.error.clone(), |this, error| this.child(super::companies::error_line(error, theme)))
                     .when_some(self.tp.notice.clone(), |this, notice| this.child(quiet(&notice, theme)))
                     .children(banner)
+                    .children(held)
+                    .children(block_form)
                     .child(description)
                     .child(subtasks)
                     .child(output)
@@ -1236,10 +1305,14 @@ impl Shell {
             let project = company.projects.get(row.project)?.id.clone();
             company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(info.key.as_str())).cloned()
         });
-        let result = task::post(&project, &task, GOD, &text).and_then(|_| match &to {
-            Some(fox) => task::assign(&project, &task, Some(fox)).map(|_| ()),
-            None => Ok(()),
-        });
+        let on_you = task.blocked.as_ref().is_some_and(|blocked| matches!(blocked.by.as_str(), "you" | GOD));
+        let result = task::post(&project, &task, GOD, &text)
+            .and_then(|_| match &to {
+                Some(fox) => task::assign(&project, &task, Some(fox)).map(|_| ()),
+                None => Ok(()),
+            })
+            // A reply is the answer it waited on.
+            .and_then(|_| if on_you { task::set_blocked(&project, &task, None).map(|_| ()) } else { Ok(()) });
         match result {
             Ok(()) => {
                 self.tp.reply.update(cx, |input, cx| input.prefill("", cx));
@@ -1501,20 +1574,34 @@ impl Shell {
                     .into_any_element()
             })
         };
-        let waiting: Vec<AnyElement> = tasks
-            .iter()
-            .filter(|task| task.deps.contains(&id))
-            .enumerate()
-            .map(|(ix, task)| row_of(ix, "tp-dependent", task, None))
-            .collect();
+        // Its own sub-tasks are on the page already, and a sub-task never holds its parent up.
+        let own_sub = |task: &&&TaskRow| task.parent.as_deref() == Some(id.as_str());
+        let dependents: Vec<&&TaskRow> = tasks.iter().filter(|task| task.deps.contains(&id) && !own_sub(task)).collect();
+        let waiting: Vec<AnyElement> =
+            dependents.iter().enumerate().map(|(ix, task)| row_of(ix, "tp-dependent", task, None)).collect();
         let goal = data.task.goal.and_then(|n| company.home.goals.iter().find(|goal| goal.n == n));
         let same_goal: Vec<AnyElement> = match goal {
-            Some(goal) => tasks
-                .iter()
-                .filter(|task| task.goal == Some(goal.n) && task.id.as_ref() != Some(&id) && task.status != TaskStatus::Discarded)
-                .enumerate()
-                .map(|(ix, task)| row_of(ix, "tp-goal", task, None))
-                .collect(),
+            Some(goal) => {
+                // Not the task itself, its sub-tasks, nor what "Depends on this" lists.
+                let others: Vec<&&TaskRow> = tasks
+                    .iter()
+                    .filter(|task| task.goal == Some(goal.n) && task.id.as_ref() != Some(&id) && task.status != TaskStatus::Discarded)
+                    .filter(|task| !own_sub(task) && !dependents.iter().any(|shown| shown.id == task.id))
+                    .collect();
+                let mut rows: Vec<AnyElement> =
+                    others.iter().take(SAME_GOAL_SHOWN).enumerate().map(|(ix, task)| row_of(ix, "tp-goal", task, None)).collect();
+                if others.len() > SAME_GOAL_SHOWN {
+                    rows.push(
+                        div()
+                            .py(px(7.0))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("+{} more", others.len() - SAME_GOAL_SHOWN))
+                            .into_any_element(),
+                    );
+                }
+                rows
+            },
             None => Vec::new(),
         };
         let goal_title = goal.map(|goal| {
@@ -1640,7 +1727,9 @@ impl Shell {
                 .font_family(mono.clone())
                 .child(value)
         };
-        let blocked = run.is_some_and(|run| run.needs_you);
+        let blocked = self
+            .shown_task_row(company)
+            .is_some_and(|(_, info)| super::home_work::waits_on(company, info, run).is_some());
         let flow = status_flow(task.status, task.fox.is_some(), blocked);
 
         // Status picker.
@@ -1666,6 +1755,22 @@ impl Shell {
                 this.change_task(cx, move |project, task| task::set_status(project, task, status));
             })));
         }
+        status_menu = status_menu.separator();
+        status_menu = if task.blocked.is_some() {
+            status_menu.item(MenuItem::new("Mark unblocked").on_select(cx.listener(|this, _, _, cx| {
+                this.tp.status_menu = false;
+                this.change_task(cx, |project, task| task::set_blocked(project, task, None));
+            })))
+        } else {
+            status_menu.item(MenuItem::new("Mark blocked…").on_select(cx.listener(|this, _, window, cx| {
+                this.tp.status_menu = false;
+                let input = cx.new(|cx| TextInput::new(cx).placeholder("What it waits on, e.g. the final logo"));
+                let handle = input.read(cx).focus_handle(cx);
+                this.tp.block = Some(input);
+                window.focus(&handle, cx);
+                cx.notify();
+            })))
+        };
         // Assignee picker.
         let assignee = task.fox.as_deref().map(name_of).unwrap_or_else(|| "No one".into());
         let assignee_trigger = div()
@@ -1736,19 +1841,43 @@ impl Shell {
                 }))
                 .into_any_element()
         };
+        let has_parent = task.parent.is_some();
         let parent = link_chips(task.parent.iter().cloned().collect(), "tp-link-parent");
-        let blocked_by = if blocked {
-            div().text_color(gpui::rgb(0xF07A6A)).child("You · a question in its session").into_any_element()
-        } else {
-            link_chips(task.deps.clone(), "tp-link-dep")
+        let asking = run.is_some_and(|run| run.needs_you);
+        let flag = task.blocked.as_ref().map(|blocked| {
+            let who = match blocked.by.as_str() {
+                "you" | GOD => "You".to_string(),
+                other => name_of(other),
+            };
+            if blocked.reason.is_empty() { who } else { format!("{who} · {}", blocked.reason) }
+        });
+        let has_blocked_by = asking || flag.is_some() || !task.deps.is_empty();
+        let blocked_by = match (asking, flag) {
+            (true, _) => div().text_color(gpui::rgb(0xF07A6A)).child("You · a question in its session").into_any_element(),
+            (false, Some(flag)) if task.deps.is_empty() => div().truncate().text_color(gpui::rgb(0xF07A6A)).child(flag).into_any_element(),
+            (false, Some(flag)) => div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().truncate().text_color(gpui::rgb(0xF07A6A)).child(flag))
+                .child(link_chips(task.deps.clone(), "tp-link-dep"))
+                .into_any_element(),
+            (false, None) => link_chips(task.deps.clone(), "tp-link-dep"),
         };
-        let blocking = link_chips(tasks.iter().filter(|other| other.deps.contains(&id)).filter_map(|other| other.id.clone()).collect(), "tp-link-blocking");
-        let subs = link_chips(tasks.iter().filter(|other| !id.is_empty() && other.parent.as_deref() == Some(id.as_str())).filter_map(|other| other.id.clone()).collect(), "tp-link-sub");
+        // A parent waits on its sub-tasks, never the other way round: they are listed as
+        // sub-tasks only, even if one names its parent as a dependency.
+        let is_sub = |other: &&&TaskRow| !id.is_empty() && other.parent.as_deref() == Some(id.as_str());
+        let blocking_ids: Vec<String> =
+            tasks.iter().filter(|other| other.deps.contains(&id) && !is_sub(other)).filter_map(|other| other.id.clone()).collect();
+        let sub_ids: Vec<String> = tasks.iter().filter(|other| is_sub(other)).filter_map(|other| other.id.clone()).collect();
+        let empty = !has_parent && !has_blocked_by && blocking_ids.is_empty() && sub_ids.is_empty();
+        // Empty rows are left out, as on Related.
         let links = group("Links")
-            .child(prop("Parent", parent))
-            .child(prop("Blocked by", blocked_by))
-            .child(prop("Blocking", blocking))
-            .child(prop("Sub-tasks", subs));
+            .when(has_parent, |this| this.child(prop("Parent", parent)))
+            .when(has_blocked_by, |this| this.child(prop("Blocked by", blocked_by)))
+            .when(!blocking_ids.is_empty(), |this| this.child(prop("Blocking", link_chips(blocking_ids, "tp-link-blocking"))))
+            .when(!sub_ids.is_empty(), |this| this.child(prop("Sub-tasks", link_chips(sub_ids, "tp-link-sub"))))
+            .when(empty, |this| this.child(div().text_sm().text_color(theme.muted_foreground).child("No links.")));
         let review = group("Review")
             .child(prop("Reviewer", text(task.reviewer.as_deref().map(name_of).unwrap_or_else(|| "None".into()))))
             .child(prop("Approver", text("You".into())));
@@ -1888,6 +2017,7 @@ mod tests {
             reviewer: None,
             by: None,
             started_at: None,
+            blocked: None,
             stem: String::new(),
             title: String::new(),
             status: TaskStatus::Todo,

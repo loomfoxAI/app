@@ -362,6 +362,7 @@ mod tests {
             goal: None,
             parent: None,
             deps: Vec::new(),
+            blocked: None,
             title: "Build the weekly revenue report".into(),
             body: String::new(),
             status: Default::default(),

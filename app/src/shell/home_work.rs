@@ -103,7 +103,7 @@ pub(super) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeTask<'_>> {
             let flow = match task.status {
                 TaskStatus::Done | TaskStatus::Discarded => Flow::Done,
                 TaskStatus::Review => Flow::Review,
-                _ if run.is_some_and(|run| run.needs_you) => Flow::Blocked,
+                _ if waits_on(company, task, run).is_some() => Flow::Blocked,
                 TaskStatus::Doing => Flow::Doing,
                 TaskStatus::Todo if row.fox.is_none() => Flow::Backlog,
                 TaskStatus::Todo => Flow::Todo,
@@ -116,14 +116,45 @@ pub(super) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeTask<'_>> {
     out
 }
 
-/// "1 hire · 1 post · 2 more": the first two kinds there are, then how many more items.
+/// What an open task waits on, in words, or None when nothing holds it: its session asking
+/// you, the blocked flag in its front matter, or a task it depends on that isn't done.
+pub(super) fn waits_on(company: &CompanyView, task: &TaskRow, run: Option<&RunView>) -> Option<String> {
+    if matches!(task.status, TaskStatus::Done | TaskStatus::Discarded | TaskStatus::Review) {
+        return None;
+    }
+    if let Some(run) = run.filter(|run| run.needs_you) {
+        return Some(run.detail.clone().unwrap_or_else(|| "asking you something".into()));
+    }
+    if let Some(blocked) = &task.blocked {
+        if !blocked.reason.is_empty() {
+            return Some(blocked.reason.clone());
+        }
+        let who = match blocked.by.as_str() {
+            "you" | GOD => "you".to_string(),
+            other => company.profile(other).map(|fox| fox.name.clone()).unwrap_or_else(|| other.to_string()),
+        };
+        return Some(format!("waiting on {who}"));
+    }
+    let open: Vec<&String> = task
+        .deps
+        .iter()
+        .filter(|dep| {
+            !company.rows.iter().filter_map(|row| row.task.as_ref()).any(|other| {
+                other.id.as_ref() == Some(*dep) && matches!(other.status, TaskStatus::Done | TaskStatus::Discarded)
+            })
+        })
+        .collect();
+    (!open.is_empty()).then(|| format!("waits for {}", open.iter().map(|dep| dep.as_str()).collect::<Vec<_>>().join(", ")))
+}
+
+/// "1 hire · 1 post · +2": the first two kinds there are, then how many more items.
 pub(super) fn short_counts(parts: &[(usize, &str, &str)]) -> String {
     let present: Vec<&(usize, &str, &str)> = parts.iter().filter(|(n, _, _)| *n > 0).collect();
     let mut out: Vec<String> =
         present.iter().take(2).map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many })).collect();
     let rest: usize = present.iter().skip(2).map(|(n, _, _)| n).sum();
     if rest > 0 {
-        out.push(format!("{rest} more"));
+        out.push(format!("+{rest}"));
     }
     out.join(" · ")
 }
@@ -408,10 +439,7 @@ impl Shell {
                 let when = (item.updated > 0).then(|| format!("updated {} ago", ago(item.updated, now)));
                 let (line, warn) = match item.flow {
                     _ if item.stale => (format!("No update for {}h · may be stuck", now.saturating_sub(item.updated) / 3600), true),
-                    Flow::Blocked => {
-                        let ask = item.run.and_then(|run| run.detail.clone()).unwrap_or_else(|| "asking you something".into());
-                        (join(&[worker.clone(), Some(ask)]), false)
-                    },
+                    Flow::Blocked => (join(&[worker.clone(), waits_on(company, item.task, item.run)]), false),
                     Flow::Review => (join(&[worker.clone(), Some("waiting for your review".into())]), false),
                     Flow::Doing => {
                         let doing = item.run.and_then(|run| run.detail.clone());
@@ -422,7 +450,10 @@ impl Shell {
                 };
                 let action: Option<(&'static str, TaskAction)> = match item.flow {
                     _ if item.stale => Some(("Check in", TaskAction::Open)),
-                    Flow::Blocked => item.run.map(|run| ("Answer", TaskAction::Answer(run.clone()))),
+                    Flow::Blocked => Some(match item.run.filter(|run| run.needs_you) {
+                        Some(run) => ("Answer", TaskAction::Answer(run.clone())),
+                        None => ("Open", TaskAction::Open),
+                    }),
                     Flow::Review => Some(("Review", TaskAction::Open)),
                     Flow::Doing => item.run.filter(|run| !run.needs_you).map(|run| ("Stop", TaskAction::Stop(run.clone()))),
                     _ => None,
@@ -578,6 +609,7 @@ impl Shell {
                 format!("home-tile-{ix}"),
                 div()
                     .id(("home-tile", ix))
+                    .size_full()
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -652,14 +684,12 @@ impl Shell {
                 Some(Page::Inbox),
             ),
         ];
-        let [a, b, c, d] = tiles;
-        let half = || div().flex_1().flex_basis(px(0.0)).min_w_0();
+        // An even 2×2 grid: equal columns, and each row as tall as its taller tile.
         div()
-            .flex()
-            .flex_col()
+            .grid()
+            .grid_cols(2)
             .gap_3()
-            .child(div().flex().gap_3().child(half().child(a)).child(half().child(b)))
-            .child(div().flex().gap_3().child(half().child(c)).child(half().child(d)))
+            .children(tiles.into_iter().map(|tile| div().min_w_0().child(tile)))
             .into_any_element()
     }
 
@@ -958,7 +988,7 @@ mod tests {
         assert_eq!(day_word_at(at("2026-12-09T03:00:00Z"), now, kst), "Wed");
         assert_eq!(day_word_at(at("2026-12-18T03:00:00Z"), now, kst), "Dec 18");
         assert_eq!(day_word_at(at("2026-12-08T09:00:00Z"), now, 0), "Tue");
-        assert_eq!(short_counts(&[(1, "hire", "hires"), (1, "post", "posts"), (0, "x", "xs"), (2, "budget", "budgets")]), "1 hire · 1 post · 2 more");
+        assert_eq!(short_counts(&[(1, "hire", "hires"), (1, "post", "posts"), (0, "x", "xs"), (2, "budget", "budgets")]), "1 hire · 1 post · +2");
         assert_eq!(short_counts(&[(0, "hire", "hires")]), "");
     }
 

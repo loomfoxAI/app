@@ -391,6 +391,23 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
+    /// Mark the task blocked: what it waits on (you, a worker's id or another task) and why.
+    Block {
+        task: String,
+        /// `you`, a worker's id, or a task's id such as KTS-3.
+        #[arg(long, default_value = "you")]
+        by: String,
+        #[arg(long, default_value = "")]
+        reason: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// The task no longer waits on anything.
+    Unblock {
+        task: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// The task's changes against its base, as a unified diff.
     Diff {
         task: String,

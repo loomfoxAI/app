@@ -2057,6 +2057,7 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
         reviewer: None,
         by: None,
         started_at: None,
+        blocked: info.blocked.clone(),
         stem: String::new(),
         title: info.title.clone(),
         status: info.status,

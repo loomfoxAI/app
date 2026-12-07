@@ -9,7 +9,6 @@
 //! in the app or a shell of your own). Writing it is best effort: a failed append never fails
 //! the change it describes.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -88,12 +87,7 @@ pub fn append(company: &Path, event: &Event) {
     let Ok(mut line) = serde_json::to_string(event) else { return };
     line.push('\n');
     let path = file(company);
-    if std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_file()) {
-        return;
-    }
-    if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = out.write_all(line.as_bytes());
-    }
+    let _ = crate::fs::append_line(&path, line.as_bytes());
 }
 
 /// The latest `limit` events, newest first. Lines that don't parse are skipped.
@@ -112,6 +106,8 @@ pub fn has_since(company: &Path, verb: &str, fox: &str, since: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::*;
 
     #[test]

@@ -506,6 +506,7 @@ pub fn task_json(here: &Here, task: &Task) -> Value {
         "updated": task.updated,
         "merged_commit": task.merged_commit,
         "legacy": task.legacy,
+        "blocked": task.blocked.as_ref().map(|blocked| json!({ "by": blocked.by, "reason": blocked.reason })),
         "body": task.body,
     })
 }
@@ -733,6 +734,21 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let assigned = task::assign(&project, &item, fox.as_deref())?;
             let who = assigned.fox.as_deref().map(|fox| here.fox_name(fox)).unwrap_or_else(|| "you".into());
             Ok(Out::new(format!("Task {} is assigned to {who}.", assigned.key), task_json(&here, &assigned)))
+        },
+        TaskCommand::Block { task, by, reason, project } => {
+            let (project, item) = find_task(&here, project.as_deref(), &task)?;
+            let by = by.trim().to_string();
+            if by.is_empty() {
+                return Err("Say what it waits on with --by: you, a worker's id or a task's id.".into());
+            }
+            let blocked = task::set_blocked(&project, &item, Some(task::Blocked { by: by.clone(), reason }))?;
+            let who = if by == "you" { "you".to_string() } else { here.fox_name(&by) };
+            Ok(Out::new(format!("Task {} is blocked on {who}.", blocked.key), task_json(&here, &blocked)))
+        },
+        TaskCommand::Unblock { task, project } => {
+            let (project, item) = find_task(&here, project.as_deref(), &task)?;
+            let cleared = task::set_blocked(&project, &item, None)?;
+            Ok(Out::new(format!("Task {} is no longer blocked.", cleared.key), task_json(&here, &cleared)))
         },
         TaskCommand::Diff { task, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;

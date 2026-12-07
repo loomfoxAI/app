@@ -19,6 +19,7 @@
 //! reviewer = "morgan"         # who reviews it before you
 //! by = "morgan"               # who made it: a fox id, or GOD
 //! started = "2026-12-04T09:20:00Z"
+//! blocked = { by = "you", reason = "Which tone?" }   # waiting on you, a worker or a task
 //! +++
 //!
 //! The description, in markdown.
@@ -127,6 +128,17 @@ struct Meta {
     by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     started: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blocked: Option<Blocked>,
+}
+
+/// What a task waits on, set by hand ("Mark blocked…") or when its worker asks someone.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Blocked {
+    /// `you`, a fox id, or a task's short id.
+    pub by: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
 }
 
 /// A task, from its file or from a folder made before tasks.
@@ -150,6 +162,8 @@ pub struct Task {
     pub by: Option<String>,
     /// When it was first started (RFC 3339).
     pub started_at: Option<String>,
+    /// What it waits on, when marked blocked.
+    pub blocked: Option<Blocked>,
     /// `{n}-{slug}`: the task folder and branch name.
     pub stem: String,
     pub title: String,
@@ -247,7 +261,22 @@ fn parse_file(text: &str) -> Option<(Meta, String)> {
 }
 
 fn render(meta: &Meta, body: &str) -> Result<String, String> {
-    let toml = toml::to_string(meta).map_err(|error| error.to_string())?;
+    // `blocked` is written inline (`blocked = { by = "you", reason = "…" }`), one line people
+    // can read and edit, rather than as a `[blocked]` table at the end.
+    let mut rest = meta.clone();
+    let blocked = rest.blocked.take();
+    let mut toml = toml::to_string(&rest).map_err(|error| error.to_string())?;
+    if let Some(blocked) = blocked {
+        let mut table = toml::map::Map::new();
+        table.insert("by".into(), toml::Value::String(blocked.by));
+        if !blocked.reason.is_empty() {
+            table.insert("reason".into(), toml::Value::String(blocked.reason));
+        }
+        let line = format!("blocked = {}\n", toml::Value::Table(table));
+        // Before any table, so it stays a top-level key.
+        let at = toml.find("\n[").map(|i| i + 1).unwrap_or(toml.len());
+        toml.insert_str(at, &line);
+    }
     let body = body.trim();
     Ok(if body.is_empty() { format!("+++\n{toml}+++\n") } else { format!("+++\n{toml}+++\n\n{body}\n") })
 }
@@ -269,6 +298,7 @@ fn task_from(project: &Project, n: u32, stem: String, meta: Meta, body: String, 
         reviewer: meta.reviewer,
         by: meta.by,
         started_at: meta.started,
+        blocked: meta.blocked,
         stem,
         legacy: meta.folder.is_some(),
         title: meta.title,
@@ -327,6 +357,7 @@ pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> Stri
             reviewer: None,
             by: None,
             started_at: None,
+            blocked: None,
             stem: folder.clone(),
             title: format!("{who}'s work (from before tasks)"),
             status: TaskStatus::Doing,
@@ -610,6 +641,14 @@ pub fn set_deps(project: &Project, task: &Task, deps: &[String]) -> Result<Task,
     update(project, task, |meta| meta.deps = deps)
 }
 
+/// Marks the task blocked on `blocked` (`by`: `you`, a fox id or a task id), or clears it.
+pub fn set_blocked(project: &Project, task: &Task, blocked: Option<Blocked>) -> Result<Task, String> {
+    let blocked = blocked
+        .map(|blocked| Blocked { by: blocked.by.trim().to_string(), reason: blocked.reason.trim().to_string() })
+        .filter(|blocked| !blocked.by.is_empty());
+    update(project, task, |meta| meta.blocked = blocked)
+}
+
 /// Sets the company goal the task serves.
 pub fn set_goal(project: &Project, task: &Task, goal: Option<u32>) -> Result<Task, String> {
     update(project, task, |meta| meta.goal = goal)
@@ -642,12 +681,7 @@ pub fn post(project: &Project, task: &Task, by: &str, text: &str) -> Result<Mess
     let mut line = serde_json::to_string(&message).map_err(|error| error.to_string())?;
     line.push('\n');
     let path = chat_file(project, task);
-    let mut out = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
-    out.write_all(line.as_bytes()).map_err(|error| error.to_string())?;
+    crate::fs::append_line(&path, line.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(message)
 }
 
@@ -872,6 +906,14 @@ mod tests {
         let said: Vec<(String, String)> = chat(&project, &again).into_iter().map(|m| (m.by, m.text)).collect();
         assert_eq!(said, vec![("GOD".into(), "Start with the FAQ.".into()), ("mika".into(), "On it.".into())]);
         assert!(chat(&project, &parent).is_empty());
+        let blocked = set_blocked(&project, &again, Some(Blocked { by: "you".into(), reason: " Which tone? ".into() })).unwrap();
+        let text = std::fs::read_to_string(blocked.file.as_ref().unwrap()).unwrap();
+        assert!(text.contains("blocked = { by = \"you\", reason = \"Which tone?\" }\n"), "{text}");
+        let read = get(&project, &[], &blocked.key).unwrap();
+        assert_eq!(read.blocked, Some(Blocked { by: "you".into(), reason: "Which tone?".into() }));
+        assert_eq!(read.labels, vec!["copy".to_string()], "the rest of the front matter is kept");
+        let cleared = set_blocked(&project, &read, None).unwrap();
+        assert!(get(&project, &[], &cleared.key).unwrap().blocked.is_none());
     }
 
     #[test]

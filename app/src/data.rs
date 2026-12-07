@@ -164,6 +164,8 @@ pub struct TaskRow {
     /// The task it was split from, and those it waits for, by short id.
     pub parent: Option<String>,
     pub deps: Vec<String>,
+    /// What it waits on, when marked blocked.
+    pub blocked: Option<loomfox_core::task::Blocked>,
     pub title: String,
     pub body: String,
     pub status: TaskStatus,
@@ -308,6 +310,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                         goal: item.goal,
                         parent: item.parent,
                         deps: item.deps,
+                        blocked: item.blocked,
                         title: item.title,
                         body: item.body,
                         status: item.status,

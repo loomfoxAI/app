@@ -995,6 +995,7 @@ mod tests {
                 goal: None,
                 parent: None,
                 deps: Vec::new(),
+                blocked: None,
                 title: "Fix the calendar".into(),
                 body: String::new(),
                 status: loomfox_core::task::TaskStatus::Doing,
