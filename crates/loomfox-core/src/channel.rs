@@ -162,6 +162,21 @@ pub fn create(company: &Path, new: &NewChannel) -> Result<Channel, String> {
     Ok(channel)
 }
 
+/// Links `channel` to `project` (a project id), or unlinks it: where workers woken here run and
+/// tasks made here go.
+pub fn set_project(company: &Company, channel: &Channel, project: Option<&str>) -> Result<Channel, String> {
+    if let Some(id) = project
+        && !company.projects().iter().any(|item| item.id == id)
+    {
+        return Err(format!("There is no project {id}."));
+    }
+    let mut changed = channel.clone();
+    changed.project = project.map(str::to_string);
+    let text = toml::to_string(&changed).map_err(|error| error.to_string())?;
+    crate::write_atomic(&channel.dir.join("channel.toml"), text.as_bytes()).map_err(|error| error.to_string())?;
+    Ok(changed)
+}
+
 /// Makes the channel New company recorded as `first_channel`, linked to the company's first
 /// goal, if it isn't there yet. Safe to call on every load.
 pub fn ensure_first(company: &Path) -> Option<Channel> {
@@ -657,6 +672,20 @@ mod tests {
         // A note is Loomfox's own, in the thread.
         let noted = note(&channel, &first.id, "Fern is paused · over budget").unwrap();
         assert_eq!((noted.by.as_str(), noted.thread.as_deref()), (LOOMFOX, Some(first.id.as_str())));
+    }
+
+    #[test]
+    fn a_channel_links_only_to_a_project_that_is_there() {
+        let (_dir, company) = company();
+        let channel = create(&company.path, &new("launch", &["fern"])).unwrap();
+        std::fs::create_dir_all(company.path.join("projects/shop")).unwrap();
+        std::fs::write(company.path.join("projects/shop/project.toml"), "name = \"Shop\"\nkind = \"folder\"\n").unwrap();
+        assert!(set_project(&company, &channel, Some("nowhere")).is_err());
+        let linked = set_project(&company, &channel, Some("shop")).unwrap();
+        assert_eq!(get(&company.path, "launch").unwrap().project.as_deref(), Some("shop"));
+        assert_eq!(get(&company.path, "launch").unwrap().members, ["fern"]);
+        set_project(&company, &linked, None).unwrap();
+        assert_eq!(get(&company.path, "launch").unwrap().project, None);
     }
 
     #[test]

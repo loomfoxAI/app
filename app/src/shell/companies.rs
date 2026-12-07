@@ -187,6 +187,8 @@ pub(super) enum Page {
     Skills,
     /// A task's own page (which one is in `Shell::tp`).
     Task,
+    /// A channel's page, by name.
+    Channel(String),
 }
 
 /// What the Needs you inbox lists.
@@ -390,6 +392,7 @@ impl Shell {
             Page::Spend => self.spend_page(company, theme, cx),
             Page::Skills => self.skills_page(company, theme),
             Page::Task => self.task_page(company, theme, window, cx),
+            Page::Channel(name) => self.channel_page(company, name, theme, cx),
         };
         div()
             .flex_1()
@@ -403,6 +406,7 @@ impl Shell {
             .child(self.answer_dialog(theme, cx))
             .child(self.org_dialogs(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
+            .child(self.new_channel_dialog(theme, cx))
             .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
             .into_any_element()
     }
@@ -454,14 +458,14 @@ impl Shell {
         };
         let spend =
             spend.map(|spend| div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element());
-        let channels =
+        let projects =
             company.projects.iter().enumerate().filter(|(_, project)| !project.hidden).map(|(ix, project)| {
                 let main =
                     company.rows.iter().find(|row| row.project == ix && row.task.is_none()).map(|row| row.path.clone());
                 probed(
-                    format!("co-channel-{ix}"),
+                    format!("co-project-{ix}"),
                     div()
-                        .id(("co-channel", ix))
+                        .id(("co-project", ix))
                         .w_full()
                         .px_2()
                         .py_1()
@@ -470,9 +474,9 @@ impl Shell {
                         .text_color(theme.muted_foreground)
                         .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
                         .truncate()
-                        .child(format!("# {}", project.name))
+                        .child(project.name.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            // A channel is its project's work for now: Code mode, on the project.
+                            // A project's work is in Code mode, on the project.
                             this.mode = CODE_MODE;
                             if let Some(path) = main.clone() {
                                 this.select_worktree(Some(path), window, cx);
@@ -481,23 +485,15 @@ impl Shell {
                         })),
                 )
             });
-        let mut channels: Vec<AnyElement> = channels.collect();
-        // Until Channels arrive, the goal's channel from New company shows where it will be.
-        if channels.is_empty()
-            && let Some(first) = loomfox_core::company_new::first_channel(&company.path)
-        {
-                channels.push(probed(
-                    "co-first-channel",
-                    div()
-                        .w_full()
-                        .px_2()
-                        .py_1()
-                        .text_color(theme.muted_foreground)
-                        .opacity(0.6)
-                        .child(div().truncate().child(format!("# {first}")))
-                        .child(div().text_xs().truncate().child("Coming with Channels")),
-                ));
-        }
+        let projects: Vec<AnyElement> = projects.collect();
+        let channels = self.channel_rows(company, theme, cx);
+        let channels_heading = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr_1()
+            .child(section("Channels"))
+            .child(div().pt_3().child(self.new_channel_button(theme, cx)));
         div()
             .flex_none()
             .w(px(SIDEBAR))
@@ -527,8 +523,9 @@ impl Shell {
                         .pb_3()
                         .child(nav("needs", "Needs you".into(), Page::Inbox, badge, cx))
                         .child(nav("home", "Home".into(), Page::Home, None, cx))
-                        .child(section("Channels"))
+                        .child(channels_heading)
                         .children(channels)
+                        .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
                         .child(section("Company"))
                         .child(nav("workers", "Workers".into(), Page::Workers, None, cx))
                         .child(nav("org", "Org chart".into(), Page::Org, None, cx))

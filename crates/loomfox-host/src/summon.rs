@@ -160,8 +160,15 @@ pub enum Woken {
 
 /// Wakes `worker` for your mention in `post`, or, when it can't be (paused, over budget, no
 /// project, no session host), leaves the mention as a message for its next run and says why in
-/// the thread.
-pub fn answer(host_dir: &Path, globe: &Path, company: &Company, channel: &Channel, post: &Post, worker: &str) -> Woken {
+/// the thread. `host` is asked for the session host only once the worker can be woken.
+pub fn answer(
+    host: impl FnOnce() -> Result<Arc<Host>, String>,
+    globe: &Path,
+    company: &Company,
+    channel: &Channel,
+    post: &Post,
+    worker: &str,
+) -> Woken {
     // The checks that need no session host come first, so a refusal never starts one.
     let started = (|| {
         if let Some(why) = refusal(company, worker) {
@@ -169,8 +176,7 @@ pub fn answer(host_dir: &Path, globe: &Path, company: &Company, channel: &Channe
         }
         project_for(company, channel)?;
         let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up"))?;
-        let host = Host::connect_or_start(host_dir).map_err(|error| format!("The session host isn't running ({error})"))?;
-        wake(&host, company, channel, post, worker, spec)
+        wake(&host()?, company, channel, post, worker, spec)
     })();
     match started {
         Ok(n) => Woken::Started(n),
@@ -193,6 +199,11 @@ pub fn answer(host_dir: &Path, globe: &Path, company: &Company, channel: &Channe
             Woken::Waiting(why)
         },
     }
+}
+
+/// The session host in `dir`, started if it isn't running.
+pub fn host_in(dir: &Path) -> Result<Arc<Host>, String> {
+    Host::connect_or_start(dir).map_err(|error| format!("The session host isn't running ({error})"))
 }
 
 /// The session files of `host`'s running sessions: what [`loomfox_core::orchestrate`] calls live.
@@ -298,7 +309,7 @@ mod tests {
         let posted = channel::post(&company, &channel, &Sender::You, "@wren the shop page?", None, &[]).unwrap();
         // A host folder that doesn't exist: a refusal never gets as far as starting one.
         let nowhere = tmp.path().join("no-host");
-        let woken = answer(&nowhere, tmp.path(), &company, &channel, &posted.post, "wren");
+        let woken = answer(|| host_in(&nowhere), tmp.path(), &company, &channel, &posted.post, "wren");
         assert_eq!(woken, Woken::Waiting("Wren is paused · over budget".into()));
         assert!(!nowhere.exists());
         let mail = loomfox_core::mail::waiting(&company.path, &loomfox_core::mail::Mailbox::Worker("wren".into()));

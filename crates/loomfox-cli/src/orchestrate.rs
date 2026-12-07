@@ -247,7 +247,7 @@ pub fn channel(global: &Global, command: crate::cli::ChannelCommand) -> Result<O
                     },
                     channel::Outcome::Wake(worker) => {
                         let dir = loomfox_host::dir().ok_or("No session host folder: set LOOMFOX_HOST_DIR or HOME.")?;
-                        match loomfox_host::summon::answer(&dir, &here.globe, &here.company, &item, &posted.post, &worker) {
+                        match loomfox_host::summon::answer(|| loomfox_host::summon::host_in(&dir), &here.globe, &here.company, &item, &posted.post, &worker) {
                             loomfox_host::summon::Woken::Started(n) => {
                                 lines.push(format!("Woke {who}: dispatch:{n} is reading the thread and will answer there."));
                                 calls.push(json!({ "mention": who, "woke": n }));

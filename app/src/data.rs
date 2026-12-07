@@ -35,6 +35,8 @@ pub struct CompanyView {
     /// Every code project's rows, project by project: "You" (`repo/`) first, then each fox
     /// that has a folder in the project.
     pub rows: Vec<WorktreeRow>,
+    /// `channels/*/channel.toml`, by name.
+    pub channels: Vec<loomfox_core::channel::Channel>,
     /// What Companies mode's Home and Needs you show.
     pub home: HomeView,
 }
@@ -277,6 +279,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     }
     // A company made before Channels recorded its goal's channel; make it now (once).
     let _ = loomfox_core::channel::ensure_first(&company.path);
+    let channels = loomfox_core::channel::list(&company.path);
     let all = company.foxes();
     let lines = loomfox_core::org::lines(&all);
     let profiles: Vec<FoxView> = all
@@ -408,6 +411,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         home,
         projects,
         rows,
+        channels,
     }
 }
 

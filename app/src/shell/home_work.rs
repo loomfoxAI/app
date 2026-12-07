@@ -160,7 +160,7 @@ pub(super) fn short_counts(parts: &[(usize, &str, &str)]) -> String {
 }
 
 /// The local clock's offset from UTC, in seconds.
-fn local_offset(at: u64) -> i64 {
+pub(super) fn local_offset(at: u64) -> i64 {
     let Ok(time) = libc::time_t::try_from(at) else { return 0 };
     // SAFETY: localtime_r writes only into `tm`, which lives on this stack frame.
     unsafe {

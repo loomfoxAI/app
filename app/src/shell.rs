@@ -13,6 +13,7 @@ use std::time::Duration;
 
 mod activity;
 mod agent_install;
+mod channels;
 mod commands_menu;
 mod companies;
 mod companies_pages;
@@ -153,6 +154,8 @@ pub struct Shell {
     home: company_home::HomeComposer,
     /// The task page: which task, its tab, and its reply box.
     tp: task_page::TaskPageUi,
+    /// The channel shown, its thread, composer and New channel.
+    ch: channels::ChannelUi,
     /// Settings › a worker, Connectors, Skills library and You.
     ws: worker_settings::WorkerSettingsUi,
     /// Settings › Hire a worker, beyond the shared `new_fox` form.
@@ -262,6 +265,7 @@ impl Shell {
             co: Default::default(),
             home: company_home::HomeComposer::new(cx),
             tp: task_page::TaskPageUi::new(cx),
+            ch: channels::ChannelUi::new(cx),
             ws: worker_settings::WorkerSettingsUi::new(cx),
             hire: hire_page::HireUi::new(cx),
             bar: Default::default(),
@@ -514,6 +518,8 @@ impl Shell {
             self.ensure_tabs(cx);
         }
         self.enforce_budgets(cx);
+        // A worker's answer lands in messages.jsonl from its own process.
+        self.load_channel(cx);
         cx.notify();
     }
 
