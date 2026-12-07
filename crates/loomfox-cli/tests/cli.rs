@@ -212,10 +212,13 @@ fn agent_context_is_json_covering_every_command() {
         "reply",
         "done",
         "inbox",
+        "channel list",
+        "channel read",
+        "channel post",
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 61, "a command was added: list it above too");
+    assert_eq!(commands.len(), 64, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -986,6 +989,25 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
         assert_eq!(posted["to"], serde_json::json!(["GOD"]));
         assert!(as_run(session, &["send", "--to", &format!("dispatch:{}", ren["dispatch"]), "--body", "x"])["approval"].is_u64());
     }
+    // Channels: a run answers in a thread and its @-mention of you lands in your inbox; a
+    // session Loomfox has no dispatch for can't post at all.
+    let standup = env.company().join("channels/standup");
+    std::fs::create_dir_all(&standup).unwrap();
+    std::fs::write(standup.join("channel.toml"), "name = \"standup\"\nmembers = [\"ren\"]\n").unwrap();
+    let asked = env.json(&["channel", "post", "standup", "--body", "@ren what's left on reminders?"]);
+    let first = asked["post"]["id"].as_str().unwrap().to_string();
+    assert_eq!(asked["post"]["mentions"], serde_json::json!(["ren"]), "{asked}");
+    let answered = as_run(&ren_file, &["channel", "post", "standup", "--thread", &first, "--body", "Only the copy. @you OK?"]);
+    assert_eq!(answered["post"]["thread"], first.as_str(), "{answered}");
+    assert_eq!(answered["calls"][0]["result"]["to"], serde_json::json!(["GOD"]), "{answered}");
+    let read = env.ok(&["channel", "read", "standup"]);
+    assert!(read.contains("↳") && read.contains("Only the copy."), "{read}");
+    for session in [env.home.join("nowhere/x.jsonl"), env.company().join("projects/booking/sessions/foreign.jsonl")] {
+        let output = env.cmd(&["channel", "post", "standup", "--body", "@ren hi"]).env("LOOMFOX_SESSION", &session).output().unwrap();
+        assert!(!output.status.success(), "an unknown session posted");
+    }
+    assert_eq!(env.json(&["channel", "read", "standup"])["posts"].as_array().unwrap().len(), 2);
+
     let inbox = env.json(&["inbox"]);
     let odd: Vec<&Value> = inbox["messages"].as_array().unwrap().iter().filter(|mail| mail["subject"] == "Odd").collect();
     assert_eq!(odd.len(), 2);

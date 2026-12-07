@@ -22,6 +22,7 @@ pub mod activity;
 pub mod agent_skill;
 pub mod agents;
 pub mod approval;
+pub mod channel;
 pub mod cleanup;
 pub mod dispatch;
 pub mod mail;

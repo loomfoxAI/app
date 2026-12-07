@@ -130,6 +130,8 @@ fn fill(dir: &Path, new: &NewCompany) -> Result<Made, String> {
     let channel = clean_channel(&new.channel);
     if !channel.is_empty() {
         fox::set_top_level(&file, "first_channel", &channel)?;
+        let members = crate::Company::open(dir).map(|company| company.foxes().into_iter().map(|fox| fox.id).collect()).unwrap_or_default();
+        crate::channel::create(dir, &crate::channel::NewChannel { name: channel.clone(), goal, members, ..Default::default() })?;
     }
     for id in &new.connectors {
         let entry = crate::worker::entry(id).ok_or_else(|| format!("{id} isn't in the connectors list."))?;
@@ -368,7 +370,7 @@ pub fn file_kickoff(company: &Path, ceo: &str, kickoff: &Kickoff, channel: Optio
     Ok(filed)
 }
 
-/// `first_channel` from `company.toml`: the channel the goal starts in, until channels exist.
+/// `first_channel` from `company.toml`: the channel New company made for the goal.
 pub fn first_channel(company: &Path) -> Option<String> {
     crate::read_toml_str(&company.join("company.toml"), "first_channel").filter(|channel| !channel.is_empty())
 }
@@ -409,6 +411,8 @@ mod tests {
         let made = create(&globe, &new).unwrap();
         let toml = std::fs::read_to_string(made.dir.join("company.toml")).unwrap();
         assert!(toml.contains("first_channel = \"launch-shop\""), "{toml}");
+        let channel = crate::channel::get(&made.dir, "launch-shop").expect("the first channel is made");
+        assert_eq!(channel.goal, crate::goal::list(&made.dir).first().map(|goal| goal.n));
         assert!(toml.contains("monthly_usd = 100"), "{toml}");
         assert!(toml.contains("color = \"orange\""), "{toml}");
         assert_eq!(crate::goal::list(&made.dir)[0].title, "Launch the mug shop");

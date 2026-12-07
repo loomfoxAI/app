@@ -50,7 +50,7 @@ impl Sender {
         }
     }
 
-    fn name(&self, company: &Company) -> String {
+    pub(crate) fn name(&self, company: &Company) -> String {
         match self {
             Sender::Run(run) => match &run.worker {
                 Some(worker) => company
@@ -111,6 +111,9 @@ pub fn route(company: &Company, sender: &Sender, to: &str, live: Live) -> Result
         others(live_runs(company, live).into_iter().filter(|run| run.project == project).collect())
     } else if to == "@company" {
         others(live_runs(company, live))
+    } else if let Some(name) = to.strip_prefix(crate::channel::MEMBERS) {
+        let me = sender.run().and_then(|run| run.worker.as_deref());
+        crate::channel::member_boxes(company, name.trim(), me, live)?
     } else {
         return Err(format!(
             "\"{to}\" isn't someone to send to: use dispatch:<n>, worker:<id>, GOD, @all, @project:<id> or @company."
@@ -167,6 +170,9 @@ pub fn needs_approval(company: &Company, sender: &Sender, to: &str, boxes: &[Mai
             if to == "@company" {
                 return Some(format!("{} wants to message every running session.", sender.name(company)));
             }
+            if let Some(channel) = to.strip_prefix(crate::channel::MEMBERS) {
+                return Some(format!("{} wants to call everyone in #{channel}.", sender.name(company)));
+            }
             if mail::sent_since(&company.path, &me.handle(), 60) + boxes.len() > RATE_PER_MINUTE {
                 return Some(format!("{} has sent more than {RATE_PER_MINUTE} messages in the last minute.", sender.name(company)));
             }
@@ -175,6 +181,11 @@ pub fn needs_approval(company: &Company, sender: &Sender, to: &str, boxes: &[Mai
             })
         },
     }
+}
+
+/// The sender's name as people see it.
+pub fn sender_name(company: &Company, sender: &Sender) -> String {
+    sender.name(company)
 }
 
 /// What a send did.

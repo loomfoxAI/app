@@ -64,6 +64,21 @@ loomfox approval show 4                                # status: pending, approv
   ("Only you can decide approvals." is the answer you get).
 - A worker paused at its monthly budget can't be launched; tell the user instead of retrying.
 
+## Channels
+
+The user and workers talk in channels (`#shop-launch`). When someone @-mentions you there, it
+arrives as a message from `#name` with the post's thread id. Answer in that thread, not by
+`reply`, so everyone in the channel sees it:
+
+```sh
+loomfox channel read shop-launch                       # the latest posts, replies under them
+loomfox channel post shop-launch --thread p18f2c… --body "API is up: POST /gift-cards."
+```
+
+- An @-mention in your post (`@wren`, `@you`, `@channel`) messages them under the same rules as
+  `send`: past the people you work with, or `@channel`, it waits for the user's approval.
+- Mention someone only when you need them to act; posting by itself calls nobody.
+
 ## Rules
 
 - Merge only after reading `task diff`. If merge reports conflicts, say which files and stop;

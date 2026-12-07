@@ -185,6 +185,77 @@ fn mail_json(mail: &mail::Mail) -> Value {
     })
 }
 
+pub fn channel(global: &Global, command: crate::cli::ChannelCommand) -> Result<Out> {
+    use crate::cli::ChannelCommand;
+    use loomfox_core::channel;
+    let here = context::company(global)?;
+    let company = &here.company.path;
+    let find = |name: &str| channel::get(company, name).ok_or_else(|| format!("There is no #{} in {}.", channel::clean_name(name), here.company.name));
+    match command {
+        ChannelCommand::List => {
+            let channels = channel::list(company);
+            let lines: Vec<String> = channels
+                .iter()
+                .map(|item| if item.purpose.is_empty() { format!("#{}", item.name) } else { format!("#{}  {}", item.name, item.purpose) })
+                .collect();
+            Ok(Out::new(
+                if lines.is_empty() { "No channels yet.".to_string() } else { lines.join("\n") },
+                json!({ "channels": channels.iter().map(|item| json!({
+                    "name": item.name, "purpose": item.purpose, "goal": item.goal, "project": item.project, "members": item.members,
+                })).collect::<Vec<_>>() }),
+            ))
+        },
+        ChannelCommand::Read { name, last } => {
+            let item = find(&name)?;
+            let posts = channel::posts(&item);
+            let start = posts.len().saturating_sub(last.max(1));
+            let shown = &posts[start..];
+            let line = |post: &channel::Post| format!("{}  {} · {}\n    {}", post.id, post.by_name, post.ts, post.text.replace('\n', "\n    "));
+            let mut lines = Vec::new();
+            for post in shown.iter().filter(|post| post.thread.is_none()) {
+                lines.push(line(post));
+                for reply in shown.iter().filter(|reply| reply.thread.as_deref() == Some(post.id.as_str())) {
+                    lines.push(format!("  ↳ {}", line(reply).replace("\n    ", "\n      ")));
+                }
+            }
+            // Replies whose first post is older than the window.
+            for reply in shown.iter().filter(|reply| reply.thread.as_ref().is_some_and(|id| !shown.iter().any(|post| post.id == *id))) {
+                lines.push(format!("  ↳ {}", line(reply)));
+            }
+            let text = if lines.is_empty() { format!("Nothing in #{} yet.", item.name) } else { lines.join("\n") };
+            Ok(Out::new(text, json!({ "channel": item.name, "posts": shown })))
+        },
+        ChannelCommand::Post { name, body, body_file, thread } => {
+            let item = find(&name)?;
+            let sender = sender(&here)?;
+            let text = body_of(body, body_file)?;
+            let live = crate::agent::live_session_files();
+            let posted = channel::post(&here.company, &item, &sender, &text, thread.as_deref(), &live)?;
+            let mut lines = vec![format!("Posted to #{} as {}.", item.name, posted.post.id)];
+            let mut calls = Vec::new();
+            for call in posted.calls {
+                let who = match &call.mention {
+                    channel::Mention::Worker(id) => id.clone(),
+                    channel::Mention::You => "you".into(),
+                    channel::Mention::Channel => "@channel".into(),
+                };
+                match call.result {
+                    Ok(sent) => {
+                        let out = sent_out(&here, sent, "Sent the mention", false);
+                        lines.push(out.text);
+                        calls.push(json!({ "mention": who, "result": out.json }));
+                    },
+                    Err(error) => {
+                        lines.push(format!("Couldn't call {who}: {error}"));
+                        calls.push(json!({ "mention": who, "error": error }));
+                    },
+                }
+            }
+            Ok(Out::new(lines.join("\n"), json!({ "post": posted.post, "calls": calls })))
+        },
+    }
+}
+
 pub fn inbox(global: &Global) -> Result<Out> {
     let here = context::company(global)?;
     let waiting = mail::waiting(&here.company.path, &Mailbox::God);

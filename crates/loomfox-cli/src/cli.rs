@@ -142,6 +142,12 @@ pub enum Command {
     },
     /// Messages to you (GOD) from workers: questions, reports and replies.
     Inbox,
+    /// Channels: where you and workers talk. An @-mention in a post (`@fern`, `@you`,
+    /// `@channel`) messages them, under the same rules as `send`.
+    Channel {
+        #[command(subcommand)]
+        command: ChannelCommand,
+    },
     /// Worktrees nobody needs any more: what each cleanup rule matches, and clearing them.
     Cleanup {
         #[command(subcommand)]
@@ -631,6 +637,32 @@ pub enum SetupCommand {
     },
     /// Whether the command is linked, on the login shell's PATH, and the skills installed.
     Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChannelCommand {
+    /// Every channel, with what it's for.
+    List,
+    /// A channel's latest posts, threads under the post they answer.
+    Read {
+        name: String,
+        /// Only the last N posts.
+        #[arg(long, default_value_t = 40)]
+        last: usize,
+    },
+    /// Post to a channel. Use the thread id from the message that called you to answer in its
+    /// thread.
+    Post {
+        name: String,
+        #[arg(long, conflicts_with = "body_file")]
+        body: Option<String>,
+        /// Read the post from this file (`-` for stdin).
+        #[arg(long, value_name = "FILE")]
+        body_file: Option<PathBuf>,
+        /// The post this answers (its id).
+        #[arg(long)]
+        thread: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

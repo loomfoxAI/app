@@ -142,5 +142,6 @@ fn run(cli: Cli) -> Result<Out> {
         Command::Reply { id, body, body_file } => orchestrate::reply(&global, id, body, body_file),
         Command::Done { report } => orchestrate::done(&global, report),
         Command::Inbox => orchestrate::inbox(&global),
+        Command::Channel { command } => orchestrate::channel(&global, command),
     }
 }

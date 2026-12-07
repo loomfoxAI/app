@@ -275,6 +275,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     if let Some(trash) = trash_for_discovery() {
         let _ = loomfox_core::project::retire_discovery(&company.path, &trash);
     }
+    // A company made before Channels recorded its goal's channel; make it now (once).
+    let _ = loomfox_core::channel::ensure_first(&company.path);
     let all = company.foxes();
     let lines = loomfox_core::org::lines(&all);
     let profiles: Vec<FoxView> = all
