@@ -1118,7 +1118,7 @@ impl Shell {
     }
 
     /// Pause {name}: its agent sessions stop until Resume.
-    fn pause_worker(&mut self, id: &str, cx: &mut Context<Self>) {
+    pub(super) fn pause_worker(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
         match fox::set_paused_reason(&company, id, Some("manual")) {
             Ok(()) => self.set_worker_paused(id, true, cx),
@@ -1262,7 +1262,7 @@ impl Shell {
 }
 
 /// Why `id` can't report to `to`, when `to` already reports (up the chart) to `id`.
-fn loop_refusal(company: &CompanyView, id: &str, to: &str) -> Option<String> {
+pub(super) fn loop_refusal(company: &CompanyView, id: &str, to: &str) -> Option<String> {
     if to == GOD || !reports_up_to(&company.profiles, to, id) {
         return None;
     }

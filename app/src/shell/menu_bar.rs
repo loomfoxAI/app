@@ -111,7 +111,7 @@ impl Shell {
     }
 
     /// Code mode, for the items whose dialog or panel lives there.
-    fn go_code(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn go_code(&mut self, cx: &mut Context<Self>) {
         self.mode = CODE_MODE;
         cx.notify();
     }

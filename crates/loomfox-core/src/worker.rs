@@ -1,0 +1,604 @@
+//! A worker's settings beyond its profile, and the company's connectors.
+//!
+//! In the worker's folder (`foxes/{id}/`):
+//!
+//! - `AGENTS.md`: its instructions, given to every session it starts.
+//! - `fox.toml`, besides the fields in [`crate::fox`]:
+//!
+//! ```toml
+//! max_tasks = 2                        # runs at most this many tasks at once
+//! connectors = ["github", "linear"]    # the company connectors it may use
+//!
+//! [budget]
+//! per_task_usd = 5                     # a single task's limit
+//!
+//! [approvals]
+//! ask_before = ["merge", "hire", "spend", "publish", "email"]
+//!
+//! [connector_access]
+//! linear = "read"                      # else read and write
+//! ```
+//!
+//! The company's connectors are MCP servers, in `companies/{co}/connectors.toml`. Most come from
+//! the connectors list ([`catalog`]: a copy of loomfoxSI/connectors' `dist/index.json` built
+//! into Loomfox, so it works offline); a custom one names its own command or URL:
+//!
+//! ```toml
+//! [[connector]]
+//! id = "stripe"
+//! name = "Stripe"
+//! catalog = "stripe"        # from the list: its server comes from there
+//! local = true              # its [server.local] (a pinned npx/uvx package) rather than its URL
+//!
+//! [[connector]]
+//! id = "postgres"
+//! name = "Postgres"
+//! command = "npx"
+//! args = ["-y", "my-postgres-mcp@1.2.0"]
+//! ```
+//!
+//! No secret is stored. A local server's secrets (`STRIPE_SECRET_KEY`) come from the user's
+//! shell environment, and OAuth servers sign in through the agent itself.
+//!
+//! A session started for the worker gets its instructions and its connectors' servers
+//! ([`session_args`]). A connector's access level is asked of the worker (in its instructions)
+//! and passed to the server as `LOOMFOX_ACCESS=read|write`; a server isn't made to enforce it.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::fox::{fox_dir, set_table_value, set_top_level_value};
+
+/// What "Ask before" can name, with the words the settings page shows.
+pub const ASK_BEFORE: &[(&str, &str)] = &[
+    ("merge", "Merging to main"),
+    ("hire", "Hiring"),
+    ("spend", "Spending past a limit"),
+    ("publish", "Publishing"),
+    ("email", "Sending email"),
+];
+
+/// A worker's settings, as read from its folder.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Settings {
+    pub instructions: String,
+    pub max_tasks: Option<u32>,
+    pub per_task_usd: Option<f64>,
+    pub ask_before: Vec<String>,
+    /// Connector id → `read` (absent: read and write).
+    pub access: BTreeMap<String, String>,
+}
+
+/// An entry of the connectors list.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub homepage: String,
+    /// `#RRGGBB`.
+    #[serde(default)]
+    pub brand_color: String,
+    /// What it can be allowed to do: `read`, `write`, `draft`, …
+    #[serde(default)]
+    pub access: Vec<String>,
+    /// A one-colour mark, plain SVG shapes only (the list's build checks it).
+    #[serde(default)]
+    pub logo_svg: String,
+    /// `verified` or `community`.
+    #[serde(default)]
+    pub status: String,
+    pub server: EntryServer,
+}
+
+/// Where an entry's MCP server is.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EntryServer {
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub url: String,
+    /// `oauth`, `token` or `none`.
+    #[serde(default)]
+    pub auth: String,
+    /// A package to run on this Mac instead, at a pinned version.
+    pub local: Option<EntryLocal>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EntryLocal {
+    /// `npx` or `uvx`.
+    pub runner: String,
+    pub package: String,
+    pub version: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables it needs, taken from the user's shell.
+    #[serde(default)]
+    pub secrets: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Index {
+    schema: u32,
+    connectors: Vec<Entry>,
+}
+
+/// The connectors list built into Loomfox (schema 1). It is never fetched: signing isn't
+/// settled, so only this copy is read.
+pub fn catalog() -> &'static [Entry] {
+    static CATALOG: OnceLock<Vec<Entry>> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        serde_json::from_str::<Index>(include_str!("../assets/connectors-index.json"))
+            .ok()
+            .filter(|index| index.schema == 1)
+            .map(|index| index.connectors)
+            .unwrap_or_default()
+    })
+}
+
+/// The list's entry `id`.
+pub fn entry(id: &str) -> Option<&'static Entry> {
+    catalog().iter().find(|entry| entry.id == id)
+}
+
+/// An MCP server the company's workers can be given.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Connector {
+    pub id: String,
+    pub name: String,
+    /// The connectors list entry it comes from; its server is read from there.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub catalog: String,
+    /// Run the entry's local package rather than reach its URL.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
+    /// A local server: the program and its arguments.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// A remote server.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Shown as "asks before writes".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_before_writes: bool,
+}
+
+/// How a session reaches a connector.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Server {
+    Http { url: String },
+    Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String>, secrets: Vec<String> },
+}
+
+impl Connector {
+    /// A connector from the list: its URL, or (`local`) its pinned package.
+    pub fn from_entry(entry: &Entry, local: bool) -> Self {
+        Self { id: entry.id.clone(), name: entry.name.clone(), catalog: entry.id.clone(), local, ..Self::default() }
+    }
+
+    /// Where its server is: from the list for a listed one, else its own command or URL.
+    pub fn server(&self) -> Option<Server> {
+        if !self.catalog.is_empty() {
+            let entry = entry(&self.catalog)?;
+            return match (&entry.server.local, self.local) {
+                (Some(local), true) => {
+                    let pinned = match local.runner.as_str() {
+                        "uvx" => format!("{}=={}", local.package, local.version),
+                        _ => format!("{}@{}", local.package, local.version),
+                    };
+                    let mut args = if local.runner == "npx" { vec!["-y".to_string(), pinned] } else { vec![pinned] };
+                    args.extend(local.args.iter().cloned());
+                    Some(Server::Stdio {
+                        command: local.runner.clone(),
+                        args,
+                        env: BTreeMap::new(),
+                        secrets: local.secrets.clone(),
+                    })
+                },
+                _ if !entry.server.url.is_empty() => Some(Server::Http { url: entry.server.url.clone() }),
+                _ => None,
+            };
+        }
+        if !self.url.is_empty() {
+            return Some(Server::Http { url: self.url.clone() });
+        }
+        (!self.command.is_empty()).then(|| Server::Stdio {
+            command: self.command.clone(),
+            args: self.args.clone(),
+            env: self.env.clone(),
+            secrets: Vec::new(),
+        })
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct ConnectorsFile {
+    #[serde(default, rename = "connector")]
+    connectors: Vec<Connector>,
+}
+
+fn table(path: &Path) -> toml::Table {
+    crate::read_regular(path).and_then(|text| text.parse().ok()).unwrap_or_default()
+}
+
+/// Reads worker `id`'s settings.
+pub fn settings(company: &Path, id: &str) -> Result<Settings, String> {
+    let dir = fox_dir(company, id)?;
+    let fox = table(&dir.join("fox.toml"));
+    let instructions = crate::read_regular(&dir.join("AGENTS.md")).unwrap_or_default();
+    let max_tasks = fox.get("max_tasks").and_then(|v| v.as_integer()).and_then(|n| u32::try_from(n).ok());
+    let per_task_usd = fox
+        .get("budget")
+        .and_then(|b| b.get("per_task_usd"))
+        .and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)));
+    let ask_before = fox
+        .get("approvals")
+        .and_then(|a| a.get("ask_before"))
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let access = fox
+        .get("connector_access")
+        .and_then(|v| v.as_table())
+        .map(|t| t.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    Ok(Settings { instructions, max_tasks, per_task_usd, ask_before, access })
+}
+
+/// Writes the worker's instructions to its `AGENTS.md` (an empty text removes the file).
+pub fn set_instructions(company: &Path, id: &str, text: &str) -> Result<(), String> {
+    let path = fox_dir(company, id)?.join("AGENTS.md");
+    let text = text.trim();
+    if text.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    crate::write_atomic(&path, format!("{text}\n").as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// "Runs at most N tasks at once" (1 to 10).
+pub fn set_max_tasks(company: &Path, id: &str, n: u32) -> Result<(), String> {
+    if !(1..=10).contains(&n) {
+        return Err("A worker runs 1 to 10 tasks at once.".into());
+    }
+    set_top_level_value(&fox_dir(company, id)?.join("fox.toml"), "max_tasks", toml::Value::Integer(n.into()))
+}
+
+/// The model its sessions start with (empty: the agent's default).
+pub fn set_model(company: &Path, id: &str, model: &str) -> Result<(), String> {
+    set_top_level_value(&fox_dir(company, id)?.join("fox.toml"), "model", toml::Value::String(model.trim().into()))
+}
+
+/// The agent its tasks start with (an agent id).
+pub fn set_agent(company: &Path, id: &str, agent: &str) -> Result<(), String> {
+    set_top_level_value(&fox_dir(company, id)?.join("fox.toml"), "agent", toml::Value::String(agent.trim().into()))
+}
+
+/// `[budget] per_task_usd`.
+pub fn set_per_task_usd(company: &Path, id: &str, usd: f64) -> Result<(), String> {
+    if !(usd.is_finite() && usd > 0.0) {
+        return Err("A limit is a number of dollars above 0.".into());
+    }
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "per_task_usd", toml::Value::Float(usd))
+}
+
+/// Turns one "Ask before" on or off.
+pub fn set_ask_before(company: &Path, id: &str, what: &str, on: bool) -> Result<(), String> {
+    if !ASK_BEFORE.iter().any(|(key, _)| *key == what) {
+        return Err(format!("Unknown approval {what}."));
+    }
+    let mut list = settings(company, id)?.ask_before;
+    list.retain(|item| item != what);
+    if on {
+        list.push(what.to_string());
+    }
+    list.sort_by_key(|item| ASK_BEFORE.iter().position(|(key, _)| key == item));
+    let value = toml::Value::Array(list.into_iter().map(toml::Value::String).collect());
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "approvals", "ask_before", value)
+}
+
+/// The company's connectors, in file order.
+pub fn connectors(company: &Path) -> Vec<Connector> {
+    crate::read_regular(&company.join("connectors.toml"))
+        .and_then(|text| toml::from_str::<ConnectorsFile>(&text).ok())
+        .map(|file| file.connectors)
+        .unwrap_or_default()
+}
+
+/// Adds a connector to the company, or replaces the one with its id.
+pub fn add_connector(company: &Path, connector: Connector) -> Result<(), String> {
+    let mut connector = connector;
+    connector.name = connector.name.trim().to_string();
+    connector.command = connector.command.trim().to_string();
+    connector.url = connector.url.trim().to_string();
+    if connector.name.is_empty() {
+        return Err("Give the connector a name.".into());
+    }
+    if !connector.catalog.is_empty() {
+        let entry = entry(&connector.catalog).ok_or_else(|| format!("{} isn't in the connectors list.", connector.catalog))?;
+        if connector.local && entry.server.local.is_none() {
+            return Err(format!("{} has no local server; use its URL.", entry.name));
+        }
+    } else if connector.command.is_empty() == connector.url.is_empty() {
+        return Err("A connector runs a command or has a URL (one of the two).".into());
+    }
+    if !connector.url.is_empty() && !(connector.url.starts_with("https://") || connector.url.starts_with("http://")) {
+        return Err("A connector's URL starts with https://.".into());
+    }
+    if connector.id.is_empty() {
+        connector.id = crate::fox::slug_or(&connector.name, "connector");
+    }
+    let mut list = connectors(company);
+    match list.iter_mut().find(|item| item.id == connector.id) {
+        Some(item) => *item = connector,
+        None => list.push(connector),
+    }
+    write_connectors(company, list)
+}
+
+/// Removes a connector from the company (workers that had it lose it at their next session).
+pub fn remove_connector(company: &Path, id: &str) -> Result<(), String> {
+    let mut list = connectors(company);
+    list.retain(|item| item.id != id);
+    write_connectors(company, list)
+}
+
+fn write_connectors(company: &Path, connectors: Vec<Connector>) -> Result<(), String> {
+    let text = toml::to_string(&ConnectorsFile { connectors }).map_err(|error| error.to_string())?;
+    let path = company.join("connectors.toml");
+    crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Gives worker `id` connector `connector`, or takes it away.
+pub fn set_connector(company: &Path, id: &str, connector: &str, on: bool) -> Result<(), String> {
+    let dir = fox_dir(company, id)?;
+    let fox = table(&dir.join("fox.toml"));
+    let mut list: Vec<String> = fox
+        .get("connectors")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    list.retain(|item| item != connector);
+    if on {
+        list.push(connector.to_string());
+    }
+    let value = toml::Value::Array(list.into_iter().map(toml::Value::String).collect());
+    set_top_level_value(&dir.join("fox.toml"), "connectors", value)
+}
+
+/// `read` or `write` access to a connector.
+pub fn set_access(company: &Path, id: &str, connector: &str, read_only: bool) -> Result<(), String> {
+    let value = toml::Value::String(if read_only { "read" } else { "write" }.into());
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "connector_access", connector, value)
+}
+
+/// The worker's connectors that the company has (names it lists that the company doesn't are
+/// skipped: they have no server to start).
+pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
+    let Ok(dir) = fox_dir(company, id) else { return Vec::new() };
+    let fox = table(&dir.join("fox.toml"));
+    let names: Vec<String> = fox
+        .get("connectors")
+        .and_then(|v| v.as_array())
+        .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        .unwrap_or_default();
+    let access = settings(company, id).map(|s| s.access).unwrap_or_default();
+    connectors(company)
+        .into_iter()
+        .filter(|connector| names.contains(&connector.id))
+        .map(|connector| {
+            let read_only = access.get(&connector.id).is_some_and(|level| level == "read");
+            (connector, read_only)
+        })
+        .collect()
+}
+
+/// What a session for worker `id` running agent `agent` starts with, before its own arguments:
+/// the worker's model, its instructions (with its connectors' access levels) and its
+/// connectors' servers. Claude Code gets `--model`, `--append-system-prompt` and `--mcp-config`
+/// (a file written in `dir`); Codex gets `-m` and `-c mcp_servers.…` overrides. Other agents
+/// get nothing.
+pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path) -> Result<Vec<String>, String> {
+    let settings = settings(company, id)?;
+    let connectors = worker_connectors(company, id);
+    let mut prompt = settings.instructions.trim().to_string();
+    let read_only: Vec<&str> =
+        connectors.iter().filter(|(_, read_only)| *read_only).map(|(c, _)| c.name.as_str()).collect();
+    if !read_only.is_empty() {
+        if !prompt.is_empty() {
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(&format!("Use these connectors to read only, never to change anything: {}.", read_only.join(", ")));
+    }
+    let access = |read_only: bool| if read_only { "read" } else { "write" }.to_string();
+    let model = table(&fox_dir(company, id)?.join("fox.toml"))
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|model| model.trim().to_string())
+        .filter(|model| !model.is_empty());
+    let mut args = Vec::new();
+    match agent {
+        "claude" => {
+            if let Some(model) = &model {
+                args.extend(["--model".to_string(), model.clone()]);
+            }
+            if !prompt.is_empty() {
+                args.push("--append-system-prompt".into());
+                args.push(prompt);
+            }
+            let servers: serde_json::Map<String, serde_json::Value> = connectors
+                .iter()
+                .filter_map(|(connector, read_only)| {
+                    let server = match connector.server()? {
+                        Server::Http { url } => json!({ "type": "http", "url": url }),
+                        Server::Stdio { command, args, mut env, secrets } => {
+                            env.insert("LOOMFOX_ACCESS".into(), access(*read_only));
+                            // Claude Code fills `${NAME}` from its own environment: the secret
+                            // never lands in this file.
+                            for secret in secrets {
+                                env.insert(secret.clone(), format!("${{{secret}}}"));
+                            }
+                            json!({ "type": "stdio", "command": command, "args": args, "env": env })
+                        },
+                    };
+                    Some((connector.id.clone(), server))
+                })
+                .collect();
+            if !servers.is_empty() {
+                std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+                let path: PathBuf = dir.join(format!("mcp-{id}.json"));
+                let text = serde_json::to_string_pretty(&json!({ "mcpServers": servers })).unwrap_or_default();
+                crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))?;
+                args.push("--mcp-config".into());
+                args.push(path.to_string_lossy().into_owned());
+            }
+        },
+        "codex" => {
+            if let Some(model) = &model {
+                args.extend(["-m".to_string(), model.clone()]);
+            }
+            let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
+            for (connector, read_only) in &connectors {
+                let key = format!("mcp_servers.{}", connector.id);
+                match connector.server() {
+                    Some(Server::Http { url }) => args.extend(["-c".to_string(), format!("{key}.url={}", quote(&url))]),
+                    Some(Server::Stdio { command, args: server_args, mut env, secrets }) => {
+                        env.insert("LOOMFOX_ACCESS".into(), access(*read_only));
+                        let list: Vec<String> = server_args.iter().map(|arg| quote(arg)).collect();
+                        let env: Vec<String> = env.iter().map(|(k, v)| format!("{k}={}", quote(v))).collect();
+                        args.extend(["-c".to_string(), format!("{key}.command={}", quote(&command))]);
+                        args.extend(["-c".to_string(), format!("{key}.args=[{}]", list.join(","))]);
+                        args.extend(["-c".to_string(), format!("{key}.env={{{}}}", env.join(","))]);
+                        if !secrets.is_empty() {
+                            // Codex passes these through from its own environment.
+                            let names: Vec<String> = secrets.iter().map(|name| quote(name)).collect();
+                            args.extend(["-c".to_string(), format!("{key}.env_vars=[{}]", names.join(","))]);
+                        }
+                    },
+                    None => {},
+                }
+            }
+        },
+        _ => {},
+    }
+    Ok(args)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fox::{NewFox, create_fox};
+
+    fn company() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("acme");
+        std::fs::create_dir_all(company.join("foxes")).unwrap();
+        create_fox(&company, &NewFox { name: "fern".into(), role: "backend".into(), ..NewFox::default() }).unwrap();
+        (dir, company)
+    }
+
+    #[test]
+    fn settings_round_trip_and_keep_the_rest_of_fox_toml() {
+        let (_dir, co) = company();
+        set_instructions(&co, "fern", "  Write tests first.\n").unwrap();
+        set_max_tasks(&co, "fern", 2).unwrap();
+        assert!(set_max_tasks(&co, "fern", 0).is_err());
+        set_per_task_usd(&co, "fern", 5.0).unwrap();
+        set_ask_before(&co, "fern", "publish", true).unwrap();
+        set_ask_before(&co, "fern", "merge", true).unwrap();
+        set_ask_before(&co, "fern", "publish", false).unwrap();
+        assert!(set_ask_before(&co, "fern", "launch", true).is_err());
+        let read = settings(&co, "fern").unwrap();
+        assert_eq!(read.instructions, "Write tests first.\n");
+        assert_eq!(read.max_tasks, Some(2));
+        assert_eq!(read.per_task_usd, Some(5.0));
+        assert_eq!(read.ask_before, vec!["merge".to_string()]);
+        let text = std::fs::read_to_string(co.join("foxes/fern/fox.toml")).unwrap();
+        assert!(text.contains("role = \"backend\""), "{text}");
+        set_instructions(&co, "fern", "").unwrap();
+        assert!(!co.join("foxes/fern/AGENTS.md").exists());
+    }
+
+    #[test]
+    fn the_built_in_list_resolves_urls_and_pinned_local_packages() {
+        assert!(catalog().len() >= 7, "the bundled index parses");
+        let stripe = entry("stripe").unwrap();
+        assert!(stripe.logo_svg.starts_with("<svg"));
+        assert_eq!(
+            Connector::from_entry(stripe, false).server(),
+            Some(Server::Http { url: "https://mcp.stripe.com".into() })
+        );
+        let Some(Server::Stdio { command, args, secrets, .. }) = Connector::from_entry(stripe, true).server() else { panic!() };
+        assert_eq!(command, "npx");
+        assert_eq!(args, ["-y", "@stripe/mcp@0.3.4", "--tools=all"]);
+        assert_eq!(secrets, ["STRIPE_SECRET_KEY"]);
+
+        let (dir, co) = company();
+        assert!(add_connector(&co, Connector::from_entry(entry("github").unwrap(), true)).is_err(), "github has no local server");
+        add_connector(&co, Connector::from_entry(stripe, true)).unwrap();
+        set_connector(&co, "fern", "stripe", true).unwrap();
+        let args = session_args(&co, "fern", "claude", &dir.path().join("s")).unwrap();
+        let file = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+        let text = std::fs::read_to_string(file).unwrap();
+        let mcp: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(mcp["mcpServers"]["stripe"]["env"]["STRIPE_SECRET_KEY"], "${STRIPE_SECRET_KEY}", "a reference, never a value");
+        let codex = session_args(&co, "fern", "codex", &dir.path().join("s")).unwrap();
+        assert!(codex.contains(&"mcp_servers.stripe.env_vars=[\"STRIPE_SECRET_KEY\"]".to_string()), "{codex:?}");
+    }
+
+    #[test]
+    fn connectors_reach_claude_and_codex_sessions_with_their_access() {
+        let (dir, co) = company();
+        add_connector(
+            &co,
+            Connector { name: "GitHub".into(), command: "npx".into(), args: vec!["-y".into(), "gh-mcp".into()], ..Connector::default() },
+        )
+        .unwrap();
+        add_connector(&co, Connector { name: "Linear".into(), url: "https://mcp.linear.app/sse".into(), ..Connector::default() })
+            .unwrap();
+        assert!(add_connector(&co, Connector { name: "Both".into(), command: "x".into(), url: "https://x".into(), ..Connector::default() }).is_err());
+        assert_eq!(connectors(&co).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["github", "linear"]);
+        set_connector(&co, "fern", "github", true).unwrap();
+        set_connector(&co, "fern", "linear", true).unwrap();
+        set_access(&co, "fern", "linear", true).unwrap();
+
+        let out = dir.path().join("sessions");
+        set_model(&co, "fern", "sonnet").unwrap();
+        let args = session_args(&co, "fern", "claude", &out).unwrap();
+        assert_eq!(&args[..2], ["--model", "sonnet"]);
+        set_model(&co, "fern", "").unwrap();
+        let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
+        assert!(prompt.contains("read only") && prompt.contains("Linear"), "{prompt}");
+        let file = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+        let mcp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["github"]["command"], "npx");
+        assert_eq!(mcp["mcpServers"]["github"]["env"]["LOOMFOX_ACCESS"], "write");
+        assert_eq!(mcp["mcpServers"]["linear"]["type"], "http");
+
+        let codex = session_args(&co, "fern", "codex", &out).unwrap();
+        assert!(codex.contains(&"mcp_servers.github.command=\"npx\"".to_string()), "{codex:?}");
+        assert!(codex.contains(&"mcp_servers.linear.url=\"https://mcp.linear.app/sse\"".to_string()), "{codex:?}");
+        assert!(session_args(&co, "fern", "gemini", &out).unwrap().is_empty());
+
+        set_connector(&co, "fern", "github", false).unwrap();
+        remove_connector(&co, "linear").unwrap();
+        remove_connector(&co, "github").unwrap();
+        assert!(worker_connectors(&co, "fern").is_empty());
+        assert!(session_args(&co, "fern", "claude", &out).unwrap().is_empty());
+    }
+}

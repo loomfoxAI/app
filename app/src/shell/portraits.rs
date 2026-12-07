@@ -63,6 +63,7 @@ fn format_of(ext: &str) -> ImageFormat {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum Choice {
     /// The fox's portrait as it is (Edit profile): its file, or none.
     Current {

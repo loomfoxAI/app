@@ -31,11 +31,19 @@ pub(super) enum SettingsSection {
     Setup,
     /// A project, by its index in the company.
     Project(usize),
+    /// The worker in `ws.worker`.
+    Worker,
+    You,
+    Connectors,
+    Library,
 }
 
 impl Shell {
     /// The page Settings shows.
     pub(super) fn settings_section(&self) -> SettingsSection {
+        if let Some(page) = self.ws.page {
+            return page;
+        }
         match self.projects.settings_project {
             Some(ix) => SettingsSection::Project(ix),
             None if self.onboarding.settings_page => SettingsSection::Setup,
@@ -45,6 +53,16 @@ impl Shell {
 
     /// Opens Settings at `section`.
     pub(super) fn open_settings_section(&mut self, section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) {
+        // Instructions save when they lose focus; leaving the page counts too.
+        self.ws_save_field("instructions", cx);
+        self.ws.page = match section {
+            SettingsSection::Worker | SettingsSection::You | SettingsSection::Connectors | SettingsSection::Library => {
+                Some(section)
+            },
+            _ => None,
+        };
+        self.ws.error = None;
+        self.ws.notice = None;
         self.agent_settings.open = true;
         self.onboarding.settings_page = section == SettingsSection::Setup;
         self.projects.settings_project = match section {
@@ -75,13 +93,16 @@ impl Shell {
                 self.projects.settings_hex.update(cx, |input, cx| input.set_text(hex, window, cx));
                 self.projects.settings_error = None;
             },
-            SettingsSection::Agents => {},
+            SettingsSection::Worker => self.load_worker_settings(window, cx),
+            SettingsSection::Agents | SettingsSection::You | SettingsSection::Connectors | SettingsSection::Library => {},
         }
         cx.notify();
     }
 
     /// Back to the app from Settings.
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.ws_save_field("instructions", cx);
+        self.ws.page = None;
         self.agent_settings.open = false;
         self.projects.settings_project = None;
         cx.notify();
@@ -117,6 +138,20 @@ impl Shell {
                 theme,
             ),
             SettingsSection::Project(ix) => self.project_page(ix, theme, cx),
+            SettingsSection::Worker => self.worker_settings_page(theme, cx),
+            SettingsSection::You => self.page_frame("You", None, self.you_page(theme, cx), theme),
+            SettingsSection::Connectors => self.page_frame(
+                "Connectors",
+                Some("MCP servers your workers can be given, for this company. Turn them on per worker in its settings.".into()),
+                self.connectors_page(theme, cx),
+                theme,
+            ),
+            SettingsSection::Library => self.page_frame(
+                "Skills library",
+                Some("Skills installed with skills.sh, in ~/.agents/skills. Give them to workers in their settings.".into()),
+                self.library_page(theme, cx),
+                theme,
+            ),
         };
         div()
             .id("settings-page")
@@ -137,6 +172,7 @@ impl Shell {
             .child(self.settings_sidebar(section, theme, cx))
             .child(
                 ScrollArea::new("settings-page-scroll")
+                    .track_scroll(&self.ws.scroll)
                     .flex_1()
                     .child(div().w_full().max_w(px(720.0)).px_8().py_6().child(page)),
             )
@@ -225,6 +261,92 @@ impl Shell {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Setup, window, cx))),
             ));
+        }
+        let connector_count = self.company_view().map(|company| loomfox_core::worker::connectors(&company.path).len()).unwrap_or(0);
+        let library_count = loomfox_core::skills::home()
+            .map(|home| loomfox_core::skills::level_skills(&loomfox_core::skills::store(&home)).len())
+            .unwrap_or(0);
+        let count = |n: usize| div().ml_auto().flex_none().text_xs().text_color(theme.muted_foreground).child(n.to_string());
+        if shown(&["connectors", "mcp", "server", "github", "stripe"]) {
+            loomfox.push(probed(
+                "settings-tab-2",
+                nav_row(
+                    "settings-tab-2".into(),
+                    section == SettingsSection::Connectors,
+                    icon(SETTINGS).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
+                    "Connectors".into(),
+                    None,
+                )
+                .child(count(connector_count))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Connectors, window, cx))),
+            ));
+        }
+        if shown(&["skills", "library", "skills.sh"]) {
+            loomfox.push(probed(
+                "settings-tab-3",
+                nav_row(
+                    "settings-tab-3".into(),
+                    section == SettingsSection::Library,
+                    icon(SQUARE_TERMINAL).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
+                    "Skills library".into(),
+                    None,
+                )
+                .child(count(library_count))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Library, window, cx))),
+            ));
+        }
+        // Workers: you, each worker with its role, and Hire.
+        let mut workers: Vec<AnyElement> = Vec::new();
+        if let Some(company) = self.company_view() {
+            if shown(&["you", "profile"]) {
+                workers.push(probed(
+                    "settings-you",
+                    nav_row(
+                        "settings-you".into(),
+                        section == SettingsSection::You,
+                        super::foxes::you_avatar(18.0, theme),
+                        "You".into(),
+                        Some("profile"),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::You, window, cx))),
+                ));
+            }
+            for (ix, fox) in company.profiles.iter().enumerate().filter(|(_, fox)| !fox.pending) {
+                if !shown(&[fox.name.as_str(), fox.role.as_deref().unwrap_or_default(), "worker"]) {
+                    continue;
+                }
+                let id = fox.id.clone();
+                workers.push(probed(
+                    format!("settings-worker-{ix}"),
+                    nav_row(
+                        SharedString::from(format!("settings-worker-{ix}")),
+                        section == SettingsSection::Worker && self.ws.worker == fox.id,
+                        super::foxes::fox_badge(&fox.name, fox.portrait.as_ref(), 18.0),
+                        fox.name.clone(),
+                        fox.role.as_deref(),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_worker_settings(id.clone(), window, cx))),
+                ));
+            }
+            if shown(&["hire", "new worker"]) {
+                workers.push(probed(
+                    "settings-hire",
+                    div()
+                        .id("settings-hire")
+                        .px_3()
+                        .py(px(6.0))
+                        .rounded(px(8.0))
+                        .text_sm()
+                        .text_color(brand::apricot())
+                        .cursor_pointer()
+                        .hover(|style| style.bg(brand::panel_raised()))
+                        .child("+ Hire a worker")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_settings(cx);
+                            this.open_new_fox(window, cx);
+                        })),
+                ));
+            }
         }
         let projects: Vec<AnyElement> = self
             .company_view()
@@ -336,6 +458,9 @@ impl Shell {
                         .py_4()
                         .when(!loomfox.is_empty(), |this| {
                             this.child(div().flex().flex_col().gap_1().child(group_label("Loomfox")).children(loomfox))
+                        })
+                        .when(!workers.is_empty(), |this| {
+                            this.child(div().flex().flex_col().gap_1().child(group_label("Workers")).children(workers))
                         })
                         .child(
                             div()

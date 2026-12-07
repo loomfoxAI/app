@@ -549,6 +549,11 @@ impl Shell {
                     close(this);
                     this.open_your_shell(window, cx);
                 })))
+                .item(MenuItem::new("Your settings…").on_select(cx.listener(move |this, _, window, cx| {
+                    close(this);
+                    this.go_code(cx);
+                    this.open_settings_section(super::settings_page::SettingsSection::You, window, cx);
+                })))
                 .into_any_element();
         }
         let paused = self.workers.paused.contains(&id);
@@ -559,6 +564,13 @@ impl Shell {
                 move |this, _, window, cx| {
                     close(this);
                     this.new_task_for(Some(id.clone()), window, cx);
+                }
+            })))
+            .item(MenuItem::new("Settings…").on_select(cx.listener({
+                let id = id.clone();
+                move |this, _, window, cx| {
+                    close(this);
+                    this.open_worker_settings(id.clone(), window, cx);
                 }
             })))
             .item(MenuItem::new("Edit profile…").on_select(cx.listener({
@@ -691,7 +703,7 @@ impl Shell {
         }
     }
 
-    fn open_your_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_your_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.your_shell_row() else { return };
         self.select_worktree(Some(path), window, cx);
         self.new_tab(Launch::Shell, window, cx);

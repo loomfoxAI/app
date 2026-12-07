@@ -38,6 +38,7 @@ mod skills_sheet;
 mod task_page;
 mod tasks;
 mod update_card;
+mod worker_settings;
 mod workers;
 
 use foxes::NewFoxForm;
@@ -149,6 +150,8 @@ pub struct Shell {
     home: company_home::HomeComposer,
     /// The task page: which task, its tab, and its reply box.
     tp: task_page::TaskPageUi,
+    /// Settings › a worker, Connectors, Skills library and You.
+    ws: worker_settings::WorkerSettingsUi,
     /// The menu bar's state and dialogs.
     bar: menu_bar::MenuBarUi,
     /// Each AI agent's plan usage: the status bar's Plans and its popover.
@@ -248,6 +251,7 @@ impl Shell {
             co: Default::default(),
             home: company_home::HomeComposer::new(cx),
             tp: task_page::TaskPageUi::new(cx),
+            ws: worker_settings::WorkerSettingsUi::new(cx),
             bar: Default::default(),
             plans: Default::default(),
             selected: None,
@@ -345,6 +349,32 @@ impl Shell {
         let group_handle = gpui::Focusable::focus_handle(shell.projects.group_name.read(cx), cx);
         let group_blur = cx.on_blur(&group_handle, window, |this, _, cx| this.finish_group_edit(true, cx));
         shell._subscriptions.push(group_blur);
+        // Settings › a worker: Return saves a field; Instructions saves when it loses focus.
+        for (input, field) in [
+            (shell.ws.name.clone(), "name"),
+            (shell.ws.role.clone(), "role"),
+            (shell.ws.monthly.clone(), "monthly"),
+            (shell.ws.per_task.clone(), "per_task"),
+        ] {
+            let saved = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Submit(_) = event {
+                    this.ws_save_field(field, cx);
+                }
+            });
+            shell._subscriptions.push(saved);
+            let handle = gpui::Focusable::focus_handle(input.read(cx), cx);
+            let blurred = cx.on_blur(&handle, window, move |this, _, cx| this.ws_save_field(field, cx));
+            shell._subscriptions.push(blurred);
+        }
+        let instructions = gpui::Focusable::focus_handle(shell.ws.instructions.read(cx), cx);
+        let instructions_blur = cx.on_blur(&instructions, window, |this, _, cx| this.ws_save_field("instructions", cx));
+        shell._subscriptions.push(instructions_blur);
+        let mcp = cx.subscribe(&shell.ws.mcp_target, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::Submit(_) = event {
+                this.ws_add_mcp(cx);
+            }
+        });
+        shell._subscriptions.push(mcp);
         // The Library list narrows as its search is typed in.
         let filter = cx.subscribe(&shell.skills_sheet.filter, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(filter);
@@ -610,6 +640,16 @@ impl Shell {
                 None
             },
         };
+        // The worker's model, instructions and connectors, ahead of the agent's own arguments.
+        let mut launch = launch;
+        if let (Launch::Agent(spec), Some(fox)) = (&mut launch, &tab_fox) {
+            match loomfox_core::worker::session_args(&company.path, fox, &spec.id, &project.path.join("sessions")) {
+                Ok(extra) => {
+                    spec.args.splice(0..0, extra);
+                },
+                Err(error) => eprintln!("loomfox: {fox}'s settings weren't applied: {error}"),
+            }
+        }
         let mono = self.mono.clone();
         // How a later app (after a quit or an update) puts the tab back: see `restore_tabs`.
         let meta = serde_json::json!({ "worktree": path.to_string_lossy(), "fox": tab_fox, "task": task_key });

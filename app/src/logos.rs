@@ -103,6 +103,30 @@ pub fn agent_mark(id: &str, name: &str, size: f32) -> Div {
     )
 }
 
+/// A connector's mark from the built-in connectors list, tinted its brand colour on a dark tile;
+/// a custom connector (or one the list lacks) gets a letter tile.
+pub fn connector_mark(catalog: &str, name: &str, size: f32) -> Div {
+    let Some(entry) = loomfox_core::worker::entry(catalog).filter(|entry| !entry.logo_svg.is_empty()) else {
+        return letter_tile(catalog, name, size);
+    };
+    let hex = u32::from_str_radix(entry.brand_color.trim_start_matches('#'), 16).unwrap_or(0xECECEC);
+    let (r, g, b) = ((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF);
+    // Near-black brand colours (GitHub, Notion) would vanish on the dark tile.
+    let dark = r * 299 + g * 587 + b * 114 < 60_000;
+    let color: Hsla = gpui::rgb(if dark { 0xECECEC } else { hex }).into();
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size / 4.0))
+        .bg(brand::panel_raised())
+        .border_1()
+        .border_color(gpui::rgb(0x3A3A40))
+        .child(svg().data(entry.logo_svg.as_bytes()).size(px(size * 0.6)).text_color(color))
+}
+
 fn letter_tile(id: &str, name: &str, size: f32) -> Div {
     const HUES: [u32; 5] = [0x7aa7ff, 0xc792ea, 0x5fd3c4, 0xf2a65a, 0xb4be82];
     let letters: String = name.split_whitespace().filter_map(|word| word.chars().next()).take(2).collect();
