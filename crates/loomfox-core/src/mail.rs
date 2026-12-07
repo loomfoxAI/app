@@ -115,6 +115,39 @@ fn new_id() -> String {
     format!("m{:x}{:04x}", nanos, std::process::id() & 0xffff)
 }
 
+/// The longest id [`valid_id`] accepts; [`new_id`] makes about 21 characters.
+const MAX_ID: usize = 64;
+
+/// Whether `id` could be one [`new_id`] made: ASCII letters and digits only, 1 to [`MAX_ID`]
+/// long. A message file can be written by any agent, so an id is checked before it becomes part
+/// of a path (or is looked up); a message whose id isn't valid is never read at all.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// `dir/bodies`, if it is a real folder (not a link to somewhere else).
+fn bodies_dir(dir: &Path) -> Option<PathBuf> {
+    let bodies = dir.join("bodies");
+    let meta = std::fs::symlink_metadata(&bodies).ok()?;
+    (meta.is_dir() && !meta.file_type().is_symlink()).then_some(bodies)
+}
+
+/// Removes message `id`'s long-body file from box `dir`, and nothing else: only a valid id, only
+/// a regular file directly in a real `dir/bodies`.
+fn remove_body(dir: &Path, id: &str) {
+    if !valid_id(id) {
+        return;
+    }
+    let Some(bodies) = bodies_dir(dir) else { return };
+    let file = bodies.join(format!("{id}.md"));
+    if file.parent() != Some(bodies.as_path()) {
+        return;
+    }
+    if std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_file()) {
+        let _ = std::fs::remove_file(&file);
+    }
+}
+
 /// A message ready to post; `post` fills in the id and time.
 pub struct NewMail {
     pub from: String,
@@ -138,8 +171,9 @@ pub fn post(company: &Path, mailbox: &Mailbox, new: NewMail) -> Result<Mail, Str
     let id = new_id();
     let mut body = new.body;
     if body.len() > MAX_BODY {
-        let file = dir.join("bodies").join(format!("{id}.md"));
-        std::fs::create_dir_all(file.parent().unwrap_or(&dir)).map_err(|error| error.to_string())?;
+        let _ = std::fs::create_dir(dir.join("bodies"));
+        let bodies = bodies_dir(&dir).ok_or_else(|| format!("{}: bodies/ isn't a plain folder.", dir.display()))?;
+        let file = bodies.join(format!("{id}.md"));
         crate::write_atomic(&file, body.as_bytes()).map_err(|error| format!("{}: {error}", file.display()))?;
         body = format!("(The message is {} KB, so it is in a file: {})", body.len() / 1024, file.display());
     }
@@ -175,6 +209,10 @@ fn read_in(dir: &Path) -> Vec<Mail> {
         .filter_map(|entry| {
             let path = entry.path.clone();
             let mut mail: Mail = toml::from_str(&crate::read_regular(&path)?).ok()?;
+            if !valid_id(&mail.id) {
+                eprintln!("loomfox: skipping {}: its id isn't one Loomfox made", path.display());
+                return None;
+            }
             mail.file = path;
             Some(mail)
         })
@@ -282,6 +320,9 @@ pub fn sent_since(company: &Path, from: &str, secs: u64) -> usize {
 
 /// Finds a message by id in any box of `company`.
 pub fn find(company: &Path, id: &str) -> Option<Mail> {
+    if !valid_id(id) {
+        return None;
+    }
     crate::subdirs(&root(company)).into_iter().find_map(|(_, dir)| {
         ["new", "cur"].iter().find_map(|sub| read_in(&dir.join(sub)).into_iter().find(|mail| mail.id == id))
     })
@@ -358,10 +399,14 @@ pub fn trim_delivered(company: &Path, days: u64) -> usize {
     let cutoff = time::now_secs().saturating_sub(days * 86_400);
     let mut removed = 0;
     for (_, dir) in crate::subdirs(&root(company)) {
+        // A box that is a link to somewhere else is left alone.
+        if std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            continue;
+        }
         for mail in read_in(&dir.join("cur")) {
             if time::parse_rfc3339(&mail.at).is_some_and(|at| at < cutoff) && std::fs::remove_file(&mail.file).is_ok() {
                 // A long message's body file goes with it.
-                let _ = std::fs::remove_file(dir.join("bodies").join(format!("{}.md", mail.id)));
+                remove_body(&dir, &mail.id);
                 removed += 1;
             }
         }
@@ -478,5 +523,70 @@ mod tests {
         hand_over(dir.path(), &Mailbox::Worker("sam".into()), &Mailbox::Dispatch(4)).unwrap();
         assert!(waiting(dir.path(), &Mailbox::Worker("sam".into())).is_empty());
         assert_eq!(waiting(dir.path(), &Mailbox::Dispatch(4))[0].body, "later");
+    }
+
+    /// An old delivered message written by hand, with `id`, in `mailbox`'s cur/.
+    fn old_mail(company: &Path, mailbox: &str, id: &str) -> PathBuf {
+        let cur = company.join("mail").join(mailbox).join("cur");
+        std::fs::create_dir_all(&cur).unwrap();
+        let file = cur.join(format!("1000-{}.toml", id.replace('/', "_")));
+        std::fs::write(&file, format!("id = {id:?}\nfrom = \"GOD\"\nfrom_name = \"You\"\nto = \"x\"\ntype = \"message\"\nat = \"2020-01-01T00:00:00Z\"\n")).unwrap();
+        file
+    }
+
+    #[test]
+    fn ids_are_only_what_loomfox_makes() {
+        assert!(valid_id(&new_id()));
+        for bad in ["", "../../victim", "a/b", "a.b", "m1 2", "m\u{0}", &"m".repeat(MAX_ID + 1)] {
+            assert!(!valid_id(bad), "{bad:?}");
+        }
+        assert!(find(Path::new("/nonexistent"), "../x").is_none());
+    }
+
+    #[test]
+    fn trimming_never_follows_an_id_or_a_link_out_of_the_box() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("co");
+        let victim = dir.path().join("victim.md");
+        std::fs::write(&victim, "keep me").unwrap();
+        // An id climbing out of bodies/: the message is skipped, nothing is deleted.
+        let bodies = company.join("mail/worker-x/bodies");
+        std::fs::create_dir_all(&bodies).unwrap();
+        let sneaky = old_mail(&company, "worker-x", "../../../victim");
+        assert!(delivered(&company, &Mailbox::Worker("x".into())).is_empty(), "a message with a bad id isn't read");
+        assert_eq!(trim_delivered(&company, 30), 0);
+        assert!(victim.is_file() && sneaky.is_file());
+
+        // bodies/ that links elsewhere: the message goes, the linked folder's file stays.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("mabc123.md"), "keep me too").unwrap();
+        let linked = company.join("mail/worker-y");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, linked.join("bodies")).unwrap();
+        old_mail(&company, "worker-y", "mabc123");
+        assert_eq!(trim_delivered(&company, 30), 1);
+        assert!(elsewhere.join("mabc123.md").is_file());
+        // And a long message isn't written through it.
+        let long = NewMail {
+            from: "GOD".into(),
+            from_name: "You".into(),
+            to: "worker:y".into(),
+            kind: Kind::Message,
+            subject: String::new(),
+            body: "x".repeat(MAX_BODY + 1),
+            reply_to: None,
+            task: None,
+            interrupt: false,
+        };
+        assert!(post(&company, &Mailbox::Worker("y".into()), long).is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 1);
+
+        // A valid id: the message and its body both go.
+        std::fs::write(bodies.join("mgood1.md"), "long").unwrap();
+        let good = old_mail(&company, "worker-x", "mgood1");
+        assert_eq!(trim_delivered(&company, 30), 1);
+        assert!(!good.exists() && !bodies.join("mgood1.md").exists());
+        assert!(victim.is_file());
     }
 }
