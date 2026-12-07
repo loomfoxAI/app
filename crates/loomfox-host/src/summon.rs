@@ -1,0 +1,327 @@
+//! Waking a worker you @-mentioned in a channel: one short run of its agent, in the channel's
+//! project, that reads the thread and answers in it (`loomfox channel post … --thread …`).
+//!
+//! [`loomfox_core::channel::post`] decides who is woken: only your mentions, only of a worker with
+//! no live run (a live one gets the mention as mail between steps), never `@channel`. This starts
+//! the run, after the same checks every launch makes: a paused or over-budget worker isn't
+//! started, and the caller posts why in the thread instead.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use loomfox_agents::catalog::{self, AgentSpec};
+use loomfox_agents::session::SessionFile;
+use loomfox_core::agents::AgentsFile;
+use loomfox_core::channel::{self, Channel, Post};
+use loomfox_core::project::ProjectKind;
+use loomfox_core::{Company, Project, dispatch};
+use loomfox_term::GridSize;
+
+use crate::client::Host;
+use crate::launch;
+
+/// The agent `worker` runs with: its own choice, else Claude Code, from `globe`'s agents.
+pub fn agent_for(globe: &Path, company: &Company, worker: &str) -> Option<AgentSpec> {
+    let chosen = company.foxes().into_iter().find(|fox| fox.id == worker).map(|fox| fox.agent).filter(|id| !id.is_empty());
+    let file = AgentsFile::load(&AgentsFile::path(globe)).unwrap_or_default();
+    let agents = catalog::agents(&file);
+    let id = chosen.unwrap_or_else(|| "claude".into());
+    agents.into_iter().find(|spec| spec.id == id)
+}
+
+/// The project a channel's runs go in: its own; else the one project its goal's tasks are in;
+/// else none, and nobody is woken (a worker is never started in unrelated code).
+pub fn project_for(company: &Company, channel: &Channel) -> Result<Project, String> {
+    let link = || format!("Link #{} to a project so workers can be woken.", channel.name);
+    let projects = company.projects();
+    if let Some(id) = &channel.project {
+        return projects.into_iter().find(|project| project.id == *id && !project.removed).ok_or_else(link);
+    }
+    let goal = channel.goal.ok_or_else(link)?;
+    let mut with_goal = projects
+        .into_iter()
+        .filter(|project| !project.removed && loomfox_core::task::list(project, &[], &|id| id.to_string()).iter().any(|task| task.goal == Some(goal)));
+    match (with_goal.next(), with_goal.next()) {
+        (Some(project), None) => Ok(project),
+        _ => Err(link()),
+    }
+}
+
+/// Why `worker` can't be woken now, in the words the channel shows.
+pub fn refusal(company: &Company, worker: &str) -> Option<String> {
+    let Some(fox) = company.foxes().into_iter().find(|fox| fox.id == worker) else {
+        return Some(format!("There is no worker \"{worker}\"."));
+    };
+    if fox.pending {
+        return Some(format!("{} isn't hired yet.", fox.name));
+    }
+    let over = loomfox_core::usage::launch_refusal(&company.path, &fox.id).is_some();
+    match (fox.paused_reason.as_deref(), over) {
+        (Some("budget"), _) | (_, true) => Some(format!("{} is paused · over budget", fox.name)),
+        (Some(_), false) => Some(format!("{} is paused", fox.name)),
+        (None, false) => None,
+    }
+}
+
+/// Starts `worker`'s run for `post` in `channel` on `host`, with `spec` as its agent. Returns
+/// the run's number, or why it couldn't start (nothing is left running or recorded as live).
+pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post, worker: &str, spec: AgentSpec) -> Result<u32, String> {
+    if let Some(why) = refusal(company, worker) {
+        return Err(why);
+    }
+    let fox = company.foxes().into_iter().find(|fox| fox.id == worker).ok_or("The worker is gone.")?;
+    let project = project_for(company, channel)?;
+    let folder: PathBuf = if project.kind == ProjectKind::Code {
+        project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?
+    } else {
+        project.work_dir()
+    };
+    let mut spec = spec;
+    let extra = loomfox_core::worker::session_args(&company.path, worker, &spec.id, &project.sessions_dir())?;
+    spec.args.splice(0..0, extra);
+    let prompt = channel::wake_prompt(channel, &channel::posts(channel), post, &fox.name);
+    // Claude and Codex take the first prompt as an argument; others get it typed in.
+    let typed = if matches!(spec.id.as_str(), "claude" | "codex") {
+        spec.args.push(prompt);
+        None
+    } else {
+        Some(prompt)
+    };
+    let file = SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
+    let run = dispatch::start(
+        &company.path,
+        dispatch::NewRun {
+            project: &project,
+            task: None,
+            worker: Some(worker.to_string()),
+            by: Some(loomfox_core::fox::GOD.to_string()),
+            goal: channel.goal,
+            agent: spec.id.clone(),
+            session_id: file.id.clone(),
+            session_file: file.path.clone(),
+        },
+    )?;
+    let mut env = HashMap::new();
+    env.insert("LOOMFOX_DISPATCH".to_string(), run.n.to_string());
+    if let Some(memory) = &run.memory {
+        env.insert("LOOMFOX_MEMORY".to_string(), memory.to_string_lossy().into_owned());
+    }
+    env.insert("LOOMFOX_COMPANY".to_string(), company.name.clone());
+    env.insert("LOOMFOX_PROJECT".to_string(), project.id.clone());
+    env.insert("LOOMFOX_FOX".to_string(), worker.to_string());
+    env.insert("LOOMFOX_CHANNEL".to_string(), channel.name.clone());
+    let plan = launch::plan(Some(&spec), folder, env, Some(&file.path));
+    let context = launch::Context {
+        session_id: file.id.clone(),
+        session_path: Some(file.path.clone()),
+        fox: Some(worker.to_string()),
+        company: Some(company.name.clone()),
+        project: Some(project.id.clone()),
+        task: None,
+    };
+    let fail = |run: dispatch::Run, why: String| {
+        let mut run = run;
+        run.ended = Some(loomfox_core::time::now());
+        let _ = dispatch::save(&run);
+        Err(why)
+    };
+    if let Err(error) = launch::record_start(&plan, &context) {
+        return fail(run, format!("Could not write {}: {error}", file.path.display()));
+    }
+    let mut meta = launch::meta(&plan, &context);
+    meta["channel"] = channel.name.clone().into();
+    let info = match host.spawn(&plan.spec, GridSize::default(), meta) {
+        Ok((_terminal, info)) => info,
+        Err(error) => return fail(run, format!("Could not start {}: {error}", spec.name)),
+    };
+    if let Some(text) = typed {
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut bytes = b"\x1b[200~".to_vec();
+        bytes.extend_from_slice(loomfox_term::sanitize_paste(&text).as_bytes());
+        bytes.extend_from_slice(b"\x1b[201~");
+        let _ = host.inject(info.id, &bytes);
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = host.inject(info.id, b"\r");
+    }
+    Ok(run.n)
+}
+
+/// What came of waking a worker for a mention.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Woken {
+    /// Its run started: this dispatch is reading the thread.
+    Started(u32),
+    /// It couldn't be woken, for the reason given (also posted in the thread); the mention
+    /// waits as a message for its next run.
+    Waiting(String),
+}
+
+/// Wakes `worker` for your mention in `post`, or, when it can't be (paused, over budget, no
+/// project, no session host), leaves the mention as a message for its next run and says why in
+/// the thread.
+pub fn answer(host_dir: &Path, globe: &Path, company: &Company, channel: &Channel, post: &Post, worker: &str) -> Woken {
+    // The checks that need no session host come first, so a refusal never starts one.
+    let started = (|| {
+        if let Some(why) = refusal(company, worker) {
+            return Err(why);
+        }
+        project_for(company, channel)?;
+        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up"))?;
+        let host = Host::connect_or_start(host_dir).map_err(|error| format!("The session host isn't running ({error})"))?;
+        wake(&host, company, channel, post, worker, spec)
+    })();
+    match started {
+        Ok(n) => Woken::Started(n),
+        Err(why) => {
+            let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
+            let message = loomfox_core::orchestrate::Message {
+                to: &format!("worker:{worker}"),
+                kind: loomfox_core::mail::Kind::Message,
+                subject: format!("#{}", channel.name),
+                body: format!(
+                    "{} in #{}:\n\n{}\n\nAnswer in the channel: loomfox channel post {} --thread {thread} --body \"…\"",
+                    post.by_name, channel.name, post.text, channel.name
+                ),
+                reply_to: None,
+                task: None,
+                interrupt: false,
+            };
+            let _ = loomfox_core::orchestrate::send(company, &loomfox_core::orchestrate::Sender::You, message, &[]);
+            let _ = channel::note(channel, &thread, &format!("{why}. They'll see this on their next run."));
+            Woken::Waiting(why)
+        },
+    }
+}
+
+/// The session files of `host`'s running sessions: what [`loomfox_core::orchestrate`] calls live.
+pub fn live_files(host: &Arc<Host>) -> Vec<PathBuf> {
+    host.list()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|info| info.exited.is_none())
+        .filter_map(|info| info.meta["session"].as_str().map(PathBuf::from))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use loomfox_agents::catalog::Hooks;
+    use loomfox_core::channel::{NewChannel, Outcome};
+    use loomfox_core::orchestrate::Sender;
+    use std::time::Instant;
+
+    /// A stand-in agent: says who it is and waits for its prompt.
+    fn stub() -> AgentSpec {
+        AgentSpec {
+            id: "stub".into(),
+            name: "Stub".into(),
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "echo woken-$LOOMFOX_FOX-in-$LOOMFOX_CHANNEL; read line; sleep 30".into()],
+            env: Vec::new(),
+            hooks: Hooks::None,
+            builtin: false,
+            enabled: true,
+            install: None,
+        }
+    }
+
+    fn fixture() -> (tempfile::TempDir, Arc<Host>, Company) {
+        let tmp = tempfile::Builder::new().prefix("lfs").tempdir_in("/tmp").unwrap();
+        let host_dir = tmp.path().join("h");
+        let run_dir = host_dir.clone();
+        std::thread::spawn(move || crate::server::run(&run_dir).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !host_dir.join("host.sock").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let company = tmp.path().join("companies/co");
+        for (id, extra) in [("fern", ""), ("wren", "paused_reason = \"budget\"\n"), ("morgan", "")] {
+            let fox = company.join("foxes").join(id);
+            std::fs::create_dir_all(&fox).unwrap();
+            std::fs::write(fox.join("fox.toml"), format!("name = \"{}{}\"\nreports_to = \"GOD\"\n{extra}", id[..1].to_uppercase(), &id[1..])).unwrap();
+        }
+        for project in ["shop", "blog"] {
+            let dir = company.join("projects").join(project);
+            std::fs::create_dir_all(dir.join("sessions")).unwrap();
+            std::fs::write(dir.join("project.toml"), format!("name = \"{project}\"\nkind = \"folder\"\n")).unwrap();
+        }
+        std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
+        (tmp, Host::connect(&host_dir).unwrap(), Company::open(&company).unwrap())
+    }
+
+    fn mention(host: &Arc<Host>, company: &Company, channel: &Channel, text: &str) -> (Post, Vec<Outcome>) {
+        let posted = channel::post(company, channel, &Sender::You, text, None, &live_files(host)).unwrap();
+        (posted.post, posted.calls.into_iter().map(|call| call.outcome).collect())
+    }
+
+    #[test]
+    fn a_mention_wakes_one_run_in_the_channels_project_and_no_second() {
+        let (_tmp, host, company) = fixture();
+        let channel = channel::create(&company.path, &NewChannel { name: "launch".into(), project: Some("blog".into()), ..Default::default() }).unwrap();
+        let (post, outcomes) = mention(&host, &company, &channel, "@fern can you write the post?");
+        assert!(matches!(&outcomes[0], Outcome::Wake(id) if id == "fern"));
+        let n = wake(&host, &company, &channel, &post, "fern", stub()).unwrap();
+        let run = dispatch::get(&company, n).unwrap();
+        assert_eq!((run.project.as_str(), run.worker.as_deref(), run.by.as_deref()), ("blog", Some("fern"), Some("GOD")));
+        let info = host.list().unwrap().into_iter().find(|info| info.meta["session"].as_str() == Some(run.session_file.to_str().unwrap())).unwrap();
+        assert_eq!(info.meta["worktree"], company.path.join("projects/blog").to_string_lossy().as_ref());
+        assert_eq!(info.meta["channel"], "launch");
+        // Asked again while it runs: a message to that run, not another run.
+        let (_, again) = mention(&host, &company, &channel, "@fern and a title?");
+        assert!(matches!(again[0], Outcome::Sent(_)), "{again:?}");
+        assert_eq!(dispatch::list(&company).iter().filter(|run| run.worker.as_deref() == Some("fern")).count(), 1);
+        assert_eq!(loomfox_core::mail::waiting(&company.path, &loomfox_core::mail::Mailbox::Dispatch(n)).len(), 1);
+    }
+
+    #[test]
+    fn a_paused_worker_or_a_channel_with_no_project_wakes_nobody() {
+        let (_tmp, host, company) = fixture();
+        let channel = channel::create(&company.path, &NewChannel { name: "launch".into(), project: Some("shop".into()), ..Default::default() }).unwrap();
+        let (post, _) = mention(&host, &company, &channel, "@wren the shop page?");
+        assert_eq!(wake(&host, &company, &channel, &post, "wren", stub()).unwrap_err(), "Wren is paused · over budget");
+        // No link and no goal with a single project: never a guess.
+        let loose = channel::create(&company.path, &NewChannel { name: "random".into(), ..Default::default() }).unwrap();
+        let (post, _) = mention(&host, &company, &loose, "@morgan hi");
+        assert_eq!(wake(&host, &company, &loose, &post, "morgan", stub()).unwrap_err(), "Link #random to a project so workers can be woken.");
+        assert!(dispatch::list(&company).is_empty(), "nothing was started or recorded");
+        assert!(live_files(&host).is_empty());
+    }
+
+    #[test]
+    fn a_worker_that_cant_be_woken_gets_the_mention_as_mail_and_the_thread_says_why() {
+        let (tmp, _host, company) = fixture();
+        let channel = channel::create(&company.path, &NewChannel { name: "launch".into(), project: Some("shop".into()), ..Default::default() }).unwrap();
+        let posted = channel::post(&company, &channel, &Sender::You, "@wren the shop page?", None, &[]).unwrap();
+        // A host folder that doesn't exist: a refusal never gets as far as starting one.
+        let nowhere = tmp.path().join("no-host");
+        let woken = answer(&nowhere, tmp.path(), &company, &channel, &posted.post, "wren");
+        assert_eq!(woken, Woken::Waiting("Wren is paused · over budget".into()));
+        assert!(!nowhere.exists());
+        let mail = loomfox_core::mail::waiting(&company.path, &loomfox_core::mail::Mailbox::Worker("wren".into()));
+        assert_eq!(mail.len(), 1);
+        assert!(mail[0].body.contains(&format!("--thread {}", posted.post.id)));
+        let note = channel::posts(&channel).pop().unwrap();
+        assert_eq!(note.by, channel::LOOMFOX);
+        assert_eq!(note.thread.as_deref(), Some(posted.post.id.as_str()));
+        assert!(note.text.starts_with("Wren is paused · over budget."), "{}", note.text);
+    }
+
+    #[test]
+    fn a_goal_whose_tasks_are_in_one_project_picks_it() {
+        let (_tmp, _host, company) = fixture();
+        let goal = loomfox_core::goal::create(&company.path, "Launch", "").unwrap();
+        let shop = company.projects().into_iter().find(|project| project.id == "shop").unwrap();
+        std::fs::create_dir_all(shop.path.join("tasks")).unwrap();
+        std::fs::write(shop.path.join("tasks/1-plan.md"), format!("+++\ntitle = \"Plan\"\ngoal = {}\n+++\n", goal.n)).unwrap();
+        let channel = channel::create(&company.path, &NewChannel { name: "launch".into(), goal: Some(goal.n), ..Default::default() }).unwrap();
+        assert_eq!(project_for(&company, &channel).unwrap().id, "shop");
+        let blog = company.projects().into_iter().find(|project| project.id == "blog").unwrap();
+        std::fs::create_dir_all(blog.path.join("tasks")).unwrap();
+        std::fs::write(blog.path.join("tasks/2-post.md"), format!("+++\ntitle = \"Post\"\ngoal = {}\n+++\n", goal.n)).unwrap();
+        assert!(project_for(&company, &channel).is_err(), "two projects: no guess");
+    }
+}

@@ -19,6 +19,7 @@
 pub mod client;
 pub mod launch;
 pub mod server;
+pub mod summon;
 pub mod wake;
 
 use std::io::{self, Read, Write};

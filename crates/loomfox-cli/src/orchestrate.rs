@@ -239,13 +239,26 @@ pub fn channel(global: &Global, command: crate::cli::ChannelCommand) -> Result<O
                     channel::Mention::You => "you".into(),
                     channel::Mention::Channel => "@channel".into(),
                 };
-                match call.result {
-                    Ok(sent) => {
+                match call.outcome {
+                    channel::Outcome::Sent(sent) => {
                         let out = sent_out(&here, sent, "Sent the mention", false);
                         lines.push(out.text);
                         calls.push(json!({ "mention": who, "result": out.json }));
                     },
-                    Err(error) => {
+                    channel::Outcome::Wake(worker) => {
+                        let dir = loomfox_host::dir().ok_or("No session host folder: set LOOMFOX_HOST_DIR or HOME.")?;
+                        match loomfox_host::summon::answer(&dir, &here.globe, &here.company, &item, &posted.post, &worker) {
+                            loomfox_host::summon::Woken::Started(n) => {
+                                lines.push(format!("Woke {who}: dispatch:{n} is reading the thread and will answer there."));
+                                calls.push(json!({ "mention": who, "woke": n }));
+                            },
+                            loomfox_host::summon::Woken::Waiting(why) => {
+                                lines.push(format!("{why}. The mention waits for {who}'s next run."));
+                                calls.push(json!({ "mention": who, "waiting": why }));
+                            },
+                        }
+                    },
+                    channel::Outcome::Failed(error) => {
                         lines.push(format!("Couldn't call {who}: {error}"));
                         calls.push(json!({ "mention": who, "error": error }));
                     },

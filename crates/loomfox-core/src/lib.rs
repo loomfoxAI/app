@@ -8,8 +8,9 @@
 //!   companies/{company}/
 //!     company.toml  skills/  memories/
 //!     foxes/{fox}/fox.toml  skills/  memories/
+//!     channels/{channel}/channel.toml  messages.jsonl   (see [`channel`])
 //!     projects/{project}/
-//!       project.toml  repo/  channels/  sessions/
+//!       project.toml  repo/  sessions/
 //!       tasks/{n}-{slug}.md     one file per task (see [`task`])
 //!       work/{n}-{slug}/        a started task's folder, on branch task/{n}-{slug}
 //!       worktrees/{fox}…/       folders from before tasks, listed as tasks
@@ -430,11 +431,6 @@ impl Project {
             .map(|entry| entry.path)
             .collect()
     }
-
-    /// `channels/{channel}/` names.
-    pub fn channels(&self) -> Vec<String> {
-        subdirs(&self.path.join("channels")).into_iter().map(|(name, _)| name).collect()
-    }
 }
 
 /// `worktrees/{fox}-{branch}/`: one git worktree per fox and branch.
@@ -580,7 +576,6 @@ pub(crate) mod fixture {
         mkdir(root, &format!("{KS}/projects/booking/worktrees/ren-fix-auth"));
         mkdir(root, &format!("{KS}/projects/booking/worktrees/sly-fox-landing"));
         mkdir(root, &format!("{KS}/projects/booking/worktrees/stranger-feature"));
-        mkdir(root, &format!("{KS}/projects/booking/channels/general"));
         write(root, &format!("{KS}/projects/booking/sessions/2026-12-03-0900.jsonl"), "{}\n");
         write(root, &format!("{KS}/projects/booking/.DS_Store"), "");
         // A company with nothing but a folder: no company.toml, no foxes, no projects.
@@ -633,7 +628,6 @@ mod tests {
         let booking = &projects[0];
         assert_eq!(booking.kind, project::ProjectKind::Code);
         assert!(booking.repo().is_some());
-        assert_eq!(booking.channels(), ["general"]);
         assert_eq!(booking.sessions().len(), 1);
 
         let worktrees = booking.worktrees(&foxes);
