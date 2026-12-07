@@ -86,6 +86,20 @@ pub fn live_sessions() -> Vec<Value> {
     host.list().unwrap_or_default().iter().filter(|info| info.exited.is_none()).map(info_json).collect()
 }
 
+/// The folders live sessions work in: none without a running host (no session can run without
+/// one), None when the host is there but couldn't be asked.
+pub fn live_folders() -> Option<Vec<std::path::PathBuf>> {
+    let Some(host) = running_host() else { return Some(Vec::new()) };
+    let sessions = host.list().ok()?;
+    Some(
+        sessions
+            .iter()
+            .filter(|info| info.exited.is_none())
+            .filter_map(|info| info.meta["worktree"].as_str().map(std::path::PathBuf::from))
+            .collect(),
+    )
+}
+
 /// Waits until the terminal's output has been quiet for `quiet` (at most `limit`).
 fn settle(terminal: &mut Terminal, quiet: Duration, limit: Duration) {
     let start = Instant::now();

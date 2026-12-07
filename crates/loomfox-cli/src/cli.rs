@@ -84,6 +84,24 @@ pub enum Command {
         #[command(subcommand)]
         command: SetupCommand,
     },
+    /// Worktrees nobody needs any more: what each cleanup rule matches, and clearing them.
+    Cleanup {
+        #[command(subcommand)]
+        command: CleanupCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CleanupCommand {
+    /// Every task and own worktree, the rule it fits and what keeps it. Changes nothing.
+    Scan,
+    /// Clears the worktrees whose rule is on in Settings › Storage (all rules ship off). Each is
+    /// checked again just before; only the folder goes, the task and its branch stay.
+    Run {
+        /// Only say what would be cleared.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

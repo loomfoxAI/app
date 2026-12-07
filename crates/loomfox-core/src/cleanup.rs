@@ -1,0 +1,822 @@
+//! Storage and automatic cleanup: what Loomfox keeps on disk, and clearing worktrees nobody
+//! needs any more.
+//!
+//! Clearing removes only a worktree folder. The task, its branch and its history stay, and
+//! starting the task again checks the branch out afresh. Every rule ships off; a worktree is
+//! cleared only when the user turned its rule on (or pressed Clear), and every protection is
+//! checked again just before anything is removed. Missing evidence means keep.
+//!
+//! The rules, the "always kept" holds and the re-check before removal follow Orca's workspace
+//! cleanup (see THIRD_PARTY_NOTICES.md).
+
+use std::path::{Path, PathBuf};
+
+use crate::project::ProjectKind;
+use crate::task::TaskStatus;
+use crate::{Loomfox, git, time};
+
+/// The rules file, in the Loomfox folder.
+pub const RULES_FILE: &str = "cleanup.toml";
+/// One line per cleared or kept worktree, in the Loomfox folder.
+pub const LOG_FILE: &str = "cleanup.jsonl";
+/// An own worktree counts as unchanged only once it is this old.
+const OWN_MIN_AGE_SECS: u64 = 86_400;
+/// Ignored folders that are rebuilt rather than kept: deleted with the worktree, never moved to
+/// the Trash.
+const REBUILT: [&str; 12] =
+    ["node_modules", "target", "build", "dist", ".next", ".nuxt", ".venv", "venv", "__pycache__", ".cache", ".turbo", ".gradle"];
+
+/// What the user switched on. Everything ships off except moving ignored files to the Trash,
+/// which only matters once a rule is on.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Rules {
+    pub merged: bool,
+    pub cancelled: bool,
+    pub inactive: bool,
+    pub inactive_days: u32,
+    pub own_unchanged: bool,
+    pub trash_ignored: bool,
+    pub delete_history: bool,
+    /// The one-time offer to turn on the merged rule was dismissed.
+    pub offer_dismissed: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules {
+            merged: false,
+            cancelled: false,
+            inactive: false,
+            inactive_days: 30,
+            own_unchanged: false,
+            trash_ignored: true,
+            delete_history: false,
+            offer_dismissed: false,
+        }
+    }
+}
+
+impl Rules {
+    pub fn on(&self, rule: Rule) -> bool {
+        match rule {
+            Rule::Merged => self.merged,
+            Rule::Cancelled => self.cancelled,
+            Rule::Inactive => self.inactive,
+            Rule::OwnUnchanged => self.own_unchanged,
+        }
+    }
+
+    pub fn any_on(&self) -> bool {
+        Rule::ALL.iter().any(|rule| self.on(*rule))
+    }
+}
+
+/// The rules in `root`, defaults when there is no file (or it can't be read).
+pub fn rules(root: &Path) -> Rules {
+    crate::read_regular(&root.join(RULES_FILE)).and_then(|text| toml::from_str(&text).ok()).unwrap_or_default()
+}
+
+pub fn save_rules(root: &Path, rules: &Rules) -> Result<(), String> {
+    let text = toml::to_string(rules).map_err(|error| error.to_string())?;
+    crate::write_atomic(&root.join(RULES_FILE), text.as_bytes()).map_err(|error| error.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rule {
+    Merged,
+    Cancelled,
+    Inactive,
+    OwnUnchanged,
+}
+
+impl Rule {
+    pub const ALL: [Rule; 4] = [Rule::Merged, Rule::Cancelled, Rule::Inactive, Rule::OwnUnchanged];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rule::Merged => "merged",
+            Rule::Cancelled => "cancelled",
+            Rule::Inactive => "inactive",
+            Rule::OwnUnchanged => "own_unchanged",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Rule> {
+        Rule::ALL.into_iter().find(|rule| rule.as_str() == text)
+    }
+}
+
+/// Whose worktree it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A task's folder, `work/{n}-{slug}`.
+    Task,
+    /// One you made from +, `worktrees/{branch}`.
+    Own,
+}
+
+/// A worktree cleanup looked at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    pub company: PathBuf,
+    pub project: PathBuf,
+    pub project_name: String,
+    pub path: PathBuf,
+    pub kind: Kind,
+    pub branch: Option<String>,
+    /// The task's short id (or key), for a task worktree.
+    pub task: Option<String>,
+    pub title: String,
+    /// The rule it fits, if any.
+    pub rule: Option<Rule>,
+    /// Why it is kept although it fits a rule; None: it can be cleared.
+    pub keep: Option<String>,
+    pub bytes: u64,
+}
+
+impl Candidate {
+    /// Fits `rule` and nothing keeps it.
+    pub fn clears_by(&self, rule: Rule) -> bool {
+        self.rule == Some(rule) && self.keep.is_none()
+    }
+}
+
+/// What may be running: the folders live sessions work in. None when that couldn't be checked,
+/// which keeps every worktree.
+pub type Live<'a> = Option<&'a [PathBuf]>;
+
+/// Every task and own worktree in `loomfox`, each with the rule it fits and what keeps it.
+pub fn scan(loomfox: &Loomfox, rules: &Rules, live: Live) -> Vec<Candidate> {
+    let mut found = Vec::new();
+    for globe in loomfox.globes() {
+        for company in globe.companies() {
+            let foxes: Vec<String> = company.foxes().into_iter().map(|fox| fox.id).collect();
+            let approvals = crate::approval::list(&company.path);
+            for project in company.projects() {
+                if project.kind != ProjectKind::Code || project.removed {
+                    continue;
+                }
+                let Some(repo) = project.repo() else { continue };
+                let tasks = crate::task::list(&project, &foxes, &|id: &str| id.to_string());
+                for task in tasks.iter().filter(|task| task.started() && !task.legacy) {
+                    let mut candidate = Candidate {
+                        company: company.path.clone(),
+                        project: project.path.clone(),
+                        project_name: project.name.clone(),
+                        path: task.dir.clone(),
+                        kind: Kind::Task,
+                        branch: task.branch.clone(),
+                        task: Some(task.id.clone().unwrap_or_else(|| task.key.clone())),
+                        title: task.title.clone(),
+                        rule: None,
+                        keep: None,
+                        bytes: 0,
+                    };
+                    evaluate_task(&mut candidate, task, &repo, &approvals, rules, live);
+                    found.push(candidate);
+                }
+                for (name, path) in crate::subdirs(&project.path.join("worktrees")) {
+                    // A worker's own checkout (`worktrees/{fox}` or `{fox}-…`) isn't yours.
+                    if foxes.iter().any(|fox| name == *fox || name.starts_with(&format!("{fox}-"))) {
+                        continue;
+                    }
+                    let mut candidate = Candidate {
+                        company: company.path.clone(),
+                        project: project.path.clone(),
+                        project_name: project.name.clone(),
+                        path: path.clone(),
+                        kind: Kind::Own,
+                        branch: git::current_branch(&path),
+                        task: None,
+                        title: name.clone(),
+                        rule: None,
+                        keep: None,
+                        bytes: 0,
+                    };
+                    evaluate_own(&mut candidate, &repo, rules, live);
+                    found.push(candidate);
+                }
+            }
+        }
+    }
+    for candidate in &mut found {
+        candidate.bytes = dir_size(&candidate.path);
+    }
+    found
+}
+
+fn evaluate_task(
+    candidate: &mut Candidate,
+    task: &crate::task::Task,
+    repo: &Path,
+    approvals: &[crate::approval::Approval],
+    rules: &Rules,
+    live: Live,
+) {
+    let base = task.base.clone().or_else(|| git::current_branch(repo)).unwrap_or_else(|| "HEAD".into());
+    let in_base = || task.merged_commit.is_some() || head_in(&candidate.path, repo, &base) == Some(true);
+    candidate.rule = match task.status {
+        TaskStatus::Done if in_base() => Some(Rule::Merged),
+        TaskStatus::Discarded => Some(Rule::Cancelled),
+        TaskStatus::Done | TaskStatus::Todo if idle_days(&candidate.path, Some(&task.updated)) >= rules.inactive_days as u64 => {
+            Some(Rule::Inactive)
+        },
+        _ => None,
+    };
+    if candidate.rule.is_none() {
+        return;
+    }
+    let names = [task.id.as_deref(), Some(task.key.as_str())];
+    candidate.keep = holds(&candidate.project, &candidate.path, repo, live)
+        .or_else(|| match task.status {
+            TaskStatus::Doing => Some("the task is in progress".into()),
+            TaskStatus::Review => Some("the task is in review".into()),
+            _ => None,
+        })
+        .or_else(|| task.blocked.as_ref().map(|_| "the task is blocked".into()))
+        .or_else(|| {
+            approvals
+                .iter()
+                .any(|approval| {
+                    approval.status == crate::approval::Status::Pending
+                        && approval.task.as_deref().is_some_and(|key| names.contains(&Some(key)))
+                })
+                .then(|| "the task waits on an approval".into())
+        })
+        // A cancelled task's branch stays, so its commits are kept either way; any other rule
+        // needs the work to be in the base branch already.
+        .or_else(|| {
+            (candidate.rule != Some(Rule::Cancelled) && head_in(&candidate.path, repo, &base) != Some(true))
+                .then(|| format!("its branch isn't in {base} yet"))
+        });
+}
+
+fn evaluate_own(candidate: &mut Candidate, repo: &Path, rules: &Rules, live: Live) {
+    let base = git::current_branch(repo).unwrap_or_else(|| "HEAD".into());
+    let in_base = head_in(&candidate.path, repo, &base) == Some(true);
+    let idle = idle_days(&candidate.path, None);
+    candidate.rule = if in_base && idle * 86_400 >= OWN_MIN_AGE_SECS {
+        Some(Rule::OwnUnchanged)
+    } else if idle >= rules.inactive_days as u64 {
+        Some(Rule::Inactive)
+    } else {
+        None
+    };
+    if candidate.rule.is_none() {
+        return;
+    }
+    candidate.keep = holds(&candidate.project, &candidate.path, repo, live)
+        .or_else(|| (!in_base).then(|| format!("its branch isn't in {base} yet")));
+}
+
+/// Whether the commit checked out in `dir` is in `base` of `repo`.
+fn head_in(dir: &Path, repo: &Path, base: &str) -> Option<bool> {
+    let head = git::head_short(dir)?;
+    git::is_ancestor(repo, &head, base)
+}
+
+/// Whole days since anything happened in `dir`: its last commit, its index or the folder
+/// itself, or `updated` (the task's last change).
+fn idle_days(dir: &Path, updated: Option<&str>) -> u64 {
+    let modified = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_secs())
+    };
+    let index = git::gitdir_file(&dir.join(".git")).and_then(|gitdir| modified(&gitdir.join("index")));
+    let last = [git::head_time(dir), modified(dir), index, updated.and_then(time::parse_rfc3339)].into_iter().flatten().max();
+    match last {
+        Some(last) => time::now_secs().saturating_sub(last) / 86_400,
+        // Nothing to go on: treat it as active.
+        None => 0,
+    }
+}
+
+/// The holds every worktree gets: where it is, whether anyone works in it, whether it is
+/// pinned, and whether it has anything not committed or not pushed.
+fn holds(project: &Path, dir: &Path, repo: &Path, live: Live) -> Option<String> {
+    if let Err(reason) = inside_project(project, dir, repo) {
+        return Some(reason);
+    }
+    let canonical = dir.canonicalize().ok()?;
+    match live {
+        None => return Some("couldn't check for running workers".into()),
+        Some(live) if live.iter().any(|path| path.canonicalize().is_ok_and(|path| path.starts_with(&canonical))) => {
+            return Some("a worker is running in it".into());
+        },
+        _ => {},
+    }
+    if git::worktree_locked(dir) {
+        return Some("it is pinned".into());
+    }
+    match git::dirty_files(dir) {
+        Ok(files) if files.is_empty() => {},
+        Ok(_) => return Some("it has uncommitted changes".into()),
+        Err(_) => return Some("couldn't read its changes".into()),
+    }
+    match git::status(dir) {
+        Ok(status) if status.upstream.is_some() && status.ahead > 0 => Some("it has unpushed commits".into()),
+        Ok(_) => None,
+        Err(_) => Some("couldn't read its branch".into()),
+    }
+}
+
+/// `dir` is a linked worktree inside `project`'s `work/` or `worktrees/` folder, reached without
+/// a symlink: never the main checkout, and never somewhere a link points.
+fn inside_project(project: &Path, dir: &Path, repo: &Path) -> Result<(), String> {
+    let outside = || "it isn't in the project's folders".to_string();
+    if std::fs::symlink_metadata(dir).map(|meta| meta.file_type().is_symlink()).unwrap_or(true) {
+        return Err(outside());
+    }
+    let canonical = dir.canonicalize().map_err(|_| outside())?;
+    if repo.canonicalize().is_ok_and(|repo| repo == canonical) {
+        return Err("it is the project's main checkout".into());
+    }
+    let roots: Vec<PathBuf> =
+        ["work", "worktrees"].iter().filter_map(|folder| project.join(folder).canonicalize().ok()).collect();
+    let parent = canonical.parent().ok_or_else(outside)?;
+    if !roots.iter().any(|root| root == parent) {
+        return Err(outside());
+    }
+    // The folder git knows must be this one: `.git` is a file naming a worktree of `repo`.
+    if !std::fs::symlink_metadata(dir.join(".git")).is_ok_and(|meta| meta.file_type().is_file()) {
+        return Err("it isn't a git worktree".into());
+    }
+    Ok(())
+}
+
+/// The size of `dir` on disk, not following links.
+pub fn dir_size(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    total += meta.blocks() * 512;
+                }
+                #[cfg(not(unix))]
+                {
+                    total += meta.len();
+                }
+            }
+        }
+    }
+    total
+}
+
+/// What one clearing did.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Outcome {
+    pub at: String,
+    pub path: String,
+    pub project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Rule>,
+    /// `cleared`, `kept` or `failed`.
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reason: String,
+    pub bytes: u64,
+    /// Files moved to the Trash, as named there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trashed: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history: bool,
+}
+
+/// Where things go: the Trash for ignored files and the home folder whose agent history may be
+/// deleted.
+pub struct Places {
+    pub trash: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+impl Places {
+    /// `LOOMFOX_TRASH_DIR` (else `~/.Trash`) and `HOME`.
+    pub fn from_env() -> Self {
+        Places {
+            trash: crate::project::trash_dir(),
+            home: std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from),
+        }
+    }
+}
+
+/// Clears every worktree whose rule is on, checking each again just before. `dry_run` only
+/// reports. Each result is appended to the log in `root`.
+pub fn run(loomfox: &Loomfox, rules: &Rules, live: Live, places: &Places, dry_run: bool) -> Vec<Outcome> {
+    let candidates = scan(loomfox, rules, live);
+    let mut outcomes = Vec::new();
+    for candidate in candidates.iter().filter(|candidate| candidate.rule.is_some_and(|rule| rules.on(rule))) {
+        let outcome = if dry_run {
+            outcome_for(candidate, if candidate.keep.is_some() { "kept" } else { "would_clear" }, candidate.keep.clone().unwrap_or_default())
+        } else {
+            clear(loomfox, candidate, rules, live, places)
+        };
+        outcomes.push(outcome);
+    }
+    if !dry_run {
+        log(loomfox.root(), &outcomes);
+    }
+    outcomes
+}
+
+/// Clears one worktree now (Run now, or Clear on a single match): only if it still fits a rule
+/// that is on and nothing keeps it. Logged in `root`.
+pub fn clear_one(loomfox: &Loomfox, path: &Path, rules: &Rules, live: Live, places: &Places) -> Result<Outcome, String> {
+    let candidate = scan(loomfox, rules, live)
+        .into_iter()
+        .find(|candidate| candidate.path == path)
+        .ok_or_else(|| format!("{} isn't a worktree cleanup looks at.", path.display()))?;
+    let outcome = clear(loomfox, &candidate, rules, live, places);
+    log(loomfox.root(), std::slice::from_ref(&outcome));
+    Ok(outcome)
+}
+
+fn outcome_for(candidate: &Candidate, outcome: &str, reason: String) -> Outcome {
+    Outcome {
+        at: time::now(),
+        path: candidate.path.to_string_lossy().into_owned(),
+        project: candidate.project_name.clone(),
+        task: candidate.task.clone(),
+        rule: candidate.rule,
+        outcome: outcome.into(),
+        reason,
+        bytes: candidate.bytes,
+        trashed: Vec::new(),
+        history: false,
+    }
+}
+
+/// The re-check, then the Trash, then `git worktree remove` (never forced), then the agent
+/// history if asked.
+fn clear(loomfox: &Loomfox, candidate: &Candidate, rules: &Rules, live: Live, places: &Places) -> Outcome {
+    // Evaluated again from the files, not from what the scan saw.
+    let fresh = scan(loomfox, rules, live).into_iter().find(|fresh| fresh.path == candidate.path);
+    let Some(fresh) = fresh else {
+        return outcome_for(candidate, "kept", "it changed since the scan".into());
+    };
+    let Some(rule) = fresh.rule.filter(|rule| rules.on(*rule) && Some(*rule) == candidate.rule) else {
+        return outcome_for(&fresh, "kept", "it no longer fits a rule that is on".into());
+    };
+    if let Some(reason) = fresh.keep.clone() {
+        return outcome_for(&fresh, "kept", reason);
+    }
+    let Some(repo) = crate::Project::open(&fresh.project).repo() else {
+        return outcome_for(&fresh, "kept", "the project has no repository".into());
+    };
+    let Ok(canonical) = fresh.path.canonicalize() else {
+        return outcome_for(&fresh, "kept", "it isn't there any more".into());
+    };
+    let mut outcome = outcome_for(&fresh, "cleared", rule.as_str().into());
+    if rules.trash_ignored {
+        match trash_ignored(&fresh.path, places.trash.as_deref()) {
+            Ok(names) => outcome.trashed = names,
+            Err(error) => return outcome_for(&fresh, "kept", error),
+        }
+    }
+    if let Err(error) = git::remove_worktree(&repo, &fresh.path, false) {
+        outcome.outcome = "failed".into();
+        outcome.reason = error.lines().next().unwrap_or_default().to_string();
+        return outcome;
+    }
+    if rules.delete_history
+        && let Some(home) = places.home.as_deref()
+    {
+        outcome.history = delete_claude_history(home, &canonical).unwrap_or(false);
+    }
+    outcome
+}
+
+/// Moves `dir`'s ignored files (`.env`, local config) to `trash` as
+/// `{worktree}-{file}-{timestamp}`; folders that are rebuilt (node_modules, build output) stay
+/// to be deleted with the worktree. Returns the names in the Trash.
+fn trash_ignored(dir: &Path, trash: Option<&Path>) -> Result<Vec<String>, String> {
+    let (_, ignored) = git::statuses_with_ignored(dir).map_err(|_| "couldn't list its ignored files".to_string())?;
+    let keep: Vec<&String> = ignored
+        .iter()
+        .filter(|path| !Path::new(path.trim_end_matches('/')).components().any(|part| REBUILT.contains(&part.as_os_str().to_string_lossy().as_ref())))
+        .collect();
+    if keep.is_empty() {
+        return Ok(Vec::new());
+    }
+    let trash = trash.ok_or("there is no Trash folder to move its ignored files to")?;
+    std::fs::create_dir_all(trash).map_err(|error| format!("{}: {error}", trash.display()))?;
+    let worktree = dir.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "worktree".into());
+    let stamp = time::now_secs();
+    let mut names = Vec::new();
+    for path in keep {
+        let relative = path.trim_end_matches('/');
+        let source = dir.join(relative);
+        let flat = relative.replace('/', "_");
+        let mut name = format!("{worktree}-{flat}-{stamp}");
+        let mut n = 1;
+        while std::fs::symlink_metadata(trash.join(&name)).is_ok() {
+            n += 1;
+            name = format!("{worktree}-{flat}-{stamp}-{n}");
+        }
+        std::fs::rename(&source, trash.join(&name)).map_err(|error| format!("couldn't move {relative} to the Trash: {error}"))?;
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// Claude Code's folder name for a working folder: every character but letters and digits
+/// becomes `-`.
+pub fn claude_project_name(dir: &Path) -> String {
+    dir.to_string_lossy().chars().map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' }).collect()
+}
+
+/// Deletes Claude Code's session folder for exactly the folder `worktree` (canonical, taken
+/// before it was removed): `~/.claude/projects/{name}`, only when it is a real folder directly
+/// in `~/.claude/projects`. Anything else is refused. Codex files its sessions by date, not by
+/// folder, so nothing of Codex's is deleted.
+pub fn delete_claude_history(home: &Path, worktree: &Path) -> Result<bool, String> {
+    if !worktree.is_absolute() {
+        return Err("Only a full path names a worktree.".into());
+    }
+    let projects = home.join(".claude/projects");
+    let Ok(base) = projects.canonicalize() else { return Ok(false) };
+    let name = claude_project_name(worktree);
+    if name.trim_matches('-').is_empty() {
+        return Err("That folder has no history of its own.".into());
+    }
+    let target = base.join(&name);
+    let Ok(meta) = std::fs::symlink_metadata(&target) else { return Ok(false) };
+    if !meta.file_type().is_dir() {
+        return Err(format!("{} isn't a folder.", target.display()));
+    }
+    let resolved = target.canonicalize().map_err(|error| error.to_string())?;
+    if resolved.parent() != Some(base.as_path()) {
+        return Err(format!("{} isn't in {}.", target.display(), base.display()));
+    }
+    std::fs::remove_dir_all(&resolved).map_err(|error| format!("{}: {error}", resolved.display()))?;
+    Ok(true)
+}
+
+fn log(root: &Path, outcomes: &[Outcome]) {
+    for outcome in outcomes {
+        if let Ok(mut line) = serde_json::to_string(outcome) {
+            line.push('\n');
+            let _ = crate::fs::append_line(&root.join(LOG_FILE), line.as_bytes());
+        }
+    }
+}
+
+/// The log, newest last.
+pub fn history(root: &Path) -> Vec<Outcome> {
+    crate::read_regular(&root.join(LOG_FILE))
+        .map(|text| text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect())
+        .unwrap_or_default()
+}
+
+/// Disk use by kind, for the Storage page.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub task_worktrees: u64,
+    pub own_worktrees: u64,
+    pub claude_history: u64,
+    pub codex_history: u64,
+    /// Everything else in the Loomfox folder.
+    pub other: u64,
+    /// Free space on the disk holding the Loomfox folder.
+    pub free: Option<u64>,
+}
+
+impl Usage {
+    pub fn loomfox_total(&self) -> u64 {
+        self.task_worktrees + self.own_worktrees + self.other
+    }
+}
+
+/// Measures disk use. Agent history is read from `home`; nothing is written.
+pub fn measure(loomfox: &Loomfox, home: Option<&Path>) -> Usage {
+    let mut usage = Usage::default();
+    for globe in loomfox.globes() {
+        for company in globe.companies() {
+            for project in company.projects() {
+                usage.task_worktrees += dir_size(&project.path.join("work"));
+                usage.own_worktrees += dir_size(&project.path.join("worktrees"));
+            }
+        }
+    }
+    usage.other = dir_size(loomfox.root()).saturating_sub(usage.task_worktrees + usage.own_worktrees);
+    if let Some(home) = home {
+        usage.claude_history = dir_size(&home.join(".claude/projects"));
+        usage.codex_history = dir_size(&home.join(".codex/sessions"));
+    }
+    usage.free = free_space(loomfox.root());
+    usage
+}
+
+/// Free bytes on the disk holding `path`.
+pub fn free_space(path: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c` is a valid NUL-terminated path and `stat` a writable statvfs.
+        if unsafe { libc::statvfs(c.as_ptr(), &mut stat) } != 0 {
+            return None;
+        }
+        Some(stat.f_bavail as u64 * stat.f_frsize as u64)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Bytes as people read them: `1.9 GB`, `410 MB`, `12 KB`.
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 || value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::task::NewTask;
+
+    fn git(cwd: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git").current_dir(cwd).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// A Loomfox folder with one company and a code project whose repo has one commit.
+    fn setup() -> (tempfile::TempDir, Loomfox, crate::Project) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = crate::project::create_company(&root.join("globes/demo"), "Clayworks").unwrap();
+        let project_dir = company.join("projects/shop");
+        let repo = project_dir.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(project_dir.join("project.toml"), "name = \"shop\"\nkind = \"code\"\n").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".gitignore"), ".env\nnode_modules/\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "first"]);
+        let loomfox = Loomfox::open(&root).unwrap();
+        (dir, loomfox, crate::Project::open(&project_dir))
+    }
+
+    fn started(project: &crate::Project, title: &str) -> crate::task::Task {
+        let task = crate::task::create(project, &NewTask { title: title.into(), ..NewTask::default() }).unwrap();
+        crate::task::start(project, &task).unwrap()
+    }
+
+    fn all_on() -> Rules {
+        Rules { merged: true, cancelled: true, own_unchanged: true, ..Rules::default() }
+    }
+
+    #[test]
+    fn every_rule_ships_off_and_nothing_is_cleared() {
+        let (_dir, loomfox, project) = setup();
+        let task = started(&project, "Add a cart");
+        crate::task::set_status(&project, &task, TaskStatus::Done).unwrap();
+        let rules = rules(loomfox.root());
+        assert!(!rules.any_on() && rules.trash_ignored && !rules.delete_history);
+        let found = scan(&loomfox, &rules, Some(&[]));
+        assert!(found[0].clears_by(Rule::Merged), "it matches: {found:?}");
+        assert!(run(&loomfox, &rules, Some(&[]), &Places { trash: None, home: None }, false).is_empty());
+        assert!(task.dir.is_dir(), "nothing is cleared while the rule is off");
+    }
+
+    #[test]
+    fn a_merged_task_loses_only_its_worktree_and_reopen_brings_it_back() {
+        let (dir, loomfox, project) = setup();
+        let task = started(&project, "Add a cart");
+        std::fs::write(task.dir.join(".env"), "KEY=${KEY}").unwrap();
+        std::fs::create_dir_all(task.dir.join("node_modules/x")).unwrap();
+        crate::task::set_status(&project, &task, TaskStatus::Done).unwrap();
+        let trash = dir.path().join("Trash");
+        let places = Places { trash: Some(trash.clone()), home: None };
+        let outcomes = run(&loomfox, &all_on(), Some(&[]), &places, false);
+        assert_eq!(outcomes.len(), 1);
+        assert_eq!(outcomes[0].outcome, "cleared", "{outcomes:?}");
+        assert!(!task.dir.exists());
+        let moved = std::fs::read_dir(&trash).unwrap().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(moved.len(), 1, "only .env, not node_modules: {moved:?}");
+        assert!(moved[0].starts_with(&format!("{}-.env-", task.dir.file_name().unwrap().to_string_lossy())), "{moved:?}");
+        let repo = project.repo().unwrap();
+        assert!(git::has_branch(&repo, task.branch.as_deref().unwrap()), "the branch stays");
+        let task = crate::task::get(&project, &[], &task.key).unwrap();
+        assert_eq!(task.status, TaskStatus::Done, "the task stays");
+        crate::task::start(&project, &task).unwrap();
+        assert!(task.dir.is_dir(), "starting it again makes a fresh worktree");
+        assert_eq!(history(loomfox.root()).len(), 1, "logged");
+    }
+
+    #[test]
+    fn protections_keep_a_worktree() {
+        let (_dir, loomfox, project) = setup();
+        let doing = started(&project, "Still working");
+        let dirty = started(&project, "Has edits");
+        std::fs::write(dirty.dir.join("notes.txt"), "draft").unwrap();
+        crate::task::set_status(&project, &dirty, TaskStatus::Done).unwrap();
+        let unmerged = started(&project, "Not merged");
+        std::fs::write(unmerged.dir.join("a.txt"), "a").unwrap();
+        git(&unmerged.dir, &["add", "."]);
+        git(&unmerged.dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"]);
+        crate::task::set_status(&project, &unmerged, TaskStatus::Done).unwrap();
+        let live = started(&project, "Worker inside");
+        crate::task::set_status(&project, &live, TaskStatus::Done).unwrap();
+        let rules = all_on();
+        let found = scan(&loomfox, &rules, Some(std::slice::from_ref(&live.dir)));
+        let keep = |task: &crate::task::Task| found.iter().find(|found| found.path == task.dir).unwrap().keep.clone();
+        assert_eq!(found.iter().find(|found| found.path == doing.dir).unwrap().rule, None, "in progress fits no rule");
+        assert_eq!(keep(&dirty).as_deref(), Some("it has uncommitted changes"));
+        assert_eq!(found.iter().find(|found| found.path == unmerged.dir).unwrap().rule, None, "Done but not merged isn't merged");
+        assert_eq!(keep(&live).as_deref(), Some("a worker is running in it"));
+        let unknown = scan(&loomfox, &rules, None);
+        assert!(unknown.iter().filter(|found| found.rule.is_some()).all(|found| found.keep.is_some()), "no evidence, no clearing");
+        run(&loomfox, &rules, Some(std::slice::from_ref(&live.dir)), &Places { trash: None, home: None }, false);
+        for task in [&doing, &dirty, &unmerged, &live] {
+            assert!(task.dir.is_dir(), "{} kept", task.title);
+        }
+    }
+
+    #[test]
+    fn a_symlinked_worktree_cannot_send_a_delete_outside_the_project() {
+        let (dir, loomfox, project) = setup();
+        let outside = dir.path().join("precious");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "mine").unwrap();
+        std::fs::write(outside.join(".git"), "gitdir: /nowhere\n").unwrap();
+        std::fs::create_dir_all(project.path.join("worktrees")).unwrap();
+        std::os::unix::fs::symlink(&outside, project.path.join("worktrees/linked")).unwrap();
+        let task = started(&project, "Add a cart");
+        crate::task::set_status(&project, &task, TaskStatus::Done).unwrap();
+        // The task's own folder swapped for a link to somewhere else.
+        let real = task.dir.with_file_name("moved-away");
+        std::fs::rename(&task.dir, &real).unwrap();
+        std::os::unix::fs::symlink(&outside, &task.dir).unwrap();
+        let rules = Rules { inactive: true, inactive_days: 0, ..all_on() };
+        for found in scan(&loomfox, &rules, Some(&[])) {
+            assert!(found.keep.is_some() || found.rule.is_none(), "{found:?}");
+        }
+        run(&loomfox, &rules, Some(&[]), &Places { trash: Some(dir.path().join("Trash")), home: None }, false);
+        assert_eq!(std::fs::read_to_string(outside.join("keep.txt")).unwrap(), "mine");
+        assert!(inside_project(&project.path, &project.path.join("worktrees/linked"), &project.repo().unwrap()).is_err());
+    }
+
+    #[test]
+    fn history_is_deleted_only_for_the_exact_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let worktree = dir.path().join("p/work/1-cart");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let worktree = worktree.canonicalize().unwrap();
+        let projects = home.join(".claude/projects");
+        let mine = projects.join(claude_project_name(&worktree));
+        let neighbour = projects.join(format!("{}-2", claude_project_name(&worktree)));
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&neighbour).unwrap();
+        // A link named like the folder must not lead elsewhere.
+        let other = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&other).unwrap();
+        let linked = dir.path().join("p/work/2-link").canonicalize().unwrap_or(dir.path().join("p/work/2-link"));
+        std::os::unix::fs::symlink(&other, projects.join(claude_project_name(&linked))).unwrap();
+        assert!(delete_claude_history(&home, &linked).is_err(), "a link is refused");
+        assert!(other.is_dir());
+        assert!(delete_claude_history(&home, Path::new("relative")).is_err());
+        assert!(delete_claude_history(&home, Path::new("/")).is_err());
+        assert_eq!(delete_claude_history(&home, &worktree), Ok(true));
+        assert!(!mine.exists() && neighbour.is_dir(), "only that folder");
+        assert!(home.join(".claude").is_dir());
+    }
+
+    #[test]
+    fn rules_round_trip_and_the_offer_stays_dismissed() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = Rules { offer_dismissed: true, merged: true, ..Rules::default() };
+        save_rules(dir.path(), &rules).unwrap();
+        assert_eq!(super::rules(dir.path()), rules);
+        assert_eq!(human_bytes(1_900_000_000), "1.9 GB");
+        assert_eq!(human_bytes(410_000_000), "410 MB");
+    }
+}

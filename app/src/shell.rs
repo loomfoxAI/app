@@ -37,6 +37,7 @@ mod projects;
 mod settings_page;
 mod setup_guide;
 mod skills_sheet;
+mod storage;
 mod task_page;
 mod tasks;
 mod update_card;
@@ -161,6 +162,8 @@ pub struct Shell {
     new_co: Option<new_company::NewCo>,
     /// The new company's CEO drafting its first hires and tasks.
     kickoff: Option<new_company::KickoffRun>,
+    /// Settings › Storage: the last scan and measure.
+    storage: storage::StorageUi,
     /// Each AI agent's plan usage: the status bar's Plans and its popover.
     plans: plans::PlansUi,
     /// The selected worktree's folder.
@@ -263,6 +266,7 @@ impl Shell {
             bar: Default::default(),
             new_co: None,
             kickoff: None,
+            storage: Default::default(),
             plans: Default::default(),
             selected: None,
             right_tab: 0,
@@ -434,6 +438,7 @@ impl Shell {
         shell.restoring_now = false;
         shell.finish_restore();
         shell.follow_changes(cx);
+        shell.start_storage(cx);
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
             let first =

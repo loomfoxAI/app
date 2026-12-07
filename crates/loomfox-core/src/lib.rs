@@ -22,6 +22,7 @@ pub mod activity;
 pub mod agent_skill;
 pub mod agents;
 pub mod approval;
+pub mod cleanup;
 pub mod company_new;
 pub mod fox;
 pub mod fs;

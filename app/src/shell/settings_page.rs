@@ -13,7 +13,7 @@ use super::Shell;
 use super::onboarding::probed;
 use super::project_tile::{ICONS, SWATCHES, auto_swatch, tile};
 use crate::brand;
-use crate::icons::{ARROW_LEFT, BOOK_OPEN, COPY, FOLDER_OPEN, IMAGE, ROTATE_CCW, PLUG, SEARCH, SETTINGS, SQUARE_TERMINAL, TRASH_2, icon};
+use crate::icons::{ARROW_LEFT, BOOK_OPEN, COPY, FOLDER_OPEN, HARD_DRIVE, IMAGE, ROTATE_CCW, PLUG, SEARCH, SETTINGS, SQUARE_TERMINAL, TRASH_2, icon};
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::scroll_area::ScrollArea;
@@ -38,6 +38,7 @@ pub(super) enum SettingsSection {
     You,
     Connectors,
     Library,
+    Storage,
 }
 
 impl Shell {
@@ -62,7 +63,8 @@ impl Shell {
             | SettingsSection::Hire
             | SettingsSection::You
             | SettingsSection::Connectors
-            | SettingsSection::Library => Some(section),
+            | SettingsSection::Library
+            | SettingsSection::Storage => Some(section),
             _ => None,
         };
         // Leaving the Hire page drops a draft still being written.
@@ -104,6 +106,7 @@ impl Shell {
                 self.projects.settings_error = None;
             },
             SettingsSection::Worker => self.load_worker_settings(window, cx),
+            SettingsSection::Storage => self.refresh_storage(cx),
             SettingsSection::Agents
             | SettingsSection::Hire
             | SettingsSection::You
@@ -172,6 +175,12 @@ impl Shell {
                 "Connectors",
                 Some("MCP servers your workers can be given, for this company. Turn them on per worker in its settings.".into()),
                 self.connectors_page(theme, cx),
+                theme,
+            ),
+            SettingsSection::Storage => self.page_frame(
+                "Storage",
+                Some("What Loomfox keeps on disk for your companies and projects, and what it clears on its own.".into()),
+                self.storage_page(theme, cx),
                 theme,
             ),
             SettingsSection::Library => self.page_frame(
@@ -316,6 +325,21 @@ impl Shell {
                 )
                 .child(count(connector_count))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Connectors, window, cx))),
+            ));
+        }
+        if shown(&["storage", "disk", "cleanup", "worktrees", "trash"]) {
+            let used = self.storage.usage.as_ref().map(|usage| loomfox_core::cleanup::human_bytes(usage.loomfox_total()));
+            loomfox.push(probed(
+                "settings-tab-storage",
+                nav_row(
+                    "settings-tab-storage".into(),
+                    section == SettingsSection::Storage,
+                    icon(HARD_DRIVE).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
+                    "Storage".into(),
+                    None,
+                )
+                .children(used.map(|used| div().ml_auto().flex_none().text_xs().text_color(theme.muted_foreground).child(used)))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Storage, window, cx))),
             ));
         }
         if shown(&["skills", "library", "skills.sh"]) {

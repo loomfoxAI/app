@@ -11,6 +11,7 @@
 
 mod agent;
 mod approval;
+mod cleanup;
 mod cli;
 mod context;
 mod data;
@@ -122,5 +123,6 @@ fn run(cli: Cli) -> Result<Out> {
         Command::Agent { command } => agent::agent(&global, command),
         Command::Skills { command } => context::skills(command),
         Command::Setup { command } => context::setup(command),
+        Command::Cleanup { command } => cleanup::cleanup(command),
     }
 }

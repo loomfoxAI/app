@@ -137,6 +137,7 @@ impl Shell {
                     .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                     .children(self.brief_editor(theme, cx))
                     .children(self.setup_line(company, theme, cx))
+                .children(self.cleanup_offer(true, theme, cx))
                     .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                     .children(banners)
                     .children(alerts)
@@ -207,6 +208,7 @@ impl Shell {
                 .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                 .children(self.brief_editor(theme, cx))
                 .children(self.setup_line(company, theme, cx))
+                .children(self.cleanup_offer(true, theme, cx))
                 .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                 .children(banners)
                 .child(div().flex().items_start().gap_5().child(left).child(right)),

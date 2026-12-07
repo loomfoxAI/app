@@ -1026,6 +1026,30 @@ pub fn remove_worktree(repo: &Path, dir: &Path, force: bool) -> Result<(), Strin
     git(repo, &["worktree", "prune"]).map(|_| ())
 }
 
+/// Whether `commit` is already in `base` (`git merge-base --is-ancestor`); None when git
+/// couldn't tell.
+pub fn is_ancestor(repo: &Path, commit: &str, base: &str) -> Option<bool> {
+    let (ok, _, stderr) = git_output(repo, &["merge-base", "--is-ancestor", commit, base]).ok()?;
+    if ok {
+        Some(true)
+    } else if stderr.trim().is_empty() {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// When the commit checked out in `dir` was made (seconds since the epoch).
+pub fn head_time(dir: &Path) -> Option<u64> {
+    git(dir, &["log", "-1", "--format=%ct"]).ok()?.trim().parse().ok()
+}
+
+/// Whether the linked worktree at `dir` is locked (`git worktree lock`): Loomfox treats that as
+/// pinned.
+pub fn worktree_locked(dir: &Path) -> bool {
+    gitdir_file(&dir.join(".git")).is_some_and(|gitdir| gitdir.join("locked").exists())
+}
+
 /// Deletes `branch`, merged or not.
 pub fn delete_branch(repo: &Path, branch: &str) -> Result<(), String> {
     git(repo, &["branch", "-q", "-D", branch]).map(|_| ())
