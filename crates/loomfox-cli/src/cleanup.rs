@@ -48,7 +48,7 @@ pub fn cleanup(command: CleanupCommand) -> Result<Out> {
             Ok(Out::new(lines.join("\n"), json!({ "rules": rules_json(&rules), "worktrees": items })))
         },
         CleanupCommand::Run { dry_run } => {
-            if !rules.any_on() {
+            if !cleanup::any_on_anywhere(&loomfox, &rules) {
                 return Ok(Out::new(
                     "Every cleanup rule is off. Turn one on in Settings › Storage.",
                     json!({ "rules": rules_json(&rules), "outcomes": [] }),

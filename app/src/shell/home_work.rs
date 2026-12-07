@@ -678,9 +678,9 @@ impl Shell {
             tile(
                 3,
                 "Approvals".into(),
-                big(if waiting > 0 { format!("{waiting} waiting") } else { "None waiting".into() })
-                    .into_any_element(),
-                small(waiting_line).into_any_element(),
+                // "None waiting" wraps at the big size, so the word moves to the small line.
+                big(if waiting > 0 { format!("{waiting} waiting") } else { "None".into() }).into_any_element(),
+                small(if waiting > 0 { waiting_line } else { "waiting".into() }).into_any_element(),
                 Some(Page::Inbox),
             ),
         ];

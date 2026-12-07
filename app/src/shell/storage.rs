@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use loomfox_core::Loomfox;
-use loomfox_core::cleanup::{self, Candidate, Places, Rule, Rules, Usage, human_bytes};
+use loomfox_core::cleanup::{self, Candidate, Places, ProjectMode, ProjectRules, Rule, Rules, Usage, human_bytes};
 
 use super::Shell;
 use super::onboarding::probed;
@@ -37,6 +37,8 @@ pub(super) struct StorageUi {
     /// Every worktree listed (Review worktrees…).
     pub review: bool,
     pub error: Option<String>,
+    /// A rule is on somewhere: Loomfox-wide, or in a project's own rules.
+    pub any_on: bool,
 }
 
 /// The folders live sessions work in; None when the session host can't be asked.
@@ -66,7 +68,7 @@ impl Shell {
             }
             loop {
                 cx.background_executor().timer(EVERY).await;
-                let on = this.update(cx, |this, _| this.cleanup_rules().any_on());
+                let on = this.update(cx, |this, _| this.storage.any_on || this.cleanup_rules().any_on());
                 match on {
                     Ok(true) => {
                         if this.update(cx, |this, cx| this.run_cleanup(cx)).is_err() {
@@ -94,15 +96,17 @@ impl Shell {
             let live = live_folders();
             let found = cleanup::scan(&loomfox, &rules, live.as_deref());
             let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
-            Ok::<_, String>((found, cleanup::measure(&loomfox, home.as_deref())))
+            let any_on = cleanup::any_on_anywhere(&loomfox, &rules);
+            Ok::<_, String>((found, cleanup::measure(&loomfox, home.as_deref()), any_on))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.storage.scanning = false;
                 match result {
-                    Ok((found, usage)) => {
+                    Ok((found, usage, any_on)) => {
                         this.storage.found = found;
+                        this.storage.any_on = any_on;
                         this.storage.usage = Some(usage);
                         this.storage.measured = Some(Instant::now());
                         this.storage.error = None;
@@ -168,7 +172,7 @@ impl Shell {
     pub(super) fn cleanup_offer(&self, home: bool, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let rules = self.cleanup_rules();
         let (n, bytes) = self.clears(Rule::Merged);
-        if rules.merged || n == 0 || (home && rules.offer_dismissed) {
+        if rules.merged || n == 0 || rules.offer_dismissed {
             return None;
         }
         let worktrees = if n == 1 { "1 worktree".to_string() } else { format!("{n} worktrees") };
@@ -194,14 +198,14 @@ impl Shell {
                 },
             )),
         );
-        let not_now = home.then(|| {
-            probed(
-                "home-cleanup-dismiss",
-                Button::new("home-cleanup-dismiss", "Not now").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
-                    cx.listener(|this, _, _, cx| this.change_rules(cx, |rules| rules.offer_dismissed = true)),
-                ),
-            )
-        });
+        // One dismissal for both places: Not now on Home or on Storage hides the offer in both.
+        let not_now = probed(
+            format!("{prefix}-dismiss"),
+            Button::new(SharedString::from(format!("{prefix}-dismiss")), "Not now")
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(|this, _, _, cx| this.change_rules(cx, |rules| rules.offer_dismissed = true))),
+        );
         Some(
             div()
                 .id(SharedString::from(prefix))
@@ -232,7 +236,7 @@ impl Shell {
                                 .child(show),
                         ),
                 )
-                .children(not_now)
+                .child(not_now)
                 .child(turn_on)
                 .into_any_element(),
         )
@@ -351,7 +355,8 @@ impl Shell {
         let log = self.root.as_deref().map(cleanup::history).unwrap_or_default();
         let last = log.last().and_then(|last| loomfox_core::time::parse_rfc3339(&last.at));
         let now = loomfox_core::time::now_secs();
-        let when = if rules.any_on() {
+        let any_on = rules.any_on() || self.storage.any_on;
+        let when = if any_on {
             match last {
                 Some(last) => format!("Checks every hour while Loomfox is open. Last run {} ago.", super::home_work::ago(last, now)),
                 None => "Checks every hour while Loomfox is open.".into(),
@@ -369,7 +374,7 @@ impl Shell {
             rule_rows.push(self.rule_row(rule, title, line, &rules, &mono, theme, cx));
         }
         rule_rows.push(disabled_row("Clear finished workflow runs", "Comes with Workflows.", theme));
-        let can_run = rules.any_on() && !self.storage.running;
+        let can_run = any_on && !self.storage.running;
         rule_rows.push(
             div()
                 .flex()
@@ -512,7 +517,7 @@ impl Shell {
             })),
         );
         let (n, bytes) = self.clears(rule);
-        let kept = self.storage.found.iter().filter(|found| found.rule == Some(rule) && found.keep.is_some()).count();
+        let kept = self.storage.found.iter().filter(|found| found.rule == Some(rule) && found.keep.is_some() && !found.custom).count();
         let mut matches = if n == 1 { "Matches 1 worktree".to_string() } else { format!("Matches {n} worktrees") };
         if n > 0 {
             matches.push_str(&format!(" · {}", human_bytes(bytes)));
@@ -536,7 +541,8 @@ impl Shell {
             )
         });
         let days = (rule == Rule::Inactive).then(|| {
-            div().flex().items_center().gap_1().children(DAYS.iter().map(|days| {
+            // Clearing always archives: the folder goes, the task and its branch stay.
+            div().flex().flex_wrap().items_center().gap_1().children(DAYS.iter().map(|days| {
                 let days = *days;
                 let picked = rules.inactive_days == days;
                 probed(
@@ -554,6 +560,13 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| this.change_rules(cx, |rules| rules.inactive_days = days))),
                 )
             }))
+            .child(
+                div()
+                    .pl_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Then: Archive. The folder goes; the task and its branch stay."),
+            )
         });
         div()
             .flex()
@@ -643,6 +656,105 @@ impl Shell {
             .border_color(theme.border)
             .children(rows)
             .into_any_element()
+    }
+}
+
+impl Shell {
+    fn change_project_rules(&mut self, project: &std::path::Path, cx: &mut Context<Self>, change: impl FnOnce(&mut ProjectRules)) {
+        let mut setting = cleanup::project_rules(project);
+        change(&mut setting);
+        if let Err(error) = cleanup::save_project_rules(project, &setting) {
+            self.projects.settings_error = Some(format!("Couldn't save the cleanup setting: {error}"));
+        }
+        self.refresh_storage(cx);
+        cx.notify();
+    }
+
+    /// A project's Cleanup row: Use defaults, Off, or its own rules.
+    pub(super) fn project_cleanup(&self, project: &std::path::Path, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let setting = cleanup::project_rules(project);
+        let global = self.cleanup_rules();
+        let choice = |mode: ProjectMode, label: &'static str, key: &'static str, cx: &mut Context<Self>| {
+            let picked = setting.mode == mode;
+            let path = project.to_path_buf();
+            probed(
+                format!("ps-cleanup-{key}"),
+                div()
+                    .id(SharedString::from(format!("ps-cleanup-{key}")))
+                    .px_3()
+                    .py(px(4.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(if picked { brand::fox_orange() } else { theme.border })
+                    .text_sm()
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let global = this.cleanup_rules();
+                        this.change_project_rules(&path, cx, |setting| {
+                            // Custom starts from the Loomfox-wide rules the first time.
+                            if mode == ProjectMode::Custom && setting.mode != ProjectMode::Custom {
+                                *setting = ProjectRules::custom_from(&global);
+                            }
+                            setting.mode = mode;
+                        });
+                    })),
+            )
+        };
+        let choices = div()
+            .flex()
+            .gap_2()
+            .child(choice(ProjectMode::Default, "Use defaults", "default", cx))
+            .child(choice(ProjectMode::Off, "Off", "off", cx))
+            .child(choice(ProjectMode::Custom, "Custom", "custom", cx));
+        let line = match setting.mode {
+            ProjectMode::Default => {
+                let on: Vec<&str> = Rule::ALL.iter().filter(|rule| global.on(**rule)).map(|rule| rule_name(*rule)).collect();
+                if on.is_empty() {
+                    "Follows Settings › Storage, where every rule is off.".to_string()
+                } else {
+                    format!("Follows Settings › Storage: clears {}.", on.join(", "))
+                }
+            },
+            ProjectMode::Off => "Nothing in this project is cleared, whatever Storage says.".into(),
+            ProjectMode::Custom => "Only these rules, for this project.".into(),
+        };
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(choices)
+            .child(div().text_xs().text_color(theme.muted_foreground).child(line));
+        if setting.mode == ProjectMode::Custom {
+            for rule in Rule::ALL {
+                let path = project.to_path_buf();
+                let id = format!("ps-cleanup-rule-{}", rule.as_str());
+                let label = match rule {
+                    Rule::Inactive => format!("Clear {} after {} days", rule_name(rule), setting.inactive_days),
+                    _ => format!("Clear {}", rule_name(rule)),
+                };
+                body = body.child(
+                    div().flex().items_center().gap_3().text_sm().child(probed(
+                        id.clone(),
+                        Switch::new(SharedString::from(id), setting.on(rule)).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
+                            let on = *on;
+                            this.change_project_rules(&path, cx, |setting| setting.set(rule, on));
+                        })),
+                    ))
+                    .child(label),
+                );
+            }
+        }
+        body.into_any_element()
+    }
+}
+
+fn rule_name(rule: Rule) -> &'static str {
+    match rule {
+        Rule::Merged => "worktrees of merged tasks",
+        Rule::Cancelled => "worktrees of cancelled tasks",
+        Rule::Inactive => "inactive worktrees",
+        Rule::OwnUnchanged => "your own unchanged worktrees",
     }
 }
 

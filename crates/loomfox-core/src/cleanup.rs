@@ -82,6 +82,101 @@ pub fn save_rules(root: &Path, rules: &Rules) -> Result<(), String> {
     crate::write_atomic(&root.join(RULES_FILE), text.as_bytes()).map_err(|error| error.to_string())
 }
 
+/// How a project follows the rules: the Loomfox-wide ones, none, or its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectMode {
+    #[default]
+    Default,
+    Off,
+    Custom,
+}
+
+/// A project's cleanup setting, in `cleanup.toml` in the project's folder. The rule switches and
+/// days only count with Custom; the Trash and history switches always come from the Loomfox-wide
+/// rules.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ProjectRules {
+    pub mode: ProjectMode,
+    pub merged: bool,
+    pub cancelled: bool,
+    pub inactive: bool,
+    pub inactive_days: u32,
+    pub own_unchanged: bool,
+}
+
+impl Default for ProjectRules {
+    fn default() -> Self {
+        let rules = Rules::default();
+        ProjectRules {
+            mode: ProjectMode::Default,
+            merged: rules.merged,
+            cancelled: rules.cancelled,
+            inactive: rules.inactive,
+            inactive_days: rules.inactive_days,
+            own_unchanged: rules.own_unchanged,
+        }
+    }
+}
+
+impl ProjectRules {
+    /// The rules this project's worktrees are cleared by; None when cleanup is off for it.
+    pub fn effective(&self, global: &Rules) -> Option<Rules> {
+        match self.mode {
+            ProjectMode::Default => Some(global.clone()),
+            ProjectMode::Off => None,
+            ProjectMode::Custom => Some(Rules {
+                merged: self.merged,
+                cancelled: self.cancelled,
+                inactive: self.inactive,
+                inactive_days: self.inactive_days,
+                own_unchanged: self.own_unchanged,
+                ..global.clone()
+            }),
+        }
+    }
+
+    /// Custom starting from the Loomfox-wide rules.
+    pub fn custom_from(global: &Rules) -> ProjectRules {
+        ProjectRules {
+            mode: ProjectMode::Custom,
+            merged: global.merged,
+            cancelled: global.cancelled,
+            inactive: global.inactive,
+            inactive_days: global.inactive_days,
+            own_unchanged: global.own_unchanged,
+        }
+    }
+
+    pub fn on(&self, rule: Rule) -> bool {
+        match rule {
+            Rule::Merged => self.merged,
+            Rule::Cancelled => self.cancelled,
+            Rule::Inactive => self.inactive,
+            Rule::OwnUnchanged => self.own_unchanged,
+        }
+    }
+
+    pub fn set(&mut self, rule: Rule, on: bool) {
+        match rule {
+            Rule::Merged => self.merged = on,
+            Rule::Cancelled => self.cancelled = on,
+            Rule::Inactive => self.inactive = on,
+            Rule::OwnUnchanged => self.own_unchanged = on,
+        }
+    }
+}
+
+pub fn project_rules(project: &Path) -> ProjectRules {
+    crate::read_regular(&project.join(RULES_FILE)).and_then(|text| toml::from_str(&text).ok()).unwrap_or_default()
+}
+
+pub fn save_project_rules(project: &Path, rules: &ProjectRules) -> Result<(), String> {
+    let text = toml::to_string(rules).map_err(|error| error.to_string())?;
+    crate::write_atomic(&project.join(RULES_FILE), text.as_bytes()).map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rule {
@@ -134,12 +229,17 @@ pub struct Candidate {
     /// Why it is kept although it fits a rule; None: it can be cleared.
     pub keep: Option<String>,
     pub bytes: u64,
+    /// Its rule is switched on for its project (by the Loomfox-wide rules or the project's own).
+    pub on: bool,
+    /// Its project has its own rules, so the Loomfox-wide switches don't govern it.
+    pub custom: bool,
 }
 
 impl Candidate {
-    /// Fits `rule` and nothing keeps it.
+    /// Fits `rule` as the Loomfox-wide rules see it, and nothing keeps it: what turning that
+    /// rule on would clear.
     pub fn clears_by(&self, rule: Rule) -> bool {
-        self.rule == Some(rule) && self.keep.is_none()
+        self.rule == Some(rule) && self.keep.is_none() && !self.custom
     }
 }
 
@@ -159,6 +259,15 @@ pub fn scan(loomfox: &Loomfox, rules: &Rules, live: Live) -> Vec<Candidate> {
                     continue;
                 }
                 let Some(repo) = project.repo() else { continue };
+                let setting = project_rules(&project.path);
+                let custom = setting.mode == ProjectMode::Custom;
+                // Off still evaluates (by the Loomfox-wide days) so Storage can say why it stays.
+                let (rules, off) = match setting.effective(rules) {
+                    Some(effective) => (effective, false),
+                    None => (rules.clone(), true),
+                };
+                let rules = &rules;
+                let first = found.len();
                 let tasks = crate::task::list(&project, &foxes, &|id: &str| id.to_string());
                 for task in tasks.iter().filter(|task| task.started() && !task.legacy) {
                     let mut candidate = Candidate {
@@ -173,6 +282,8 @@ pub fn scan(loomfox: &Loomfox, rules: &Rules, live: Live) -> Vec<Candidate> {
                         rule: None,
                         keep: None,
                         bytes: 0,
+                        on: false,
+                        custom,
                     };
                     evaluate_task(&mut candidate, task, &repo, &approvals, rules, live);
                     found.push(candidate);
@@ -194,9 +305,17 @@ pub fn scan(loomfox: &Loomfox, rules: &Rules, live: Live) -> Vec<Candidate> {
                         rule: None,
                         keep: None,
                         bytes: 0,
+                        on: false,
+                        custom,
                     };
                     evaluate_own(&mut candidate, &repo, rules, live);
                     found.push(candidate);
+                }
+                for candidate in &mut found[first..] {
+                    candidate.on = !off && candidate.rule.is_some_and(|rule| rules.on(rule));
+                    if off && candidate.rule.is_some() && candidate.keep.is_none() {
+                        candidate.keep = Some("cleanup is off for this project".into());
+                    }
                 }
             }
         }
@@ -414,12 +533,24 @@ impl Places {
     }
 }
 
-/// Clears every worktree whose rule is on, checking each again just before. `dry_run` only
+/// Whether any rule is on, Loomfox-wide or in a project's own rules: the hourly run only
+/// happens then.
+pub fn any_on_anywhere(loomfox: &Loomfox, rules: &Rules) -> bool {
+    rules.any_on()
+        || loomfox.globes().iter().flat_map(|globe| globe.companies()).any(|company| {
+            company.projects().iter().any(|project| {
+                let setting = project_rules(&project.path);
+                setting.mode == ProjectMode::Custom && setting.effective(rules).is_some_and(|rules| rules.any_on())
+            })
+        })
+}
+
+/// Clears every worktree whose rule is on for its project, checking each again just before. `dry_run` only
 /// reports. Each result is appended to the log in `root`.
 pub fn run(loomfox: &Loomfox, rules: &Rules, live: Live, places: &Places, dry_run: bool) -> Vec<Outcome> {
     let candidates = scan(loomfox, rules, live);
     let mut outcomes = Vec::new();
-    for candidate in candidates.iter().filter(|candidate| candidate.rule.is_some_and(|rule| rules.on(rule))) {
+    for candidate in candidates.iter().filter(|candidate| candidate.on) {
         let outcome = if dry_run {
             outcome_for(candidate, if candidate.keep.is_some() { "kept" } else { "would_clear" }, candidate.keep.clone().unwrap_or_default())
         } else {
@@ -468,7 +599,7 @@ fn clear(loomfox: &Loomfox, candidate: &Candidate, rules: &Rules, live: Live, pl
     let Some(fresh) = fresh else {
         return outcome_for(candidate, "kept", "it changed since the scan".into());
     };
-    let Some(rule) = fresh.rule.filter(|rule| rules.on(*rule) && Some(*rule) == candidate.rule) else {
+    let Some(rule) = fresh.rule.filter(|rule| fresh.on && Some(*rule) == candidate.rule) else {
         return outcome_for(&fresh, "kept", "it no longer fits a rule that is on".into());
     };
     if let Some(reason) = fresh.keep.clone() {
@@ -818,5 +949,34 @@ mod tests {
         assert_eq!(super::rules(dir.path()), rules);
         assert_eq!(human_bytes(1_900_000_000), "1.9 GB");
         assert_eq!(human_bytes(410_000_000), "410 MB");
+    }
+
+    #[test]
+    fn a_project_can_turn_cleanup_off_or_use_its_own_rules() {
+        let (_dir, loomfox, project) = setup();
+        let task = started(&project, "Add a cart");
+        crate::task::set_status(&project, &task, TaskStatus::Done).unwrap();
+        let places = Places { trash: None, home: None };
+        // Off: the Loomfox-wide merged rule is on, but the project keeps its worktree.
+        save_project_rules(&project.path, &ProjectRules { mode: ProjectMode::Off, ..Default::default() }).unwrap();
+        let found = scan(&loomfox, &all_on(), Some(&[]));
+        assert_eq!(found[0].keep.as_deref(), Some("cleanup is off for this project"));
+        assert!(run(&loomfox, &all_on(), Some(&[]), &places, false).is_empty() && task.dir.is_dir());
+        // Custom with merged off: nothing, though every Loomfox-wide rule is on.
+        let mut custom = ProjectRules::custom_from(&Rules::default());
+        save_project_rules(&project.path, &custom).unwrap();
+        assert!(!any_on_anywhere(&loomfox, &Rules::default()));
+        assert!(run(&loomfox, &all_on(), Some(&[]), &places, false).is_empty() && task.dir.is_dir());
+        // Custom with merged on: cleared though every Loomfox-wide rule is off, and the
+        // Loomfox-wide offer doesn't count it.
+        custom.set(Rule::Merged, true);
+        save_project_rules(&project.path, &custom).unwrap();
+        assert_eq!(project_rules(&project.path), custom);
+        assert!(any_on_anywhere(&loomfox, &Rules::default()));
+        assert!(!scan(&loomfox, &Rules::default(), Some(&[]))[0].clears_by(Rule::Merged));
+        let outcomes = run(&loomfox, &Rules::default(), Some(&[]), &places, false);
+        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+        assert_eq!(outcomes[0].outcome, "cleared");
+        assert!(!task.dir.exists());
     }
 }

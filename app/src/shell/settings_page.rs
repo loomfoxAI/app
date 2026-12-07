@@ -985,6 +985,13 @@ impl Shell {
                 trust,
             ))
             .child(section("Open in", Some("The editor Open opens this project in."), open_in))
+            .children(project.repo.is_some().then(|| {
+                section(
+                    "Cleanup",
+                    Some("Whether Loomfox clears this project's worktrees on its own. Only the folders go; tasks and branches stay."),
+                    self.project_cleanup(&project.path, theme, cx),
+                )
+            }))
             .child(section("Location", None, location))
             .child(section("Remove project", None, remove))
             .into_any_element()
