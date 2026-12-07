@@ -390,7 +390,6 @@ impl Shell {
             .child(self.stop_dialog(theme, cx))
             .child(self.changes_dialog(theme, cx))
             .child(self.org_dialogs(theme, cx))
-            .child(self.new_fox_dialog(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
             .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
             .into_any_element()

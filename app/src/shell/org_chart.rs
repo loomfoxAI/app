@@ -1082,9 +1082,7 @@ impl Shell {
 
     /// Hire worker, reporting to `id`.
     pub(super) fn hire_under(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_new_fox(window, cx);
-        self.new_fox.reports_to = id.to_string();
-        cx.notify();
+        self.open_hire(Some(id.to_string()), window, cx);
     }
 
     /// `id` now reports to `to` ([`GOD`]: you). A line that would come back round is refused.

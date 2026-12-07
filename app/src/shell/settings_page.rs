@@ -33,6 +33,8 @@ pub(super) enum SettingsSection {
     Project(usize),
     /// The worker in `ws.worker`.
     Worker,
+    /// Hire a worker.
+    Hire,
     You,
     Connectors,
     Library,
@@ -56,11 +58,19 @@ impl Shell {
         // Instructions save when they lose focus; leaving the page counts too.
         self.ws_save_field("instructions", cx);
         self.ws.page = match section {
-            SettingsSection::Worker | SettingsSection::You | SettingsSection::Connectors | SettingsSection::Library => {
-                Some(section)
-            },
+            SettingsSection::Worker
+            | SettingsSection::Hire
+            | SettingsSection::You
+            | SettingsSection::Connectors
+            | SettingsSection::Library => Some(section),
             _ => None,
         };
+        // Leaving the Hire page drops a draft still being written.
+        if section != SettingsSection::Hire {
+            self.new_fox.open = false;
+            self.hire.run += 1;
+            self.hire.busy = None;
+        }
         self.ws.error = None;
         self.ws.notice = None;
         self.agent_settings.open = true;
@@ -94,7 +104,11 @@ impl Shell {
                 self.projects.settings_error = None;
             },
             SettingsSection::Worker => self.load_worker_settings(window, cx),
-            SettingsSection::Agents | SettingsSection::You | SettingsSection::Connectors | SettingsSection::Library => {},
+            SettingsSection::Agents
+            | SettingsSection::Hire
+            | SettingsSection::You
+            | SettingsSection::Connectors
+            | SettingsSection::Library => {},
         }
         cx.notify();
     }
@@ -103,6 +117,12 @@ impl Shell {
     pub(super) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.ws_save_field("instructions", cx);
         self.ws.page = None;
+        self.new_fox.open = false;
+        self.hire.run += 1;
+        self.hire.busy = None;
+        if let Some(mode) = self.hire.back.take() {
+            self.mode = mode;
+        }
         self.agent_settings.open = false;
         self.projects.settings_project = None;
         cx.notify();
@@ -139,6 +159,14 @@ impl Shell {
             ),
             SettingsSection::Project(ix) => self.project_page(ix, theme, cx),
             SettingsSection::Worker => self.worker_settings_page(theme, cx),
+            SettingsSection::Hire => self.page_frame(
+                "Hire a worker",
+                self.current_company().map(|company| {
+                    format!("A worker in {}, with its own skills, connectors and memory.", company.name)
+                }),
+                self.hire_page(theme, cx),
+                theme,
+            ),
             SettingsSection::You => self.page_frame("You", None, self.you_page(theme, cx), theme),
             SettingsSection::Connectors => self.page_frame(
                 "Connectors",
@@ -161,6 +189,7 @@ impl Shell {
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 match (event.keystroke.key.as_str(), event.keystroke.modifiers.platform) {
                     ("escape", false) => this.close_settings(cx),
+                    ("enter", true) if this.settings_section() == SettingsSection::Hire => this.create_new_fox(window, cx),
                     ("f", true) => {
                         let handle = gpui::Focusable::focus_handle(this.projects.settings_search.read(cx), cx);
                         window.focus(&handle, cx);
@@ -171,10 +200,18 @@ impl Shell {
             }))
             .child(self.settings_sidebar(section, theme, cx))
             .child(
-                ScrollArea::new("settings-page-scroll")
-                    .track_scroll(&self.ws.scroll)
+                div()
                     .flex_1()
-                    .child(div().w_full().max_w(px(720.0)).px_8().py_6().child(page)),
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        ScrollArea::new("settings-page-scroll")
+                            .track_scroll(&self.ws.scroll)
+                            .flex_1()
+                            .child(div().w_full().max_w(px(720.0)).px_8().py_6().child(page)),
+                    )
+                    .when(section == SettingsSection::Hire, |this| this.child(self.hire_footer(theme, cx))),
             )
             .into_any_element()
     }
@@ -340,11 +377,9 @@ impl Shell {
                         .text_color(brand::apricot())
                         .cursor_pointer()
                         .hover(|style| style.bg(brand::panel_raised()))
+                        .when(section == SettingsSection::Hire, |this| this.bg(brand::panel_raised()))
                         .child("+ Hire a worker")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.close_settings(cx);
-                            this.open_new_fox(window, cx);
-                        })),
+                        .on_click(cx.listener(|this, _, window, cx| this.open_hire(None, window, cx))),
                 ));
             }
         }

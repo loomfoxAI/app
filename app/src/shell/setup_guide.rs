@@ -6,7 +6,7 @@
 //! THIRD_PARTY_NOTICES.md.
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, ObjectFit, Window, div, img, prelude::*, px,
+    AnyElement, App, Context, Div, FontWeight, Window, div, prelude::*, px,
 };
 
 use super::illustrations::Art;
@@ -210,134 +210,6 @@ impl Shell {
                 ))
                 .into_any_element(),
         )
-    }
-}
-
-// Hiring, shared by the flow's Hire step and the Hire worker dialog.
-impl Shell {
-    /// The agents a worker can be hired with: the installed ones (Claude Code is recommended).
-    pub(super) fn hire_agents(&self) -> Vec<loomfox_agents::catalog::AgentSpec> {
-        self.installed_agents().into_iter().filter(|spec| spec.id != "claude-teams").collect()
-    }
-
-    /// The sample portraits in a row, each a click away, the chosen one ringed; `upload` adds
-    /// Upload… for a picture of one's own.
-    pub(super) fn worker_portraits(
-        &self,
-        probe: &'static str,
-        size: f32,
-        upload: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let selected = match self.new_fox.portrait.choice {
-            super::portraits::Choice::Sample(ix) => Some(ix),
-            _ => None,
-        };
-        let prefix = format!("{probe}-");
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .on_children_prepainted(move |bounds, _, _| crate::probe::record_all(&prefix, &bounds))
-                    .children((0..super::portraits::SAMPLES.len()).map(|ix| {
-                        let on = selected == Some(ix);
-                        div()
-                            .id((probe, ix))
-                            .flex_none()
-                            .size(px(size))
-                            .p(px(2.0))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
-                            .cursor_pointer()
-                            .hover(|style| style.border_color(if on { brand::fox_orange() } else { theme.border }))
-                            .child(
-                                img(super::portraits::sample_image(ix))
-                                    .size_full()
-                                    .rounded_full()
-                                    .object_fit(ObjectFit::Cover),
-                            )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.new_fox.portrait.choice = super::portraits::Choice::Sample(ix);
-                                this.new_fox.portrait.error = None;
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .when(upload, |this| {
-                // A picture of one's own shows in the ring's place once picked.
-                let own = !matches!(self.new_fox.portrait.choice, super::portraits::Choice::Sample(_));
-                this.when(own, |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .size(px(size))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .border_2()
-                            .border_color(brand::fox_orange())
-                            .child(self.new_fox.portrait.preview(size)),
-                    )
-                })
-                .child(
-                    Button::new(gpui::SharedString::from(format!("{probe}-upload")), "Upload…")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.upload_portrait(|this| &mut this.new_fox.portrait, window, cx)
-                        })),
-                )
-            })
-            .into_any_element()
-    }
-
-    /// The installed agents as chips with their logos; the chosen one is ringed.
-    pub(super) fn worker_agent_chips(&self, probe: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let installed = self.hire_agents();
-        if installed.is_empty() {
-            return div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("Install an agent first: Claude Code is the one to start with.")
-                .into_any_element();
-        }
-        let chips = installed.iter().map(|spec| {
-            let id = spec.id.clone();
-            let on = self.new_fox.agent.as_deref() == Some(spec.id.as_str());
-            let name = format!("{probe}-{}", spec.id);
-            probed(
-                name.clone(),
-                div()
-                    .id(gpui::SharedString::from(name))
-                    .h(px(36.0))
-                    .pl(px(8.0))
-                    .pr_3()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(if on { brand::fox_orange() } else { theme.border })
-                    .bg(if on { brand::fox_orange().opacity(0.1) } else { brand::panel_raised() })
-                    .cursor_pointer()
-                    .hover(|style| style.bg(brand::panel()))
-                    .child(super::menu::agent_mark(&spec.id, &spec.name, 20.0))
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(spec.name.clone()))
-                    .when(spec.id == "claude", |this| {
-                        this.child(div().text_xs().text_color(theme.muted_foreground).child("Recommended"))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.new_fox.agent = Some(id.clone());
-                        cx.notify();
-                    })),
-            )
-        });
-        div().flex().flex_wrap().gap_2().children(chips).into_any_element()
     }
 }
 

@@ -19,6 +19,7 @@ mod companies_pages;
 mod company_home;
 mod home_work;
 mod foxes;
+mod hire_page;
 mod illustrations;
 pub(crate) mod lights;
 mod live;
@@ -152,6 +153,8 @@ pub struct Shell {
     tp: task_page::TaskPageUi,
     /// Settings › a worker, Connectors, Skills library and You.
     ws: worker_settings::WorkerSettingsUi,
+    /// Settings › Hire a worker, beyond the shared `new_fox` form.
+    hire: hire_page::HireUi,
     /// The menu bar's state and dialogs.
     bar: menu_bar::MenuBarUi,
     /// Each AI agent's plan usage: the status bar's Plans and its popover.
@@ -252,6 +255,7 @@ impl Shell {
             home: company_home::HomeComposer::new(cx),
             tp: task_page::TaskPageUi::new(cx),
             ws: worker_settings::WorkerSettingsUi::new(cx),
+            hire: hire_page::HireUi::new(cx),
             bar: Default::default(),
             plans: Default::default(),
             selected: None,
@@ -1558,7 +1562,6 @@ impl Shell {
             }
         }
         worktrees.push(div().h(px(4.0)).into_any_element());
-        worktrees.push(self.new_fox_dialog(theme, cx));
         worktrees.push(self.profile_dialog(theme, cx));
         worktrees.push(self.skills_sheet_dialog(theme, cx));
         worktrees.push(self.new_worktree_dialog(theme, cx));

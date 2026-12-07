@@ -1,0 +1,314 @@
+//! Drafting a hire from a few words: the Hire page's "Generate worker" and "Write for me".
+//!
+//! One agent call, with no tools, writes a draft (a JSON object) or a worker's instructions
+//! (plain text). The draft only fills the form: nothing is written until the user presses Hire.
+//!
+//! The call runs the company's CEO worker's agent and model with its instructions when it has
+//! one, else the default agent. Its arguments follow Orca's background text generation
+//! (`claude -p` with no tools, hooks or MCP servers; `codex exec --ephemeral -s read-only`), the
+//! prompt goes on stdin, and it runs in an empty folder so no project's files are read.
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+/// What the company offers a new worker, so a draft only names things that exist.
+#[derive(Clone, Debug, Default)]
+pub struct Offer {
+    pub company: String,
+    /// Names already taken.
+    pub taken: Vec<String>,
+    /// Installed agents: `(id, name)`.
+    pub agents: Vec<(String, String)>,
+    /// Skills in the library.
+    pub skills: Vec<String>,
+    /// Connectors: `(id, name)`, the company's and the list's.
+    pub connectors: Vec<(String, String)>,
+}
+
+/// A drafted worker.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub name: String,
+    pub role: String,
+    pub instructions: String,
+    /// An id of [`Offer::agents`], or empty.
+    pub agent: String,
+    pub skills: Vec<String>,
+    pub connectors: Vec<String>,
+    pub monthly_usd: Option<u32>,
+    pub memory: String,
+}
+
+#[derive(Deserialize)]
+struct RawDraft {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    role: String,
+    #[serde(default)]
+    instructions: String,
+    #[serde(default)]
+    agent: String,
+    #[serde(default)]
+    skills: Vec<String>,
+    #[serde(default)]
+    connectors: Vec<String>,
+    #[serde(default)]
+    monthly_usd: Option<f64>,
+    #[serde(default)]
+    memory: String,
+}
+
+/// The longest brief sent; the rest is cut.
+const MAX_BRIEF: usize = 4_000;
+
+fn brief_text(brief: &str) -> String {
+    brief.trim().chars().take(MAX_BRIEF).collect()
+}
+
+/// The prompt for "Generate worker".
+pub fn draft_prompt(brief: &str, offer: &Offer) -> String {
+    let list = |items: Vec<String>| if items.is_empty() { "(none)".to_string() } else { items.join(", ") };
+    let pairs = |items: &[(String, String)]| list(items.iter().map(|(id, name)| format!("{id} ({name})")).collect());
+    format!(
+        "You are drafting a new worker (an AI agent with a role) for the company {company}.\n\
+         The user described who they need:\n\n<brief>\n{brief}\n</brief>\n\n\
+         Reply with one JSON object and nothing else, with these keys:\n\
+         - \"name\": a short first name, not one of: {taken}\n\
+         - \"role\": the job in two to four words, lower case\n\
+         - \"instructions\": how this worker should work, as Markdown: what it owns, what to check, what to avoid (under 200 words)\n\
+         - \"agent\": one of: {agents}\n\
+         - \"skills\": a list chosen only from: {skills}\n\
+         - \"connectors\": a list of ids chosen only from: {connectors}\n\
+         - \"monthly_usd\": a monthly budget in whole dollars\n\
+         - \"memory\": one thing it should always remember, or \"\"\n",
+        company = offer.company,
+        brief = brief_text(brief),
+        taken = list(offer.taken.clone()),
+        agents = pairs(&offer.agents),
+        skills = list(offer.skills.clone()),
+        connectors = pairs(&offer.connectors),
+    )
+}
+
+/// The prompt for "Write for me" next to Instructions.
+pub fn instructions_prompt(name: &str, role: &str, brief: &str) -> String {
+    let brief = brief_text(brief);
+    let brief = if brief.is_empty() { String::new() } else { format!("\nThe user's brief:\n<brief>\n{brief}\n</brief>\n") };
+    format!(
+        "Write the working instructions for {name}, a {role} (an AI agent working for a small company).\n{brief}\n\
+         Markdown, under 200 words: what it owns, what to check before handing work back, and what to avoid. \
+         Reply with the instructions only."
+    )
+}
+
+/// Reads an agent's reply as a draft: the first JSON object in it. Names outside `offer` are
+/// dropped, so a draft can't name an agent, skill or connector the company doesn't have.
+pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Draft, String> {
+    const UNREADABLE: &str = "The agent's reply wasn't a worker. Try Generate again, or fill the form yourself.";
+    let start = reply.find('{').ok_or(UNREADABLE)?;
+    let end = reply.rfind('}').filter(|end| *end > start).ok_or(UNREADABLE)?;
+    let raw: RawDraft = serde_json::from_str(&reply[start..=end]).map_err(|_| UNREADABLE.to_string())?;
+    let name = raw.name.trim().to_string();
+    if name.is_empty() {
+        return Err(UNREADABLE.into());
+    }
+    let agent = offer.agents.iter().find(|(id, _)| *id == raw.agent.trim()).map(|(id, _)| id.clone()).unwrap_or_default();
+    let keep = |wanted: Vec<String>, known: &dyn Fn(&str) -> bool| {
+        let mut kept: Vec<String> = Vec::new();
+        for item in wanted.into_iter().map(|item| item.trim().to_string()) {
+            if known(&item) && !kept.contains(&item) {
+                kept.push(item);
+            }
+        }
+        kept
+    };
+    Ok(Draft {
+        name: name.chars().take(40).collect(),
+        role: raw.role.trim().chars().take(60).collect(),
+        instructions: raw.instructions.trim().to_string(),
+        agent,
+        skills: keep(raw.skills, &|skill| offer.skills.iter().any(|known| known == skill)),
+        connectors: keep(raw.connectors, &|id| offer.connectors.iter().any(|(known, _)| known == id)),
+        monthly_usd: raw.monthly_usd.filter(|usd| usd.is_finite() && *usd > 0.0).map(|usd| usd.round().min(100_000.0) as u32),
+        memory: raw.memory.trim().to_string(),
+    })
+}
+
+/// How the call is made: an agent's one-shot arguments, before its prompt (sent on stdin).
+/// `system`: instructions to run with (the CEO's). Agents other than Claude Code and Codex
+/// can't be asked.
+pub fn one_shot_args(agent: &str, model: &str, system: &str) -> Result<Vec<String>, String> {
+    let mut args: Vec<String> = Vec::new();
+    match agent {
+        "claude" | "claude-teams" => {
+            args.extend(["-p", "--output-format", "text", "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config"].map(String::from));
+            args.extend(["--settings".to_string(), r#"{"disableAllHooks":true}"#.to_string()]);
+            if !model.is_empty() {
+                args.extend(["--model".to_string(), model.to_string()]);
+            }
+            if !system.trim().is_empty() {
+                args.extend(["--append-system-prompt".to_string(), system.trim().to_string()]);
+            }
+        },
+        "codex" => {
+            args.extend(["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"].map(String::from));
+            if !model.is_empty() {
+                args.extend(["--model".to_string(), model.to_string()]);
+            }
+        },
+        _ => return Err("Generating needs Claude Code or Codex. Install one in Settings › Agents, or fill the form yourself.".into()),
+    }
+    Ok(args)
+}
+
+/// The prompt as sent: Codex has no flag for extra instructions, so the CEO's go first.
+pub fn full_prompt(agent: &str, system: &str, prompt: &str) -> String {
+    match (agent, system.trim()) {
+        ("claude" | "claude-teams", _) | (_, "") => prompt.to_string(),
+        (_, system) => format!("<instructions>\n{system}\n</instructions>\n\n{prompt}"),
+    }
+}
+
+/// Runs `program` with `args`, `prompt` on stdin, `path` as its PATH, in a fresh empty folder
+/// under `scratch`. Returns what it printed, or a plain error; past `timeout` it is ended with
+/// everything it started.
+pub fn run(program: &Path, args: &[String], prompt: &str, path: &str, scratch: &Path, timeout: Duration) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
+    std::fs::create_dir_all(scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
+    let cwd = tempfile::Builder::new().prefix("hire-").tempdir_in(scratch).map_err(|error| error.to_string())?;
+    let agent = program.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let mut child = Command::new(program)
+        .args(args)
+        .current_dir(cwd.path())
+        .env("PATH", path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Its own process group, so a timeout ends what it started too.
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("Couldn't start {agent}: {error}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(prompt.as_bytes());
+    }
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(out) = stdout.as_mut() {
+            let _ = out.read_to_string(&mut text);
+        }
+        text
+    });
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(err) = stderr.as_mut() {
+            let _ = err.take(4_096).read_to_string(&mut text);
+        }
+        text
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() > timeout => {
+                let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+                let _ = child.wait();
+                return Err(format!("{agent} took longer than {}s. Try again.", timeout.as_secs()));
+            },
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    let text = reader.join().unwrap_or_default();
+    let errors = errors.join().unwrap_or_default();
+    if !status.success() {
+        let why = errors.lines().chain(text.lines()).map(str::trim).find(|line| !line.is_empty()).unwrap_or("no reason given");
+        return Err(format!("{agent} stopped without an answer ({why}). Check it's signed in, then try again."));
+    }
+    Ok(text)
+}
+
+/// Where scratch folders go: under the state folder's `hire/`.
+pub fn scratch_dir(state: &Path) -> PathBuf {
+    state.join("hire")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer() -> Offer {
+        Offer {
+            company: "Kitsune".into(),
+            taken: vec!["kit".into()],
+            agents: vec![("claude".into(), "Claude Code".into()), ("codex".into(), "Codex".into())],
+            skills: vec!["tone".into(), "deploy".into()],
+            connectors: vec![("github".into(), "GitHub".into())],
+        }
+    }
+
+    #[test]
+    fn a_reply_becomes_a_draft_naming_only_what_exists() {
+        let reply = "Sure!\n```json\n{\"name\": \"Fern\", \"role\": \"writer\", \"instructions\": \"Write plainly.\", \
+                     \"agent\": \"gemini\", \"skills\": [\"tone\", \"made-up\", \"tone\"], \"connectors\": [\"github\", \"jira\"], \
+                     \"monthly_usd\": 19.6, \"memory\": \"\"}\n```";
+        let draft = parse_draft(reply, &offer()).unwrap();
+        assert_eq!(draft.name, "Fern");
+        assert_eq!(draft.agent, "", "an agent that isn't installed is dropped");
+        assert_eq!(draft.skills, ["tone"]);
+        assert_eq!(draft.connectors, ["github"]);
+        assert_eq!(draft.monthly_usd, Some(20));
+        assert!(parse_draft("no idea", &offer()).is_err());
+        assert!(parse_draft("{\"role\": \"x\"}", &offer()).is_err(), "a draft needs a name");
+    }
+
+    #[test]
+    fn prompts_carry_the_brief_and_the_offer() {
+        let prompt = draft_prompt("someone for our blog", &offer());
+        assert!(prompt.contains("someone for our blog") && prompt.contains("tone, deploy") && prompt.contains("github (GitHub)"));
+        assert!(instructions_prompt("Fern", "writer", "").contains("Fern, a writer"));
+    }
+
+    #[test]
+    fn one_shot_arguments_use_no_tools_and_carry_the_ceos_setup() {
+        let claude = one_shot_args("claude", "sonnet", "Be brief.").unwrap();
+        assert!(claude.windows(2).any(|w| w == ["--tools", ""]));
+        assert!(claude.windows(2).any(|w| w == ["--model", "sonnet"]));
+        assert!(claude.windows(2).any(|w| w == ["--append-system-prompt", "Be brief."]));
+        let codex = one_shot_args("codex", "", "Be brief.").unwrap();
+        assert!(!codex.iter().any(|arg| arg.contains("Be brief.")));
+        assert!(full_prompt("codex", "Be brief.", "Go.").starts_with("<instructions>\nBe brief."));
+        assert_eq!(full_prompt("claude", "Be brief.", "Go."), "Go.");
+        assert_eq!(codex[..5], ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"]);
+        assert!(one_shot_args("gemini", "", "").is_err());
+    }
+
+    #[test]
+    fn a_run_returns_its_output_or_a_plain_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("ok");
+        std::fs::write(&ok, "#!/bin/sh\ncat\n").unwrap();
+        let bad = dir.path().join("bad");
+        std::fs::write(&bad, "#!/bin/sh\necho 'not signed in' >&2\nexit 1\n").unwrap();
+        let slow = dir.path().join("slow");
+        std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+        for file in [&ok, &bad, &slow] {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let scratch = dir.path().join("scratch");
+        let path = "/usr/bin:/bin";
+        assert_eq!(run(&ok, &[], "hello", path, &scratch, Duration::from_secs(5)).unwrap(), "hello");
+        let error = run(&bad, &[], "", path, &scratch, Duration::from_secs(5)).unwrap_err();
+        assert!(error.contains("not signed in"), "{error}");
+        let error = run(&slow, &[], "", path, &scratch, Duration::from_millis(300)).unwrap_err();
+        assert!(error.contains("longer"), "{error}");
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0, "scratch folders are removed");
+    }
+}

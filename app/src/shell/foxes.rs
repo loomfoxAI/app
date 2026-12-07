@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, Window, div, img, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, Window, div, img, prelude::*, px};
 use loomfox_agents::SessionStatus;
 use loomfox_core::fox::{self, GOD, NewFox};
-use loomfox_core::{Level, WorktreeKind};
+use loomfox_core::WorktreeKind;
 
 use super::Shell;
 use crate::brand;
@@ -16,12 +16,7 @@ use crate::icons::{CHEVRON_DOWN, icon};
 use crate::tabs::OpenTab;
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::checkbox::Checkbox;
-use crate::ui::dialog::Dialog;
-use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::TextInput;
-use crate::ui::label::Label;
-use crate::ui::popover::{Align, Side};
 use crate::ui::textarea::Textarea;
 use crate::ui::tooltip::Tooltip;
 
@@ -184,15 +179,6 @@ fn orb_color(t: f32) -> Hsla {
     gpui::rgb(stops[2].1).into()
 }
 
-/// Where a skill comes from, as Hire worker's list says it.
-fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Fox => "Its own",
-        Level::Company => "From the company",
-        Level::Globe => "From your library",
-    }
-}
-
 /// Names a new worker starts with, so hiring never waits on naming: short and neutral.
 const SUGGESTED_NAMES: [&str; 12] =
     ["Morgan", "Riley", "Sage", "Quinn", "Avery", "Rowan", "Emery", "Parker", "Reese", "Jordan", "Casey", "Skyler"];
@@ -248,12 +234,9 @@ impl Shell {
 
 // New fox.
 impl Shell {
+    /// Hire a worker: Settings › Hire a worker, reporting to you.
     pub(super) fn open_new_fox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reset_new_fox(window, cx);
-        self.new_fox.open = true;
-        let handle = self.new_fox.name.read(cx).focus_handle(cx);
-        window.focus(&handle, cx);
-        cx.notify();
+        self.open_hire(None, window, cx);
     }
 
     /// Hire worker's form, ready to go: a suggested name, the role Assistant, reporting to the
@@ -293,7 +276,7 @@ impl Shell {
             },
         };
         let id = company.new_fox_id(&name);
-        let new = NewFox {
+        let mut new = NewFox {
             id: id.clone(),
             name,
             role: form.role.read(cx).text().trim().to_string(),
@@ -306,11 +289,25 @@ impl Shell {
             ..NewFox::default()
         };
         let company_path = company.path.clone();
+        // The Hire page's sections: checked before anything is written.
+        let add = match self.hire_extras(&mut new, cx) {
+            Ok(add) => add,
+            Err(error) => {
+                self.new_fox.error = Some(error);
+                cx.notify();
+                return;
+            },
+        };
         let root = self.root.clone();
         self.new_fox.busy = true;
         self.new_fox.error = None;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
+            // Connectors picked from the list join the company with the worker.
+            for id in &add {
+                let entry = loomfox_core::worker::entry(id).ok_or_else(|| format!("{id} isn't in the connectors list."))?;
+                loomfox_core::worker::add_connector(&company_path, loomfox_core::worker::Connector::from_entry(entry, false))?;
+            }
             fox::create_fox(&company_path, &new)?;
             let companies = data::load(root);
             let git = data::statuses(&companies);
@@ -322,7 +319,7 @@ impl Shell {
                 this.new_fox.busy = false;
                 match result {
                     Ok((companies, git)) => {
-                        this.new_fox.open = false;
+                        this.close_settings(cx);
                         this.apply(companies, git, cx);
                         cx.notify();
                     },
@@ -334,159 +331,6 @@ impl Shell {
             });
         })
         .detach();
-    }
-
-    pub(super) fn new_fox_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(company) = self.current_company() else { return div().into_any_element() };
-        let form = &self.new_fox;
-        let field = |label: &'static str, input: AnyElement| {
-            div().flex_1().min_w_0().flex().flex_col().gap_2().child(Label::new(label)).child(input)
-        };
-        let mut reports = DropdownMenu::new("nf-reports", form.reports_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(200.0))
-            .trigger(
-                Button::new(
-                    "nf-reports-trigger",
-                    if form.reports_to == GOD { self.user_label() } else { company.fox_name(&form.reports_to) },
-                )
-                .variant(ButtonVariant::Outline)
-                .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground)),
-            )
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.new_fox.reports_open = *open;
-                cx.notify();
-            }));
-        let mut bosses = vec![GOD.to_string()];
-        bosses.extend(company.foxes.iter().cloned());
-        for boss in bosses {
-            let label = if boss == GOD { self.user_label() } else { company.fox_name(&boss) };
-            reports = reports.item(MenuItem::new(label).checked(form.reports_to == boss).on_select(cx.listener(
-                move |this, _, _, cx| {
-                    this.new_fox.reports_to = boss.clone();
-                    this.new_fox.reports_open = false;
-                    cx.notify();
-                },
-            )));
-        }
-
-        // The same portraits and agent chips as the setup flow's Hire step.
-        let portraits = self.worker_portraits("nf-portrait", 40.0, true, theme, cx);
-        let agent = self.worker_agent_chips("nf-agent", theme, cx);
-
-        let skills: Vec<AnyElement> = if company.skills.is_empty() {
-            vec![
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("No skills yet")
-                    .into_any_element(),
-            ]
-        } else {
-            company
-                .skills
-                .iter()
-                .enumerate()
-                .map(|(ix, skill)| {
-                    let name = skill.name.clone();
-                    Checkbox::new(("nf-skill", ix), form.skills.contains(&skill.name))
-                        .label(skill.name.clone())
-                        .description(level_name(skill.level))
-                        .on_toggle({
-                            let this = cx.entity().downgrade();
-                            move |on, _, cx| {
-                                let name = name.clone();
-                                let on = *on;
-                                let _ = this.update(cx, |this, cx| {
-                                    if on {
-                                        this.new_fox.skills.insert(name);
-                                    } else {
-                                        this.new_fox.skills.remove(&name);
-                                    }
-                                    cx.notify();
-                                });
-                            }
-                        })
-                        .into_any_element()
-                })
-                .collect()
-        };
-
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-section-", &bounds))
-            .child(field("Portrait", portraits))
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(field("Name", form.name.clone().into_any_element()))
-                    .child(field("Role", form.role.clone().into_any_element())),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-pair2-", &bounds))
-                    .child(field("Reports to", reports.into_any_element()))
-                    .child(field("Model (optional)", form.model.clone().into_any_element())),
-            )
-            .child(field("Agent", agent))
-            .child(field(
-                "Skills",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-skill-", &bounds))
-                    .children(skills)
-                    .into_any_element(),
-            ))
-            .child(field("First memory (optional)", form.memory.clone().into_any_element()))
-            .when_some(form.error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .p_2()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(theme.destructive)
-                        .text_xs()
-                        .text_color(theme.destructive)
-                        .child(error),
-                )
-            });
-        let footer = div()
-            .flex()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nf-footer-", &bounds))
-            .child(Button::new("nf-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.new_fox.open = false;
-                    cx.notify();
-                },
-            )))
-            .child(
-                Button::new("nf-create", if form.busy { "Hiring…" } else { "Hire worker" })
-                    .disabled(form.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.create_new_fox(window, cx))),
-            );
-        Dialog::new("new-fox", form.open)
-            .width(px(520.0))
-            .initial_focus(form.name.read(cx).focus_handle(cx))
-            .title("Hire worker")
-            .description(format!("A worker in {}, with its own skills and memory.", company.name))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.new_fox.open = false;
-                    cx.notify();
-                }
-            }))
-            .child(body)
-            .footer(footer)
-            .into_any_element()
     }
 }
 

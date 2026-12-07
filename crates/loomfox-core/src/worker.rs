@@ -258,6 +258,14 @@ pub fn settings(company: &Path, id: &str) -> Result<Settings, String> {
     Ok(Settings { instructions, max_tasks, per_task_usd, ask_before, access })
 }
 
+/// The worker's model (`""`: its agent's default).
+pub fn model(company: &Path, id: &str) -> String {
+    fox_dir(company, id)
+        .ok()
+        .and_then(|dir| table(&dir.join("fox.toml")).get("model").and_then(|v| v.as_str()).map(|model| model.trim().to_string()))
+        .unwrap_or_default()
+}
+
 /// Writes the worker's instructions to its `AGENTS.md` (an empty text removes the file).
 pub fn set_instructions(company: &Path, id: &str, text: &str) -> Result<(), String> {
     let path = fox_dir(company, id)?.join("AGENTS.md");

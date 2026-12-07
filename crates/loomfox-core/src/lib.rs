@@ -24,6 +24,7 @@ pub mod agents;
 pub mod approval;
 pub mod fox;
 pub mod fs;
+pub mod hire;
 pub mod git;
 pub mod goal;
 pub mod org;

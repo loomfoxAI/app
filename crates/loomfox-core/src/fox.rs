@@ -69,6 +69,19 @@ pub struct NewFox {
     pub connectors: Vec<String>,
     /// `[budget] monthly_usd`, whole dollars.
     pub budget_usd: Option<u32>,
+    /// Written to `AGENTS.md` (see [`crate::worker`]). May be empty.
+    pub instructions: String,
+    /// Linked (not copied) into the fox's `skills/`: skills from the library, so updates there
+    /// show here.
+    pub linked_skills: Vec<PathBuf>,
+    /// Connectors (of `connectors`) it may only read.
+    pub read_only: Vec<String>,
+    /// `max_tasks`; `None` leaves the default of one.
+    pub max_tasks: Option<u32>,
+    /// `[budget] per_task_usd`, whole dollars.
+    pub per_task_usd: Option<u32>,
+    /// `[approvals] ask_before`: keys of [`crate::worker::ASK_BEFORE`].
+    pub ask_before: Vec<String>,
 }
 
 /// Largest portrait file accepted.
@@ -318,10 +331,39 @@ pub fn fox_toml(fox: &NewFox) -> String {
         if fox.pending { "status = \"pending\"\n" } else { "" },
         connectors.join(", "),
     );
-    if let Some(usd) = fox.budget_usd {
-        out.push_str(&format!("\n[budget]\nmonthly_usd = {usd}\n"));
+    if let Some(n) = fox.max_tasks.filter(|n| *n > 1) {
+        // Top-level keys go before the first table.
+        let at = out.find("\n[portrait]").unwrap_or(out.len());
+        out.insert_str(at, &format!("max_tasks = {n}\n"));
+    }
+    let budget: Vec<String> = [("monthly_usd", fox.budget_usd), ("per_task_usd", fox.per_task_usd)]
+        .into_iter()
+        .filter_map(|(key, usd)| usd.map(|usd| format!("{key} = {usd}\n")))
+        .collect();
+    if !budget.is_empty() {
+        out.push_str(&format!("\n[budget]\n{}", budget.concat()));
+    }
+    if !fox.ask_before.is_empty() {
+        let keys: Vec<String> = fox.ask_before.iter().map(|key| quote(key)).collect();
+        out.push_str(&format!("\n[approvals]\nask_before = [{}]\n", keys.join(", ")));
+    }
+    let read_only: Vec<&String> = fox.read_only.iter().filter(|id| fox.connectors.contains(id)).collect();
+    if !read_only.is_empty() {
+        out.push_str("\n[connector_access]\n");
+        for id in read_only {
+            out.push_str(&format!("{} = \"read\"\n", toml_key(id)));
+        }
     }
     out
+}
+
+/// `id` as a TOML key: bare when it can be, else quoted.
+fn toml_key(id: &str) -> String {
+    if !id.is_empty() && id.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+        id.to_string()
+    } else {
+        toml::Value::String(id.to_string()).to_string()
+    }
 }
 
 /// Marks fox `id` as a hire waiting for approval, or clears that.
@@ -502,12 +544,56 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
         let target = dir.join("skills").join(source.file_name().unwrap_or_default());
         crate::fs::copy_fresh(&source, &target).map_err(|error| format!("copying skill {}: {error}", skill.name))?;
     }
+    let instructions = fox.instructions.trim();
+    if !instructions.is_empty() {
+        write(dir.join("AGENTS.md"), format!("{instructions}\n"))?;
+    }
+    for source in &fox.linked_skills {
+        crate::skills::add_skill(&dir, source, crate::skills::Mode::Link)?;
+    }
     Ok(dir)
 }
 
 #[cfg(test)]
 mod profile_tests {
     use super::*;
+
+    #[test]
+    fn a_hire_writes_its_whole_setup_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("co");
+        std::fs::create_dir_all(&company).unwrap();
+        let library = dir.path().join("library/tone");
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(library.join("SKILL.md"), "---\nname: tone\n---\n").unwrap();
+        let fox = NewFox {
+            name: "Fern".into(),
+            role: "writer".into(),
+            agent: "claude".into(),
+            instructions: "Write plainly.\n".into(),
+            linked_skills: vec![library.clone()],
+            connectors: vec!["stripe".into(), "github".into()],
+            read_only: vec!["stripe".into(), "gone".into()],
+            max_tasks: Some(2),
+            budget_usd: Some(20),
+            per_task_usd: Some(5),
+            ask_before: vec!["merge".into(), "spend".into()],
+            ..NewFox::default()
+        };
+        let made = create_fox(&company, &fox).unwrap();
+        assert_eq!(std::fs::read_to_string(made.join("AGENTS.md")).unwrap(), "Write plainly.\n");
+        assert!(made.join("skills/tone").symlink_metadata().unwrap().file_type().is_symlink(), "linked, not copied");
+        let table: toml::Table = std::fs::read_to_string(made.join("fox.toml")).unwrap().parse().unwrap();
+        assert_eq!(table["max_tasks"].as_integer(), Some(2));
+        assert_eq!(table["budget"]["monthly_usd"].as_integer(), Some(20));
+        assert_eq!(table["budget"]["per_task_usd"].as_integer(), Some(5));
+        assert_eq!(table["approvals"]["ask_before"].as_array().unwrap().len(), 2);
+        assert_eq!(table["connector_access"].as_table().unwrap().len(), 1, "only connectors it has");
+        let settings = crate::worker::settings(&company, "fern").unwrap();
+        assert_eq!(settings.max_tasks, Some(2));
+        assert_eq!(settings.access.get("stripe").map(String::as_str), Some("read"));
+        assert!(settings.instructions.starts_with("Write plainly."));
+    }
 
     #[test]
     fn table_values_are_set_in_place() {

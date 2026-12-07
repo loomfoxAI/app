@@ -549,7 +549,7 @@ impl Shell {
                     close(this);
                     this.open_your_shell(window, cx);
                 })))
-                .item(MenuItem::new("Your settings…").on_select(cx.listener(move |this, _, window, cx| {
+                .item(MenuItem::new("Your profile and settings…").on_select(cx.listener(move |this, _, window, cx| {
                     close(this);
                     this.go_code(cx);
                     this.open_settings_section(super::settings_page::SettingsSection::You, window, cx);
@@ -566,7 +566,7 @@ impl Shell {
                     this.new_task_for(Some(id.clone()), window, cx);
                 }
             })))
-            .item(MenuItem::new("Settings…").on_select(cx.listener({
+            .item(MenuItem::new("Manage worker…").on_select(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {
                     close(this);

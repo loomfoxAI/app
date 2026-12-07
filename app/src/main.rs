@@ -539,8 +539,9 @@ mod screenshot {
     ///   `LOOMFOX_SCREENSHOT_REMOVE_PROJECT=N` / `_RENAME_PROJECT=N` open its Remove dialog / its settings page,
     ///   and `LOOMFOX_SCREENSHOT_MOVE_DOWN=N` moves it down.
     /// - `LOOMFOX_STATE_DIR` gives a check its own ui.json and activity.json (else it keeps none).
-    /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens the New fox dialog (with `LOOMFOX_SCREENSHOT_REPORTS=1`,
-    ///   its Reports to menu too); any other value creates a fox of that name through it.
+    /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens Settings › Hire a worker (with
+    ///   `LOOMFOX_SCREENSHOT_REPORTS=1`, its Reports to menu too); any other value hires a worker of
+    ///   that name through it.
     /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
     ///   and prints the tabs after.
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.

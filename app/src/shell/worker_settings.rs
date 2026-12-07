@@ -33,7 +33,7 @@ use crate::ui::textarea::Textarea;
 pub(super) const SECTIONS: [&str; 7] = ["Identity", "Agent", "Skills", "Connectors", "Memory", "Budget", "Remove"];
 
 /// Models offered for an agent: `""` is the agent's own default.
-fn models(agent: &str) -> &'static [(&'static str, &'static str)] {
+pub(super) fn models(agent: &str) -> &'static [(&'static str, &'static str)] {
     match agent {
         "claude" => &[("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
         _ => &[("", "Default")],
@@ -41,10 +41,10 @@ fn models(agent: &str) -> &'static [(&'static str, &'static str)] {
 }
 
 /// The agents a worker can run, in the order the page shows them.
-const AGENTS: [&str; 5] = ["claude", "codex", "gemini", "cursor-agent", "grok"];
+pub(super) const AGENTS: [&str; 5] = ["claude", "codex", "gemini", "cursor-agent", "grok"];
 
 /// Skills a role usually wants, by a word in the role.
-fn suggested(role: &str) -> &'static [&'static str] {
+pub(super) fn suggested(role: &str) -> &'static [&'static str] {
     let role = role.to_lowercase();
     if role.contains("back") || role.contains("engineer") || role.contains("developer") {
         &["tdd", "diagnosing-bugs", "code-review"]
@@ -1169,7 +1169,7 @@ fn parse_target(name: &str, target: &str) -> Result<Connector, String> {
 }
 
 /// A page section: its heading (with a count) over its rows.
-fn section(title: &str, count: Option<usize>, theme: &Theme) -> gpui::Div {
+pub(super) fn section(title: &str, count: Option<usize>, theme: &Theme) -> gpui::Div {
     div().flex().flex_col().gap_3().child(
         div()
             .flex()
@@ -1183,11 +1183,11 @@ fn section(title: &str, count: Option<usize>, theme: &Theme) -> gpui::Div {
     )
 }
 
-fn tag(text: &'static str, theme: &Theme) -> gpui::Div {
+pub(super) fn tag(text: &'static str, theme: &Theme) -> gpui::Div {
     div().px_2().rounded(px(6.0)).border_1().border_color(theme.border).text_xs().text_color(theme.muted_foreground).child(text)
 }
 
-fn initials_tile(name: &str, theme: &Theme) -> AnyElement {
+pub(super) fn initials_tile(name: &str, theme: &Theme) -> AnyElement {
     div()
         .flex_none()
         .size(px(28.0))
@@ -1205,7 +1205,7 @@ fn initials_tile(name: &str, theme: &Theme) -> AnyElement {
 }
 
 /// A settings row: tile, title, a mono subline, and a control on the right.
-fn row(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, mono: &SharedString, theme: &Theme) -> AnyElement {
+pub(super) fn row(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, mono: &SharedString, theme: &Theme) -> AnyElement {
     div()
         .flex()
         .items_center()
