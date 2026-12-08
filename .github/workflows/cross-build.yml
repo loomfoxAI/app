@@ -22,6 +22,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: More swap (the app's link step ran the runner out of memory)
+        if: runner.os == 'Linux'
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 12G /swapfile2 && sudo chmod 600 /swapfile2
+          sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          free -h
+
       - name: Linux libraries GPUI needs
         if: runner.os == 'Linux'
         run: |
@@ -50,6 +58,9 @@ jobs:
       - name: Build the app (loomfox-app)
         id: app
         if: always()
+        env:
+          CARGO_BUILD_JOBS: "2"
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
         run: cargo build --release --locked -p loomfox
 
       - name: Tests (informational)
