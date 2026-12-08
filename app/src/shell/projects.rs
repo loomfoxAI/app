@@ -13,7 +13,7 @@ use super::tasks::{SourceChoice, error_box, icon_button};
 use crate::brand;
 use crate::data::{self, ProjectView};
 use crate::icons::{
-    BELL, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GLOBE, LAYERS, PALETTE, PLUS,
+    CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GALLERY_VERTICAL_END, GLOBE, LAYERS, PALETTE, PLUS,
     SLIDERS_HORIZONTAL, TRASH_2, icon,
 };
 use crate::theme::Theme;
@@ -212,7 +212,7 @@ impl Shell {
         let bell = div()
             .id("activity-trigger")
             .on_click(cx.listener(|this, _, window, cx| this.toggle_activity(window, cx)))
-            .child(dot_button("activity-button", "hdr-activity", BELL, "View activity".into(), unread > 0, theme));
+            .child(dot_button("activity-button", "hdr-activity", GALLERY_VERTICAL_END, "Activity".into(), unread > 0, theme));
         let options_tip = match filters {
             0 => "View options".to_string(),
             1 => "View options (1 filter)".to_string(),
@@ -244,7 +244,16 @@ impl Shell {
             .h(px(32.0))
             .child(fold)
             .child(
-                div().flex().flex_none().items_center().gap_1().child(bell).child(options).child(add).child(new_task),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .child(self.notify_bell(theme, cx))
+                    .child(bell)
+                    .child(options)
+                    .child(add)
+                    .child(new_task),
             )
             .into_any_element()
     }
@@ -1025,6 +1034,7 @@ mod tests {
             rows: vec![task(0, "2026-12-01T10:00:00Z"), task(2, "2026-12-03T09:00:00Z")],
             home: Default::default(),
             channels: Vec::new(),
+            origins: Default::default(),
         };
         let mut ui = CompanyUi::default();
         assert_eq!(ordered(&projects, &company, &ui), [0, 1, 2]);

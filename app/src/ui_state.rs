@@ -189,6 +189,9 @@ pub struct CompanyUi {
     pub groups: Vec<ProjectGroup>,
     /// Projects (by id) whose worktrees made outside Loomfox are hidden.
     pub hide_outside: std::collections::BTreeSet<String>,
+    /// Code's bell: on, the flat task list with messages on top; off, each worktree as a card
+    /// with its agents.
+    pub notify: bool,
 }
 
 /// A named, foldable heading over some projects in the sidebar (how the app shows a company,

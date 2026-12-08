@@ -608,19 +608,10 @@ impl Shell {
             .into_any_element()
     }
 
-    /// One thing waiting on you: who, what, and its action at the right. The row opens its
-    /// detail (an approval's card, the worker's budget, the session that asks).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn need_row(
-        &self,
-        place: &'static str,
-        ix: usize,
-        company: &CompanyView,
-        need: &Need,
-        now: u64,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// What a thing waiting on you says and does: who, their portrait, the title, the line
+    /// under it, the button's word, the page it opens and what the button does. Needs you, the
+    /// Inbox and Code's Messages all show it this way.
+    pub(super) fn need_parts(&self, company: &CompanyView, need: &Need, now: u64) -> NeedParts {
         let name_of = |id: &str| loomfox_core::approval::requester_words(id).or_else(|| company.profile(id).map(|fox| fox.name.clone())).unwrap_or_else(|| id.to_string());
         let portrait_of = |id: &str| company.profile(id).and_then(|fox| fox.portrait.clone());
         let (who, portrait, title, line, action): (String, _, String, String, &'static str) = match need {
@@ -711,6 +702,23 @@ impl Shell {
                 (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), limit_usd(fox).unwrap_or_default()))
             },
         };
+        NeedParts { who, portrait, title, line, action, open, act }
+    }
+
+    /// One thing waiting on you: who, what, and its action at the right. The row opens its
+    /// detail (an approval's card, the worker's budget, the session that asks).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn need_row(
+        &self,
+        place: &'static str,
+        ix: usize,
+        company: &CompanyView,
+        need: &Need,
+        now: u64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let NeedParts { who, portrait, title, line, action, open, act } = self.need_parts(company, need, now);
         let open_action = act.clone();
         let button = super::onboarding::chalk_button((SharedString::from(format!("{place}-act")), ix), action, cx.listener(
             move |this, _, window, cx| {
@@ -840,7 +848,7 @@ impl Shell {
         cx.notify();
     }
 
-    fn answer_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn answer_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let open = self.co.answer.is_some();
         let (asked, input) = match &self.co.answer {
             Some((mail, input)) => (Some(mail.clone()), Some(input.clone())),
@@ -1148,6 +1156,17 @@ impl Shell {
         self.co.changes = Some((n, input));
         cx.notify();
     }
+}
+
+/// See [`Shell::need_parts`].
+pub(super) struct NeedParts {
+    pub who: String,
+    pub portrait: Option<PathBuf>,
+    pub title: String,
+    pub line: String,
+    pub action: &'static str,
+    pub open: Page,
+    pub act: NeedAction,
 }
 
 #[derive(Clone)]

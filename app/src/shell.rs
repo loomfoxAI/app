@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod activity;
+mod agent_cards;
 mod agent_install;
 mod channels;
 mod commands_menu;
@@ -443,6 +444,7 @@ impl Shell {
         shell.restoring_now = false;
         shell.finish_restore();
         shell.follow_changes(cx);
+        shell.poll_sessions(cx);
         shell.start_storage(cx);
         if !shell.companies.is_empty() {
             // Code mode opens on the first company with code to show.
@@ -675,6 +677,7 @@ impl Shell {
                     worker: tab_fox.clone(),
                     by: Some(loomfox_core::fox::GOD.to_string()),
                     goal: row.task.as_ref().and_then(|task| task.goal),
+                    channel: None,
                     agent: spec.id.clone(),
                     session_id: record.file.id.clone(),
                     session_file: record.file.path.clone(),
@@ -1568,6 +1571,10 @@ impl Shell {
             worktrees.push(self.projects_header(theme, cx));
             if !self.company_ui().projects_collapsed {
                 worktrees.extend(self.worker_chip(theme, cx));
+                let notify = self.company_ui().notify;
+                if notify {
+                    worktrees.extend(self.messages_group(theme, cx));
+                }
                 // Every project stays listed whatever the worker filter: several workers share one.
                 let listed = self.listed_projects();
                 if company.projects.is_empty() {
@@ -1588,7 +1595,8 @@ impl Shell {
                 let shown_project = |this: &Self, worktrees: &mut Vec<AnyElement>, ix: usize, cx: &mut Context<Self>| {
                     let project = &company.projects[ix];
                     worktrees.push(this.project_header(ix, &project.name, project.repo.is_some(), theme, cx));
-                    worktrees.extend(this.project_rows(ix, theme, cx));
+                    // Bell on: the flat task list; off: each worktree as a card with its agents.
+                    worktrees.extend(if notify { this.project_rows(ix, theme, cx) } else { this.worktree_cards(ix, theme, cx) });
                 };
                 for (group_ix, group) in ui.groups.iter().enumerate() {
                     let members: Vec<usize> = listed
@@ -1620,6 +1628,7 @@ impl Shell {
         worktrees.push(self.merge_dialog(theme, cx));
         worktrees.push(self.discard_dialog(theme, cx));
         worktrees.push(self.rename_tab_dialog(cx));
+        worktrees.push(self.answer_dialog(theme, cx));
         worktrees.push(self.command_dialog(theme, cx));
         worktrees.push(self.command_confirm_dialog(theme, cx));
         worktrees.push(self.remove_project_dialog(theme, cx));

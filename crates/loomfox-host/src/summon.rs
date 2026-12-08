@@ -98,6 +98,7 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
             worker: Some(worker.to_string()),
             by: Some(loomfox_core::fox::GOD.to_string()),
             goal: channel.goal,
+            channel: Some(channel.name.clone()),
             agent: spec.id.clone(),
             session_id: file.id.clone(),
             session_file: file.path.clone(),
@@ -287,6 +288,7 @@ mod tests {
         let info = host.list().unwrap().into_iter().find(|info| info.meta["session"].as_str() == Some(run.session_file.to_str().unwrap())).unwrap();
         assert_eq!(info.meta["worktree"], company.path.join("projects/blog").to_string_lossy().as_ref());
         assert_eq!(info.meta["channel"], "launch");
+        assert_eq!(run.channel.as_deref(), Some("launch"), "the run says which channel woke it");
         // Asked again while it runs: a message to that run, not another run.
         let (_, again) = mention(&host, &company, &channel, "@fern and a title?");
         assert!(matches!(again[0], Outcome::Sent(_)), "{again:?}");

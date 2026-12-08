@@ -481,6 +481,7 @@ mod tests {
             worker: Some(worker.into()),
             by: by.map(str::to_string),
             goal: None,
+            channel: None,
             agent: "claude".into(),
             session_id: format!("s{n}"),
             session_file: file,

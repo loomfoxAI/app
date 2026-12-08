@@ -375,6 +375,7 @@ mod tests {
             worker: None,
             by: None,
             goal: None,
+            channel: None,
             agent: "codex".into(),
             session_id: "s".into(),
             session_file: file.clone(),

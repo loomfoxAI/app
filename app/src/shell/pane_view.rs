@@ -282,7 +282,7 @@ impl Shell {
         }
     }
 
-    fn activate_in(&mut self, pane: PaneId, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_in(&mut self, pane: PaneId, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(layout) = self.layout_mut()
             && let Some(tabs) = layout.pane_mut(pane)
             && ix < tabs.tabs.len()

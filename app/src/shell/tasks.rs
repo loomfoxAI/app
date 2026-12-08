@@ -137,6 +137,14 @@ pub(super) struct TaskUi {
     pub more_open: bool,
     /// Projects whose Done group is expanded.
     pub done_open: HashSet<usize>,
+    /// Worktree cards (by path) folded or unfolded by hand; the rest keep their default.
+    pub cards: std::collections::HashMap<PathBuf, bool>,
+    /// Agents (by session file) whose background jobs are folded.
+    pub jobs_folded: HashSet<PathBuf>,
+    /// Each shown session as the poll last read it, off the UI thread (render only reads it).
+    pub jobs: std::cell::RefCell<std::collections::HashMap<PathBuf, super::agent_cards::JobsSeen>>,
+    /// The sessions the cards showed since the poll last looked (true: with their jobs).
+    pub jobs_wanted: std::cell::RefCell<std::collections::HashMap<PathBuf, bool>>,
     /// Why the last task action failed, shown in the task header.
     pub error: Option<String>,
     /// "Copied" after Copy branch.
@@ -199,6 +207,10 @@ impl TaskUi {
             status_open: false,
             more_open: false,
             done_open: HashSet::new(),
+            cards: Default::default(),
+            jobs_folded: HashSet::new(),
+            jobs: Default::default(),
+            jobs_wanted: Default::default(),
             error: None,
             copied: false,
             assign_menu: None,
@@ -257,7 +269,7 @@ pub(super) fn error_box(error: String, theme: &Theme) -> Div {
         .child(error)
 }
 
-fn group_label(label: String, theme: &Theme) -> Div {
+pub(super) fn group_label(label: String, theme: &Theme) -> Div {
     div()
         .px_2()
         .pt_2()
@@ -268,7 +280,7 @@ fn group_label(label: String, theme: &Theme) -> Div {
 }
 
 /// "↑2 · 3 changed", "clean", or why there is no git line.
-fn git_line(shell: &Shell, row: &WorktreeRow) -> String {
+pub(super) fn git_line(shell: &Shell, row: &WorktreeRow) -> String {
     let task = row.task.as_ref();
     if !row.exists {
         return match task.map(|task| task.status) {
@@ -309,9 +321,14 @@ impl Shell {
         let menu_open = self.projects.menu == Some(project);
         let view = self.company_view().and_then(|company| company.projects.get(project));
         let collapsed = view.is_some_and(|view| self.company_ui().collapsed_projects.contains(&view.id));
+        // Always shown, before the tile: right while folded, down while open.
         let fold = div()
             .id(("project-fold-trigger", project))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_project_collapsed(project, cx)))
+            .flex_none()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_project_collapsed(project, cx)
+            }))
             .child(icon_button(
                 ("project-fold", project),
                 format!("hdr-collapse-{project}"),
@@ -329,12 +346,6 @@ impl Shell {
                 format!("Create new worktree for {name}"),
                 theme,
             ));
-        let count = collapsed.then(|| {
-            let tasks = self.company_view().map_or(0, |company| {
-                company.rows.iter().filter(|row| row.project == project && row.task.is_some()).count()
-            });
-            format!("collapsed · {tasks}")
-        });
         // Fold, menu and New task show on hover, and stay while the menu is open.
         let controls = div()
             .flex()
@@ -348,7 +359,6 @@ impl Shell {
             .pl_1()
             .bg(brand::panel_raised())
             .when(!menu_open, |this| this.invisible().group_hover(group.clone(), |s| s.visible()))
-            .child(fold)
             .child(self.project_menu(project, theme, cx))
             .when(code, |this| this.child(new_task));
         div()
@@ -357,9 +367,9 @@ impl Shell {
             .relative()
             .flex()
             .items_center()
-            .gap_2()
+            .gap_1()
             .mt_1()
-            .pl_2()
+            .pl_1()
             .pr_1()
             .py(px(5.0))
             .rounded(px(6.0))
@@ -374,18 +384,9 @@ impl Shell {
             .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
                 this.drop_project_on(dragged.project, project, cx)
             }))
-            .children(view.map(|view| super::project_tile::project_tile(view, 22.0)))
+            .child(fold)
+            .children(view.map(|view| div().flex_none().mr_1().child(super::project_tile::project_tile(view, 22.0))))
             .child(div().flex_1().min_w_0().child(self.project_title(project, name, theme, cx)))
-            .when_some(count, |this, count| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .font_family(self.mono.clone())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(count),
-                )
-            })
             .child(controls)
             .into_any_element()
     }
@@ -741,6 +742,9 @@ impl Shell {
         let path = row.path.clone();
         let probe = format!("task-{}", task.key);
         let needs = status == SessionStatus::NeedsYou;
+        let (mark, mail, origin) = self.task_extras(&row.path, cx);
+        let key = task.key.clone();
+        let mark = mark.map(|(id, name)| super::onboarding::probed(format!("task-mark-{key}"), crate::logos::agent_mark(&id, &name, 15.0).flex_none()));
         div()
             .on_children_prepainted(move |bounds, _, _| {
                 if let Some(bounds) = bounds.first() {
@@ -776,6 +780,7 @@ impl Shell {
                 ),
                 None => you_avatar(TASK_AVATAR, theme),
             }))
+            .children(mark)
             .child(
                 div()
                     .flex_1()
@@ -796,7 +801,13 @@ impl Shell {
                             .child("·")
                             .child(div().truncate().child(line)),
                     )
-                    .child(div().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(git)),
+                    .child(div().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(git))
+                    .children(origin.map(|origin| {
+                        super::onboarding::probed(
+                            format!("task-origin-{key}"),
+                            div().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(origin),
+                        )
+                    })),
             )
             .on_mouse_down(gpui::MouseButton::Right, {
                 let path = row.path.clone();
@@ -806,6 +817,7 @@ impl Shell {
                 })
             })
             .child(self.assign_menu(ix, row, &task.key, theme, cx))
+            .when(mail > 0, |this| this.child(super::onboarding::probed(format!("task-unread-{}", task.key), super::agent_cards::task_unread_dot())))
             .child(div().flex_none().size(px(8.0)).rounded_full().bg(super::status_color(status)))
     }
 
@@ -2098,7 +2110,7 @@ mod tests {
 }
 
 /// A worktree Loomfox didn't make as a task: work from before tasks, or a worker's own checkout.
-fn made_outside(row: &WorktreeRow) -> bool {
+pub(super) fn made_outside(row: &WorktreeRow) -> bool {
     match &row.task {
         Some(task) => task.legacy,
         None => row.fox.is_some(),

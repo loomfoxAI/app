@@ -461,7 +461,6 @@ impl TerminalView {
         self.session.as_ref().and_then(|session| session.detail.as_deref())
     }
 
-    #[cfg(feature = "screenshot")]
     pub fn session_path(&self) -> Option<&std::path::Path> {
         self.session.as_ref().map(|session| session.path.as_path())
     }

@@ -30,6 +30,9 @@ pub struct Run {
     pub by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub goal: Option<u32>,
+    /// The channel whose post woke it (a mention there), if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     pub agent: String,
     /// The session file's id and path (what the hooks are given).
     pub session_id: String,
@@ -80,6 +83,7 @@ pub struct NewRun<'a> {
     pub worker: Option<String>,
     pub by: Option<String>,
     pub goal: Option<u32>,
+    pub channel: Option<String>,
     pub agent: String,
     pub session_id: String,
     pub session_file: PathBuf,
@@ -109,6 +113,7 @@ pub fn start(company: &Path, new: NewRun) -> Result<Run, String> {
         worker: new.worker,
         by: new.by,
         goal: new.goal,
+        channel: new.channel,
         agent: new.agent,
         session_id: new.session_id,
         session_file: new.session_file,
@@ -367,6 +372,7 @@ mod tests {
             worker: Some("sam".into()),
             by: None,
             goal: None,
+            channel: None,
             agent: "claude".into(),
             session_id: format!("s{n}"),
             session_file: file,

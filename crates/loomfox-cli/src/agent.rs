@@ -468,6 +468,7 @@ pub fn launch_agent(
             worker: fox.clone(),
             by: Some(by.unwrap_or_else(|| loomfox_core::fox::GOD.to_string())),
             goal: task.as_ref().and_then(|item| item.goal),
+            channel: None,
             agent: spec.id.clone(),
             session_id: file.id.clone(),
             session_file: file.path.clone(),

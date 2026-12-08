@@ -1,4 +1,4 @@
-//! The bell: the sidebar switches to Activity, as Orca's does. Events come from what the app
+//! The Activity button: the sidebar switches to Activity, as Orca's does. Events come from what the app
 //! already watches (each tab's session status and exit, task statuses as they are read, the
 //! Merge dialog's result); nothing new is detected.
 
@@ -14,7 +14,7 @@ use super::foxes::fox_badge;
 use crate::activity::{self, Event, Filter, Kind, Log};
 use crate::brand;
 use crate::data::CompanyView;
-use crate::icons::{BELL, CIRCLE_ALERT, GIT_BRANCH, icon};
+use crate::icons::{CIRCLE_ALERT, GALLERY_VERTICAL_END, GIT_BRANCH, icon};
 use crate::terminal_view::Launch;
 use crate::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -170,7 +170,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Activity header's actions: the bell (pressed) and Mark all read.
+    /// The Activity header's actions: the Activity button (pressed) and Mark all read.
     pub(super) fn activity_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let unread = self.activity_unread();
         div()
@@ -222,8 +222,8 @@ impl Shell {
                             .child(super::tasks::icon_button(
                                 "activity-button-on",
                                 "hdr-activity".into(),
-                                BELL,
-                                "Turn off activity view".into(),
+                                GALLERY_VERTICAL_END,
+                                "Close Activity".into(),
                                 theme,
                             )),
                     ),

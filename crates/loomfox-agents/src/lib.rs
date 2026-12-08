@@ -6,6 +6,7 @@
 
 pub mod catalog;
 pub mod hook;
+pub mod jobs;
 pub mod session;
 
 /// Where a session stands, in the order the UI sorts them: what needs you first.

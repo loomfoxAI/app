@@ -594,6 +594,7 @@ mod tests {
             worker: Some(worker.into()),
             by: None,
             goal: None,
+            channel: None,
             agent: "claude".into(),
             session_id: format!("s{n}"),
             session_file: sessions.join(format!("s{n}.jsonl")),
