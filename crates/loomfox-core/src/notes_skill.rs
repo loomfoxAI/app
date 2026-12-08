@@ -3,7 +3,7 @@
 //! once, with your agent, and its answer is kept under the note.
 //!
 //! The run is a one-shot call like Generate worker's ([`crate::hire::run`]): in a fresh empty
-//! folder of its own (deleted after), no hooks, no MCP servers, no project or local settings,
+//! folder of its own (deleted after), no hooks, no MCP servers, no settings files at all,
 //! nothing asked of you, ended past a timeout. Workers write in the company folder (posts, mail,
 //! memory, tasks), so what a skill reads there may try to steer it: it gets the folder only to
 //! read, through Claude Code's [`READ_TOOLS`] each allowed for paths under the company and
@@ -27,6 +27,11 @@ pub const READ_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
 
 /// Why a note naming a skill stays a plain note when your agent is Codex.
 pub const CODEX_LATER: &str = "Skills in notes run with Claude Code for now";
+
+/// A skill run's only settings: no hooks, and nothing allowed, no extra folders and no mode
+/// beyond what its flags give. No settings file is loaded, so nobody's allow rules widen it.
+pub const SETTINGS: &str =
+    r#"{"disableAllHooks":true,"permissions":{"allow":[],"deny":[],"additionalDirectories":[],"defaultMode":"dontAsk"}}"#;
 
 /// Who a skill's answer is by, in your notes: `skill:<name>`.
 pub const BY: &str = "skill:";
@@ -57,7 +62,7 @@ pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, Str
     }
     let company = company.to_str().filter(|path| path.starts_with('/')).ok_or("The company's folder has no usable path.")?;
     let mut args: Vec<String> =
-        ["-p", "--output-format", "json", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "user"]
+        ["-p", "--output-format", "json", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", ""]
             .map(String::from)
             .to_vec();
     // --tools takes every other tool away; each allowed one reads only under the company (a
@@ -66,7 +71,7 @@ pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, Str
     args.push("--allowedTools".into());
     args.extend(READ_TOOLS.map(|tool| format!("{tool}(/{company}/**)")));
     args.extend(["--add-dir".to_string(), company.to_string()]);
-    args.extend(["--settings".to_string(), r#"{"disableAllHooks":true}"#.to_string()]);
+    args.extend(["--settings".to_string(), SETTINGS.to_string()]);
     args.extend(["--append-system-prompt".to_string(), skill.to_string()]);
     Ok(args)
 }
@@ -185,9 +190,17 @@ mod tests {
             let after = |flag: &str| args.iter().position(|word| word == flag).map(|at| args[at + 1].as_str());
             assert_eq!(after("--tools"), Some("Read,Grep,Glob"));
             assert_eq!(after("--permission-mode"), Some("dontAsk"));
-            assert_eq!(after("--setting-sources"), Some("user"));
+            // No settings file loads: the user's own allow rules can't widen a run.
+            assert_eq!(after("--setting-sources"), Some(""));
+            assert!(!args.iter().any(|word| word == "user" || word == "project" || word == "local"), "{args:?}");
+            let settings: serde_json::Value = serde_json::from_str(after("--settings").unwrap()).unwrap();
+            assert_eq!(settings["disableAllHooks"], true);
+            for list in ["allow", "deny", "additionalDirectories"] {
+                assert_eq!(settings["permissions"][list], serde_json::json!([]), "{list}");
+            }
+            assert_eq!(settings["permissions"]["defaultMode"], "dontAsk");
             assert_eq!(after("--add-dir"), Some(company.to_str().unwrap()));
-            assert!(args.iter().any(|word| word == "--strict-mcp-config") && args.iter().any(|word| word.contains("disableAllHooks")));
+            assert!(args.iter().any(|word| word == "--strict-mcp-config"));
             // Every allowed tool reads only under the company: no bare Read, Grep or Glob.
             let at = args.iter().position(|word| word == "--allowedTools").unwrap();
             let allowed: Vec<&str> = args[at + 1..].iter().take_while(|word| !word.starts_with("--")).map(String::as_str).collect();
@@ -228,7 +241,7 @@ mod tests {
         assert!(!cwd.exists() && std::fs::read_dir(&scratch).unwrap().next().is_none());
         let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
         let scoped = format!("--allowedTools\nRead(/{0}/**)\nGrep(/{0}/**)\nGlob(/{0}/**)\n", canonical.display());
-        assert!(args.contains(&scoped) && args.contains("--setting-sources\nuser\n") && args.contains("dontAsk") && args.contains("Sum up the week."), "{args}");
+        assert!(args.contains(&scoped) && args.contains("--setting-sources\n\n") && args.contains("dontAsk") && args.contains("Sum up the week."), "{args}");
         let stdin = std::fs::read_to_string(bin.join("claude.stdin")).unwrap();
         assert!(stdin.ends_with("since Monday") && stdin.contains(&canonical.display().to_string()), "{stdin}");
         assert_eq!(channel::posts(&channel::notes(&company)).len(), 2);

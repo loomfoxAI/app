@@ -1035,6 +1035,7 @@ mod tests {
             home: Default::default(),
             channels: Vec::new(),
             origins: Default::default(),
+            runs: Default::default(),
         };
         let mut ui = CompanyUi::default();
         assert_eq!(ordered(&projects, &company, &ui), [0, 1, 2]);

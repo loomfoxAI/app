@@ -395,24 +395,31 @@ impl Shell {
         let mail = view.waiting_mail();
         let running = view.exit().is_none();
         let session: Option<PathBuf> = view.session_path().map(Path::to_path_buf);
-        // A shell is yours (or the worker's it was opened as), unless you named the tab.
+        // A run's session is its worker's and reads as its task; a shell is yours (or the
+        // worker's it was opened as), unless you named the tab.
+        let run = session.as_ref().and_then(|session| company.runs.get(session));
+        let run_title = run.and_then(|run| run.title.clone()).filter(|_| agent.tab.name.is_none());
+        let has_run_title = run_title.is_some();
         let title = match (view.launch(), &agent.tab.name, agent.tab.fox.as_deref()) {
+            _ if has_run_title => run_title.unwrap_or_default(),
             (Launch::Shell, None, None) => "Your shell".to_string(),
             (Launch::Shell, None, Some(fox)) => format!("{}'s shell", company.fox_name(fox)),
             _ => agent.tab.title(cx),
         };
         let selected = self.selected.as_deref() == Some(path)
             && self.tab_sets.get(path).is_some_and(|layout| layout.focused == agent.pane && layout.focused().active == agent.ix);
-        let face = match agent.tab.fox.as_deref() {
+        let worker = run.and_then(|run| run.worker.clone()).or_else(|| agent.tab.fox.clone());
+        let face = match worker.as_deref() {
             Some(fox) => {
                 let profile = company.profile(fox);
                 fox_badge(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), FACE)
             },
             None => you_avatar(FACE, theme),
         };
+        // An agent's tool shows as its mark; only a shell says what it is.
         let (mark, tool) = match &launch {
-            Launch::Agent(spec) => (Some(crate::logos::agent_mark(&spec.id, &spec.name, MARK)), spec.id.clone()),
-            Launch::Shell => (None, "shell".to_string()),
+            Launch::Agent(spec) => (Some(crate::logos::agent_mark(&spec.id, &spec.name, MARK)), None),
+            Launch::Shell => (None, Some("shell")),
         };
         let wants_jobs = matches!(&launch, Launch::Agent(spec) if running && spec.id.starts_with("claude"));
         let seen = session.as_deref().map(|session| self.session_seen(session, wants_jobs)).unwrap_or_default();
@@ -420,10 +427,12 @@ impl Shell {
         let key = session.clone().unwrap_or_default();
         let folded = self.tasks.jobs_folded.contains(&key);
         let place = format!("{project}-{k}-{i}");
-        let right: AnyElement = if mail > 0 {
-            mail_badge(mail, format!("agent-mail-{place}"))
+        let right: Option<AnyElement> = if mail > 0 {
+            Some(mail_badge(mail, format!("agent-mail-{place}")))
         } else {
-            div().flex_none().font_family(self.mono.clone()).text_size(px(11.0)).text_color(theme.muted_foreground).child(tool).into_any_element()
+            tool.map(|tool| {
+                div().flex_none().font_family(self.mono.clone()).text_size(px(11.0)).text_color(theme.muted_foreground).child(tool).into_any_element()
+            })
         };
         let when = seen.changed.map(changed_ago);
         let chevron = (!jobs.is_empty()).then(|| {
@@ -463,10 +472,12 @@ impl Shell {
                 this.activate_in(pane, ix, window, cx);
             }))
             .child(div().flex_none().size(px(7.0)).rounded_full().bg(super::status_color(status)))
-            .child(div().flex_none().child(face))
+            .child(div().flex_none().child(probed(format!("agent-by-{place}-{}", worker.as_deref().unwrap_or("you")), face)))
             .children(mark.map(|mark| mark.flex_none()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(title))
-            .child(right)
+            // Marks that the row reads as its run's task.
+            .when(has_run_title, |row| row.child(probed(format!("agent-task-{place}"), div().size_0())))
+            .children(right)
             .children(when.map(|when| div().flex_none().min_w(px(22.0)).text_size(px(11.0)).text_color(theme.muted_foreground).child(when)))
             .children(chevron);
         let mut out = vec![wide(format!("agent-{place}"), row)];

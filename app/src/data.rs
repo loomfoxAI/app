@@ -41,6 +41,18 @@ pub struct CompanyView {
     pub home: HomeView,
     /// Where each live run came from, by its session file: the line under it in Code.
     pub origins: HashMap<PathBuf, Origin>,
+    /// Each live run's worker and task title, by its session file: whose face its agent row
+    /// shows and what it reads as.
+    pub runs: HashMap<PathBuf, RunFace>,
+}
+
+/// Whose run a session is and what it is on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunFace {
+    /// The worker; None for a session you own.
+    pub worker: Option<String>,
+    /// Its task's title, if it names one.
+    pub title: Option<String>,
 }
 
 /// What started or woke a run, as the line under its agent in Code says.
@@ -448,10 +460,22 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         .collect();
     let home = home(&company.path, &rows, &titles);
     let name = |id: &str| profiles.iter().find(|fox| fox.id == id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
-    let origins = loomfox_core::dispatch::list(&company)
-        .into_iter()
-        .filter(|run| run.ended.is_none())
-        .filter_map(|run| Some((run.session_file.clone(), origin(&company.path, &run, name)?)))
+    let live: Vec<_> = loomfox_core::dispatch::list(&company).into_iter().filter(|run| run.ended.is_none()).collect();
+    let origins = live.iter().filter_map(|run| Some((run.session_file.clone(), origin(&company.path, run, name)?))).collect();
+    let runs = live
+        .iter()
+        .map(|run| {
+            // A run names its task by key or by short id.
+            let title = run.task.as_ref().and_then(|task| {
+                titles.get(&(run.project.clone(), task.clone())).cloned().or_else(|| {
+                    rows.iter()
+                        .filter_map(|row| row.task.as_ref())
+                        .find(|row_task| row_task.id.as_deref() == Some(task.as_str()))
+                        .map(|row_task| row_task.title.clone())
+                })
+            });
+            (run.session_file.clone(), RunFace { worker: run.worker.clone(), title })
+        })
         .collect();
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
@@ -469,6 +493,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         rows,
         channels,
         origins,
+        runs,
     }
 }
 
