@@ -22,6 +22,16 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::popover::Align;
 
 const MIN_SCALE: f32 = 0.3;
+/// The least a chart is shrunk to fit when it opens: below this its cards can't be read.
+const MIN_FIT: f32 = 0.8;
+/// How far below its cards a hand-off along a row bows.
+const SWING: f32 = 70.0;
+/// A hand-off's arrowhead.
+const ARROW: f32 = 7.0;
+
+/// A card's place on the chart, unscaled: x, y, width, height.
+type Rect = (f32, f32, f32, f32);
+type Pt = (f32, f32);
 const MAX_SCALE: f32 = 2.0;
 const ZOOM_STEP: f32 = 0.1;
 /// A step number's circle.
@@ -170,6 +180,34 @@ impl Shell {
             .map(|fox| Item { id: fox.id.clone(), parent: parent_of(&fox.id), loose: false, w: NODE_W, below: 0.0, dashed: false })
             .collect();
         let tree = layout(&items);
+        // Where each step's taker sits on the chart (unscaled): You, or each worker it may go to.
+        let you_rect = (tree.you.0, tree.you.1, NODE_W, NODE_H - 2.0);
+        let rects_of = |who: &Who| -> Vec<Rect> {
+            match who {
+                Who::You => vec![you_rect],
+                other => other
+                    .workers()
+                    .into_iter()
+                    .filter_map(|id| shown.iter().position(|fox| fox.id == id))
+                    .map(|ix| (tree.at[ix].0, tree.at[ix].1, NODE_W, NODE_H))
+                    .collect(),
+            }
+        };
+        let taker_rects: Vec<Vec<Rect>> = draft.steps.iter().map(|step| rects_of(&step.who)).collect();
+        let handoffs: Vec<(Rect, Rect)> = taker_rects
+            .windows(2)
+            .flat_map(|pair| {
+                pair[0].iter().flat_map(move |from| pair[1].iter().map(move |to| (*from, *to))).filter(|(from, to)| from != to).collect::<Vec<_>>()
+            })
+            .collect();
+        // The box around everyone taking a step (You when nobody is), for opening centred on it.
+        let focus = taker_rects.iter().flatten().fold(None, |acc: Option<Rect>, r| {
+            Some(match acc {
+                None => (r.0, r.1, r.0 + r.2, r.1 + r.3),
+                Some(a) => (a.0.min(r.0), a.1.min(r.1), a.2.max(r.0 + r.2), a.3.max(r.1 + r.3)),
+            })
+        });
+        let focus = focus.unwrap_or((you_rect.0, you_rect.1, you_rect.0 + you_rect.2, you_rect.1 + you_rect.3));
         let scale = self.wf.scale.get();
         let k = move |value: f32| px(value * scale);
         let (view_w, _) = self.wf.view.get();
@@ -191,6 +229,43 @@ impl Shell {
         let segments = tree.segments.iter().map(|segment| {
             div().absolute().left(k(segment.x)).top(k(segment.y)).w(k(segment.w)).h(k(segment.h)).bg(line_color())
         });
+
+        // Hand-offs: a dashed curve from each step's taker to the next step's, as on the board.
+        let lines = handoffs.clone();
+        let handoff_layer = gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let at = |x: f32, y: f32| gpui::point(bounds.origin.x + px(x * scale), bounds.origin.y + px(y * scale));
+                for (from, to) in &lines {
+                    let (start, c1, c2, end) = handoff_curve(*from, *to);
+                    let mut path = gpui::PathBuilder::stroke(px(2.0)).dash_array(&[px(5.0), px(5.0)]);
+                    path.move_to(at(start.0, start.1));
+                    path.cubic_bezier_to(at(end.0, end.1), at(c1.0, c1.1), at(c2.0, c2.1));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, brand::fox_orange());
+                    }
+                    // The arrowhead points along the curve's last stretch.
+                    let (dx, dy) = (end.0 - c2.0, end.1 - c2.1);
+                    let length = (dx * dx + dy * dy).sqrt().max(0.001);
+                    let (ux, uy) = (dx / length, dy / length);
+                    let tip = end;
+                    let back = (tip.0 - ux * ARROW, tip.1 - uy * ARROW);
+                    let wing = (-uy * ARROW * 0.6, ux * ARROW * 0.6);
+                    let mut head = gpui::PathBuilder::fill();
+                    head.add_polygon(
+                        &[at(tip.0, tip.1), at(back.0 + wing.0, back.1 + wing.1), at(back.0 - wing.0, back.1 - wing.1)],
+                        true,
+                    );
+                    if let Ok(head) = head.build() {
+                        window.paint_path(head, brand::fox_orange());
+                    }
+                }
+            },
+        )
+        .absolute()
+        .left_0()
+        .top_0()
+        .size_full();
 
         // You: the approval steps.
         let you_steps = numbers(&|who| *who == Who::You);
@@ -335,10 +410,18 @@ impl Shell {
             .text_xs()
             .text_color(theme.muted_foreground)
             .child(div().flex().items_center().gap_2().child(div().w(px(18.0)).h(px(1.0)).bg(line_color())).child("reports to"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(22.0)).h(px(0.0)).border_t_2().border_dashed().border_color(brand::fox_orange()))
+                    .child("will hand off"),
+            )
             .child(div().flex().items_center().gap_2().child(step_number(3, false, 16.0, mono.clone())).child("step number"));
 
         let zoom = self.wf_zoom(width, height, theme, cx);
-        let canvas = div().id("wf-canvas").size_full().overflow_scroll().child(
+        let canvas = div().id("wf-canvas").size_full().overflow_scroll().track_scroll(&self.wf.canvas_scroll).child(
             div()
                 .relative()
                 .ml(px(offset))
@@ -346,11 +429,15 @@ impl Shell {
                 .w(k(width))
                 .h(k(height))
                 .children(segments)
+                .child(handoff_layer)
                 .child(div().absolute().left(k(tree.you.0)).top(k(tree.you.1)).child(probed("wf-you", you)))
                 .children(nodes)
                 .child(div().absolute().left(k(add_at.0)).top(k(add_at.1)).child(probed("wf-add-step", add))),
         );
         let (view, fit, zoom_to) = (self.wf.view.clone(), self.wf.fit.clone(), self.wf.scale.clone());
+        let (centre, scroll) = (self.wf.centre.clone(), self.wf.canvas_scroll.clone());
+        let focus_w = (focus.2 - focus.0) + 2.0 * GAP_X;
+        let focus_h = (focus.3 - focus.1) + 2.0 * GAP_X;
         div()
             .flex_1()
             .min_h_0()
@@ -364,14 +451,24 @@ impl Shell {
                         fit.set(true);
                         window.refresh();
                     }
-                    // A chart wider or taller than its view starts fitted to it.
+                    // It opens at 100%, shrunk only as far as MIN_FIT to show everyone taking a
+                    // step, then scrolled to centre them; the rest of the company is a scroll away.
                     if fit.get() && size.0 > 0.0 {
                         fit.set(false);
-                        let scale = ((size.0 - 24.0) / width).min((size.1 - 24.0) / height).clamp(MIN_SCALE, 1.0);
+                        centre.set(true);
+                        let scale = ((size.0 - 24.0) / focus_w).min((size.1 - 24.0) / focus_h).clamp(MIN_FIT, 1.0);
                         if (zoom_to.get() - scale).abs() > 0.001 {
                             zoom_to.set(scale);
-                            window.refresh();
                         }
+                        window.refresh();
+                    } else if centre.get() && size.0 > 0.0 {
+                        centre.set(false);
+                        let scale = zoom_to.get();
+                        let mid = ((focus.0 + focus.2) / 2.0 * scale + offset, (focus.1 + focus.3) / 2.0 * scale + 12.0);
+                        let x = (mid.0 - size.0 / 2.0).clamp(0.0, (width * scale + offset - size.0).max(0.0));
+                        let y = (mid.1 - size.1 / 2.0).clamp(0.0, (height * scale + 24.0 - size.1).max(0.0));
+                        scroll.set_offset(gpui::point(px(-x), px(-y)));
+                        window.refresh();
                     }
                 }
             })
@@ -497,4 +594,32 @@ impl Shell {
         });
         div().id("wf-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_2().px_4().pb_4().children(rows).into_any_element()
     }
+}
+
+/// A hand-off's curve from card `from` to card `to` (x, y, w, h, unscaled): start, two
+/// control points, end. Down the chart it leaves the side facing the next card and drops onto
+/// its top, as on the board; back up it rises from the card's top into the next one's bottom, so
+/// it never leaves the chart; along a row it bows below from side to side.
+fn handoff_curve(from: Rect, to: Rect) -> (Pt, Pt, Pt, Pt) {
+    let (fx, fy, fw, fh) = from;
+    let (tx, ty, tw, th) = to;
+    let (from_mid, to_mid) = (fx + fw / 2.0, tx + tw / 2.0);
+    if ty >= fy + fh {
+        let start = if to_mid < from_mid { (fx, fy + fh / 2.0) } else if to_mid > from_mid { (fx + fw, fy + fh / 2.0) } else { (from_mid, fy + fh) };
+        let end = (to_mid, ty);
+        let c1 = (start.0 + (end.0 - start.0) * 0.85, start.1);
+        let c2 = (end.0, start.1 + (end.1 - start.1) * 0.4);
+        return (start, c1, c2, end);
+    }
+    if fy >= ty + th {
+        let start = (from_mid, fy);
+        let end = (to_mid, ty + th);
+        let rise = (start.1 - end.1) / 2.0;
+        return (start, (start.0, start.1 - rise), (end.0, end.1 + rise), end);
+    }
+    let right = to_mid > from_mid;
+    let start = if right { (fx + fw, fy + fh / 2.0) } else { (fx, fy + fh / 2.0) };
+    let end = if right { (tx, ty + th / 2.0) } else { (tx + tw, ty + th / 2.0) };
+    let below = fy.max(ty) + fh.max(th) / 2.0 + SWING;
+    (start, (start.0, below), (end.0, below), end)
 }

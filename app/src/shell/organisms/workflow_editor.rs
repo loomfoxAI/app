@@ -9,6 +9,7 @@ use crate::data::CompanyView;
 use crate::shell::Shell;
 use crate::shell::organisms::workflow_chart::{StepDrag, step_number};
 use crate::shell::pages::onboarding::probed;
+use crate::shell::templates::companies::probed_wide;
 use crate::shell::pages::org_chart::{hex, line_color};
 use crate::shell::pages::workflows::{panel, who_label};
 use crate::tokens::brand;
@@ -132,17 +133,19 @@ impl Shell {
                             .on_click(cx.listener(move |this, _, window, cx| this.wf_remove_step(ix, window, cx))),
                     )),
             )
-            .child(probed("wf-title", div().w_full().child(self.wf.title.clone())))
-            .child(probed("wf-rule", div().w_full().child(self.wf.rule.clone())))
+            .child(probed_wide("wf-title", self.wf.title.clone()))
+            .child(probed_wide("wf-rule", self.wf.rule.clone()))
             .child(who)
             .when(several, |this| {
                 this.child(
+                    // How the step before picks which of them: a full row of its own.
                     div()
+                        .w_full()
                         .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().w(px(44.0)).text_sm().text_color(theme.muted_foreground).child("By"))
-                        .child(probed("wf-pick-rule", div().flex_1().child(self.wf.pick_rule.clone()))),
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_sm().text_color(theme.muted_foreground).child("By"))
+                        .child(probed_wide("wf-pick-rule", self.wf.pick_rule.clone())),
                 )
             })
             .child(

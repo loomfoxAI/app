@@ -49,6 +49,9 @@ pub(in crate::shell) struct WorkflowUi {
     pub fit: Rc<Cell<bool>>,
     /// The chart's visible size, for Fit.
     pub view: Rc<Cell<(f32, f32)>>,
+    /// The chart's scroll, and whether it next scrolls to centre the workers taking steps.
+    pub canvas_scroll: gpui::ScrollHandle,
+    pub centre: Rc<Cell<bool>>,
     /// Bumped by every Generate and when the page closes: an older reply is dropped.
     pub run: u64,
     /// Who is drafting, while they are.
@@ -63,10 +66,10 @@ impl WorkflowUi {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         Self {
             draft: Workflow::default(),
-            name: cx.new(|cx| TextInput::new(cx).placeholder("Name this workflow").bare()),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Name this workflow").bare().font_size(px(20.0))),
             title: cx.new(|cx| TextInput::new(cx).placeholder("What this step is, in a few words")),
             rule: cx.new(|cx| Textarea::new(cx).multi_line(3).placeholder("What to do, and when to stop or hand it back")),
-            pick_rule: cx.new(|cx| TextInput::new(cx).placeholder("How the step before picks one, e.g. by where the fix is")),
+            pick_rule: cx.new(|cx| TextInput::new(cx).placeholder("How to choose, e.g. where the fix is")),
             budget: cx.new(|cx| TextInput::new(cx).placeholder("10")),
             time: cx.new(|cx| TextInput::new(cx).placeholder("09:00")),
             describe: PromptInput::new(
@@ -80,6 +83,8 @@ impl WorkflowUi {
             scale: Rc::new(Cell::new(1.0)),
             fit: Rc::new(Cell::new(true)),
             view: Rc::new(Cell::new((0.0, 0.0))),
+            canvas_scroll: gpui::ScrollHandle::new(),
+            centre: Rc::new(Cell::new(true)),
             run: 0,
             busy: None,
             gen_error: None,
@@ -479,14 +484,20 @@ impl Shell {
                 Who::You => "you".into(),
             })
             .collect();
+        // The selected step's "By", when it goes to one of several.
+        let by = match self.wf.selected.and_then(|ix| draft.steps.get(ix)).map(|step| &step.who) {
+            Some(Who::ByWhere { rule, .. }) => rule.as_str(),
+            _ => "",
+        };
         format!(
-            "{{steps:{},sel:{:?},list:{},who:{},files:{},busy:{}}}",
+            "{{steps:{},sel:{:?},list:{},who:{},files:{},busy:{},by:{}}}",
             draft.steps.len(),
             self.wf.selected,
             self.wf.list_view,
             who.join(","),
             self.wf.describe.files.len(),
-            self.wf.busy.is_some()
+            self.wf.busy.is_some(),
+            by
         )
     }
 
@@ -597,7 +608,18 @@ impl Shell {
         );
         let name = probed(
             "wf-name",
-            div().w(px(440.0)).text_size(px(30.0)).font_family(crate::tokens::fonts::headline()).border_b_1().border_dashed().border_color(theme.border).child(self.wf.name.clone()),
+            // The page's title, editable in place: underlined only while pointed at or typed in.
+            div()
+                .id("wf-name-edit")
+                .w(px(440.0))
+                .max_w_full()
+                .font_family(crate::tokens::fonts::SANS)
+                .font_weight(FontWeight::SEMIBOLD)
+                .border_b_1()
+                .border_dashed()
+                .border_color(if self.wf.name.read(cx).is_focused(window) { theme.border } else { gpui::transparent_black() })
+                .hover(|this| this.border_color(theme.border))
+                .child(self.wf.name.clone()),
         );
         let dry = Tooltip::new("wf-dryrun-tip", "Comes in the next step").trigger(
             div().child(Button::new("wf-dryrun", "Dry run").variant(ButtonVariant::Outline).size(ButtonSize::Sm).rounded_full().disabled(true)),
@@ -646,13 +668,18 @@ impl Shell {
             .flex_none()
             .h_full()
             .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.wf_describe_box(theme, cx))
-            .child(self.wf_step_editor(company, theme, cx))
-            .child(self.wf_steps_card(company, theme, cx))
-            .child(self.wf_settings(company, theme, cx));
+            // Scrolls on its own: the cards keep their height instead of being squeezed to fit.
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .pb_4()
+                    .child(div().flex_none().child(self.wf_describe_box(theme, cx)))
+                    .child(div().flex_none().child(self.wf_step_editor(company, theme, cx)))
+                    .child(div().flex_none().child(self.wf_steps_card(company, theme, cx)))
+                    .child(div().flex_none().child(crate::shell::templates::companies::probed_wide("wf-settings", self.wf_settings(company, theme, cx)))),
+            );
 
         div()
             .flex_1()
