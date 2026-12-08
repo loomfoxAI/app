@@ -2983,11 +2983,38 @@ impl Shell {
                                 })),
                         ),
                 )
-                .children(
+                .children(if new.is_empty() {
                     self.missing_lines()
                         .into_iter()
-                        .map(|line| div().text_sm().text_color(theme.muted_foreground).child(line)),
-                )
+                        .map(|line| div().text_sm().text_color(theme.muted_foreground).child(line).into_any_element())
+                        .collect::<Vec<_>>()
+                } else {
+                    // Each new skill once, with what it is and where it goes.
+                    let targets: Vec<&str> = self
+                        .onboarding
+                        .status
+                        .iter()
+                        .flat_map(|status| status.skills.iter())
+                        .filter(|row| matches!(row.state, SkillState::New(_)))
+                        .map(|row| row.target.name)
+                        .collect();
+                    new.iter()
+                        .map(|name| {
+                            let about = agent_skill::bundled(name).map(|skill| skill.about).unwrap_or_default();
+                            let text = format!("{name} — {about}. It's added for {}.", targets.join(" and for "));
+                            let bold = gpui::HighlightStyle {
+                                font_weight: Some(FontWeight::SEMIBOLD),
+                                color: Some(theme.foreground),
+                                ..Default::default()
+                            };
+                            div()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(gpui::StyledText::new(text).with_highlights(vec![(0..name.len(), bold)]))
+                                .into_any_element()
+                        })
+                        .collect()
+                })
                 .child(Button::new("setup-card-finish", button).full_width().on_click(cx.listener(
                     move |this, _, window, cx| {
                         if install_now {
@@ -3095,9 +3122,8 @@ impl Shell {
             }))
             .into_any_element();
         let rows = vec![
-            check_row(
+            pref_row(
                 "Opens in",
-                path.is_some(),
                 match path {
                     Some(path) => format!("{} when Loomfox starts and after setup", path.mode_name()),
                     None => "Code when Loomfox starts".into(),
@@ -3134,7 +3160,15 @@ impl Shell {
             check_row(
                 "Skills",
                 status.skills_done(),
-                skills.join(" · "),
+                match status.new_skills() {
+                    new if new.is_empty() => skills.join(" · "),
+                    new => format!(
+                        "{} new skill{} to install: {}",
+                        new.len(),
+                        if new.len() == 1 { "" } else { "s" },
+                        new.join(", ")
+                    ),
+                },
                 Some(pair(
                     (!status.skills_done()).then(|| {
                         open("settings-setup-skills", if status.skill_update() && !status.skill_new() { "Update" } else { "Install" }, SKILLS, cx)
@@ -3364,6 +3398,26 @@ fn checking(theme: &Theme) -> AnyElement {
 }
 
 /// ✓ or ! · label · text · an optional action at the end.
+/// A preference among the checklist's rows: lined up with them, with no mark (nothing to do).
+fn pref_row(label: &str, text: String, action: Option<AnyElement>, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_start()
+        .gap_3()
+        .child(div().flex_none().w(px(16.0)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().font_weight(FontWeight::MEDIUM).child(label.to_string()))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(text)),
+        )
+        .children(action)
+        .into_any_element()
+}
+
 fn check_row(label: &str, done: bool, text: String, action: Option<AnyElement>, theme: &Theme) -> AnyElement {
     // Not done yet is quiet: an empty circle, never an alert.
     let (glyph, color): (&[u8], Hsla) =

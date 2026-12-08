@@ -134,8 +134,8 @@ impl Shell {
     /// How many of the setup checklist's steps are done, of how many.
     pub(in crate::shell) fn setup_counts(&self) -> Option<(usize, usize)> {
         let status = self.onboarding.status.as_ref()?;
+        // "Opens in" isn't a step: it has a default, so it's a preference, not counted.
         let done = [
-            self.saved_path().is_some(),
             !self.companies.is_empty(),
             status.found().next().is_some(),
             status.cli_done(),

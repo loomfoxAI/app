@@ -27,13 +27,24 @@ pub const NAME: &str = "loomfox-cli";
 pub struct Skill {
     pub name: &'static str,
     pub source: &'static str,
+    /// What it teaches, in a few words, for the people asked to install it.
+    pub about: &'static str,
 }
 
 /// Every skill Loomfox installs, in order: managing the company, then handing work out.
 pub const SKILLS: [Skill; 2] = [
-    Skill { name: NAME, source: SOURCE },
-    Skill { name: "loomfox-orchestration", source: include_str!("../../../skills/loomfox-orchestration/SKILL.md") },
+    Skill { name: NAME, source: SOURCE, about: "how your agents use the loomfox command" },
+    Skill {
+        name: "loomfox-orchestration",
+        source: include_str!("../../../skills/loomfox-orchestration/SKILL.md"),
+        about: "how your workers hand off work and report back",
+    },
 ];
+
+/// The skill named `name` of [`SKILLS`].
+pub fn bundled(name: &str) -> Option<Skill> {
+    SKILLS.into_iter().find(|skill| skill.name == name)
+}
 
 /// Whether `name` is one of the skills Loomfox ships.
 pub fn is_bundled(name: &str) -> bool {
