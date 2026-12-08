@@ -345,7 +345,10 @@ impl Shell {
                         }
                         let mut notice = (!failed.is_empty()).then(|| failed.join(" "));
                         match (&skill, known) {
-                            (Some(_), true) => this.run_note_skill(post.clone(), cx),
+                            (Some(_), true) => {
+                                this.run_note_skill(post.clone(), cx);
+                                notice = this.ch.notice.take().or(notice);
+                            },
                             (Some(name), false) => notice = Some(format!("No skill named /{name}")),
                             _ => {},
                         }
@@ -829,25 +832,31 @@ impl Shell {
         div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
     }
 
-    /// Runs the skill `note` names with your agent (Claude Code, else Codex), off the UI thread.
-    /// Its answer lands in your notes; a failure is shown under the note with Try again.
+    /// Runs the skill `note` names with Claude Code, off the UI thread. Its answer lands in your
+    /// notes; a failure is shown under the note with Try again. With only Codex the note stays a
+    /// plain note and says why (Codex can't yet be held to the company folder).
     fn run_note_skill(&mut self, note: Post, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let (company_path, globe) = (company.path.clone(), company.globe.clone());
         let installed = self.installed_agents();
-        let agent = installed.iter().find(|spec| spec.id == "claude").or_else(|| installed.iter().find(|spec| spec.id == "codex")).cloned();
+        let agent = installed.iter().find(|spec| spec.id == "claude").cloned();
         let id = note.id.clone();
         let Some(agent) = agent else {
-            self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code or Codex; install one in Settings › Agents".into()));
+            if installed.iter().any(|spec| spec.id == "codex") {
+                self.ch.notice = Some(format!("{}.", loomfox_core::notes_skill::CODEX_LATER));
+            } else {
+                self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code; install it in Settings › Agents".into()));
+            }
             cx.notify();
             return;
         };
+        let scratch = loomfox_core::hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
         self.ch.skill_runs.insert(id.clone(), SkillRun::Running);
         cx.notify();
         let job = cx.background_executor().spawn(async move {
             let (program, path) = super::hire_page::agent_program(&agent.command)?;
             let runner = loomfox_core::notes_skill::Agent { id: &agent.id, program: &program, path: &path };
-            loomfox_core::notes_skill::run(&company_path, &globe, &note, &runner, super::hire_page::DRAFT_TIMEOUT)
+            loomfox_core::notes_skill::run(&company_path, &globe, &note, &runner, &scratch, super::hire_page::DRAFT_TIMEOUT)
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;

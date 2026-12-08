@@ -2,11 +2,15 @@
 //! from your own skills folder (`globes/{account}/skills/`, links included) on this machine,
 //! once, with your agent, and its answer is kept under the note.
 //!
-//! The run is a one-shot call like Generate worker's ([`crate::hire::run_in`]): no hooks, no MCP
-//! servers, nothing asked of you, ended past a timeout. It may read, in the company's folder,
-//! and nothing else: Claude Code gets only [`READ_TOOLS`], Codex a read-only sandbox. Its answer
-//! only lands in your notes; a skill that wants something changed says so and you act on it. It
-//! never starts a worker's run and never sends mail.
+//! The run is a one-shot call like Generate worker's ([`crate::hire::run`]): in a fresh empty
+//! folder of its own (deleted after), no hooks, no MCP servers, no project or local settings,
+//! nothing asked of you, ended past a timeout. Workers write in the company folder (posts, mail,
+//! memory, tasks), so what a skill reads there may try to steer it: it gets the folder only to
+//! read, through Claude Code's [`READ_TOOLS`] each allowed for paths under the company and
+//! refused anywhere else. Codex's read-only sandbox can't be held to one folder, so Codex runs no
+//! skills yet ([`CODEX_LATER`]). The answer only lands in your notes; a skill that wants
+//! something changed says so and you act on it. It never starts a worker's run and never sends
+//! mail.
 
 use std::path::Path;
 use std::time::Duration;
@@ -19,7 +23,10 @@ pub const OUTPUT_CAP: usize = 16 * 1024;
 pub const CUT: &str = "\n…cut";
 
 /// The only tools a skill run gets from Claude Code: it can read the company, never change it.
-pub const READ_TOOLS: &str = "Read,Grep,Glob";
+pub const READ_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
+
+/// Why a note naming a skill stays a plain note when your agent is Codex.
+pub const CODEX_LATER: &str = "Skills in notes run with Claude Code for now";
 
 /// Who a skill's answer is by, in your notes: `skill:<name>`.
 pub const BY: &str = "skill:";
@@ -39,33 +46,36 @@ pub fn yours(globe: &Path) -> Vec<LevelSkill> {
     level_skills(globe).into_iter().filter(|skill| !skill.broken && skill.path.is_file()).collect()
 }
 
-/// The one-shot arguments for `agent` (Claude Code or Codex), before the prompt on stdin.
-/// Claude Code answers in JSON, so its cost can be read.
-pub fn args(agent: &str, skill: &str) -> Result<Vec<String>, String> {
-    let mut args: Vec<String> = Vec::new();
+/// The one-shot arguments for Claude Code, before the prompt on stdin, for a run that may read
+/// `company` (its canonical path) and nothing else. It answers in JSON, so its cost can be read.
+/// Codex is refused with [`CODEX_LATER`].
+pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, String> {
     match agent {
-        "claude" | "claude-teams" => {
-            args.extend(
-                ["-p", "--output-format", "json", "--permission-mode", "dontAsk", "--strict-mcp-config"].map(String::from),
-            );
-            // Both: --tools takes every other tool away, --allowedTools lets these run unasked.
-            args.extend(["--tools", READ_TOOLS, "--allowedTools", READ_TOOLS].map(String::from));
-            args.extend(["--settings".to_string(), r#"{"disableAllHooks":true}"#.to_string()]);
-            args.extend(["--append-system-prompt".to_string(), skill.to_string()]);
-        },
-        "codex" => args.extend(["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"].map(String::from)),
-        _ => return Err("Skills run with Claude Code or Codex. Install one in Settings › Agents.".into()),
+        "claude" | "claude-teams" => {},
+        "codex" => return Err(CODEX_LATER.into()),
+        _ => return Err("Skills run with Claude Code. Install it in Settings › Agents.".into()),
     }
+    let company = company.to_str().filter(|path| path.starts_with('/')).ok_or("The company's folder has no usable path.")?;
+    let mut args: Vec<String> =
+        ["-p", "--output-format", "json", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", "user"]
+            .map(String::from)
+            .to_vec();
+    // --tools takes every other tool away; each allowed one reads only under the company (a
+    // rule's `//` is the filesystem's root); dontAsk refuses whatever no rule allows.
+    args.extend(["--tools".to_string(), READ_TOOLS.join(",")]);
+    args.push("--allowedTools".into());
+    args.extend(READ_TOOLS.map(|tool| format!("{tool}(/{company}/**)")));
+    args.extend(["--add-dir".to_string(), company.to_string()]);
+    args.extend(["--settings".to_string(), r#"{"disableAllHooks":true}"#.to_string()]);
+    args.extend(["--append-system-prompt".to_string(), skill.to_string()]);
     Ok(args)
 }
 
-/// What the agent is asked: Codex has no flag for the skill's instructions, so they go first.
-pub fn prompt(agent: &str, skill: &str, rest: &str) -> String {
-    let ask = if rest.is_empty() { "Run this skill.".to_string() } else { rest.to_string() };
-    match agent {
-        "claude" | "claude-teams" => ask,
-        _ => format!("<skill>\n{skill}\n</skill>\n\n{ask}"),
-    }
+/// What the agent is asked; the skill's instructions go in as its system prompt. The company
+/// folder isn't where it runs, so it is told where to read.
+pub fn prompt(company: &Path, rest: &str) -> String {
+    let ask = if rest.is_empty() { "Run this skill." } else { rest };
+    format!("The company's folder is {} (you may only read there).\n\n{ask}", company.display())
 }
 
 /// The answer and its cost from what the agent printed. Claude Code's JSON gives both (an
@@ -104,14 +114,15 @@ pub struct Agent<'a> {
     pub path: &'a str,
 }
 
-/// Runs the skill `note` names, in `company`'s folder, and keeps its answer under the note in
-/// your notes. The skill must be one of [`yours`] in `globe`.
-pub fn run(company: &Path, globe: &Path, note: &Post, agent: &Agent, timeout: Duration) -> Result<Post, String> {
+/// Runs the skill `note` names in a fresh folder under `scratch`, reading `company`, and keeps
+/// its answer under the note in your notes. The skill must be one of [`yours`] in `globe`.
+pub fn run(company: &Path, globe: &Path, note: &Post, agent: &Agent, scratch: &Path, timeout: Duration) -> Result<Post, String> {
     let (name, rest) = parse(&note.text).ok_or("This note doesn't start with a skill.")?;
     let skill = yours(globe).into_iter().find(|skill| skill.name == name).ok_or_else(|| format!("No skill named /{name}"))?;
     let body = std::fs::read_to_string(&skill.path).map_err(|error| format!("/{name}: {error}"))?;
-    let args = args(agent.id, &body)?;
-    let out = crate::hire::run_in(agent.program, &args, &prompt(agent.id, &body, rest), agent.path, company, timeout)?;
+    let canonical = std::fs::canonicalize(company).map_err(|error| format!("{}: {error}", company.display()))?;
+    let args = args(agent.id, &body, &canonical)?;
+    let out = crate::hire::run(agent.program, &args, &prompt(&canonical, rest), agent.path, scratch, timeout)?;
     let (text, usd_micros) = read_reply(agent.id, &out)?;
     if text.is_empty() {
         return Err("it gave no answer".into());
@@ -166,30 +177,36 @@ mod tests {
     }
 
     #[test]
-    fn a_skill_can_only_read() {
+    fn a_skill_can_only_read_in_the_company() {
         const WRITES: [&str; 8] = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "mcp__"];
+        let company = Path::new("/home/me/loomfox/globes/me/companies/co");
         for agent in ["claude", "claude-teams"] {
-            let args = args(agent, "skill").unwrap();
-            for (flag, list) in args.iter().zip(args.iter().skip(1)) {
-                if flag == "--tools" || flag == "--allowedTools" {
-                    assert_eq!(list, READ_TOOLS);
-                }
-            }
+            let args = args(agent, "skill", company).unwrap();
+            let after = |flag: &str| args.iter().position(|word| word == flag).map(|at| args[at + 1].as_str());
+            assert_eq!(after("--tools"), Some("Read,Grep,Glob"));
+            assert_eq!(after("--permission-mode"), Some("dontAsk"));
+            assert_eq!(after("--setting-sources"), Some("user"));
+            assert_eq!(after("--add-dir"), Some(company.to_str().unwrap()));
+            assert!(args.iter().any(|word| word == "--strict-mcp-config") && args.iter().any(|word| word.contains("disableAllHooks")));
+            // Every allowed tool reads only under the company: no bare Read, Grep or Glob.
+            let at = args.iter().position(|word| word == "--allowedTools").unwrap();
+            let allowed: Vec<&str> = args[at + 1..].iter().take_while(|word| !word.starts_with("--")).map(String::as_str).collect();
+            assert_eq!(allowed, READ_TOOLS.map(|tool| format!("{tool}(//home/me/loomfox/globes/me/companies/co/**)")));
+            assert!(!args.iter().any(|word| READ_TOOLS.contains(&word.as_str())), "{args:?}");
             for word in &args[..args.len() - 1] {
                 assert!(!WRITES.iter().any(|tool| word.contains(tool)), "{agent}: {word}");
                 assert!(!word.contains("bypassPermissions") && !word.contains("dangerously"), "{agent}: {word}");
             }
-            assert!(args.windows(2).any(|pair| pair == ["--tools", READ_TOOLS]) && args.windows(2).any(|pair| pair == ["--permission-mode", "dontAsk"]));
         }
-        let codex = args("codex", "skill").unwrap();
-        assert!(codex.windows(2).any(|pair| pair == ["-s", "read-only"]), "{codex:?}");
-        assert!(!codex.iter().any(|word| word.contains("full-auto") || word.contains("danger") || word.contains("workspace-write")));
+        // Codex's read-only sandbox reads the whole disk, so it runs no skills yet.
+        assert_eq!(args("codex", "skill", company).unwrap_err(), CODEX_LATER);
+        assert!(args("claude", "skill", Path::new("co")).is_err(), "only an absolute path");
     }
 
     #[test]
-    fn a_skill_runs_once_in_the_company_folder_and_its_answer_is_kept_under_the_note() {
+    fn a_skill_runs_once_in_a_folder_of_its_own_and_its_answer_is_kept_under_the_note() {
         let tmp = tempfile::tempdir().unwrap();
-        let (company, globe, bin) = (tmp.path().join("co"), tmp.path().join("globe"), tmp.path().join("bin"));
+        let (company, globe, bin, scratch) = (tmp.path().join("co"), tmp.path().join("globe"), tmp.path().join("bin"), tmp.path().join("scratch"));
         for dir in [&company, &bin] {
             std::fs::create_dir_all(dir).unwrap();
         }
@@ -200,14 +217,20 @@ mod tests {
         let company_view = crate::Company::open(&company).unwrap();
         let note = channel::note_to_self(&company_view, "/summarize-week since Monday", &[]).unwrap().post;
         let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin" };
-        let answer = run(&company, &globe, &note, &agent, Duration::from_secs(10)).unwrap();
+        let answer = run(&company, &globe, &note, &agent, &scratch, Duration::from_secs(10)).unwrap();
         assert_eq!((answer.text.as_str(), answer.usd_micros, answer.thread.as_deref()), ("Gift cards shipped.", Some(40_000), Some(note.id.as_str())));
         assert_eq!(answer.by, "skill:summarize-week");
-        let cwd = std::fs::read_to_string(bin.join("claude.cwd")).unwrap();
-        assert_eq!(std::fs::canonicalize(cwd.trim()).unwrap(), std::fs::canonicalize(&company).unwrap());
+        // It ran in an empty folder of its own under scratch, never the company's, and that
+        // folder is gone; it was given the company only to read.
+        let cwd = std::path::PathBuf::from(std::fs::read_to_string(bin.join("claude.cwd")).unwrap().trim());
+        let (canonical, scratch) = (std::fs::canonicalize(&company).unwrap(), std::fs::canonicalize(&scratch).unwrap());
+        assert!(cwd.starts_with(&scratch) && cwd != scratch && !cwd.starts_with(&canonical), "{}", cwd.display());
+        assert!(!cwd.exists() && std::fs::read_dir(&scratch).unwrap().next().is_none());
         let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
-        assert!(args.contains("--allowedTools\nRead,Grep,Glob\n") && args.contains("dontAsk") && args.contains("Sum up the week."), "{args}");
-        assert_eq!(std::fs::read_to_string(bin.join("claude.stdin")).unwrap(), "since Monday");
+        let scoped = format!("--allowedTools\nRead(/{0}/**)\nGrep(/{0}/**)\nGlob(/{0}/**)\n", canonical.display());
+        assert!(args.contains(&scoped) && args.contains("--setting-sources\nuser\n") && args.contains("dontAsk") && args.contains("Sum up the week."), "{args}");
+        let stdin = std::fs::read_to_string(bin.join("claude.stdin")).unwrap();
+        assert!(stdin.ends_with("since Monday") && stdin.contains(&canonical.display().to_string()), "{stdin}");
         assert_eq!(channel::posts(&channel::notes(&company)).len(), 2);
         // Nothing else happened: no mail, no runs.
         assert!(!company.join("mail").exists() && !company.join("projects").exists());
@@ -216,7 +239,7 @@ mod tests {
     #[test]
     fn an_unknown_skill_or_a_failed_run_keeps_nothing() {
         let tmp = tempfile::tempdir().unwrap();
-        let (company, globe, bin) = (tmp.path().join("co"), tmp.path().join("globe"), tmp.path().join("bin"));
+        let (company, globe, bin, scratch) = (tmp.path().join("co"), tmp.path().join("globe"), tmp.path().join("bin"), tmp.path().join("scratch"));
         for dir in [&company, &bin] {
             std::fs::create_dir_all(dir).unwrap();
         }
@@ -226,14 +249,19 @@ mod tests {
         let program = stub(&bin, "", 1);
         let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin" };
         let unknown = channel::note_to_self(&company_view, "/nope hi", &[]).unwrap().post;
-        assert_eq!(run(&company, &globe, &unknown, &agent, Duration::from_secs(10)).unwrap_err(), "No skill named /nope");
+        assert_eq!(run(&company, &globe, &unknown, &agent, &scratch, Duration::from_secs(10)).unwrap_err(), "No skill named /nope");
         let failing = channel::note_to_self(&company_view, "/remind", &[]).unwrap().post;
-        let error = run(&company, &globe, &failing, &agent, Duration::from_secs(10)).unwrap_err();
+        let error = run(&company, &globe, &failing, &agent, &scratch, Duration::from_secs(10)).unwrap_err();
         assert!(error.contains("not signed in"), "{error}");
         let refused = stub(&bin, r#"{"is_error":true,"result":"Credit balance is too low"}"#, 0);
         let agent = Agent { id: "claude", program: &refused, path: "/usr/bin:/bin" };
-        assert_eq!(run(&company, &globe, &failing, &agent, Duration::from_secs(10)).unwrap_err(), "Credit balance is too low");
+        assert_eq!(run(&company, &globe, &failing, &agent, &scratch, Duration::from_secs(10)).unwrap_err(), "Credit balance is too low");
         assert_eq!(channel::posts(&channel::notes(&company)).len(), 2, "only the two notes");
-        assert!(args("gemini", "x").is_err());
+        assert!(args("gemini", "x", &company).is_err());
+        // Codex is refused before it runs: no note kept, nothing started.
+        let codex = Agent { id: "codex", program: &program, path: "/usr/bin:/bin" };
+        std::fs::remove_file(bin.join("claude.args")).ok();
+        assert_eq!(run(&company, &globe, &failing, &codex, &scratch, Duration::from_secs(10)).unwrap_err(), CODEX_LATER);
+        assert!(!bin.join("claude.args").exists());
     }
 }

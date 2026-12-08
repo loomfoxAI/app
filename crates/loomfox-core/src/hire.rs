@@ -184,7 +184,7 @@ pub fn run(program: &Path, args: &[String], prompt: &str, path: &str, scratch: &
 }
 
 /// [`run`], in `cwd` itself.
-pub fn run_in(program: &Path, args: &[String], prompt: &str, path: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
+fn run_in(program: &Path, args: &[String], prompt: &str, path: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
     use std::os::unix::process::CommandExt;
     let agent = program.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
     let mut child = Command::new(program)
