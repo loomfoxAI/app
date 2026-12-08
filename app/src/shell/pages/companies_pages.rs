@@ -563,6 +563,68 @@ impl Shell {
                 })
                 .collect();
             let clash_count = clashes.len();
+            let soul = loomfox_core::worker::settings(&company.path, &fox.id).map(|s| s.soul).unwrap_or_default();
+            let soul_id = fox.id.clone();
+            let open = move |name: &'static str, label: &'static str, then: u8, cx: &mut Context<Self>| {
+                let id = soul_id.clone();
+                probed(
+                    name,
+                    Button::new(name, label).variant(if then == 2 { ButtonVariant::Ghost } else { ButtonVariant::Outline }).size(ButtonSize::Xs).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.open_worker_settings(id.clone(), window, cx);
+                            match then {
+                                1 => {
+                                    this.ws.soul_open = true;
+                                    let name = this.current_company().and_then(|c| c.profile(&id)).map(|f| f.name.clone()).unwrap_or_default();
+                                    this.ws.soul.update(cx, |input, cx| input.set_text(format!("# {name}\n\n"), window, cx));
+                                },
+                                2 => this.ws_generate_soul(window, cx),
+                                _ => {},
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .into_any_element()
+            };
+            let soul_section = if soul.trim().is_empty() {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(heading("Soul", None, None))
+                    .child(
+                        panel(theme).child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().text_color(theme.muted_foreground).child("No soul yet"))
+                                .child(open("worker-soul-write", "Write one", 1, cx))
+                                .child(open("worker-soul-generate", "Generate", 2, cx)),
+                        ),
+                    )
+            } else {
+                let lines: Vec<AnyElement> = soul
+                    .lines()
+                    .map(|line| {
+                        // A starter's hints read as hints, without their comment marks.
+                        let hint = line.trim().strip_prefix("<!--").and_then(|rest| rest.strip_suffix("-->")).map(str::trim);
+                        match hint {
+                            Some(hint) => div().text_sm().text_color(theme.muted_foreground).child(hint.to_string()),
+                            None if line.trim().is_empty() => div().h(px(6.0)),
+                            None => div().text_sm().child(line.to_string()),
+                        }
+                        .into_any_element()
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(heading("Soul", None, Some(open("worker-soul-edit", "Edit", 0, cx))))
+                    .child(panel(theme).child(div().flex().flex_col().gap(px(2.0)).children(lines)))
+            };
             div()
                 .flex()
                 .flex_col()
@@ -575,6 +637,7 @@ impl Shell {
                 .child(if runs.is_empty() { quiet("Not running.", theme) } else { card(runs, theme) })
                 .child(heading("Tasks", Some(tasks.len()), None))
                 .child(if tasks.is_empty() { quiet("No open tasks.", theme) } else { card(tasks, theme) })
+                .child(soul_section)
                 .child(
                     panel(theme)
                         .child(field(

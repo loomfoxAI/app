@@ -2,6 +2,7 @@
 //!
 //! In the worker's folder (`foxes/{id}/`):
 //!
+//! - `SOUL.md`: who it is (temperament, voice, values), given first to every session it starts.
 //! - `AGENTS.md`: its instructions, given to every session it starts.
 //! - `fox.toml`, besides the fields in [`crate::fox`]:
 //!
@@ -65,6 +66,8 @@ pub const ASK_BEFORE: &[(&str, &str)] = &[
 /// A worker's settings, as read from its folder.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
+    /// `SOUL.md`, as written (empty: none).
+    pub soul: String,
     pub instructions: String,
     pub max_tasks: Option<u32>,
     pub per_task_usd: Option<f64>,
@@ -239,6 +242,7 @@ pub fn settings(company: &Path, id: &str) -> Result<Settings, String> {
     let dir = fox_dir(company, id)?;
     let fox = table(&dir.join("fox.toml"));
     let instructions = crate::read_regular(&dir.join("AGENTS.md")).unwrap_or_default();
+    let soul = crate::read_regular(&dir.join("SOUL.md")).unwrap_or_default();
     let max_tasks = fox.get("max_tasks").and_then(|v| v.as_integer()).and_then(|n| u32::try_from(n).ok());
     let per_task_usd = fox
         .get("budget")
@@ -255,7 +259,7 @@ pub fn settings(company: &Path, id: &str) -> Result<Settings, String> {
         .and_then(|v| v.as_table())
         .map(|t| t.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    Ok(Settings { instructions, max_tasks, per_task_usd, ask_before, access })
+    Ok(Settings { soul, instructions, max_tasks, per_task_usd, ask_before, access })
 }
 
 /// The worker's model (`""`: its agent's default).
@@ -277,6 +281,44 @@ pub fn set_instructions(company: &Path, id: &str, text: &str) -> Result<(), Stri
         };
     }
     crate::write_atomic(&path, format!("{text}\n").as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Writes the worker's `SOUL.md` (an empty text removes the file). A `SOUL.md` that is a link
+/// or not a file is refused, never written through or replaced.
+pub fn set_soul(company: &Path, id: &str, text: &str) -> Result<(), String> {
+    let path = fox_dir(company, id)?.join("SOUL.md");
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.file_type().is_file()) {
+        return Err(format!("{} is a link or a folder; Loomfox leaves it alone.", path.display()));
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", path.display())),
+            _ => Ok(()),
+        };
+    }
+    crate::write_atomic(&path, format!("{text}\n").as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// What of a soul is said to the agent: without its hint comments, and nothing when only
+/// headings are left (an untouched starter).
+pub fn soul_text(soul: &str) -> String {
+    let mut text = String::new();
+    let mut rest = soul;
+    while let Some(start) = rest.find("<!--") {
+        text.push_str(&rest[..start]);
+        rest = rest[start..].find("-->").map_or("", |end| &rest[start + end + 3..]);
+    }
+    text.push_str(rest);
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    if lines.iter().all(|line| line.trim().is_empty() || line.trim_start().starts_with('#')) {
+        return String::new();
+    }
+    let mut out = lines.join("\n");
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.trim().to_string()
 }
 
 /// "Runs at most N tasks at once" (1 to 10).
@@ -416,13 +458,13 @@ pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
         .collect()
 }
 
-/// What a worker's agent is told besides its task, the same for every agent: its instructions,
-/// then which connectors it may only read, then (for an agent with no plugin of skills) the index
-/// of its skills. Empty parts are left out.
-pub fn system_prompt(instructions: &str, read_only: &[&str], skills_index: &str) -> String {
+/// What a worker's agent is told besides its task, the same for every agent: its soul (who it
+/// is, [`soul_text`]), its instructions, then which connectors it may only read, then (for an
+/// agent with no plugin of skills) the index of its skills. Empty parts are left out.
+pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_index: &str) -> String {
     let connectors = (!read_only.is_empty())
         .then(|| format!("Use these connectors to read only, never to change anything: {}.", read_only.join(", ")));
-    [Some(instructions.trim().to_string()), connectors, Some(skills_index.trim_end().to_string())]
+    [Some(soul_text(soul)), Some(instructions.trim().to_string()), connectors, Some(skills_index.trim_end().to_string())]
         .into_iter()
         .flatten()
         .filter(|part| !part.is_empty())
@@ -456,7 +498,7 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                 args.extend(["--model".to_string(), model.clone()]);
             }
             // Claude Code loads the skills as a plugin (below), so its prompt has no index.
-            let prompt = system_prompt(&settings.instructions, &read_only, "");
+            let prompt = system_prompt(&settings.soul, &settings.instructions, &read_only, "");
             if !prompt.is_empty() {
                 args.push("--append-system-prompt".into());
                 args.push(prompt);
@@ -501,7 +543,8 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
             // Codex has no flag for a system prompt or for skills: both go in as its
             // developer instructions.
-            let instructions = system_prompt(&settings.instructions, &read_only, &crate::session_skills::index(&skills));
+            let instructions =
+                system_prompt(&settings.soul, &settings.instructions, &read_only, &crate::session_skills::index(&skills));
             if !instructions.is_empty() {
                 args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
             }
@@ -635,10 +678,44 @@ mod tests {
     }
 
     #[test]
-    fn every_agent_is_told_the_same_and_codex_gets_it_quoted() {
-        assert_eq!(system_prompt("  ", &[], ""), "");
+    fn the_soul_comes_first_and_an_untouched_starter_says_nothing() {
         assert_eq!(
-            system_prompt("Be kind.\n", &["Linear", "Stripe"], "Your skills.\n- a (/x)\n"),
+            system_prompt("# Fern\n\nDry, exact, kind.\n", "Write tests first.", &["Linear"], "Your skills."),
+            "# Fern\n\nDry, exact, kind.\n\nWrite tests first.\n\nUse these connectors to read only, never to change anything: Linear.\n\nYour skills."
+        );
+        assert_eq!(soul_text(&crate::fox::soul_starter("Fern")), "");
+        let filled = crate::fox::soul_starter("Fern").replace("## Voice\n", "## Voice\nShort and plain.\n");
+        assert_eq!(soul_text(&filled), "# Fern\n\n## Personality\n\n## Voice\nShort and plain.\n\n## Values");
+
+        let (dir, co) = company();
+        set_soul(&co, "fern", "# Fern\n\nCalm.").unwrap();
+        set_instructions(&co, "fern", "Write tests first.").unwrap();
+        let args = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
+        let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
+        assert!(prompt.starts_with("# Fern\n\nCalm.\n\nWrite tests first."), "{prompt}");
+        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
+        assert!(codex.iter().any(|a| a.starts_with("developer_instructions=") && a.contains("# Fern\n\nCalm.\n\nWrite tests first.")), "{codex:?}");
+        set_soul(&co, "fern", " ").unwrap();
+        assert!(!co.join("foxes/fern/SOUL.md").exists());
+    }
+
+    #[test]
+    fn a_soul_that_is_a_link_is_refused() {
+        let (dir, co) = company();
+        let elsewhere = dir.path().join("elsewhere.md");
+        std::fs::write(&elsewhere, "not yours").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, co.join("foxes/fern/SOUL.md")).unwrap();
+        assert!(set_soul(&co, "fern", "# Fern").is_err());
+        assert!(set_soul(&co, "fern", "").is_err());
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "not yours");
+        assert_eq!(settings(&co, "fern").unwrap().soul, "", "a link isn't read either");
+    }
+
+    #[test]
+    fn every_agent_is_told_the_same_and_codex_gets_it_quoted() {
+        assert_eq!(system_prompt("", "  ", &[], ""), "");
+        assert_eq!(
+            system_prompt("", "Be kind.\n", &["Linear", "Stripe"], "Your skills.\n- a (/x)\n"),
             "Be kind.\n\nUse these connectors to read only, never to change anything: Linear, Stripe.\n\nYour skills.\n- a (/x)"
         );
         let (dir, co) = company();
@@ -647,7 +724,7 @@ mod tests {
         add_connector(&co, Connector { name: "Linear".into(), url: "https://mcp.linear.app/sse".into(), ..Connector::default() }).unwrap();
         set_connector(&co, "fern", "linear", true).unwrap();
         set_access(&co, "fern", "linear", true).unwrap();
-        let want = system_prompt(tricky, &["Linear"], "");
+        let want = system_prompt("", tricky, &["Linear"], "");
         assert!(want.contains("C:\\tmp\\new") && want.contains("\"\"\""), "{want}");
         let claude = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         assert_eq!(claude[claude.iter().position(|a| a == "--append-system-prompt").unwrap() + 1], want);

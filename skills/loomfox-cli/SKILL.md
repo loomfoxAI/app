@@ -53,6 +53,7 @@ Handing out several pieces, with some waiting on others, is loomfox-orchestratio
 loomfox company list
 loomfox worker list
 loomfox worker show ren
+loomfox worker soul ren                                 # who ren is: temperament, voice, values (SOUL.md)
 loomfox task list --project website --status doing
 loomfox task assign 5 --worker sora                    # hand it over; --you takes it back
 loomfox task block 5 --by you --reason "Which payment provider?"

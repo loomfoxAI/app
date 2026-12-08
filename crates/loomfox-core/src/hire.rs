@@ -35,6 +35,8 @@ pub struct Draft {
     pub name: String,
     pub role: String,
     pub instructions: String,
+    /// Its `SOUL.md`: who it is, as Markdown starting `# {name}`. May be empty.
+    pub soul: String,
     /// An id of [`Offer::agents`], or empty.
     pub agent: String,
     pub skills: Vec<String>,
@@ -51,6 +53,8 @@ struct RawDraft {
     role: String,
     #[serde(default)]
     instructions: String,
+    #[serde(default)]
+    soul: String,
     #[serde(default)]
     agent: String,
     #[serde(default)]
@@ -81,6 +85,7 @@ pub fn draft_prompt(brief: &str, offer: &Offer) -> String {
          - \"name\": a short first name, not one of: {taken}\n\
          - \"role\": the job in two to four words, lower case\n\
          - \"instructions\": how this worker should work, as Markdown: what it owns, what to check, what to avoid (under 200 words)\n\
+         - \"soul\": {soul}\n\
          - \"agent\": one of: {agents}\n\
          - \"skills\": a list chosen only from: {skills}\n\
          - \"connectors\": a list of ids chosen only from: {connectors}\n\
@@ -92,7 +97,43 @@ pub fn draft_prompt(brief: &str, offer: &Offer) -> String {
         agents = pairs(&offer.agents),
         skills = list(offer.skills.clone()),
         connectors = pairs(&offer.connectors),
+        soul = SOUL_ASK,
     )
+}
+
+/// What a soul covers, as asked of the agent.
+const SOUL_ASK: &str = "who this worker is, as Markdown beginning \"# \" and its name: its temperament, its voice, \
+                        what it cares about, and how it reports to the user (under 120 words, no instructions)";
+
+/// The prompt for Generate in an existing worker's empty Soul section: from its name, role and
+/// instructions.
+pub fn soul_prompt(name: &str, role: &str, instructions: &str) -> String {
+    let instructions: String = instructions.trim().chars().take(MAX_BRIEF).collect();
+    let instructions = if instructions.is_empty() {
+        String::new()
+    } else {
+        format!("\nHow it works (its instructions):\n<instructions>\n{instructions}\n</instructions>\n")
+    };
+    format!(
+        "Write the soul of {name}, a {role} (an AI agent working for a small company): {SOUL_ASK}. \
+         Begin with \"# {name}\".\n{instructions}\nReply with the Markdown only."
+    )
+}
+
+/// An agent's reply to [`soul_prompt`]: trimmed, a code fence taken off, beginning `# {name}`.
+pub fn parse_soul(reply: &str, name: &str) -> Result<String, String> {
+    let mut text = reply.trim();
+    if let Some(rest) = text.strip_prefix("```") {
+        text = rest.split_once('\n').map_or("", |(_, body)| body);
+        text = text.trim_end().strip_suffix("```").unwrap_or(text).trim();
+    }
+    if text.is_empty() {
+        return Err("The agent's reply was empty. Try Generate again, or write it yourself.".into());
+    }
+    Ok(match text.find("# ") {
+        Some(0) => text.to_string(),
+        _ => format!("# {name}\n\n{text}"),
+    })
 }
 
 /// The prompt for "Write for me" next to Instructions.
@@ -131,6 +172,11 @@ pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Draft, String> {
         name: name.chars().take(40).collect(),
         role: raw.role.trim().chars().take(60).collect(),
         instructions: raw.instructions.trim().to_string(),
+        soul: match raw.soul.trim() {
+            "" => String::new(),
+            soul if soul.starts_with("# ") => soul.to_string(),
+            soul => format!("# {}\n\n{soul}", name.chars().take(40).collect::<String>()),
+        },
         agent,
         skills: keep(raw.skills, &|skill| offer.skills.iter().any(|known| known == skill)),
         connectors: keep(raw.connectors, &|id| offer.connectors.iter().any(|(known, _)| known == id)),
@@ -260,7 +306,7 @@ mod tests {
 
     #[test]
     fn a_reply_becomes_a_draft_naming_only_what_exists() {
-        let reply = "Sure!\n```json\n{\"name\": \"Fern\", \"role\": \"writer\", \"instructions\": \"Write plainly.\", \
+        let reply = "Sure!\n```json\n{\"name\": \"Fern\", \"role\": \"writer\", \"instructions\": \"Write plainly.\", \"soul\": \"Dry and exact.\", \
                      \"agent\": \"gemini\", \"skills\": [\"tone\", \"made-up\", \"tone\"], \"connectors\": [\"github\", \"jira\"], \
                      \"monthly_usd\": 19.6, \"memory\": \"\"}\n```";
         let draft = parse_draft(reply, &offer()).unwrap();
@@ -269,6 +315,11 @@ mod tests {
         assert_eq!(draft.skills, ["tone"]);
         assert_eq!(draft.connectors, ["github"]);
         assert_eq!(draft.monthly_usd, Some(20));
+        assert_eq!(draft.soul, "# Fern\n\nDry and exact.", "a soul always starts with its name");
+        assert!(draft_prompt("x", &offer()).contains("\"soul\": who this worker is"));
+        assert_eq!(parse_soul("```markdown\n# Fern\nCalm.\n```", "Fern").unwrap(), "# Fern\nCalm.");
+        assert_eq!(parse_soul("Calm.", "Fern").unwrap(), "# Fern\n\nCalm.");
+        assert!(parse_soul("  ", "Fern").is_err());
         assert!(parse_draft("no idea", &offer()).is_err());
         assert!(parse_draft("{\"role\": \"x\"}", &offer()).is_err(), "a draft needs a name");
     }

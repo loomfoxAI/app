@@ -359,6 +359,12 @@ impl Shell {
         let instructions = gpui::Focusable::focus_handle(shell.ws.instructions.read(cx), cx);
         let instructions_blur = cx.on_blur(&instructions, window, |this, _, cx| this.ws_save_field("instructions", cx));
         shell._subscriptions.push(instructions_blur);
+        let soul = gpui::Focusable::focus_handle(shell.ws.soul.read(cx), cx);
+        let soul_blur = cx.on_blur(&soul, window, |this, _, cx| this.ws_save_field("soul", cx));
+        shell._subscriptions.push(soul_blur);
+        // Its Save shows once the text differs from what is saved.
+        let soul_typed = cx.subscribe(&shell.ws.soul, |_, _, _: &InputEvent, cx| cx.notify());
+        shell._subscriptions.push(soul_typed);
         let mcp = cx.subscribe(&shell.ws.mcp_target, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Submit(_) = event {
                 this.ws_add_mcp(cx);

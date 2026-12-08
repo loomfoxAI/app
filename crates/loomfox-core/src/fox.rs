@@ -71,6 +71,8 @@ pub struct NewFox {
     pub budget_usd: Option<u32>,
     /// Written to `AGENTS.md` (see [`crate::worker`]). May be empty.
     pub instructions: String,
+    /// Who it is (temperament, voice, values), written to `SOUL.md`. Empty: no file.
+    pub soul: String,
     /// Linked (not copied) into the fox's `skills/`: skills from the library, so updates there
     /// show here.
     pub linked_skills: Vec<PathBuf>,
@@ -502,6 +504,17 @@ fn with_table_value(text: &str, table: &str, key: &str, value: toml::Value) -> S
     out
 }
 
+/// The `SOUL.md` a worker starts with when nothing wrote one for it: its name and empty
+/// Personality, Voice and Values sections, each with a one-line hint. No traits are made up.
+pub fn soul_starter(name: &str) -> String {
+    format!(
+        "# {name}\n\n## Personality\n<!-- How {name} comes across: calm, curious, blunt, playful… -->\n\n\
+         ## Voice\n<!-- How {name} writes to you: short and plain, or detailed and careful. -->\n\n\
+         ## Values\n<!-- What {name} cares about most in the work. -->\n",
+        name = name.trim()
+    )
+}
+
 /// Creates `foxes/{name}/` in the company folder. Fails without writing anything if the name is
 /// invalid or taken.
 pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
@@ -548,6 +561,10 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
     if !instructions.is_empty() {
         write(dir.join("AGENTS.md"), format!("{instructions}\n"))?;
     }
+    let soul = fox.soul.trim();
+    if !soul.is_empty() {
+        write(dir.join("SOUL.md"), format!("{soul}\n"))?;
+    }
     for source in &fox.linked_skills {
         crate::skills::add_skill(&dir, source, crate::skills::Mode::Link)?;
     }
@@ -582,6 +599,10 @@ mod profile_tests {
         };
         let made = create_fox(&company, &fox).unwrap();
         assert_eq!(std::fs::read_to_string(made.join("AGENTS.md")).unwrap(), "Write plainly.\n");
+        assert!(!made.join("SOUL.md").exists(), "an empty soul writes no file");
+        let ivy = create_fox(&company, &NewFox { name: "Ivy".into(), soul: "  # Ivy\n\nWarm, direct.\n".into(), ..NewFox::default() }).unwrap();
+        assert_eq!(std::fs::read_to_string(ivy.join("SOUL.md")).unwrap(), "# Ivy\n\nWarm, direct.\n");
+        assert!(crate::fs::is_regular_file(&ivy.join("SOUL.md")));
         assert!(made.join("skills/tone").symlink_metadata().unwrap().file_type().is_symlink(), "linked, not copied");
         let table: toml::Table = std::fs::read_to_string(made.join("fox.toml")).unwrap().parse().unwrap();
         assert_eq!(table["max_tasks"].as_integer(), Some(2));

@@ -153,6 +153,7 @@ fn fill(dir: &Path, new: &NewCompany) -> Result<Made, String> {
                     reports_to: fox::GOD.into(),
                     agent: agent.clone(),
                     portrait: portrait.clone(),
+                    soul: fox::soul_starter(name),
                     ..NewFox::default()
                 },
             )?;
@@ -338,6 +339,7 @@ pub fn file_kickoff(company: &Path, ceo: &str, kickoff: &Kickoff, channel: Optio
             role: hire.role.clone(),
             reports_to: ceo.to_string(),
             agent: agent.clone(),
+            soul: crate::fox::soul_starter(&hire.name),
             ..NewFox::default()
         };
         match crate::approval::file_hire(company, &new, &hire.why, None, ceo, trash) {

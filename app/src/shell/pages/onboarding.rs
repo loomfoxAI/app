@@ -1091,6 +1091,7 @@ impl Shell {
             reports_to: loomfox_core::fox::GOD.into(),
             agent: agent.into(),
             portrait,
+            soul: loomfox_core::fox::soul_starter(CEO_NAME),
             ..Default::default()
         };
         if let Err(error) = loomfox_core::fox::create_fox(&company.path, &new) {

@@ -291,6 +291,15 @@ pub enum FoxCommand {
         #[arg(long, value_name = "USD")]
         budget_usd: Option<u32>,
     },
+    /// Print a worker's soul (its SOUL.md: temperament, voice, values), or with --set write it.
+    Soul {
+        /// The worker's id.
+        #[arg(value_name = "WORKER")]
+        fox: String,
+        /// A Markdown file to write as its SOUL.md (an empty file removes it). Only you can.
+        #[arg(long, value_name = "FILE")]
+        set: Option<PathBuf>,
+    },
     /// Change a worker's display name (its id, folder and branches stay).
     Rename {
         /// The worker's id.

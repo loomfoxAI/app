@@ -68,6 +68,16 @@ pub(in crate::shell) struct WorkerSettingsUi {
     pub name: Entity<TextInput>,
     pub role: Entity<TextInput>,
     pub instructions: Entity<TextInput>,
+    /// Its SOUL.md. Saved when it loses focus, unless it holds a generated draft (Save does).
+    pub soul: Entity<TextInput>,
+    /// The editor shown for a worker with no soul yet ("Write one").
+    pub soul_open: bool,
+    /// A generated soul in the editor, not saved yet: who wrote it.
+    pub soul_draft: Option<String>,
+    /// Generate is waiting on its agent: who.
+    pub soul_busy: Option<String>,
+    /// Bumped by each Generate and each worker loaded: an older reply is dropped.
+    pub soul_run: u64,
     pub monthly: Entity<TextInput>,
     pub per_task: Entity<TextInput>,
     /// "Add a custom MCP server…": its name and its command or URL.
@@ -101,6 +111,13 @@ impl WorkerSettingsUi {
             instructions: cx.new(|cx| {
                 Textarea::new(cx).placeholder("How this worker should work: what it owns, what to check, what to avoid.")
             }),
+            soul: cx.new(|cx| {
+                Textarea::new(cx).placeholder("Who this worker is: temperament, voice, what it cares about, how it reports to you.")
+            }),
+            soul_open: false,
+            soul_draft: None,
+            soul_busy: None,
+            soul_run: 0,
             monthly: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
             per_task: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
             mcp_name: cx.new(|cx| TextInput::new(cx).placeholder("Name, e.g. Postgres")),
@@ -144,6 +161,11 @@ impl Shell {
         ws.name.update(cx, |input, cx| input.set_text(fox.name.clone(), window, cx));
         ws.role.update(cx, |input, cx| input.set_text(fox.role.clone().unwrap_or_default(), window, cx));
         ws.instructions.update(cx, |input, cx| input.set_text(settings.instructions.trim().to_string(), window, cx));
+        ws.soul.update(cx, |input, cx| input.set_text(settings.soul.trim().to_string(), window, cx));
+        ws.soul_open = false;
+        ws.soul_draft = None;
+        ws.soul_busy = None;
+        ws.soul_run += 1;
         ws.monthly.update(cx, |input, cx| input.set_text(budget, window, cx));
         ws.per_task.update(cx, |input, cx| input.set_text(per_task, window, cx));
         ws.settings = settings;
@@ -208,6 +230,17 @@ impl Shell {
                 }
                 self.ws_save("the instructions", cx, move |co, id| worker::set_instructions(co, id, &instructions));
             },
+            "soul" => {
+                // A generated draft waits for Save.
+                if self.ws.soul_draft.is_some() {
+                    return;
+                }
+                let soul = self.ws.soul.read(cx).text().to_string();
+                if soul.trim() == self.ws.settings.soul.trim() {
+                    return;
+                }
+                self.ws_save("the soul", cx, move |co, id| worker::set_soul(co, id, &soul));
+            },
             "monthly" => {
                 let value = text(&self.ws.monthly, cx);
                 self.ws_save("the monthly budget", cx, move |co, id| {
@@ -237,6 +270,150 @@ impl Shell {
     }
 
     /// Scrolls the page to section `ix`.
+    /// Generate in the Soul section: one no-tools call (the hire Generate path) from the
+    /// worker's name, role and instructions. The draft fills the editor; only Save writes it.
+    pub(in crate::shell) fn ws_generate_soul(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let Some(fox) = company.profile(&self.ws.worker).cloned() else { return };
+        let instructions = worker::settings(&company.path, &fox.id).map(|s| s.instructions).unwrap_or_default();
+        let role = fox.role.clone().filter(|role| !role.trim().is_empty()).unwrap_or_else(|| "worker".into());
+        let prompt = loomfox_core::hire::soul_prompt(&fox.name, &role, &instructions);
+        let (who, task) = match self.ask_writer(prompt, cx) {
+            Ok(started) => started,
+            Err(error) => {
+                self.ws.error = Some(error);
+                cx.notify();
+                return;
+            },
+        };
+        self.ws.soul_run += 1;
+        let run = self.ws.soul_run;
+        self.ws.soul_busy = Some(who.clone());
+        self.ws.error = None;
+        self.ws.notice = None;
+        cx.notify();
+        let name = fox.name.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await.and_then(|reply| loomfox_core::hire::parse_soul(&reply, &name));
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.ws.soul_run != run {
+                    return;
+                }
+                this.ws.soul_busy = None;
+                match result {
+                    Ok(soul) => {
+                        this.ws.soul.update(cx, |input, cx| input.set_text(soul, window, cx));
+                        this.ws.soul_draft = Some(who);
+                        this.ws.soul_open = true;
+                    },
+                    Err(error) => this.ws.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Save on a generated soul.
+    fn ws_save_soul_draft(&mut self, cx: &mut Context<Self>) {
+        let soul = self.ws.soul.read(cx).text().to_string();
+        self.ws.soul_draft = None;
+        self.ws_save("the soul", cx, move |co, id| worker::set_soul(co, id, &soul));
+    }
+
+    /// Discard on a generated soul: back to what is saved.
+    fn ws_discard_soul_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.ws.settings.soul.trim().to_string();
+        self.ws.soul_open = !saved.is_empty();
+        self.ws.soul.update(cx, |input, cx| input.set_text(saved, window, cx));
+        self.ws.soul_draft = None;
+        cx.notify();
+    }
+
+    /// The Soul field: the editor, or for a worker with none "No soul yet · Write one · Generate".
+    fn ws_soul_field(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let label = div().text_xs().text_color(theme.muted_foreground).child("Soul · written to SOUL.md, told first in every session");
+        let busy = self.ws.soul_busy.clone();
+        let generate = |cx: &mut Context<Self>| {
+            probed(
+                "ws-soul-generate",
+                Button::new("ws-soul-generate", if busy.is_some() { "Generating…" } else { "Generate" })
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .disabled(busy.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.ws_generate_soul(window, cx))),
+            )
+        };
+        let empty = self.ws.settings.soul.trim().is_empty() && !self.ws.soul_open && self.ws.soul_draft.is_none();
+        let body = if empty {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border)
+                .child(div().flex_1().text_sm().text_color(theme.muted_foreground).child(match &busy {
+                    Some(who) => format!("{who} is writing a soul…"),
+                    None => "No soul yet".to_string(),
+                }))
+                .child(probed(
+                    "ws-soul-write",
+                    Button::new("ws-soul-write", "Write one").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            this.ws.soul_open = true;
+                            let name = this.current_company().and_then(|c| c.profile(&this.ws.worker)).map(|f| f.name.clone()).unwrap_or_default();
+                            this.ws.soul.update(cx, |input, cx| input.set_text(format!("# {name}\n\n"), window, cx));
+                            let handle = gpui::Focusable::focus_handle(this.ws.soul.read(cx), cx);
+                            window.focus(&handle, cx);
+                            cx.notify();
+                        },
+                    )),
+                ))
+                .child(generate(cx))
+                .into_any_element()
+        } else {
+            let typed = self.ws.soul.read(cx).text().trim().to_string();
+            let changed = typed != self.ws.settings.soul.trim() && !(typed.is_empty() && self.ws.settings.soul.trim().is_empty());
+            let note = match &self.ws.soul_draft {
+                Some(who) => Some(format!("Drafted by {who}. Not saved yet.")),
+                // It saves when it loses focus too; Save says so plainly.
+                None if changed => Some("Unsaved changes.".to_string()),
+                None => None,
+            };
+            let actions = note.map(|note| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(note))
+                    .child(probed(
+                        "ws-soul-discard",
+                        Button::new("ws-soul-discard", "Discard")
+                            .variant(ButtonVariant::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, window, cx| this.ws_discard_soul_draft(window, cx))),
+                    ))
+                    .child(probed(
+                        "ws-soul-save",
+                        Button::new("ws-soul-save", "Save")
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, _, cx| this.ws_save_soul_draft(cx))),
+                    ))
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(probed("ws-soul", self.ws.soul.clone()))
+                .children(actions)
+                .into_any_element()
+        };
+        div().flex().flex_col().gap_1().child(label).child(body).into_any_element()
+    }
+
     fn ws_jump(&mut self, ix: usize, cx: &mut Context<Self>) {
         let tops = self.ws.tops.borrow();
         let (Some(first), Some(target)) = (tops.first(), tops.get(ix)) else { return };
@@ -475,6 +652,7 @@ impl Shell {
             .children(upload)
             .children(self.ws.picker.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
             .child(grid)
+            .child(self.ws_soul_field(theme, cx))
             .child(instructions)
             .into_any_element()
     }

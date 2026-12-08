@@ -446,6 +446,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 skills: here.skills_named(&skills)?,
                 connectors,
                 budget_usd,
+                soul: fox::soul_starter(&name),
                 ..Default::default()
             };
             if let Some(session) = session {
@@ -469,6 +470,23 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
             }
             let changed = here.fox(&current.id)?;
             Ok(Out::new(format!("Updated {}.", changed.name), fox_json(&here, &changed)))
+        },
+        FoxCommand::Soul { fox, set } => {
+            let current = here.fox(&fox)?;
+            if let Some(file) = set {
+                crate::approval::refuse_agents("Only you can change a worker's soul.")?;
+                let file = absolute(&file)?;
+                let text = std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
+                loomfox_core::worker::set_soul(&here.company.path, &current.id, &text)?;
+                let word = if text.trim().is_empty() { "Removed" } else { "Wrote" };
+                return Ok(Out::new(
+                    format!("{word} {}'s soul.", current.name),
+                    json!({ "worker": current.id, "soul": text.trim() }),
+                ));
+            }
+            let soul = loomfox_core::worker::settings(&here.company.path, &current.id).map(|s| s.soul).unwrap_or_default();
+            let text = if soul.trim().is_empty() { format!("{} has no soul yet.", current.name) } else { soul.trim_end().to_string() };
+            Ok(Out::new(text, json!({ "worker": current.id, "soul": soul.trim() })))
         },
         FoxCommand::Rename { fox, name } => {
             let current = here.fox(&fox)?;

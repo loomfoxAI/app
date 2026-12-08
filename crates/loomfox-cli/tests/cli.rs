@@ -168,6 +168,7 @@ fn agent_context_is_json_covering_every_command() {
         "worker show",
         "worker create",
         "worker rename",
+        "worker soul",
         "worker set",
         "approval request",
         "approval list",
@@ -218,7 +219,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 64, "a command was added: list it above too");
+    assert_eq!(commands.len(), 65, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -447,6 +448,13 @@ fn foxes_are_made_renamed_and_validated() {
     // `worker` is the documented name; `fox` and `--fox` stay as aliases, and JSON has both keys.
     assert!(env.ok(&["worker", "list"]).contains("Kit Mori"));
     assert!(!env.ok(&["--help"]).contains(" fox "));
+    // A worker made here starts with the soul skeleton (no traits made up); --set writes one.
+    assert!(env.ok(&["worker", "soul", "bram-okafor"]).starts_with("# Bram Okafor\n\n## Personality"));
+    assert_eq!(env.ok(&["worker", "soul", "kit"]).trim(), "Kit Mori has no soul yet.");
+    let soul = env.root.join("kit-soul.md");
+    std::fs::write(&soul, "# Kit\n\nPlayful, precise.\n").unwrap();
+    env.ok(&["worker", "soul", "kit", "--set", soul.to_str().unwrap()]);
+    assert_eq!(env.json(&["worker", "soul", "kit"])["soul"].as_str(), Some("# Kit\n\nPlayful, precise."));
     env.booking();
     let task = env.json(&["task", "create", "--project", "booking", "--title", "Logo", "--worker", "kit"]);
     assert_eq!((task["worker"].as_str(), task["fox"].as_str()), (Some("kit"), Some("kit")));

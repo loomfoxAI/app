@@ -55,6 +55,8 @@ const NAMES: [&str; 16] =
 pub(in crate::shell) struct HireUi {
     pub brief: Entity<TextInput>,
     pub instructions: Entity<TextInput>,
+    /// Its SOUL.md: who it is. Empty on Hire: the starter ([`fox::soul_starter`]).
+    pub soul: Entity<TextInput>,
     pub monthly: Entity<TextInput>,
     pub per_task: Entity<TextInput>,
     /// Library skills to link, by name.
@@ -84,6 +86,9 @@ impl HireUi {
             brief: cx.new(|cx| Textarea::new(cx).placeholder("e.g. Someone to keep our docs up to date, who checks every claim against the code")),
             instructions: cx.new(|cx| {
                 Textarea::new(cx).placeholder("How this worker should work: what it owns, what to check, what to avoid.")
+            }),
+            soul: cx.new(|cx| {
+                Textarea::new(cx).placeholder("Who this worker is: temperament, voice, what it cares about. Left empty, it starts with headings to fill in.")
             }),
             monthly: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
             per_task: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
@@ -161,7 +166,7 @@ impl Shell {
         hire.ask_before = vec!["merge".into(), "spend".into()];
         hire.max_tasks = 1;
         hire.model.clear();
-        for input in [&hire.brief, &hire.instructions, &hire.monthly, &hire.per_task] {
+        for input in [&hire.brief, &hire.instructions, &hire.soul, &hire.monthly, &hire.per_task] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
         if !self.agent_settings.open {
@@ -224,7 +229,10 @@ impl Shell {
             agent,
             command: spec.command.clone(),
             model: worker::model(company, &fox.id),
-            system: worker::settings(company, &fox.id).map(|s| s.instructions).unwrap_or_default(),
+            // Who it is first, then how it works: the same order its sessions get.
+            system: worker::settings(company, &fox.id)
+                .map(|s| worker::system_prompt(&s.soul, &s.instructions, &[], ""))
+                .unwrap_or_default(),
         })
     }
 
@@ -331,6 +339,7 @@ impl Shell {
         }
         self.new_fox.portrait.shuffle();
         self.hire.instructions.update(cx, |input, cx| input.set_text(draft.instructions.clone(), window, cx));
+        self.hire.soul.update(cx, |input, cx| input.set_text(draft.soul.clone(), window, cx));
         self.hire.library = draft.skills.into_iter().collect();
         self.hire.connectors = draft.connectors;
         self.hire.read_only.clear();
@@ -387,6 +396,8 @@ impl Shell {
     pub(in crate::shell) fn hire_extras(&self, new: &mut fox::NewFox, cx: &Context<Self>) -> Result<Vec<String>, String> {
         let library = library();
         new.instructions = self.hire.instructions.read(cx).text().to_string();
+        let soul = self.hire.soul.read(cx).text().trim().to_string();
+        new.soul = if soul.is_empty() { fox::soul_starter(&new.name) } else { soul };
         new.linked_skills =
             library.iter().filter(|skill| self.hire.library.contains(&skill.name)).map(|skill| skill.path.clone()).collect();
         new.connectors = self.hire.connectors.clone();
@@ -590,12 +601,15 @@ impl Shell {
             )
             .child(div().flex().flex_col().gap_1().child(label("Reports to")).child(div().flex().child(reports)))
             .child(
+                div().flex().gap_3().child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap_1()
                     .child(
-                        div().flex().items_center().justify_between().child(label("Instructions · written to AGENTS.md")).child(
+                        div().h(px(24.0)).flex().items_center().justify_between().child(label("Instructions · written to AGENTS.md")).child(
                             probed(
                                 "hire-write",
                                 small("hire-write", "Write for me").on_click(cx.listener(|this, _, window, cx| {
@@ -607,6 +621,17 @@ impl Shell {
                         ),
                     )
                     .child(div().h(px(96.0)).child(probed("hire-instructions", self.hire.instructions.clone()))),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().h(px(24.0)).flex().items_center().child(label("Soul · written to SOUL.md")))
+                        .child(div().h(px(96.0)).child(probed("hire-soul", self.hire.soul.clone()))),
+                ),
             )
             .into_any_element()
     }
