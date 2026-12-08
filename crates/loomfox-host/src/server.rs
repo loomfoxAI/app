@@ -105,10 +105,14 @@ pub fn run(dir: &Path) -> io::Result<()> {
     if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(());
     }
-    let _ = fs::remove_file(&paths.socket);
-    let listener = UnixListener::bind(&paths.socket)?;
-    fs::set_permissions(&paths.socket, fs::Permissions::from_mode(0o600))?;
+    // The socket is bound under a scratch name, made 0600 and only then moved into place, so
+    // nobody ever sees host.sock with the umask's mode, and host.pid is there once it is.
+    let fresh = paths.socket.with_extension("sock.new");
+    let _ = fs::remove_file(&fresh);
+    let listener = UnixListener::bind(&fresh)?;
+    fs::set_permissions(&fresh, fs::Permissions::from_mode(0o600))?;
     fs::write(&paths.pid, format!("{}\n", std::process::id()))?;
+    fs::rename(&fresh, &paths.socket)?;
     let idle = std::env::var("LOOMFOX_HOST_IDLE_SECS")
         .ok()
         .and_then(|secs| secs.parse().ok())

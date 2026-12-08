@@ -384,24 +384,13 @@ impl Shell {
                 None => None,
             };
             let actions = note.map(|note| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(note))
-                    .child(probed(
-                        "ws-soul-discard",
-                        Button::new("ws-soul-discard", "Discard")
-                            .variant(ButtonVariant::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, window, cx| this.ws_discard_soul_draft(window, cx))),
-                    ))
-                    .child(probed(
-                        "ws-soul-save",
-                        Button::new("ws-soul-save", "Save")
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| this.ws_save_soul_draft(cx))),
-                    ))
+                edit_bar(
+                    "ws-soul",
+                    note,
+                    theme,
+                    cx.listener(|this, _, window, cx| this.ws_discard_soul_draft(window, cx)),
+                    cx.listener(|this, _, _, cx| this.ws_save_soul_draft(cx)),
+                )
             });
             div()
                 .flex()
@@ -643,9 +632,30 @@ impl Shell {
             .child(field("Name", probed("ws-name", self.ws.name.clone()).into_any_element()))
             .child(field("Role", probed("ws-role", self.ws.role.clone()).into_any_element()))
             .child(field("Reports to", reports.into_any_element()));
+        // Like Soul: it saves on Save (or when it loses focus); Discard goes back to what is saved.
+        let typed = self.ws.instructions.read(cx).text().trim().to_string();
+        let instructions_bar = (typed != self.ws.settings.instructions.trim()).then(|| {
+            edit_bar(
+                "ws-instructions",
+                "Unsaved changes.".into(),
+                theme,
+                cx.listener(|this, _, window, cx| {
+                    let saved = this.ws.settings.instructions.trim().to_string();
+                    this.ws.instructions.update(cx, |input, cx| input.set_text(saved, window, cx));
+                    cx.notify();
+                }),
+                cx.listener(|this, _, _, cx| this.ws_save_field("instructions", cx)),
+            )
+        });
         let instructions = field(
             "Instructions · written to AGENTS.md",
-            probed("ws-instructions", self.ws.instructions.clone()).into_any_element(),
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(probed("ws-instructions", self.ws.instructions.clone()))
+                .children(instructions_bar)
+                .into_any_element(),
         );
         section("Identity", None, theme)
             .child(portraits)
@@ -1426,4 +1436,25 @@ fn row_in(tile: AnyElement, title: impl IntoElement, line: String, control: AnyE
         )
         .child(control)
         .into_any_element()
+}
+
+/// "Unsaved changes. · Discard · Save" under an editor; `{prefix}-discard` and `{prefix}-save`.
+fn edit_bar(
+    prefix: &str,
+    note: String,
+    theme: &Theme,
+    discard: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+    save: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> gpui::Div {
+    let (discard_id, save_id) = (format!("{prefix}-discard"), format!("{prefix}-save"));
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(note))
+        .child(probed(
+            discard_id.clone(),
+            Button::new(SharedString::from(discard_id), "Discard").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(discard),
+        ))
+        .child(probed(save_id.clone(), Button::new(SharedString::from(save_id), "Save").size(ButtonSize::Sm).on_click(save)))
 }

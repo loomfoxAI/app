@@ -362,9 +362,11 @@ impl Shell {
         let soul = gpui::Focusable::focus_handle(shell.ws.soul.read(cx), cx);
         let soul_blur = cx.on_blur(&soul, window, |this, _, cx| this.ws_save_field("soul", cx));
         shell._subscriptions.push(soul_blur);
-        // Its Save shows once the text differs from what is saved.
-        let soul_typed = cx.subscribe(&shell.ws.soul, |_, _, _: &InputEvent, cx| cx.notify());
-        shell._subscriptions.push(soul_typed);
+        // Their Save and Discard show once the text differs from what is saved.
+        for input in [shell.ws.soul.clone(), shell.ws.instructions.clone()] {
+            let typed = cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
+            shell._subscriptions.push(typed);
+        }
         let mcp = cx.subscribe(&shell.ws.mcp_target, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Submit(_) = event {
                 this.ws_add_mcp(cx);
