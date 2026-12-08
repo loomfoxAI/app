@@ -39,6 +39,9 @@ pub(in crate::shell) struct StorageUi {
     pub error: Option<String>,
     /// A rule is on somewhere: Loomfox-wide, or in a project's own rules.
     pub any_on: bool,
+    /// Finished workflow runs, for "Clear finished workflow runs".
+    pub workflows: Vec<cleanup::WorkflowRun>,
+    pub show_workflows: bool,
 }
 
 /// The folders live sessions work in; None when the session host can't be asked.
@@ -108,15 +111,17 @@ impl Shell {
             let found = cleanup::scan(&loomfox, &rules, live.as_deref());
             let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
             let any_on = cleanup::any_on_anywhere(&loomfox, &rules);
-            Ok::<_, String>((found, cleanup::measure(&loomfox, home.as_deref()), any_on))
+            let workflows = cleanup::workflow_runs(&loomfox, live.as_deref());
+            Ok::<_, String>((found, cleanup::measure(&loomfox, home.as_deref()), any_on, workflows))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.storage.scanning = false;
                 match result {
-                    Ok((found, usage, any_on)) => {
+                    Ok((found, usage, any_on, workflows)) => {
                         this.storage.found = found;
+                        this.storage.workflows = workflows;
                         this.storage.any_on = any_on;
                         this.storage.usage = Some(usage);
                         this.storage.measured = Some(Instant::now());
@@ -386,7 +391,7 @@ impl Shell {
         ] {
             rule_rows.push(self.rule_row(rule, title, line, &rules, &mono, theme, cx));
         }
-        rule_rows.push(disabled_row("Clear finished workflow runs", "Comes with Workflows.", theme));
+        rule_rows.push(self.workflow_row(&rules, &mono, theme, cx));
         let can_run = any_on && !self.storage.running;
         rule_rows.push(
             div()
@@ -654,6 +659,97 @@ impl Shell {
             .into_any_element()
     }
 
+    /// "Clear finished workflow runs": its switch, what it matches, and the runs.
+    fn workflow_row(&self, rules: &Rules, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let toggle = probed(
+            "storage-rule-workflow_runs",
+            Switch::new("storage-rule-workflow_runs", rules.workflow_runs).on_toggle(cx.listener(|this, on: &bool, _, cx| {
+                let on = *on;
+                this.change_rules(cx, |rules| rules.workflow_runs = on);
+            })),
+        );
+        let runs = &self.storage.workflows;
+        let clears: Vec<&cleanup::WorkflowRun> = runs.iter().filter(|found| found.keep.is_none()).collect();
+        let kept = runs.len() - clears.len();
+        let bytes: u64 = clears.iter().map(|found| found.bytes).sum();
+        let n = clears.len();
+        let mut matches = if n == 1 { "Matches 1 run".to_string() } else { format!("Matches {n} runs") };
+        if n > 0 {
+            matches.push_str(&format!(" · {}", human_bytes(bytes)));
+        }
+        if kept > 0 {
+            matches.push_str(&format!(" · {kept} kept"));
+        }
+        let showing = self.storage.show_workflows;
+        let show = (!runs.is_empty()).then(|| {
+            probed(
+                "storage-show-workflow_runs",
+                div()
+                    .id("storage-show-workflow_runs")
+                    .text_color(brand::apricot())
+                    .cursor_pointer()
+                    .child(if showing { "Hide" } else { "Show" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.storage.show_workflows = !this.storage.show_workflows;
+                        cx.notify();
+                    })),
+            )
+        });
+        let list = showing.then(|| {
+            div().flex().flex_col().gap_1().pt_1().children(runs.iter().enumerate().map(|(ix, found)| {
+                let what = format!(
+                    "{} · {} · {}{}",
+                    found.run.workflow,
+                    found.run.status.label(),
+                    found.run.started.get(..10).unwrap_or_default(),
+                    if found.worktree.is_some() { format!(" · {}", human_bytes(found.bytes)) } else { String::new() }
+                );
+                probed(
+                    format!("storage-wf-{ix}"),
+                    div()
+                        .flex()
+                        .gap_2()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .child(div().flex_1().min_w_0().truncate().child(what))
+                        .children(found.keep.clone().map(|keep| div().text_color(theme.muted_foreground).child(format!("Kept: {keep}")))),
+                )
+            }))
+        });
+        div()
+            .flex()
+            .gap_3()
+            .items_start()
+            .child(div().pt(px(2.0)).child(toggle))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Clear finished workflow runs"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("The workflow run ended (done, failed or stopped) and its tasks are Done or Cancelled. Their worktrees go too."),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .child(probed("storage-wf-matches", div().child(if self.storage.measured.is_some() { matches } else { "Checking…".into() })))
+                            .when(show.is_some(), |this| this.child("·"))
+                            .children(show),
+                    )
+                    .children(list),
+            )
+            .into_any_element()
+    }
+
     /// The worktrees `rule` fits (every one looked at, with None), each with why it is kept.
     fn match_list(&self, rule: Option<Rule>, mono: &SharedString, theme: &Theme) -> AnyElement {
         let rows: Vec<AnyElement> = self
@@ -818,25 +914,5 @@ fn switch_row(
                 .child(div().text_xs().text_color(theme.muted_foreground).child(line.to_string())),
         )
         .children(side.map(|side| div().flex_none().text_xs().text_color(theme.muted_foreground).child(side)))
-        .into_any_element()
-}
-
-/// A switch for something that arrives with a later part of Loomfox: off and greyed.
-fn disabled_row(title: &str, line: &str, theme: &Theme) -> AnyElement {
-    div()
-        .flex()
-        .gap_3()
-        .items_start()
-        .opacity(0.55)
-        .child(div().pt(px(2.0)).child(Switch::new(SharedString::from(format!("storage-later-{title}")), false).disabled(true)))
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(line.to_string())),
-        )
         .into_any_element()
 }

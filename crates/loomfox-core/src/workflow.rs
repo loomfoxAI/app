@@ -453,6 +453,125 @@ pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Workflow, String> {
     Ok(workflow)
 }
 
+/// Why Dry run won't start when the lead runs Codex: its read-only sandbox can't be held to the
+/// company's folder (see [`crate::notes_skill`]).
+pub const DRY_RUN_CODEX: &str = "Dry runs use Claude Code for now";
+
+/// What the lead is told it is doing on a dry run, as its system prompt.
+pub const DRY_RUN_SYSTEM: &str = "You are doing a dry run of a workflow: you say, step by step, what each step would do this time, \
+     from what is in the company's folder. You change nothing, start no one and send nothing: you can only read. \
+     Be concrete (which files, which orders, which complaint) and short.";
+
+/// The one-shot arguments for the lead's dry run: exactly notes' sandbox ([`crate::notes_skill::args`]),
+/// reading `company` (its canonical path) and nothing else. Codex is refused with [`DRY_RUN_CODEX`].
+pub fn dry_run_args(agent: &str, company: &Path) -> Result<Vec<String>, String> {
+    crate::notes_skill::args(agent, DRY_RUN_SYSTEM, company).map_err(|error| {
+        if error == crate::notes_skill::CODEX_LATER {
+            DRY_RUN_CODEX.to_string()
+        } else if error.starts_with("Skills run with Claude Code") {
+            "Dry runs use Claude Code. Install it in Settings › Agents.".to_string()
+        } else {
+            error
+        }
+    })
+}
+
+/// What the lead is asked: the workflow, who is who, and the per-step JSON to reply with.
+pub fn dry_run_prompt(workflow: &Workflow, company: &Path, offer: &Offer) -> String {
+    let name = |id: &str| offer.workers.iter().find(|(wid, _, _)| wid == id).map(|(_, name, _)| name.clone()).unwrap_or_else(|| id.to_string());
+    let steps: Vec<String> = workflow
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(ix, step)| {
+            let who = match &step.who {
+                Who::Worker { id } => name(id),
+                Who::ByWhere { options, rule } => {
+                    format!("one of {} (picked {})", options.iter().map(|id| name(id)).collect::<Vec<_>>().join(" or "), rule)
+                },
+                Who::You => "the user, who approves".to_string(),
+            };
+            format!("{}. {} · {who}\n   {}", ix + 1, step.title, step.rule)
+        })
+        .collect();
+    let works_in = match (&workflow.works_in.project, &workflow.works_in.channel) {
+        (Some(project), Some(channel)) => format!("It works in the project {project} and posts in #{channel}.\n"),
+        (Some(project), None) => format!("It works in the project {project}.\n"),
+        (None, Some(channel)) => format!("It posts in #{channel}.\n"),
+        (None, None) => String::new(),
+    };
+    format!(
+        "The company's folder is {folder} (you may only read there).\n\n\
+         Dry-run the workflow \"{name}\" ({when}, at most ${budget} a run).\n{works_in}\nIts steps:\n{steps}\n\n\
+         Reply with one JSON object and nothing else: {{\"steps\": [one short paragraph per step, in order, saying what it would do this time], \
+         \"notes\": anything that would stop it or that the user should know, or \"\"}}.",
+        folder = company.display(),
+        name = workflow.name,
+        when = workflow.when.label(),
+        budget = workflow.budget_per_run,
+        steps = steps.join("\n"),
+    )
+}
+
+/// A dry run's report: what each step would do, notes, and what it cost.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DryRun {
+    pub steps: Vec<String>,
+    pub notes: String,
+    /// Millionths of a dollar, when the agent said.
+    pub usd_micros: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawDryRun {
+    #[serde(default)]
+    steps: Vec<serde_json::Value>,
+    #[serde(default)]
+    notes: String,
+}
+
+/// Reads the lead's reply: one paragraph per step of `n`. The error is the reason, for "Couldn't
+/// dry-run that: …".
+pub fn parse_dry_run(reply: &str, n: usize) -> Result<(Vec<String>, String), String> {
+    const UNREADABLE: &str = "the reply wasn't a step-by-step report";
+    let start = reply.find('{').ok_or(UNREADABLE)?;
+    let end = reply.rfind('}').filter(|end| *end > start).ok_or(UNREADABLE)?;
+    let raw: RawDryRun = serde_json::from_str(&reply[start..=end]).map_err(|_| UNREADABLE.to_string())?;
+    let steps: Vec<String> = raw
+        .steps
+        .iter()
+        .map(|step| match step {
+            serde_json::Value::String(text) => text.trim().to_string(),
+            other => other.get("would").and_then(|text| text.as_str()).unwrap_or_default().trim().to_string(),
+        })
+        .collect();
+    if steps.len() != n || steps.iter().any(String::is_empty) {
+        return Err(format!("it reported {} of the {n} steps", steps.iter().filter(|step| !step.is_empty()).count()));
+    }
+    Ok((steps, raw.notes.trim().to_string()))
+}
+
+/// Dry-runs `workflow` (saved or not) with the lead's agent in a fresh folder under `scratch`,
+/// reading `company`: a report, and nothing started, sent or written.
+pub fn dry_run(
+    company: &Path,
+    workflow: &Workflow,
+    offer: &Offer,
+    agent: &crate::notes_skill::Agent,
+    scratch: &Path,
+    timeout: std::time::Duration,
+) -> Result<DryRun, String> {
+    if workflow.steps.is_empty() {
+        return Err("there are no steps yet".into());
+    }
+    let canonical = std::fs::canonicalize(company).map_err(|error| format!("{}: {error}", company.display()))?;
+    let args = dry_run_args(agent.id, &canonical)?;
+    let out = crate::hire::run(agent.program, &args, &dry_run_prompt(workflow, &canonical, offer), agent.path, scratch, timeout)?;
+    let (text, usd_micros) = crate::notes_skill::read_reply(agent.id, &out)?;
+    let (steps, notes) = parse_dry_run(&text, workflow.steps.len())?;
+    Ok(DryRun { steps, notes, usd_micros })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,5 +714,48 @@ mod tests {
         let png = dir.path().join("a.png");
         std::fs::write(&png, [0x89, b'P', b'N', b'G', 0, 1]).unwrap();
         assert_eq!(attachments(&[png]).unwrap_err(), "a.png isn't a text file.");
+    }
+
+    #[test]
+    fn a_dry_run_is_notes_sandbox_exactly_and_refuses_codex() {
+        let company = Path::new("/home/me/companies/co");
+        assert_eq!(dry_run_args("claude", company).unwrap(), crate::notes_skill::args("claude", DRY_RUN_SYSTEM, company).unwrap());
+        assert_eq!(dry_run_args("codex", company).unwrap_err(), DRY_RUN_CODEX);
+        assert!(dry_run_args("gemini", company).unwrap_err().starts_with("Dry runs use Claude Code"));
+        let prompt = dry_run_prompt(&weekly(), company, &offer());
+        assert!(prompt.contains("/home/me/companies/co (you may only read there)") && prompt.contains("3. Approve before live · the user"), "{prompt}");
+        assert!(prompt.contains("one of Fern or Wren (picked By where the fix is)"), "{prompt}");
+    }
+
+    #[test]
+    fn a_dry_run_reply_needs_every_step() {
+        let reply = "Here: {\"steps\": [\"Read 41 orders.\", {\"would\": \"Fern fixes the hidden button.\"}, \"Asks you.\"], \"notes\": \"\"}";
+        assert_eq!(parse_dry_run(reply, 3).unwrap().0[1], "Fern fixes the hidden button.");
+        assert_eq!(parse_dry_run("{\"steps\": [\"Only one.\"]}", 3).unwrap_err(), "it reported 1 of the 3 steps");
+        assert_eq!(parse_dry_run("no", 3).unwrap_err(), "the reply wasn't a step-by-step report");
+    }
+
+    #[test]
+    fn a_dry_run_reads_only_and_writes_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (company, bin, scratch) = (tmp.path().join("co"), tmp.path().join("bin"), tmp.path().join("scratch"));
+        for dir in [&company, &bin] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let program = bin.join("claude");
+        let reply = r#"{"type":"result","is_error":false,"result":"{\"steps\":[\"a\",\"b\",\"c\"],\"notes\":\"n\"}","total_cost_usd":0.03}"#;
+        std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\ncat > /dev/null\nprintf '%s' '{reply}'\n")).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let agent = crate::notes_skill::Agent { id: "claude", program: &program, path: "/usr/bin:/bin" };
+        let report = dry_run(&company, &weekly(), &offer(), &agent, &scratch, std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(report, DryRun { steps: vec!["a".into(), "b".into(), "c".into()], notes: "n".into(), usd_micros: Some(30_000) });
+        let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
+        assert!(args.contains("--setting-sources\n\n") && args.contains("--tools\nRead,Grep,Glob\n"), "{args}");
+        assert_eq!(std::fs::read_dir(&company).unwrap().count(), 0, "nothing written in the company");
+        let codex = crate::notes_skill::Agent { id: "codex", ..agent };
+        std::fs::remove_file(bin.join("claude.args")).unwrap();
+        assert_eq!(dry_run(&company, &weekly(), &offer(), &codex, &scratch, std::time::Duration::from_secs(10)).unwrap_err(), DRY_RUN_CODEX);
+        assert!(!bin.join("claude.args").exists(), "codex never ran");
     }
 }

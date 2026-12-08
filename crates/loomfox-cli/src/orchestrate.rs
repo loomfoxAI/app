@@ -148,7 +148,22 @@ pub fn done(global: &Global, report: Option<PathBuf>) -> Result<Out> {
         return Err(format!("dispatch:{} is already done.", run.n).into());
     }
     let live = crate::agent::live_session_files();
-    let done = orchestrate::done(&here.company, &mut run, report.as_deref(), &live)?;
+    let mut done = orchestrate::done(&here.company, &mut run, report.as_deref(), &live)?;
+    // A workflow's step: its next worker starts now, the hand-off waiting in its mail.
+    let mut next_step = String::new();
+    if let Some((workflow, flow, next)) = done.workflow.as_mut() {
+        next_step = match &*next {
+            loomfox_core::workflow_run::Next::Dispatch { worker, .. } => {
+                let dir = loomfox_host::dir().ok_or("Loomfox's host folder can't be found.")?;
+                match loomfox_host::summon::step(|| loomfox_host::summon::host_in(&dir), &here.globe, &here.company, flow, next) {
+                    Ok(_) => format!(" {} takes step {} of \"{}\".", worker, flow.step + 1, workflow.name),
+                    Err(why) => format!(" The workflow stopped: {why}"),
+                }
+            },
+            loomfox_core::workflow_run::Next::Asked(n) => format!(" The next step is the user's: approval {n}."),
+            loomfox_core::workflow_run::Next::Finished => format!(" That was the last step of \"{}\".", workflow.name),
+        };
+    }
     // Whoever handed the work out may be sitting idle, waiting for exactly this.
     if let Some(dir) = loomfox_host::dir() {
         loomfox_host::wake::deliver_all(&dir, &here.company.path, false);
@@ -160,7 +175,7 @@ pub fn done(global: &Global, report: Option<PathBuf>) -> Result<Out> {
     };
     let task = done.task.as_deref().map(|task| format!("{task} is in review. ")).unwrap_or_default();
     Ok(Out::new(
-        format!("{task}Told {}.{memory}", done.sent_to),
+        format!("{task}Told {}.{memory}{next_step}", done.sent_to),
         json!({
             "dispatch": run.n,
             "task": done.task,

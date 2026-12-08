@@ -922,8 +922,13 @@ impl Shell {
             }
             Ok(decided)
         });
+        // A workflow's approval: its run moves on now.
+        let workflow = result.as_ref().is_ok_and(|decided| decided.workflow.is_some());
         self.co.error = result.err();
         self.reload(cx);
+        if workflow {
+            self.advance_workflows(cx);
+        }
         cx.notify();
     }
 
@@ -1107,6 +1112,10 @@ impl Shell {
     fn changes_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let open = self.co.changes.is_some();
         let input = self.co.changes.as_ref().map(|(_, input)| input.clone());
+        // A workflow's step for you goes back to the worker before it, with the note.
+        let send_back = self.co.changes.as_ref().is_some_and(|(n, _)| {
+            self.current_company().and_then(|company| company.home.approvals.iter().find(|item| item.n == *n)).is_some_and(|item| item.workflow.is_some())
+        });
         let footer = div()
             .flex()
             .gap_2()
@@ -1117,7 +1126,7 @@ impl Shell {
                     cx.notify();
                 },
             )))
-            .child(Button::new("changes-send", "Request changes").on_click(cx.listener(|this, _, _, cx| {
+            .child(Button::new("changes-send", if send_back { "Send back" } else { "Request changes" }).on_click(cx.listener(|this, _, _, cx| {
                 let Some((n, input)) = this.co.changes.clone() else { return };
                 let note = input.read(cx).text().trim().to_string();
                 if note.is_empty() {
@@ -1130,7 +1139,7 @@ impl Shell {
             })));
         Dialog::new("request-changes", open)
             .width(px(480.0))
-            .title("Request changes")
+            .title(if send_back { "Send back" } else { "Request changes" })
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.co.changes = None;

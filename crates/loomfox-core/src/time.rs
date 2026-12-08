@@ -81,6 +81,39 @@ pub fn parse_rfc3339(text: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + secs).ok()
 }
 
+/// A moment on the local clock: what a workflow's schedule is in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Local {
+    /// `2026-12-07`.
+    pub date: String,
+    /// 0 for Monday … 6 for Sunday.
+    pub weekday: usize,
+    /// `09:05`.
+    pub hm: String,
+}
+
+/// The local clock's offset from UTC at `at`, in seconds.
+pub fn local_offset(at: u64) -> i64 {
+    let Ok(time) = libc::time_t::try_from(at) else { return 0 };
+    // SAFETY: localtime_r writes only into `tm`, which lives on this stack frame.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&time, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff
+    }
+}
+
+/// `secs` on the local clock.
+pub fn local(secs: u64) -> Local {
+    let shifted = (secs as i64 + local_offset(secs)).max(0) as u64;
+    let (date, time) = civil(shifted);
+    // 1970-01-01 was a Thursday (3, counting Monday as 0).
+    let weekday = ((shifted / 86_400 + 3) % 7) as usize;
+    Local { date, weekday, hm: time[..5].to_string() }
+}
+
 /// Seconds since the Unix epoch, now.
 pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()

@@ -46,6 +46,8 @@ pub struct CompanyView {
     pub runs: HashMap<PathBuf, RunFace>,
     /// `workflows/*/workflow.toml`, by name.
     pub workflows: Vec<loomfox_core::workflow::Workflow>,
+    /// Each workflow's runs, newest first, by its id.
+    pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
 }
 
 /// Whose run a session is and what it is on.
@@ -498,6 +500,10 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         channels,
         origins,
         runs,
+        workflow_runs: loomfox_core::workflow::list(&company_path)
+            .into_iter()
+            .map(|workflow| (workflow.id.clone(), loomfox_core::workflow_run::list(&company_path, &workflow.id)))
+            .collect(),
         workflows: loomfox_core::workflow::list(&company_path),
     }
 }

@@ -28,4 +28,6 @@ pub(crate) mod viewer;
 pub(super) mod worker_settings;
 pub(super) mod workers;
 pub(super) mod workflow_chart;
+pub(super) mod workflow_dry_run;
 pub(super) mod workflow_editor;
+pub(super) mod workflow_runs;

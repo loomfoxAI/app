@@ -161,15 +161,7 @@ pub(in crate::shell) fn short_counts(parts: &[(usize, &str, &str)]) -> String {
 
 /// The local clock's offset from UTC, in seconds.
 pub(in crate::shell) fn local_offset(at: u64) -> i64 {
-    let Ok(time) = libc::time_t::try_from(at) else { return 0 };
-    // SAFETY: localtime_r writes only into `tm`, which lives on this stack frame.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&time, &mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff
-    }
+    loomfox_core::time::local_offset(at)
 }
 
 /// A day relative to now, in local time: "today", "tomorrow", "yesterday", "Tue" within the
@@ -227,6 +219,11 @@ pub(in crate::shell) fn event_words(event: &Event, name_of: &dyn Fn(&str) -> Str
         verb::HIRED => (format!("{by} hired {detail}"), None, String::new()),
         verb::REMOVED => (format!("{by} removed {worker} from the company"), None, String::new()),
         verb::BUDGET_ALERT => (format!("{worker} passed {detail} of budget"), None, String::new()),
+        verb::WORKFLOW_MISSED => (
+            format!("{} missed its {detail} run while Loomfox was closed", event.title.clone().unwrap_or_default()),
+            None,
+            String::new(),
+        ),
         other => (format!("{by} {other} "), task, String::new()),
     }
 }

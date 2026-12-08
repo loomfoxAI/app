@@ -370,7 +370,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx))),
                 )
                 .child(
-                    Button::new("card-changes", "Request changes")
+                    Button::new("card-changes", if item.workflow.is_some() { "Send back" } else { "Request changes" })
                         .variant(ButtonVariant::Outline)
                         .on_click(cx.listener(move |this, _, window, cx| this.open_changes(n, window, cx))),
                 )

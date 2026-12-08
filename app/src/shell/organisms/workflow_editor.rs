@@ -320,6 +320,12 @@ impl Shell {
             .gap_0()
             .child(div().pb_2().font_weight(FontWeight::SEMIBOLD).child("Settings"))
             .child(setting("Runs when", when, theme))
+            .when(draft.when != When::Manual, |this| {
+                this.child(probed(
+                    "wf-while-open",
+                    div().pb_2().text_xs().text_color(theme.muted_foreground).child(crate::shell::pages::workflows::WHILE_OPEN),
+                ))
+            })
             .child(setting(
                 "Budget per run",
                 probed("wf-budget", div().flex().items_center().gap_1().child("$").child(div().w(px(64.0)).child(self.wf.budget.clone()))),

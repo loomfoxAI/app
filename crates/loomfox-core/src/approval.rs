@@ -222,6 +222,9 @@ struct Meta {
     hire: Option<Hire>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mail: Option<HeldMail>,
+    /// A workflow run waiting on it: `{workflow}/{run}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workflow: Option<String>,
 }
 
 /// An approval, read from its file.
@@ -249,6 +252,8 @@ pub struct Approval {
     pub created: String,
     pub hire: Option<Hire>,
     pub mail: Option<HeldMail>,
+    /// A workflow run waiting on it: `{workflow}/{run}`. Its Request changes is "Send back".
+    pub workflow: Option<String>,
     pub body: String,
     pub file: PathBuf,
 }
@@ -286,6 +291,8 @@ pub struct NewApproval {
     pub decide_by: Option<String>,
     pub hire: Option<Hire>,
     pub mail: Option<HeldMail>,
+    /// A workflow run waiting on it: `{workflow}/{run}`. Its Request changes is "Send back".
+    pub workflow: Option<String>,
     pub body: String,
 }
 
@@ -337,6 +344,7 @@ fn from(n: u32, stem: String, meta: Meta, body: String, file: PathBuf) -> Approv
         created: meta.created,
         hire: meta.hire,
         mail: meta.mail,
+        workflow: meta.workflow,
         body,
         file,
     }
@@ -414,6 +422,7 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
         created: time::now(),
         hire: new.hire.clone(),
         mail: new.mail.clone(),
+        workflow: some(&new.workflow),
         ..Meta::default()
     };
     let text = render(&meta, &new.body)?;

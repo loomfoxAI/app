@@ -1,0 +1,184 @@
+//! Dry run on the New workflow page: the company's lead worker reads the company, in notes'
+//! sandbox ([`loomfox_core::notes_skill`]), and says what each step would do this time. Nothing
+//! is started, sent or written; the card shows the report and what it cost.
+
+use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use loomfox_core::workflow::{self, DryRun};
+
+use crate::shell::Shell;
+use crate::shell::organisms::workflow_chart::step_number;
+use crate::shell::pages::onboarding::probed;
+use crate::shell::pages::workflows::panel;
+use crate::tokens::brand;
+use crate::tokens::icons::{X, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+
+/// Where the last dry run is.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell) enum Dry {
+    /// Who is reading the company.
+    Running(String),
+    Done { who: String, report: DryRun },
+    /// Why it gave nothing.
+    Failed(String),
+}
+
+/// Who runs the dry run: the company's lead worker (its CEO, else the first hired worker who
+/// reports to you), with the agent it runs and that agent's command.
+pub(in crate::shell) struct Lead {
+    pub name: String,
+    pub agent: String,
+    pub command: String,
+}
+
+impl Shell {
+    pub(in crate::shell) fn wf_lead(&self) -> Result<Lead, String> {
+        let company = self.current_company().ok_or("Open a company first.")?;
+        let hired = || company.profiles.iter().filter(|fox| !fox.pending);
+        let lead = hired()
+            .find(|fox| fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo")))
+            .or_else(|| hired().find(|fox| fox.reports_to == loomfox_core::fox::GOD))
+            .ok_or("A dry run is done by your lead worker. Hire one first.")?;
+        let agent = if lead.agent.is_empty() { "claude".to_string() } else { lead.agent.clone() };
+        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", lead.name))?;
+        Ok(Lead { name: lead.name.clone(), agent, command: spec.command.clone() })
+    }
+
+    /// Dry run: the draft as it stands (saved or not) to the lead, off the UI thread.
+    pub(in crate::shell) fn wf_dry_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.wf.dry, Some(Dry::Running(_))) {
+            return;
+        }
+        let Some(company) = self.current_company() else { return };
+        let company_path = company.path.clone();
+        let fail = |this: &mut Shell, why: String, cx: &mut Context<Shell>| {
+            this.wf.dry = Some(Dry::Failed(why));
+            cx.notify();
+        };
+        if self.wf.draft.steps.is_empty() {
+            return fail(self, "Couldn't dry-run that: there are no steps yet.".into(), cx);
+        }
+        let lead = match self.wf_lead() {
+            Ok(lead) => lead,
+            Err(why) => return fail(self, why, cx),
+        };
+        // Codex can't be held to the company's folder yet: refused before anything runs.
+        if let Err(why) = workflow::dry_run_args(&lead.agent, &company_path) {
+            return fail(self, format!("{why}."), cx);
+        }
+        let draft = self.wf.draft.clone();
+        let offer = self.wf_offer();
+        let scratch = loomfox_core::hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
+        self.wf.dry_seq += 1;
+        let seq = self.wf.dry_seq;
+        self.wf.dry = Some(Dry::Running(lead.name.clone()));
+        cx.notify();
+        let (agent, command, who) = (lead.agent, lead.command, lead.name);
+        let job = cx.background_executor().spawn(async move {
+            let (program, path) = crate::shell::pages::hire_page::agent_program(&command)?;
+            let runner = loomfox_core::notes_skill::Agent { id: &agent, program: &program, path: &path };
+            workflow::dry_run(&company_path, &draft, &offer, &runner, &scratch, crate::shell::pages::hire_page::DRAFT_TIMEOUT)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                // A newer dry run, or a page closed meanwhile, drops this one.
+                if this.wf.dry_seq != seq {
+                    return;
+                }
+                this.wf.dry = Some(match result {
+                    Ok(report) => Dry::Done { who, report },
+                    Err(error) => {
+                        let short: String = error.lines().next().unwrap_or_default().chars().take(160).collect();
+                        Dry::Failed(format!("Couldn't dry-run that: {}.", short.trim().trim_end_matches('.')))
+                    },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The dry run's card: who is reading, or the report per step with its cost, or why not.
+    pub(in crate::shell) fn wf_dry_box(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dry = self.wf.dry.as_ref()?;
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let close = probed(
+            "wf-dry-close",
+            div()
+                .id("wf-dry-close")
+                .cursor_pointer()
+                .child(icon(X).size(px(14.0)).text_color(theme.muted_foreground))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.wf.dry_seq += 1;
+                    this.wf.dry = None;
+                    cx.notify();
+                })),
+        );
+        let head = |title: String, aside: Option<String>| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+                .children(aside.map(|aside| probed("wf-dry-cost", div().font_family(mono.clone()).text_xs().text_color(brand::apricot()).child(aside))))
+                .child(close)
+        };
+        let body = match dry {
+            Dry::Running(who) => panel(theme)
+                .child(head("Dry run".into(), None))
+                .child(probed("wf-dry-busy", div().text_sm().text_color(brand::apricot()).child(format!("{who} is reading the company…")))),
+            Dry::Failed(why) => panel(theme).child(head("Dry run".into(), None)).child(probed(
+                "wf-dry-error",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().text_color(theme.destructive).child(why.clone()))
+                    .child(probed(
+                        "wf-dry-retry",
+                        Button::new("wf-dry-retry", "Try again")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, window, cx| this.wf_dry_run(window, cx))),
+                    )),
+            )),
+            Dry::Done { who, report } => {
+                let cost = match report.usd_micros {
+                    Some(micros) => format!("${:.2}", micros as f64 / 1_000_000.0),
+                    None => "cost unknown".into(),
+                };
+                let rows = report.steps.iter().enumerate().map(|(ix, would)| {
+                    let title = self.wf.draft.steps.get(ix).map(|step| step.title.clone()).unwrap_or_default();
+                    probed(
+                        format!("wf-dry-step-{ix}"),
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(step_number(ix + 1, false, 20.0, mono.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
+                                    .child(div().text_sm().text_color(theme.muted_foreground).child(would.clone())),
+                            ),
+                    )
+                });
+                panel(theme)
+                    .border_color(brand::fox_orange())
+                    .child(head(format!("Dry run · {who}"), Some(cost)))
+                    .children(rows)
+                    .when(!report.notes.is_empty(), |this| {
+                        this.child(probed("wf-dry-notes", div().text_sm().text_color(brand::apricot()).child(report.notes.clone())))
+                    })
+                    .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child("Nothing was started, sent or written."))
+            },
+        };
+        Some(probed("wf-dry", div().w_full().child(body)))
+    }
+}

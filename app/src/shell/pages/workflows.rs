@@ -15,6 +15,7 @@ use loomfox_core::workflow::{self, Offer, Step, When, Who, Workflow};
 use crate::data::CompanyView;
 use crate::shell::Shell;
 use crate::shell::organisms::prompt_input::{PromptActions, PromptInput, prompt_input};
+use crate::shell::organisms::workflow_dry_run::Dry;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::templates::companies::{Page, card, error_line, page_scroll, probed_wide, quiet};
 use crate::tokens::brand;
@@ -24,6 +25,9 @@ use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::textarea::Textarea;
 use crate::ui::tooltip::Tooltip;
+
+/// Why a schedule can be late: said under Runs when and on the list's schedule.
+pub(in crate::shell) const WHILE_OPEN: &str = "Runs while Loomfox is open";
 
 /// The New workflow page's state: the draft and the inputs that edit it.
 pub(in crate::shell) struct WorkflowUi {
@@ -60,6 +64,11 @@ pub(in crate::shell) struct WorkflowUi {
     pub gen_error: Option<String>,
     /// Why Create workflow refused.
     pub error: Option<String>,
+    /// The last dry run, and its number (an older one's reply is dropped).
+    pub dry: Option<Dry>,
+    pub dry_seq: u64,
+    /// What Run now (or the last check) said.
+    pub run_note: Option<String>,
 }
 
 impl WorkflowUi {
@@ -89,6 +98,9 @@ impl WorkflowUi {
             busy: None,
             gen_error: None,
             error: None,
+            dry: None,
+            dry_seq: 0,
+            run_note: None,
         }
     }
 }
@@ -187,6 +199,9 @@ impl Shell {
         self.wf.gen_error = None;
         self.wf.error = None;
         self.wf.menu = None;
+        self.wf.dry_seq += 1;
+        self.wf.dry = None;
+        self.wf.run_note = None;
         self.wf.selected = (!draft.steps.is_empty()).then_some(0);
         self.wf.draft = draft;
         self.wf.fit.set(true);
@@ -380,7 +395,7 @@ impl Shell {
     }
 
     /// What the company offers a workflow, from what is loaded.
-    fn wf_offer(&self) -> Offer {
+    pub(in crate::shell) fn wf_offer(&self) -> Offer {
         let Some(company) = self.current_company() else { return Offer::default() };
         Offer {
             company: company.name.clone(),
@@ -490,14 +505,24 @@ impl Shell {
             _ => "",
         };
         format!(
-            "{{steps:{},sel:{:?},list:{},who:{},files:{},busy:{},by:{}}}",
+            "{{steps:{},sel:{:?},list:{},who:{},files:{},busy:{},by:{},dry:{},runs:{}}}",
             draft.steps.len(),
             self.wf.selected,
             self.wf.list_view,
             who.join(","),
             self.wf.describe.files.len(),
             self.wf.busy.is_some(),
-            by
+            by,
+            match &self.wf.dry {
+                None => "none".to_string(),
+                Some(Dry::Running(_)) => "running".into(),
+                Some(Dry::Done { report, .. }) => format!("done:{}", report.steps.len()),
+                Some(Dry::Failed(why)) => format!("failed:{why}"),
+            },
+            self.current_company()
+                .and_then(|company| company.workflow_runs.get(&draft.id))
+                .map(|runs| runs.iter().map(|run| format!("{:?}@{}", run.status, run.step)).collect::<Vec<_>>().join("|"))
+                .unwrap_or_default()
         )
     }
 
@@ -505,6 +530,8 @@ impl Shell {
     pub(in crate::shell) fn wf_cancel(&mut self, cx: &mut Context<Self>) {
         self.wf.run += 1;
         self.wf.busy = None;
+        self.wf.dry_seq += 1;
+        self.wf.dry = None;
         self.go(Page::Workflows, cx);
     }
 
@@ -564,14 +591,37 @@ impl Shell {
                                     .child(div().font_weight(FontWeight::MEDIUM).truncate().child(item.name.clone()))
                                     .child(
                                         div()
+                                            .flex()
+                                            .min_w_0()
                                             .text_sm()
                                             .text_color(theme.muted_foreground)
-                                            .truncate()
-                                            .child(format!("{} · {}", item.when.label(), item.summary())),
-                                    ),
+                                            .child(if item.when == When::Manual {
+                                                div().child(item.when.label()).into_any_element()
+                                            } else {
+                                                // A schedule only runs while the app is open: said where the next run is.
+                                                Tooltip::new(("wf-when-tip", ix), WHILE_OPEN)
+                                                    .trigger(probed(format!("wf-when-{ix}"), div().flex_none().child(item.when.label())))
+                                                    .into_any_element()
+                                            })
+                                            .child(div().min_w_0().truncate().child(format!(" · {}", item.summary()))),
+                                    )
+                                    .children(crate::shell::organisms::workflow_runs::missed_of(item, company).map(|(_, label)| {
+                                        let id = item.id.clone();
+                                        crate::shell::organisms::workflow_runs::missed_line(format!("wf-missed-{ix}"), &label, theme, cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.wf_run(id.clone(), window, cx);
+                                        }))
+                                    })),
                             )
                             .child(div().w(px(200.0)).text_sm().text_color(theme.muted_foreground).truncate().child(workers.join(", ")))
-                            .child(div().w(px(110.0)).text_sm().text_color(theme.muted_foreground).child("Last run never"))
+                            .child(
+                                div().w(px(160.0)).text_sm().text_color(theme.muted_foreground).truncate().child(
+                                    match company.workflow_runs.get(&item.id).and_then(|runs| runs.first()) {
+                                        Some(run) => format!("Last run {}", crate::shell::organisms::workflow_runs::run_line(run, item.steps.len(), company).to_lowercase()),
+                                        None => "Last run never".to_string(),
+                                    },
+                                ),
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(open.clone(), window, cx))),
                     )
                 })
@@ -621,9 +671,12 @@ impl Shell {
                 .hover(|this| this.border_color(theme.border))
                 .child(self.wf.name.clone()),
         );
-        let dry = Tooltip::new("wf-dryrun-tip", "Comes in the next step").trigger(
-            div().child(Button::new("wf-dryrun", "Dry run").variant(ButtonVariant::Outline).size(ButtonSize::Sm).rounded_full().disabled(true)),
-        );
+        let dry = Button::new("wf-dryrun", "Dry run")
+            .variant(ButtonVariant::Outline)
+            .size(ButtonSize::Sm)
+            .rounded_full()
+            .disabled(matches!(self.wf.dry, Some(Dry::Running(_))))
+            .on_click(cx.listener(|this, _, window, cx| this.wf_dry_run(window, cx)));
         let actions = div()
             .flex()
             .items_center()
@@ -633,6 +686,16 @@ impl Shell {
                 "wf-cancel",
                 Button::new("wf-cancel", "Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.wf_cancel(cx))),
             ))
+            .when(saved, |this| {
+                this.child(probed(
+                    "wf-run-now",
+                    Button::new("wf-run-now", "Run now")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .rounded_full()
+                        .on_click(cx.listener(|this, _, window, cx| this.wf_run_now(window, cx))),
+                ))
+            })
             .child(probed("wf-dryrun", dry))
             .child(probed(
                 "wf-create",
@@ -675,6 +738,8 @@ impl Shell {
                     .flex_col()
                     .gap_3()
                     .pb_4()
+                    .children(self.wf_dry_box(theme, cx).map(|dry| div().flex_none().child(dry)))
+                    .children(self.wf_runs_card(company, theme, cx).map(|runs| div().flex_none().child(runs)))
                     .child(div().flex_none().child(self.wf_describe_box(theme, cx)))
                     .child(div().flex_none().child(self.wf_step_editor(company, theme, cx)))
                     .child(div().flex_none().child(self.wf_steps_card(company, theme, cx)))

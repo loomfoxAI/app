@@ -73,10 +73,41 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
     }
     let fox = company.foxes().into_iter().find(|fox| fox.id == worker).ok_or("The worker is gone.")?;
     let project = project_for(company, channel)?;
-    let folder: PathBuf = if project.kind == ProjectKind::Code {
-        project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?
-    } else {
-        project.work_dir()
+    let prompt = channel::wake_prompt(channel, &channel::posts(channel), post, &fox.name);
+    start(host, company, spec, Start {
+        project: &project,
+        worker,
+        prompt,
+        task: None,
+        by: Some(loomfox_core::fox::GOD.to_string()),
+        goal: channel.goal,
+        channel: Some(&channel.name),
+    })
+}
+
+/// What a worker's run is started on: a project (and a task in it), with a first prompt.
+pub struct Start<'a> {
+    pub project: &'a Project,
+    pub worker: &'a str,
+    pub prompt: String,
+    /// The task, started (its folder is where the run works).
+    pub task: Option<&'a loomfox_core::task::Task>,
+    /// Who handed the work out: a worker id or GOD.
+    pub by: Option<String>,
+    pub goal: Option<u32>,
+    /// The channel whose post woke it.
+    pub channel: Option<&'a str>,
+}
+
+/// Starts a worker's run, as every launch does: the worker's model, instructions and skills
+/// before the prompt, a dispatch record, Loomfox's hooks and env. Returns the run's number, or
+/// why it couldn't start (nothing is left running or recorded as live).
+pub fn start(host: &Arc<Host>, company: &Company, spec: AgentSpec, start: Start) -> Result<u32, String> {
+    let Start { project, worker, prompt, task, by, goal, channel } = start;
+    let folder: PathBuf = match task {
+        Some(task) => task.dir.clone(),
+        None if project.kind == ProjectKind::Code => project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?,
+        None => project.work_dir(),
     };
     let mut spec = spec;
     let file = SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
@@ -84,7 +115,6 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
     let session = skills.as_deref().map(|scratch| (scratch, file.id.as_str()));
     let extra = loomfox_core::worker::session_args(&company.path, worker, &spec.id, &project.sessions_dir(), session)?;
     spec.args.splice(0..0, extra);
-    let prompt = channel::wake_prompt(channel, &channel::posts(channel), post, &fox.name);
     // Claude and Codex take the first prompt as an argument; others get it typed in.
     let typed = if matches!(spec.id.as_str(), "claude" | "codex") {
         spec.args.push(prompt);
@@ -95,12 +125,12 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
     let run = dispatch::start(
         &company.path,
         dispatch::NewRun {
-            project: &project,
-            task: None,
+            project,
+            task: task.map(|task| task.id.clone().unwrap_or_else(|| task.key.clone())),
             worker: Some(worker.to_string()),
-            by: Some(loomfox_core::fox::GOD.to_string()),
-            goal: channel.goal,
-            channel: Some(channel.name.clone()),
+            by,
+            goal,
+            channel: channel.map(str::to_string),
             agent: spec.id.clone(),
             session_id: file.id.clone(),
             session_file: file.path.clone(),
@@ -114,7 +144,12 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
     env.insert("LOOMFOX_COMPANY".to_string(), company.name.clone());
     env.insert("LOOMFOX_PROJECT".to_string(), project.id.clone());
     env.insert("LOOMFOX_FOX".to_string(), worker.to_string());
-    env.insert("LOOMFOX_CHANNEL".to_string(), channel.name.clone());
+    if let Some(channel) = channel {
+        env.insert("LOOMFOX_CHANNEL".to_string(), channel.to_string());
+    }
+    if let Some(task) = task {
+        env.insert("LOOMFOX_TASK".to_string(), task.key.clone());
+    }
     let plan = launch::plan(Some(&spec), folder, env, Some(&file.path));
     let context = launch::Context {
         session_id: file.id.clone(),
@@ -122,7 +157,7 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
         fox: Some(worker.to_string()),
         company: Some(company.name.clone()),
         project: Some(project.id.clone()),
-        task: None,
+        task: task.map(|task| task.key.clone()),
     };
     let fail = |run: dispatch::Run, why: String| {
         let mut run = run;
@@ -134,7 +169,9 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
         return fail(run, format!("Could not write {}: {error}", file.path.display()));
     }
     let mut meta = launch::meta(&plan, &context);
-    meta["channel"] = channel.name.clone().into();
+    if let Some(channel) = channel {
+        meta["channel"] = channel.to_string().into();
+    }
     let info = match host.spawn(&plan.spec, GridSize::default(), meta) {
         Ok((_terminal, info)) => info,
         Err(error) => return fail(run, format!("Could not start {}: {error}", spec.name)),
@@ -149,6 +186,48 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
         let _ = host.inject(info.id, b"\r");
     }
     Ok(run.n)
+}
+
+/// Starts a workflow run's next step when it is a worker's: its task (started, so it has its
+/// folder) handed to the worker with the step's prompt. The dispatch is recorded on the run; a
+/// step that can't start fails the run, saying why. Returns the dispatch's number.
+pub fn step(
+    host: impl FnOnce() -> Result<Arc<Host>, String>,
+    globe: &Path,
+    company: &Company,
+    run: &mut loomfox_core::workflow_run::Run,
+    next: &loomfox_core::workflow_run::Next,
+) -> Result<Option<u32>, String> {
+    let loomfox_core::workflow_run::Next::Dispatch { worker, project, task, prompt } = next else { return Ok(None) };
+    let started = (|| {
+        if let Some(why) = refusal(company, worker) {
+            return Err(why);
+        }
+        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up in Settings › Agents."))?;
+        let home = company.projects().into_iter().find(|candidate| candidate.id == *project && !candidate.removed).ok_or_else(|| format!("There is no project {project}."))?;
+        let found = loomfox_core::orchestrate::find_task(&home, &[], task)?;
+        let found = if found.started() && found.status == loomfox_core::task::TaskStatus::Doing { found } else { loomfox_core::task::start(&home, &found)? };
+        let host = host()?;
+        start(&host, company, spec, Start {
+            project: &home,
+            worker,
+            prompt: prompt.clone(),
+            task: Some(&found),
+            by: Some(loomfox_core::fox::GOD.to_string()),
+            goal: found.goal,
+            channel: None,
+        })
+    })();
+    match started {
+        Ok(n) => {
+            loomfox_core::workflow_run::record_dispatch(run, n)?;
+            Ok(Some(n))
+        },
+        Err(why) => {
+            let _ = loomfox_core::workflow_run::fail(run, &why);
+            Err(why)
+        },
+    }
 }
 
 /// Why a mention waits, as one line: the reason, then that the worker sees it on its next run.

@@ -28,6 +28,9 @@ pub mod verb {
     pub const HIRED: &str = "hired";
     pub const REMOVED: &str = "removed";
     pub const BUDGET_ALERT: &str = "budget_alert";
+    /// A workflow's scheduled run came and went while Loomfox was closed (`task`: the
+    /// workflow's id, `title`: its name, `detail`: the slot).
+    pub const WORKFLOW_MISSED: &str = "workflow_missed";
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

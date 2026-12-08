@@ -124,8 +124,8 @@ fn last_used(root: &Path) -> PathBuf {
     root.join(".loomfox-cli-company")
 }
 
-/// The company `wanted` names (id or name, ignoring case); else the only one; else the one used
-/// last. Naming one remembers it.
+/// The company `wanted` names (id or name, ignoring case); else the only one; else the run's
+/// (`LOOMFOX_COMPANY`); else the one used last. Naming one remembers it.
 pub fn company(global: &Global) -> Result<Here> {
     let here = company_named(global.company.as_deref())?;
     // Older versions made an empty "discovery" project in every company: gone if untouched.
@@ -155,6 +155,13 @@ pub fn company_named(wanted: Option<&str>) -> Result<Here> {
     }
     if all.len() == 1 {
         return Ok(all.remove(0));
+    }
+    // A run Loomfox started works in its company (LOOMFOX_COMPANY), without changing the last used.
+    if let Some(named) = std::env::var("LOOMFOX_COMPANY").ok().filter(|named| !named.is_empty()) {
+        let lower = named.to_lowercase();
+        if let Some(ix) = all.iter().position(|here| here.company.id == named || here.company.name.to_lowercase() == lower) {
+            return Ok(all.swap_remove(ix));
+        }
     }
     let last = std::fs::read_to_string(last_used(&root)).ok().map(|text| PathBuf::from(text.trim()));
     if let Some(ix) = all.iter().position(|here| Some(&here.company.path) == last.as_ref()) {

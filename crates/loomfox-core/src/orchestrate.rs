@@ -379,6 +379,8 @@ pub struct Done {
     pub report: Option<PathBuf>,
     pub memory: dispatch::Merge,
     pub sent_to: String,
+    /// When the run was a workflow's step: the run, and its next step (to start).
+    pub workflow: Option<(crate::workflow::Workflow, crate::workflow_run::Run, crate::workflow_run::Next)>,
 }
 
 /// The run's work is finished: its report is kept with the task, the task moves to Review, its
@@ -405,6 +407,16 @@ pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live)
     let memory = dispatch::merge_memory(&company.path, run)?;
     run.ended = Some(crate::time::now());
     dispatch::save(run)?;
+    // A workflow's step: the report is the next step's hand-off, not news for whoever is above.
+    if let Some(moved) = crate::workflow_run::step_done(company, run.n, &text) {
+        let (workflow, flow, next) = moved?;
+        let sent_to = match &next {
+            crate::workflow_run::Next::Dispatch { worker, .. } => format!("worker:{worker}"),
+            crate::workflow_run::Next::Asked(_) => GOD.to_string(),
+            crate::workflow_run::Next::Finished => "the workflow (it is done)".to_string(),
+        };
+        return Ok(Done { task: run.task.clone(), report: kept, memory, sent_to, workflow: Some((workflow, flow, next)) });
+    }
     let to = upward(company, run, live);
     let subject = match &run.task {
         Some(key) => format!("{key} is ready for review"),
@@ -420,7 +432,7 @@ pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live)
         Message { to: &to, kind: Kind::Done, subject, body, reply_to: None, task: run.task.clone(), interrupt: false },
         live,
     )?;
-    Ok(Done { task: run.task.clone(), report: kept, memory, sent_to: to })
+    Ok(Done { task: run.task.clone(), report: kept, memory, sent_to: to, workflow: None })
 }
 
 /// Where a task's done report is kept: next to its file, `tasks/{stem}.report.md`.

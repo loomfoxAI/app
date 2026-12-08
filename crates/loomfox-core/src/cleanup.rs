@@ -44,6 +44,9 @@ pub struct Rules {
     pub trim_runs: bool,
     /// Remove delivered mail older than [`MAIL_DAYS`].
     pub trim_mail: bool,
+    /// Clear workflow runs that ended, with their tasks' worktrees, once the tasks are done or
+    /// cancelled.
+    pub workflow_runs: bool,
 }
 
 /// How long an ended run's record is kept when trimming is on.
@@ -56,6 +59,106 @@ pub const MAIL_DAYS: u64 = 30;
 pub struct Trimmed {
     pub runs: usize,
     pub mail: usize,
+}
+
+/// A finished workflow run Storage's "Clear finished workflow runs" looks at.
+#[derive(Clone, Debug)]
+pub struct WorkflowRun {
+    pub run: crate::workflow_run::Run,
+    /// Its task's worktree, when it still has one in a code project.
+    pub worktree: Option<PathBuf>,
+    /// Its task's project folder, for the worktree.
+    pub project: Option<PathBuf>,
+    pub bytes: u64,
+    /// Why it stays although it ended; None: it can be cleared.
+    pub keep: Option<String>,
+}
+
+/// Every workflow run that ended (done, stopped or failed) whose task is done or cancelled, with
+/// what would keep its worktree.
+pub fn workflow_runs(loomfox: &Loomfox, live: Live) -> Vec<WorkflowRun> {
+    let mut found = Vec::new();
+    for company in loomfox.globes().iter().flat_map(|globe| globe.companies()) {
+        let projects = company.projects();
+        for (run, folder) in crate::workflow_run::finished(&company) {
+            let project = run.project.as_ref().and_then(|id| projects.iter().find(|project| project.id == *id));
+            let code = project.filter(|project| project.kind == ProjectKind::Code && !project.removed);
+            // Only a code task's worktree is cleared; a folder project's files stay where they are.
+            let (worktree, keep) = match (folder, code.and_then(|project| project.repo().map(|repo| (project, repo)))) {
+                (Some(folder), Some((project, repo))) => {
+                    let task = run.task.as_deref().and_then(|key| crate::orchestrate::find_task(project, &[], key).ok());
+                    let base = task.as_ref().and_then(|task| task.base.clone()).or_else(|| git::current_branch(&repo)).unwrap_or_else(|| "HEAD".into());
+                    let keep = holds(&project.path, &folder, &repo, live).or_else(|| {
+                        let done = task.as_ref().is_some_and(|task| task.status == TaskStatus::Done && task.merged_commit.is_none());
+                        (done && head_in(&folder, &repo, &base) != Some(true)).then(|| format!("its branch isn't in {base} yet"))
+                    });
+                    (Some(folder), keep)
+                },
+                _ => (None, None),
+            };
+            let bytes = worktree.as_deref().map(dir_size).unwrap_or(0) + std::fs::metadata(&run.file).map(|meta| meta.len()).unwrap_or(0);
+            found.push(WorkflowRun { project: code.map(|project| project.path.clone()), run, worktree, bytes, keep });
+        }
+    }
+    found
+}
+
+/// Clears the finished workflow runs nothing keeps: the worktree (ignored files to the Trash
+/// first, if that is on; never forced), then the run's record. Logged in `root`.
+pub fn clear_workflow_runs(loomfox: &Loomfox, rules: &Rules, live: Live, places: &Places) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    for found in workflow_runs(loomfox, live) {
+        let mut outcome = Outcome {
+            at: time::now(),
+            path: found.worktree.as_deref().unwrap_or(&found.run.file).to_string_lossy().into_owned(),
+            project: found.run.workflow.clone(),
+            task: found.run.task.clone(),
+            rule: None,
+            outcome: "cleared".into(),
+            reason: "workflow_run".into(),
+            bytes: found.bytes,
+            trashed: Vec::new(),
+            history: false,
+        };
+        if let Some(reason) = found.keep {
+            outcome.outcome = "kept".into();
+            outcome.reason = reason;
+            outcomes.push(outcome);
+            continue;
+        }
+        if let (Some(worktree), Some(repo)) = (&found.worktree, found.project.as_deref().and_then(|project| crate::Project::open(project).repo())) {
+            let canonical = worktree.canonicalize().ok();
+            if rules.trash_ignored {
+                match trash_ignored(worktree, places.trash.as_deref()) {
+                    Ok(names) => outcome.trashed = names,
+                    Err(error) => {
+                        outcome.outcome = "kept".into();
+                        outcome.reason = error;
+                        outcomes.push(outcome);
+                        continue;
+                    },
+                }
+            }
+            if let Err(error) = git::remove_worktree(&repo, worktree, false) {
+                outcome.outcome = "failed".into();
+                outcome.reason = error.lines().next().unwrap_or_default().to_string();
+                outcomes.push(outcome);
+                continue;
+            }
+            if rules.delete_history
+                && let (Some(home), Some(canonical)) = (places.home.as_deref(), canonical.as_deref())
+            {
+                outcome.history = delete_claude_history(home, canonical).unwrap_or(false);
+            }
+        }
+        if let Err(error) = crate::workflow_run::remove(&found.run) {
+            outcome.outcome = "failed".into();
+            outcome.reason = error;
+        }
+        outcomes.push(outcome);
+    }
+    log(loomfox.root(), &outcomes);
+    outcomes
 }
 
 /// Trims run records and delivered mail in every company, as far as the switches allow.
@@ -88,6 +191,7 @@ impl Default for Rules {
             offer_dismissed: false,
             trim_runs: false,
             trim_mail: false,
+            workflow_runs: false,
         }
     }
 }
@@ -108,7 +212,7 @@ impl Rules {
 
     /// A worktree rule or record trimming is on: the hourly check has something to do.
     pub fn anything_on(&self) -> bool {
-        self.any_on() || self.trim_runs || self.trim_mail
+        self.any_on() || self.trim_runs || self.trim_mail || self.workflow_runs
     }
 }
 
@@ -600,6 +704,9 @@ pub fn run(loomfox: &Loomfox, rules: &Rules, live: Live, places: &Places, dry_ru
     }
     if !dry_run {
         log(loomfox.root(), &outcomes);
+        if rules.workflow_runs {
+            outcomes.extend(clear_workflow_runs(loomfox, rules, live, places));
+        }
     }
     outcomes
 }
