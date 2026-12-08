@@ -163,12 +163,32 @@ pub fn run(dir: &Path) -> io::Result<()> {
 }
 
 /// Whether the peer runs as this user.
+#[cfg(not(target_os = "linux"))]
 fn same_user(stream: &UnixStream) -> bool {
     let (mut uid, mut gid) = (0, 0);
     // SAFETY: getpeereid writes two ids for a connected socket we own.
     let ok = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0;
     // SAFETY: geteuid has no preconditions.
     ok && uid == unsafe { libc::geteuid() }
+}
+
+/// Whether the peer runs as this user (Linux has SO_PEERCRED instead of getpeereid).
+#[cfg(target_os = "linux")]
+fn same_user(stream: &UnixStream) -> bool {
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: SO_PEERCRED writes one ucred of `len` bytes for a connected socket we own.
+    let ok = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    } == 0;
+    // SAFETY: geteuid has no preconditions.
+    ok && cred.uid == unsafe { libc::geteuid() }
 }
 
 /// One app: frames in on this thread, frames out on a writer thread.
