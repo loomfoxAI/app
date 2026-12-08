@@ -38,6 +38,7 @@ pub mod goal;
 pub mod org;
 pub mod project;
 mod resolve;
+pub mod session_skills;
 pub mod setup;
 pub mod skills;
 pub mod task;

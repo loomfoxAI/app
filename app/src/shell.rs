@@ -659,7 +659,9 @@ impl Shell {
         // The worker's model, instructions and connectors, ahead of the agent's own arguments.
         let mut launch = launch;
         if let (Launch::Agent(spec), Some(fox)) = (&mut launch, &tab_fox) {
-            match loomfox_core::worker::session_args(&company.path, fox, &spec.id, &project.path.join("sessions")) {
+            let skills = loomfox_host::dir().map(|dir| loomfox_core::session_skills::scratch(&dir));
+            let session = skills.as_deref().zip(record.as_ref().map(|record| record.file.id.as_str()));
+            match loomfox_core::worker::session_args(&company.path, fox, &spec.id, &project.path.join("sessions"), session) {
                 Ok(extra) => {
                     spec.args.splice(0..0, extra);
                 },

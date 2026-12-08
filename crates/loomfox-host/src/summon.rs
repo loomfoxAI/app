@@ -79,7 +79,10 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
         project.work_dir()
     };
     let mut spec = spec;
-    let extra = loomfox_core::worker::session_args(&company.path, worker, &spec.id, &project.sessions_dir())?;
+    let file = SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
+    let skills = crate::dir().map(|dir| loomfox_core::session_skills::scratch(&dir));
+    let session = skills.as_deref().map(|scratch| (scratch, file.id.as_str()));
+    let extra = loomfox_core::worker::session_args(&company.path, worker, &spec.id, &project.sessions_dir(), session)?;
     spec.args.splice(0..0, extra);
     let prompt = channel::wake_prompt(channel, &channel::posts(channel), post, &fox.name);
     // Claude and Codex take the first prompt as an argument; others get it typed in.
@@ -89,7 +92,6 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
     } else {
         Some(prompt)
     };
-    let file = SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
     let run = dispatch::start(
         &company.path,
         dispatch::NewRun {

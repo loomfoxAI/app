@@ -428,9 +428,13 @@ pub fn launch_agent(
             .into());
         }
     }
-    // The worker's model, instructions and connectors come first, before the prompt.
+    let file =
+        SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
+    // The worker's model, instructions, connectors and skills come first, before the prompt.
     if let Some(fox) = &fox {
-        let extra = loomfox_core::worker::session_args(&here.company.path, fox, &spec.id, &project.sessions_dir())?;
+        let skills = loomfox_host::dir().map(|dir| loomfox_core::session_skills::scratch(&dir));
+        let session = skills.as_deref().map(|scratch| (scratch, file.id.as_str()));
+        let extra = loomfox_core::worker::session_args(&here.company.path, fox, &spec.id, &project.sessions_dir(), session)?;
         spec.args.splice(0..0, extra);
     }
     let prompt = prompt.or_else(|| {
@@ -452,8 +456,6 @@ pub fn launch_agent(
         }
     }
 
-    let file =
-        SessionFile::new(&project.sessions_dir()).map_err(|error| format!("Could not make a session file: {error}"))?;
     // Every launched agent is a dispatch: a number other sessions can mail, and (with a worker)
     // a private copy of the worker's memory, merged back at `done`.
     let by = crate::orchestrate::sender(here).ok().and_then(|sender| match sender {

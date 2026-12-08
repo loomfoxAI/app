@@ -445,5 +445,25 @@ mod tests {
             let sessions = app.list().unwrap();
             assert_eq!(sessions[0].exited, Some(Some(3)));
         }
+
+        #[test]
+        fn a_sessions_skill_plugin_goes_when_it_ends_and_leftovers_when_the_host_starts() {
+            let tmp = tempfile::Builder::new().prefix("lfh").tempdir_in("/tmp").unwrap();
+            let dir = tmp.path().join("h");
+            let scratch = loomfox_core::session_skills::scratch(&dir);
+            // Left by a host that crashed: gone once a host starts.
+            std::fs::create_dir_all(scratch.join("skills-kit-old/skills")).unwrap();
+            let run = dir.clone();
+            std::thread::spawn(move || server::run(&run).unwrap());
+            wait_for("the host to listen", || dir.join("host.sock").exists());
+            assert!(!scratch.join("skills-kit-old").exists(), "swept before listening");
+            let app = connect(&dir);
+            let plugin = scratch.join("skills-ren-s1");
+            std::fs::create_dir_all(plugin.join("skills")).unwrap();
+            let record = tmp.path().join("s1.jsonl");
+            let (spec, meta) = sh("exit 0", json!({ "session": record.to_string_lossy() }));
+            app.spawn(&spec, GridSize::default(), meta).unwrap();
+            wait_for("the plugin to go with its session", || !plugin.exists());
+        }
     }
 }

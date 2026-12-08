@@ -417,12 +417,15 @@ pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
 }
 
 /// What a session for worker `id` running agent `agent` starts with, before its own arguments:
-/// the worker's model, its instructions (with its connectors' access levels) and its
-/// connectors' servers. Claude Code gets `--model`, `--append-system-prompt` and `--mcp-config`
-/// (a file written in `dir`); Codex gets `-m` and `-c mcp_servers.…` overrides. Other agents
-/// get nothing.
-pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path) -> Result<Vec<String>, String> {
+/// the worker's model, its instructions (with its connectors' access levels), its connectors'
+/// servers and its skills ([`crate::session_skills`]). Claude Code gets `--model`,
+/// `--append-system-prompt`, `--mcp-config` (a file written in `dir`) and, given `session`
+/// (the host's skills scratch and the session's id), `--plugin-dir` with the worker's skills;
+/// Codex gets `-m`, `-c mcp_servers.…` overrides and its instructions with an index of its
+/// skills as `developer_instructions`. Other agents get nothing.
+pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: Option<(&Path, &str)>) -> Result<Vec<String>, String> {
     let settings = settings(company, id)?;
+    let skills = crate::session_skills::of_worker(company, id);
     let connectors = worker_connectors(company, id);
     let mut prompt = settings.instructions.trim().to_string();
     let read_only: Vec<&str> =
@@ -475,12 +478,25 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path) -> Result
                 args.push("--mcp-config".into());
                 args.push(path.to_string_lossy().into_owned());
             }
+            if let Some((scratch, session)) = session
+                && let Some(plugin) = crate::session_skills::plugin(scratch, id, session, &skills)?
+            {
+                args.push("--plugin-dir".into());
+                args.push(plugin.to_string_lossy().into_owned());
+            }
         },
         "codex" => {
             if let Some(model) = &model {
                 args.extend(["-m".to_string(), model.clone()]);
             }
             let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
+            // Codex has no flag for a system prompt or for skills: both go in as its
+            // developer instructions.
+            let index = crate::session_skills::index(&skills);
+            let instructions = [prompt.as_str(), index.trim_end()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+            if !instructions.is_empty() {
+                args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
+            }
             for (connector, read_only) in &connectors {
                 let key = format!("mcp_servers.{}", connector.id);
                 match connector.server() {
@@ -560,12 +576,12 @@ mod tests {
         assert!(add_connector(&co, Connector::from_entry(entry("github").unwrap(), true)).is_err(), "github has no local server");
         add_connector(&co, Connector::from_entry(stripe, true)).unwrap();
         set_connector(&co, "fern", "stripe", true).unwrap();
-        let args = session_args(&co, "fern", "claude", &dir.path().join("s")).unwrap();
+        let args = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         let file = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
         let text = std::fs::read_to_string(file).unwrap();
         let mcp: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(mcp["mcpServers"]["stripe"]["env"]["STRIPE_SECRET_KEY"], "${STRIPE_SECRET_KEY}", "a reference, never a value");
-        let codex = session_args(&co, "fern", "codex", &dir.path().join("s")).unwrap();
+        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
         assert!(codex.contains(&"mcp_servers.stripe.env_vars=[\"STRIPE_SECRET_KEY\"]".to_string()), "{codex:?}");
     }
 
@@ -587,7 +603,7 @@ mod tests {
 
         let out = dir.path().join("sessions");
         set_model(&co, "fern", "sonnet").unwrap();
-        let args = session_args(&co, "fern", "claude", &out).unwrap();
+        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
         assert_eq!(&args[..2], ["--model", "sonnet"]);
         set_model(&co, "fern", "").unwrap();
         let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
@@ -598,15 +614,48 @@ mod tests {
         assert_eq!(mcp["mcpServers"]["github"]["env"]["LOOMFOX_ACCESS"], "write");
         assert_eq!(mcp["mcpServers"]["linear"]["type"], "http");
 
-        let codex = session_args(&co, "fern", "codex", &out).unwrap();
+        let codex = session_args(&co, "fern", "codex", &out, None).unwrap();
         assert!(codex.contains(&"mcp_servers.github.command=\"npx\"".to_string()), "{codex:?}");
         assert!(codex.contains(&"mcp_servers.linear.url=\"https://mcp.linear.app/sse\"".to_string()), "{codex:?}");
-        assert!(session_args(&co, "fern", "gemini", &out).unwrap().is_empty());
+        assert!(session_args(&co, "fern", "gemini", &out, None).unwrap().is_empty());
 
         set_connector(&co, "fern", "github", false).unwrap();
         remove_connector(&co, "linear").unwrap();
         remove_connector(&co, "github").unwrap();
         assert!(worker_connectors(&co, "fern").is_empty());
-        assert!(session_args(&co, "fern", "claude", &out).unwrap().is_empty());
+        assert!(session_args(&co, "fern", "claude", &out, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_workers_skills_reach_its_session_the_most_specific_winning() {
+        let root = crate::fixture::loomfox();
+        let co = root.path().join(crate::fixture::KS);
+        let (out, scratch) = (root.path().join("sessions"), root.path().join("scratch"));
+        // ren: its own review, the company's style (a loose file), the globe's deploy.
+        let args = session_args(&co, "ren", "claude", &out, Some((&scratch, "s1"))).unwrap();
+        let plugin = PathBuf::from(&args[args.iter().position(|a| a == "--plugin-dir").unwrap() + 1]);
+        assert_eq!(plugin, scratch.join("skills-ren-s1"));
+        let mut names: Vec<String> =
+            std::fs::read_dir(plugin.join("skills")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["deploy", "review", "style"]);
+        assert_eq!(std::fs::read_to_string(plugin.join("skills/review/SKILL.md")).unwrap(), "fox review");
+        assert_eq!(std::fs::read_to_string(plugin.join("skills/style/SKILL.md")).unwrap(), "company style");
+        assert_eq!(std::fs::read_to_string(plugin.join("skills/deploy/SKILL.md")).unwrap(), "globe deploy");
+        // sly-fox has no review of its own: the company's wins over the globe's.
+        let args = session_args(&co, "sly-fox", "claude", &out, Some((&scratch, "s2"))).unwrap();
+        let plugin = PathBuf::from(&args[args.iter().position(|a| a == "--plugin-dir").unwrap() + 1]);
+        assert_eq!(std::fs::read_to_string(plugin.join("skills/review/SKILL.md")).unwrap(), "company review");
+        // Without a session there's no plugin; Codex gets the index in its instructions.
+        assert!(!session_args(&co, "ren", "claude", &out, None).unwrap().iter().any(|a| a == "--plugin-dir"));
+        let codex = session_args(&co, "ren", "codex", &out, None).unwrap();
+        let instructions = codex.iter().find(|a| a.starts_with("developer_instructions=")).unwrap();
+        assert!(instructions.contains("Your skills.") && instructions.contains("- review (") && instructions.contains("- style ("), "{instructions}");
+        // A worker with no skills gets no plugin and no index.
+        let (_dir, bare) = company();
+        std::fs::write(bare.join("company.toml"), "name = \"Acme\"\n").unwrap();
+        let args = session_args(&bare, "fern", "claude", &out, Some((&scratch, "s3"))).unwrap();
+        assert!(!args.iter().any(|a| a == "--plugin-dir") && !scratch.join("skills-fern-s3").exists());
+        assert!(!session_args(&bare, "fern", "codex", &out, None).unwrap().iter().any(|a| a.starts_with("developer_instructions=")));
     }
 }

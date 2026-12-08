@@ -362,7 +362,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 connectors: fox.connectors.clone(),
                 paused_reason: fox.paused_reason.clone(),
                 agent: fox.agent.clone(),
-                skills: scope.skills().into_iter().map(|skill| (skill.name, skill.level)).collect(),
+                // Exactly what its sessions get (see loomfox_core::session_skills).
+                skills: loomfox_core::session_skills::usable(scope.skills()).into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
                 id: fox.id,
                 name: fox.name,

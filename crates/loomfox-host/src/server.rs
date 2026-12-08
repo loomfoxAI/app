@@ -52,6 +52,9 @@ struct State {
     clients: HashMap<u64, Sender<Frame>>,
     /// When the last app left (or the host started).
     alone_since: Option<Instant>,
+    /// Where sessions' skill plugins are made ([`loomfox_core::session_skills`]): each is removed
+    /// when its session ends.
+    skills: PathBuf,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -111,7 +114,10 @@ pub fn run(dir: &Path) -> io::Result<()> {
         .and_then(|secs| secs.parse().ok())
         .map(Duration::from_secs)
         .unwrap_or(IDLE);
-    let state: Shared = Arc::new(Mutex::new(State { alone_since: Some(Instant::now()), ..State::default() }));
+    // No session runs yet: what a crashed host left of their skill plugins goes.
+    let skills = loomfox_core::session_skills::scratch(dir);
+    loomfox_core::session_skills::sweep(&skills);
+    let state: Shared = Arc::new(Mutex::new(State { alone_since: Some(Instant::now()), skills, ..State::default() }));
     listener.set_nonblocking(true)?;
     loop {
         match listener.accept() {
@@ -375,7 +381,7 @@ fn wait(state: &Shared, id: u64, pid: u32, reader: std::thread::JoinHandle<()>) 
     while !reader.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let (pty, session_file) = {
+    let (pty, session_file, skills) = {
         let mut state = lock(state);
         let Some(session) = state.sessions.get_mut(&id) else { return };
         session.info.exited = Some(code);
@@ -387,14 +393,18 @@ fn wait(state: &Shared, id: u64, pid: u32, reader: std::thread::JoinHandle<()>) 
         if session.killed {
             state.sessions.remove(&id);
         }
-        (pty, file)
+        (pty, file, state.skills.clone())
     };
     // Dropping the PTY closes it (the program is already reaped).
     drop(pty);
-    if let Some(path) = session_file
-        && let Err(error) = session::append(&path, SessionEvent::Exit { code })
-    {
-        eprintln!("loomfox host: could not write {}: {error}", path.display());
+    if let Some(path) = session_file {
+        if let Err(error) = session::append(&path, SessionEvent::Exit { code }) {
+            eprintln!("loomfox host: could not write {}: {error}", path.display());
+        }
+        // The session's skill plugin, if it had one, is named after its session file.
+        if let Some(id) = path.file_stem() {
+            loomfox_core::session_skills::remove(&skills, &id.to_string_lossy());
+        }
     }
 }
 
