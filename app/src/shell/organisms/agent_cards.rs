@@ -122,14 +122,14 @@ fn mail_badge(count: usize, probe: String) -> AnyElement {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(3.0))
-            .px(px(6.0))
-            .rounded(px(8.0))
+            .gap(px(2.0))
+            .px(px(4.0))
+            .rounded(px(7.0))
             .bg(brand::apricot())
             .text_color(gpui::black())
-            .text_size(px(10.5))
+            .text_size(px(10.0))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(icon(MAIL).size(px(11.0)).text_color(gpui::black()))
+            .child(icon(MAIL).size(px(10.0)).text_color(gpui::black()))
             .child(count.to_string()),
     )
 }
@@ -435,7 +435,12 @@ impl Shell {
             })
         };
         let when = seen.changed.map(changed_ago);
-        let chevron = (!jobs.is_empty()).then(|| {
+        // The title gets the room: the time sits on the line under the row when it has one,
+        // else on the row unless mail waits there.
+        let origin = session.as_ref().and_then(|session| company.origins.get(session));
+        let (row_when, line_when) = if origin.is_some() { (None, when) } else if mail == 0 { (when, None) } else { (None, None) };
+        // The jobs' fold sits with the time, on the line under the row when there is one.
+        let mut chevron = (!jobs.is_empty()).then(|| {
             let key = key.clone();
             probed(
                 format!("agent-jobs-{place}"),
@@ -454,13 +459,14 @@ impl Shell {
             )
         });
         let (pane, ix, target) = (agent.pane, agent.ix, path.to_path_buf());
+        let line_chevron = if origin.is_some() { chevron.take() } else { None };
         let row = div()
             .id(SharedString::from(format!("agent-{place}")))
             .w_full()
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(7.0))
+            .gap(px(6.0))
             .px(px(5.0))
             .py(px(4.0))
             .rounded(px(7.0))
@@ -474,18 +480,43 @@ impl Shell {
             .child(div().flex_none().size(px(7.0)).rounded_full().bg(crate::shell::status_color(status)))
             .child(div().flex_none().child(probed(format!("agent-by-{place}-{}", worker.as_deref().unwrap_or("you")), face)))
             .children(mark.map(|mark| mark.flex_none()))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(title))
+            .child({
+                let name = format!("agent-title-{place}");
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(bounds) = bounds.first() {
+                            crate::probe::record(name.clone(), *bounds);
+                        }
+                    })
+                    .child(div().w_full().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(title))
+            })
             // Marks that the row reads as its run's task.
             .when(has_run_title, |row| row.child(probed(format!("agent-task-{place}"), div().size_0())))
             .children(right)
-            .children(when.map(|when| div().flex_none().min_w(px(22.0)).text_size(px(11.0)).text_color(theme.muted_foreground).child(when)))
-            .children(chevron);
+            .children(row_when.map(|when| div().flex_none().text_size(px(11.0)).text_color(theme.muted_foreground).child(when)))
+            .children(chevron.take());
         let mut out = vec![wide(format!("agent-{place}"), row)];
         let now = loomfox_core::time::now_secs();
-        if let Some(origin) = session.as_ref().and_then(|session| company.origins.get(session)) {
+        if let Some(origin) = origin {
             out.push(wide(
                 format!("agent-origin-{place}"),
-                div().w_full().pl(px(52.0)).pr_2().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(origin.line(now)),
+                div()
+                    .w_full()
+                    .pl(px(52.0))
+                    .pr_2()
+                    .flex()
+                    .gap(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.muted_foreground)
+                    .child(div().flex_1().min_w_0().truncate().child(match origin {
+                        // The row already reads as the task.
+                        crate::data::Origin::HandedOff { by, .. } if has_run_title => format!("↳ handed off by {by}"),
+                        _ => origin.line(now),
+                    }))
+                    .children(line_when.map(|when| div().flex_none().child(when)))
+                    .children(line_chevron),
             ));
         }
         if !folded {

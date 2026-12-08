@@ -387,6 +387,14 @@ mod screenshot {
                 }
                 continue;
             }
+            // `size:name`: an element's width and height, as drawn last.
+            if let Some(name) = step.strip_prefix("size:") {
+                match crate::probe::get(name) {
+                    Some(bounds) => eprintln!("loomfox: size {name} {:.0}x{:.0}", f32::from(bounds.size.width), f32::from(bounds.size.height)),
+                    None => eprintln!("loomfox: size {name} none"),
+                }
+                continue;
+            }
             if let Some(prefix) = step.strip_prefix("list:") {
                 eprintln!("loomfox: elements {:?}", crate::probe::names(prefix));
                 continue;
