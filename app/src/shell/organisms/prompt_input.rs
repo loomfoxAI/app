@@ -41,7 +41,8 @@ pub(in crate::shell) type Remove = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 /// What a prompt box does when used. Each gets the window and app; `remove` gets the index of
 /// the file to drop.
 pub(in crate::shell) struct PromptActions {
-    pub attach: Action,
+    /// Attach files; a box without it has no + button.
+    pub attach: Option<Action>,
     pub remove: Remove,
     pub send: Action,
 }
@@ -107,14 +108,18 @@ pub(in crate::shell) fn prompt_input(
     });
     let has_files = !input.files.is_empty();
 
-    let attach = actions.attach.clone();
-    let attach = Button::new((id, 1usize), "")
-        .variant(ButtonVariant::Outline)
-        .size(ButtonSize::Md)
-        .icon_only()
-        .rounded_full()
-        .leading(icon(PLUS).size(px(16.0)).text_color(muted_fg))
-        .on_click(move |_, window, cx| attach(window, cx));
+    let attach = actions.attach.clone().map(|attach| {
+        probed(
+            format!("{id}-attach"),
+            Button::new((id, 1usize), "")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Md)
+                .icon_only()
+                .rounded_full()
+                .leading(icon(PLUS).size(px(16.0)).text_color(muted_fg))
+                .on_click(move |_, window, cx| attach(window, cx)),
+        )
+    });
     let mic = Tooltip::new((id, 2usize), "Voice comes later").trigger(
         div().child(
             Button::new((id, 3usize), "")
@@ -178,7 +183,7 @@ pub(in crate::shell) fn prompt_input(
                 .px(px(10.0))
                 .pt(px(6.0))
                 .pb_2()
-                .child(probed(format!("{id}-attach"), attach))
+                .children(attach)
                 .child(div().flex_1())
                 .children(who)
                 .child(probed(format!("{id}-mic"), mic))

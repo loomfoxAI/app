@@ -770,7 +770,20 @@ impl Shell {
             }
             let thread = replies(&post.id);
             let open = self.ch.thread.as_deref() == Some(post.id.as_str());
-            let footer = (!thread.is_empty()).then(|| {
+            // Under a post asking the lead for something that reads like a workflow.
+            let draft_chip = crate::shell::organisms::workflow_chat::asks_for_a_workflow(company, post).then(|| {
+                let (channel, text) = (item.name.clone(), post.text.clone());
+                probed(
+                    format!("ch-draft-{ix}"),
+                    Button::new(("ch-draft", ix), "Draft a workflow").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.draft_from_post(channel.clone(), text.clone(), window, cx);
+                        },
+                    )),
+                )
+            });
+            let replies_line = (!thread.is_empty()).then(|| {
                 let last = thread.last().and_then(|reply| loomfox_core::time::parse_rfc3339(&reply.ts)).unwrap_or(when);
                 let id = post.id.clone();
                 probed(
@@ -790,10 +803,13 @@ impl Shell {
                         .child(div().text_color(theme.muted_foreground).child(format!("last {} ago", ago(last, now))))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ch.thread = Some(id.clone());
+                            this.direct.side = None;
                             cx.notify();
                         })),
                 )
             });
+            let footer = (draft_chip.is_some() || replies_line.is_some())
+                .then(|| div().flex().flex_col().gap_1().children(replies_line).children(draft_chip.map(|chip| div().mt_1().child(chip))).into_any_element());
             body.push(self.post_row(company, post, ix, open, &known, footer, theme, cx));
         }
         if body.is_empty() {
@@ -825,10 +841,11 @@ impl Shell {
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
                     .child(self.channel_composer(company, false, &format!("Message #{}", item.name), theme, cx)),
             );
-        let panel = self.ch.thread.clone().and_then(|root| {
+        let side = self.direct.side.as_deref().filter(|side| *side == name).and_then(|_| self.direct_side_panel(company, theme, cx));
+        let panel = side.or_else(|| self.ch.thread.clone().and_then(|root| {
             let first = posts.iter().find(|post| post.id == root)?;
             Some(self.thread_panel(company, item, first, &replies(&root), &known, theme, cx))
-        });
+        }));
         div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
     }
 

@@ -31,3 +31,5 @@ pub(super) mod workflow_chart;
 pub(super) mod workflow_dry_run;
 pub(super) mod workflow_editor;
 pub(super) mod workflow_runs;
+pub(super) mod approval_review;
+pub(super) mod workflow_chat;

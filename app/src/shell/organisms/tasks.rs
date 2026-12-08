@@ -1243,7 +1243,7 @@ impl Shell {
     }
 
     /// Review changes: a diff tab with the task's changes against its base.
-    fn review_changes(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn review_changes(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, row, _)) = self.task_parts(&path) else { return };
         let Some(info) = row.task.clone() else { return };
         let item = task_of(&row, &info);

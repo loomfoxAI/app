@@ -505,7 +505,7 @@ impl Shell {
             _ => "",
         };
         format!(
-            "{{steps:{},sel:{:?},list:{},who:{},files:{},busy:{},by:{},dry:{},runs:{}}}",
+            "{{steps:{},sel:{:?},list:{},who:{},files:{},busy:{},by:{},dry:{},runs:{},dm:{}}}",
             draft.steps.len(),
             self.wf.selected,
             self.wf.list_view,
@@ -522,7 +522,8 @@ impl Shell {
             self.current_company()
                 .and_then(|company| company.workflow_runs.get(&draft.id))
                 .map(|runs| runs.iter().map(|run| format!("{:?}@{}", run.status, run.step)).collect::<Vec<_>>().join("|"))
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            self.dm_state()
         )
     }
 
@@ -738,8 +739,8 @@ impl Shell {
                     .flex_col()
                     .gap_3()
                     .pb_4()
-                    .children(self.wf_dry_box(theme, cx).map(|dry| div().flex_none().child(dry)))
-                    .children(self.wf_runs_card(company, theme, cx).map(|runs| div().flex_none().child(runs)))
+                    .children(self.wf_dry_box(theme, cx).map(|dry| div().flex_none().w_full().min_w_0().child(dry)))
+                    .children(self.wf_runs_card(company, theme, cx).map(|runs| div().flex_none().w_full().min_w_0().child(runs)))
                     .child(div().flex_none().child(self.wf_describe_box(theme, cx)))
                     .child(div().flex_none().child(self.wf_step_editor(company, theme, cx)))
                     .child(div().flex_none().child(self.wf_steps_card(company, theme, cx)))
@@ -762,9 +763,9 @@ impl Shell {
         let entity = cx.entity().downgrade();
         let (attach, remove, send) = (entity.clone(), entity.clone(), entity);
         let actions = PromptActions {
-            attach: Rc::new(move |_, cx| {
+            attach: Some(Rc::new(move |_, cx| {
                 let _ = attach.update(cx, |this, cx| this.wf_attach(cx));
-            }),
+            })),
             remove: Rc::new(move |ix, _, cx| {
                 let _ = remove.update(cx, |this, cx| {
                     if ix < this.wf.describe.files.len() {

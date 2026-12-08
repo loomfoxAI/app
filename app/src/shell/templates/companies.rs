@@ -193,6 +193,8 @@ pub(in crate::shell) enum Page {
     Channel(String),
     /// Your notes (Direct › You).
     Notes,
+    /// Your conversation with the lead about a workflow (Direct › the lead), by worker id.
+    Direct(String),
 }
 
 /// What the Needs you inbox lists.
@@ -234,6 +236,8 @@ pub(in crate::shell) struct CompaniesUi {
     pub stop: Option<RunView>,
     /// Request changes: the approval and its note.
     pub changes: Option<(u32, Entity<TextInput>)>,
+    /// What the open workflow approval's run changed.
+    pub review: Option<(u32, crate::shell::organisms::approval_review::Review)>,
     /// Answering a message to you: the message and the answer being written.
     pub answer: Option<(loomfox_core::mail::Mail, Entity<TextInput>)>,
     /// The last action's error, shown on the page.
@@ -399,6 +403,7 @@ impl Shell {
             Page::Task => self.task_page(company, theme, window, cx),
             Page::Channel(name) => self.channel_page(company, name, theme, cx),
             Page::Notes => self.notes_page(company, theme, cx),
+            Page::Direct(fox) => self.direct_page(company, fox, theme, cx),
         };
         div()
             .flex_1()
@@ -418,6 +423,9 @@ impl Shell {
     }
 
     pub(in crate::shell) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        if let Page::Approval(n) = page {
+            self.load_review(n, cx);
+        }
         self.co.page = page;
         self.co.error = None;
         self.co.reports_menu = None;
@@ -534,6 +542,7 @@ impl Shell {
                         .children(channels)
                         .child(section("Direct"))
                         .child(self.notes_row(theme, cx))
+                        .children(self.direct_row(company, theme, cx))
                         .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
                         .child(section("Company"))
                         .child(nav("workers", "Workers".into(), Page::Workers, None, cx))

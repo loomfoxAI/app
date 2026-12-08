@@ -35,11 +35,7 @@ pub(in crate::shell) struct Lead {
 impl Shell {
     pub(in crate::shell) fn wf_lead(&self) -> Result<Lead, String> {
         let company = self.current_company().ok_or("Open a company first.")?;
-        let hired = || company.profiles.iter().filter(|fox| !fox.pending);
-        let lead = hired()
-            .find(|fox| fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo")))
-            .or_else(|| hired().find(|fox| fox.reports_to == loomfox_core::fox::GOD))
-            .ok_or("A dry run is done by your lead worker. Hire one first.")?;
+        let lead = crate::shell::organisms::workflow_chat::lead_of(company).ok_or("A dry run is done by your lead worker. Hire one first.")?;
         let agent = if lead.agent.is_empty() { "claude".to_string() } else { lead.agent.clone() };
         let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", lead.name))?;
         Ok(Lead { name: lead.name.clone(), agent, command: spec.command.clone() })
@@ -153,7 +149,10 @@ impl Shell {
                     let title = self.wf.draft.steps.get(ix).map(|step| step.title.clone()).unwrap_or_default();
                     probed(
                         format!("wf-dry-step-{ix}"),
+                        // Full width and allowed to shrink, so a long line wraps inside the panel.
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .gap_3()
                             .child(step_number(ix + 1, false, 20.0, mono.clone()))
@@ -165,11 +164,12 @@ impl Shell {
                                     .flex_col()
                                     .gap_0p5()
                                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
-                                    .child(div().text_sm().text_color(theme.muted_foreground).child(would.clone())),
+                                    .child(div().w_full().text_sm().text_color(theme.muted_foreground).child(would.clone())),
                             ),
                     )
                 });
                 panel(theme)
+                    .w_full()
                     .border_color(brand::fox_orange())
                     .child(head(format!("Dry run · {who}"), Some(cost)))
                     .children(rows)

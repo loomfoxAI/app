@@ -3,6 +3,7 @@
 
 pub(super) mod channels;
 pub(super) mod companies_pages;
+pub(super) mod direct;
 pub(super) mod company_home;
 pub(super) mod hire_page;
 pub(super) mod new_company;

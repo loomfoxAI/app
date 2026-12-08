@@ -46,6 +46,7 @@ pub mod time;
 pub mod usage;
 pub mod worker;
 pub mod workflow;
+pub mod workflow_chat;
 pub mod workflow_run;
 
 use std::io;

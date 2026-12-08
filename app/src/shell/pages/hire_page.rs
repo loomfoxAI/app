@@ -203,15 +203,7 @@ impl Shell {
     pub(in crate::shell) fn hire_writer(&self) -> Result<Writer, String> {
         let company = self.current_company().ok_or("Open a company first.")?;
         if let Some(ceo) = company.profiles.iter().find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo"))) {
-            let agent = if ceo.agent.is_empty() { "claude".to_string() } else { ceo.agent.clone() };
-            let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", ceo.name))?;
-            return Ok(Writer {
-                who: ceo.name.clone(),
-                agent,
-                command: spec.command.clone(),
-                model: worker::model(&company.path, &ceo.id),
-                system: worker::settings(&company.path, &ceo.id).map(|s| s.instructions).unwrap_or_default(),
-            });
+            return self.writer_for(&company.path, ceo);
         }
         let installed = self.installed_agents();
         let spec = installed
@@ -223,6 +215,19 @@ impl Shell {
         Ok(Writer { who: spec.name.clone(), agent: spec.id.clone(), command: spec.command.clone(), model: String::new(), system: String::new() })
     }
 
+    /// `fox` as the writer: its agent, model and instructions.
+    pub(in crate::shell) fn writer_for(&self, company: &std::path::Path, fox: &crate::data::FoxView) -> Result<Writer, String> {
+        let agent = if fox.agent.is_empty() { "claude".to_string() } else { fox.agent.clone() };
+        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", fox.name))?;
+        Ok(Writer {
+            who: fox.name.clone(),
+            agent,
+            command: spec.command.clone(),
+            model: worker::model(company, &fox.id),
+            system: worker::settings(company, &fox.id).map(|s| s.instructions).unwrap_or_default(),
+        })
+    }
+
     /// Starts one call to the writer ([`Shell::hire_writer`]) off the UI thread: who it is, and
     /// its reply to come.
     pub(in crate::shell) fn ask_writer(
@@ -231,6 +236,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> Result<(String, gpui::Task<Result<String, String>>), String> {
         let writer = self.hire_writer()?;
+        Self::ask_as(writer, prompt, cx)
+    }
+
+    /// Starts one no-tools call to `writer` off the UI thread: who it is, and its reply to come.
+    pub(in crate::shell) fn ask_as(
+        writer: Writer,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(String, gpui::Task<Result<String, String>>), String> {
         let args = hire::one_shot_args(&writer.agent, &writer.model, &writer.system)?;
         let prompt = hire::full_prompt(&writer.agent, &writer.system, &prompt);
         let scratch = hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));

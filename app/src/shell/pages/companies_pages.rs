@@ -396,6 +396,7 @@ impl Shell {
                 ))
                 .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                 .child(details)
+                .children(self.review_line(item, theme, cx))
                 .child(actions),
         )
     }
