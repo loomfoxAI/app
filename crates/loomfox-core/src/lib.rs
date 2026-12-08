@@ -45,6 +45,7 @@ pub mod task;
 pub mod time;
 pub mod usage;
 pub mod worker;
+pub mod workflow;
 
 use std::io;
 use std::path::{Path, PathBuf};

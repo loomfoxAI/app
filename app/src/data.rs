@@ -44,6 +44,8 @@ pub struct CompanyView {
     /// Each live run's worker and task title, by its session file: whose face its agent row
     /// shows and what it reads as.
     pub runs: HashMap<PathBuf, RunFace>,
+    /// `workflows/*/workflow.toml`, by name.
+    pub workflows: Vec<loomfox_core::workflow::Workflow>,
 }
 
 /// Whose run a session is and what it is on.
@@ -480,6 +482,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         .collect();
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
+    let company_path = company.path.clone();
     CompanyView {
         initials: company.initials(),
         icon: company.icon(),
@@ -495,6 +498,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         channels,
         origins,
         runs,
+        workflows: loomfox_core::workflow::list(&company_path),
     }
 }
 

@@ -1,0 +1,599 @@
+//! Workflows: a company's standing routines, such as "every Monday, read last week's feedback,
+//! pick the top complaint, fix it, and let me approve it before it goes live".
+//!
+//! A workflow is `companies/{co}/workflows/{id}/workflow.toml`: a name, when it runs, a budget
+//! for each run, where it works (a project and a channel, both optional) and its steps in order.
+//! A step's number is its place in the list, so reordering can't leave a gap. Each step has a
+//! title, a rule (what to do, in the user's words) and who does it: one worker, one of several
+//! workers chosen by a rule ("by where the fix is"), or you (an approval).
+//!
+//! Times are local wall-clock `HH:MM`: "Mondays 09:00" means 09:00 where the Mac is.
+//!
+//! "Generate" drafts a workflow from a few sentences the way the Hire page drafts a worker: one
+//! agent call with no tools ([`crate::hire`]) answers with a JSON object, read by [`parse_draft`].
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{Company, write_atomic};
+
+/// The folder of a company's workflows.
+pub fn root(company: &Path) -> PathBuf {
+    company.join("workflows")
+}
+
+pub const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+
+/// When a workflow runs. Times are local `HH:MM`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum When {
+    Weekly { day: String, time: String },
+    Daily { time: String },
+    #[default]
+    Manual,
+}
+
+impl When {
+    /// "Mondays 09:00", "Daily 09:00", "Only when you run it".
+    pub fn label(&self) -> String {
+        match self {
+            When::Weekly { day, time } => {
+                let mut day = day.clone();
+                if let Some(first) = day.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                format!("{day}s {time}")
+            },
+            When::Daily { time } => format!("Daily {time}"),
+            When::Manual => "Only when you run it".into(),
+        }
+    }
+}
+
+/// Who does a step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Who {
+    /// One worker, by id.
+    Worker { id: String },
+    /// One of `options` (worker ids), the one `rule` picks; the step before names it.
+    ByWhere { options: Vec<String>, rule: String },
+    /// You: the run waits for your approval.
+    You,
+}
+
+impl Who {
+    /// The workers it may go to.
+    pub fn workers(&self) -> Vec<&str> {
+        match self {
+            Who::Worker { id } => vec![id.as_str()],
+            Who::ByWhere { options, .. } => options.iter().map(String::as_str).collect(),
+            Who::You => Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub title: String,
+    #[serde(default)]
+    pub rule: String,
+    pub who: Who,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorksIn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Workflow {
+    /// The folder name; empty for a draft not saved yet.
+    #[serde(skip)]
+    pub id: String,
+    pub name: String,
+    /// Dollars a run may spend.
+    pub budget_per_run: f64,
+    #[serde(default)]
+    pub created: String,
+    #[serde(default)]
+    pub updated: String,
+    #[serde(default)]
+    pub when: When,
+    #[serde(default)]
+    pub works_in: WorksIn,
+    #[serde(default, rename = "step")]
+    pub steps: Vec<Step>,
+}
+
+impl Workflow {
+    /// The workers it uses, in step order, each once.
+    pub fn workers(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        for id in self.steps.iter().flat_map(|step| step.who.workers()) {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    }
+
+    /// Whether a step waits for you.
+    pub fn asks_you(&self) -> bool {
+        self.steps.iter().any(|step| step.who == Who::You)
+    }
+
+    /// "4 steps · 3 workers and you".
+    pub fn summary(&self) -> String {
+        let steps = match self.steps.len() {
+            1 => "1 step".to_string(),
+            n => format!("{n} steps"),
+        };
+        let workers = match self.workers().len() {
+            0 => String::new(),
+            1 => "1 worker".to_string(),
+            n => format!("{n} workers"),
+        };
+        let who = match (workers.is_empty(), self.asks_you()) {
+            (true, true) => "you".to_string(),
+            (true, false) => "no one yet".to_string(),
+            (false, true) => format!("{workers} and you"),
+            (false, false) => workers,
+        };
+        format!("{steps} · {who}")
+    }
+
+    pub fn dir(&self, company: &Path) -> PathBuf {
+        root(company).join(&self.id)
+    }
+}
+
+/// What a workflow may name: the company's workers, projects and channels.
+#[derive(Clone, Debug, Default)]
+pub struct Offer {
+    pub company: String,
+    /// Hired workers: `(id, name, role)`.
+    pub workers: Vec<(String, String, String)>,
+    pub projects: Vec<String>,
+    pub channels: Vec<String>,
+}
+
+impl Offer {
+    /// What `company` has now.
+    pub fn of(company: &Company) -> Offer {
+        Offer {
+            company: company.name.clone(),
+            workers: company
+                .foxes()
+                .into_iter()
+                .filter(|fox| !fox.pending)
+                .map(|fox| (fox.id, fox.name, fox.role.unwrap_or_default()))
+                .collect(),
+            projects: company.projects().into_iter().map(|project| project.id).collect(),
+            channels: crate::channel::list(&company.path).into_iter().map(|channel| channel.name).collect(),
+        }
+    }
+
+    fn has_worker(&self, id: &str) -> bool {
+        self.workers.iter().any(|(known, _, _)| known == id)
+    }
+
+    /// A worker's id from its id or its name (any case).
+    fn worker_id(&self, text: &str) -> Option<String> {
+        let text = text.trim();
+        self.workers
+            .iter()
+            .find(|(id, name, _)| id == text || name.eq_ignore_ascii_case(text) || id.eq_ignore_ascii_case(text))
+            .map(|(id, _, _)| id.clone())
+    }
+}
+
+/// Whether `time` is a 24-hour `HH:MM`.
+pub fn valid_time(time: &str) -> bool {
+    let Some((h, m)) = time.split_once(':') else { return false };
+    h.len() == 2 && m.len() == 2 && h.parse::<u8>().is_ok_and(|h| h < 24) && m.parse::<u8>().is_ok_and(|m| m < 60)
+}
+
+/// Checks a workflow against what `offer` has. The first problem, in plain words, naming the
+/// step by its number.
+pub fn validate(workflow: &Workflow, offer: &Offer) -> Result<(), String> {
+    if workflow.name.trim().is_empty() {
+        return Err("Give the workflow a name.".into());
+    }
+    if !(workflow.budget_per_run.is_finite() && workflow.budget_per_run > 0.0) {
+        return Err("Set a budget per run above $0.".into());
+    }
+    match &workflow.when {
+        When::Weekly { day, time } => {
+            if !DAYS.contains(&day.as_str()) {
+                return Err(format!("\"{day}\" isn't a day of the week."));
+            }
+            if !valid_time(time) {
+                return Err(format!("\"{time}\" isn't a time like 09:00."));
+            }
+        },
+        When::Daily { time } if !valid_time(time) => return Err(format!("\"{time}\" isn't a time like 09:00.")),
+        _ => {},
+    }
+    if workflow.steps.is_empty() {
+        return Err("Add at least one step.".into());
+    }
+    for (ix, step) in workflow.steps.iter().enumerate() {
+        let n = ix + 1;
+        if step.title.trim().is_empty() {
+            return Err(format!("Step {n} needs a title."));
+        }
+        match &step.who {
+            Who::Worker { id } if !offer.has_worker(id) => {
+                return Err(format!("Step {n} goes to {id}, who isn't a worker here."));
+            },
+            Who::ByWhere { options, rule } => {
+                if options.len() < 2 {
+                    return Err(format!("Step {n} needs two or more workers to choose from."));
+                }
+                if let Some(id) = options.iter().find(|id| !offer.has_worker(id)) {
+                    return Err(format!("Step {n} can go to {id}, who isn't a worker here."));
+                }
+                if rule.trim().is_empty() {
+                    return Err(format!("Step {n} needs a rule for choosing who does it."));
+                }
+            },
+            _ => {},
+        }
+    }
+    if let Some(project) = &workflow.works_in.project
+        && !offer.projects.contains(project)
+    {
+        return Err(format!("There is no project {project}."));
+    }
+    if let Some(channel) = &workflow.works_in.channel
+        && !offer.channels.contains(channel)
+    {
+        return Err(format!("There is no channel #{channel}."));
+    }
+    Ok(())
+}
+
+/// The company's workflows, by name.
+pub fn list(company: &Path) -> Vec<Workflow> {
+    let mut out: Vec<Workflow> =
+        crate::list_dir(&root(company)).into_iter().filter(|entry| entry.is_dir).filter_map(|entry| load(company, &entry.name).ok()).collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    out
+}
+
+/// Workflow `id`.
+pub fn load(company: &Path, id: &str) -> Result<Workflow, String> {
+    if crate::fox::slug_or(id, "") != id {
+        return Err(format!("There is no workflow {id}."));
+    }
+    let path = root(company).join(id).join("workflow.toml");
+    let text = std::fs::read_to_string(&path).map_err(|_| format!("There is no workflow {id}."))?;
+    let mut workflow: Workflow = toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    workflow.id = id.to_string();
+    Ok(workflow)
+}
+
+/// The file text for `workflow`.
+pub fn to_toml(workflow: &Workflow) -> Result<String, String> {
+    toml::to_string(workflow).map_err(|error| error.to_string())
+}
+
+/// Saves a new workflow (checked against the company) under an id made from its name.
+pub fn create(company: &Company, workflow: &Workflow) -> Result<Workflow, String> {
+    validate(workflow, &Offer::of(company))?;
+    let taken: Vec<String> = crate::list_dir(&root(&company.path)).into_iter().map(|entry| entry.name).collect();
+    let id = crate::fox::unique_id(&crate::fox::slug_or(&workflow.name, "workflow"), &taken);
+    let now = crate::time::now();
+    let workflow = Workflow { id, created: now.clone(), updated: now, ..workflow.clone() };
+    write(&company.path, &workflow)?;
+    Ok(workflow)
+}
+
+/// Saves changes to a workflow that exists (checked against the company).
+pub fn save(company: &Company, workflow: &Workflow) -> Result<Workflow, String> {
+    let old = load(&company.path, &workflow.id)?;
+    validate(workflow, &Offer::of(company))?;
+    let workflow = Workflow { created: old.created, updated: crate::time::now(), ..workflow.clone() };
+    write(&company.path, &workflow)?;
+    Ok(workflow)
+}
+
+fn write(company: &Path, workflow: &Workflow) -> Result<(), String> {
+    let dir = workflow.dir(company);
+    std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let path = dir.join("workflow.toml");
+    write_atomic(&path, to_toml(workflow)?.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Moves workflow `id`'s folder (and its runs) to `trash`.
+pub fn delete(company: &Path, id: &str, trash: &Path) -> Result<(), String> {
+    let workflow = load(company, id)?;
+    let dir = workflow.dir(company);
+    std::fs::create_dir_all(trash).map_err(|error| format!("{}: {error}", trash.display()))?;
+    let taken: Vec<String> = crate::list_dir(trash).into_iter().map(|entry| entry.name).collect();
+    let target = trash.join(crate::fox::unique_id(&format!("workflow-{id}"), &taken));
+    std::fs::rename(&dir, &target).map_err(|error| format!("Could not move {} to the Trash: {error}", dir.display()))
+}
+
+/// The most of one attached file sent with a description, and of all of them.
+const MAX_FILE: usize = 20_000;
+const MAX_FILES: usize = 60_000;
+const MAX_DESCRIPTION: usize = 4_000;
+
+/// Attached files as the prompt carries them (the agent has no tools to open them): each
+/// file's name and text, cut to fit. A file that isn't text is refused.
+pub fn attachments(paths: &[PathBuf]) -> Result<String, String> {
+    let mut out = String::new();
+    for path in paths {
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let bytes = std::fs::read(path).map_err(|error| format!("Couldn't read {name}: {error}"))?;
+        let text = String::from_utf8(bytes).ok().filter(|text| !text.contains('\0')).ok_or(format!("{name} isn't a text file."))?;
+        let room = MAX_FILES.saturating_sub(out.len()).min(MAX_FILE);
+        let cut: String = text.chars().take(room).collect();
+        let more = if cut.len() < text.len() { "\n[… the rest was cut]" } else { "" };
+        out.push_str(&format!("<file name=\"{name}\">\n{cut}{more}\n</file>\n"));
+    }
+    Ok(out)
+}
+
+/// The prompt for "Generate": a workflow from `description` (and attached `files`, as
+/// [`attachments`] gives them), naming only what `offer` has.
+pub fn draft_prompt(description: &str, files: &str, offer: &Offer) -> String {
+    let workers = if offer.workers.is_empty() {
+        "(none)".to_string()
+    } else {
+        offer
+            .workers
+            .iter()
+            .map(|(id, name, role)| if role.is_empty() { format!("{id} ({name})") } else { format!("{id} ({name}, {role})") })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let list = |items: &[String]| if items.is_empty() { "(none)".to_string() } else { items.join(", ") };
+    let description: String = description.trim().chars().take(MAX_DESCRIPTION).collect();
+    let files = if files.is_empty() { String::new() } else { format!("Files the user attached:\n{files}\n") };
+    format!(
+        "You are drafting a workflow (a routine run by AI workers, step by step) for the company {company}.\n\
+         The user described it:\n\n<description>\n{description}\n</description>\n\n{files}\
+         Reply with one JSON object and nothing else, with these keys:\n\
+         - \"name\": a short name, a few words\n\
+         - \"when\": {{\"kind\": \"weekly\", \"day\": one of {days}, \"time\": \"HH:MM\"}}, or {{\"kind\": \"daily\", \"time\": \"HH:MM\"}}, or {{\"kind\": \"manual\"}}\n\
+         - \"budget_per_run\": dollars one run may spend, a whole number\n\
+         - \"steps\": a list, in order, of {{\"title\": a few words, \"rule\": what to do and when to stop, \"who\": ...}} where \"who\" is \
+           {{\"kind\": \"worker\", \"id\": a worker id}}, or {{\"kind\": \"by_where\", \"options\": [two or more worker ids], \"rule\": how the step before picks one}}, \
+           or {{\"kind\": \"you\"}} for a step where the user approves before anything goes further\n\
+         - \"project\": one of {projects}, or \"\"\n\
+         - \"channel\": one of {channels}, or \"\"\n\n\
+         Workers (id, then name and role): {workers}\n",
+        company = offer.company,
+        days = DAYS.join(", "),
+        projects = list(&offer.projects),
+        channels = list(&offer.channels),
+    )
+}
+
+#[derive(Deserialize)]
+struct RawDraft {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    when: Option<serde_json::Value>,
+    #[serde(default)]
+    budget_per_run: Option<f64>,
+    #[serde(default)]
+    steps: Vec<RawStep>,
+    #[serde(default)]
+    project: String,
+    #[serde(default)]
+    channel: String,
+}
+
+#[derive(Deserialize)]
+struct RawStep {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    rule: String,
+    who: serde_json::Value,
+}
+
+/// Reads an agent's reply as a draft: the first JSON object in it, with workers named by id or
+/// name, checked with [`validate`]. The error is the reason, for "Couldn't draft that: …".
+pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Workflow, String> {
+    const UNREADABLE: &str = "the reply wasn't a workflow";
+    let start = reply.find('{').ok_or(UNREADABLE)?;
+    let end = reply.rfind('}').filter(|end| *end > start).ok_or(UNREADABLE)?;
+    let raw: RawDraft = serde_json::from_str(&reply[start..=end]).map_err(|_| UNREADABLE.to_string())?;
+    let when = match raw.when {
+        None => When::Manual,
+        Some(value) => serde_json::from_value::<When>(value).map_err(|_| "it gave no schedule I can read".to_string())?,
+    };
+    let when = match when {
+        When::Weekly { day, time } => When::Weekly { day: day.trim().to_lowercase(), time: time.trim().to_string() },
+        When::Daily { time } => When::Daily { time: time.trim().to_string() },
+        When::Manual => When::Manual,
+    };
+    let mut steps = Vec::new();
+    for (ix, raw_step) in raw.steps.into_iter().enumerate() {
+        let n = ix + 1;
+        let who: Who = serde_json::from_value(raw_step.who).map_err(|_| format!("step {n} doesn't say who does it"))?;
+        let worker = |text: &str| offer.worker_id(text).ok_or_else(|| format!("step {n} names {}, who isn't a worker here", text.trim()));
+        let who = match who {
+            Who::Worker { id } => Who::Worker { id: worker(&id)? },
+            Who::ByWhere { options, rule } => Who::ByWhere {
+                options: options.iter().map(|id| worker(id)).collect::<Result<Vec<_>, _>>()?,
+                rule: rule.trim().to_string(),
+            },
+            Who::You => Who::You,
+        };
+        steps.push(Step { title: raw_step.title.trim().chars().take(80).collect(), rule: raw_step.rule.trim().to_string(), who });
+    }
+    let some = |text: String| Some(text.trim().trim_start_matches('#').to_string()).filter(|text| !text.is_empty());
+    let workflow = Workflow {
+        name: raw.name.trim().chars().take(80).collect(),
+        budget_per_run: raw.budget_per_run.unwrap_or(0.0),
+        when,
+        works_in: WorksIn { project: some(raw.project), channel: some(raw.channel) },
+        steps,
+        ..Workflow::default()
+    };
+    validate(&workflow, offer).map_err(|reason| {
+        let mut reason = reason.trim_end_matches('.').to_string();
+        if let Some(first) = reason.get_mut(..1) {
+            first.make_ascii_lowercase();
+        }
+        reason
+    })?;
+    Ok(workflow)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer() -> Offer {
+        Offer {
+            company: "Kitsune".into(),
+            workers: vec![
+                ("morgan".into(), "Morgan".into(), "ceo".into()),
+                ("fern".into(), "Fern".into(), "backend".into()),
+                ("wren".into(), "Wren".into(), "frontend".into()),
+            ],
+            projects: vec!["shop-site".into()],
+            channels: vec!["shop-launch".into()],
+        }
+    }
+
+    fn weekly() -> Workflow {
+        Workflow {
+            name: "Weekly top complaint".into(),
+            budget_per_run: 10.0,
+            when: When::Weekly { day: "monday".into(), time: "09:00".into() },
+            works_in: WorksIn { project: Some("shop-site".into()), channel: Some("shop-launch".into()) },
+            steps: vec![
+                Step { title: "Read orders and emails".into(), rule: "Last week's.".into(), who: Who::Worker { id: "morgan".into() } },
+                Step {
+                    title: "Fix it if small".into(),
+                    rule: "Under a day, \"else\" file it.\nNo more.".into(),
+                    who: Who::ByWhere { options: vec!["fern".into(), "wren".into()], rule: "By where the fix is".into() },
+                },
+                Step { title: "Approve before live".into(), rule: String::new(), who: Who::You },
+            ],
+            ..Workflow::default()
+        }
+    }
+
+    #[test]
+    fn a_workflow_round_trips_through_its_file() {
+        let workflow = weekly();
+        let text = to_toml(&workflow).unwrap();
+        assert!(text.contains("[when]\nkind = \"weekly\""), "{text}");
+        assert!(text.contains("[[step]]"), "{text}");
+        let back: Workflow = toml::from_str(&text).unwrap();
+        assert_eq!(back, workflow);
+        assert_eq!(workflow.summary(), "3 steps · 3 workers and you");
+        assert_eq!(workflow.when.label(), "Mondays 09:00");
+        assert_eq!(When::Daily { time: "07:30".into() }.label(), "Daily 07:30");
+    }
+
+    #[test]
+    fn validation_names_the_first_problem_by_step_number() {
+        let offer = offer();
+        assert_eq!(validate(&weekly(), &offer), Ok(()));
+        let with = |edit: &dyn Fn(&mut Workflow)| {
+            let mut workflow = weekly();
+            edit(&mut workflow);
+            validate(&workflow, &offer).unwrap_err()
+        };
+        assert_eq!(with(&|w| w.budget_per_run = 0.0), "Set a budget per run above $0.");
+        assert_eq!(with(&|w| w.budget_per_run = f64::NAN), "Set a budget per run above $0.");
+        assert_eq!(with(&|w| w.steps.clear()), "Add at least one step.");
+        assert_eq!(with(&|w| w.steps[0].who = Who::Worker { id: "ivy".into() }), "Step 1 goes to ivy, who isn't a worker here.");
+        assert_eq!(
+            with(&|w| w.steps[1].who = Who::ByWhere { options: vec!["fern".into()], rule: "x".into() }),
+            "Step 2 needs two or more workers to choose from."
+        );
+        assert_eq!(
+            with(&|w| w.steps[1].who = Who::ByWhere { options: vec!["fern".into(), "wren".into()], rule: " ".into() }),
+            "Step 2 needs a rule for choosing who does it."
+        );
+        assert_eq!(with(&|w| w.when = When::Daily { time: "25:00".into() }), "\"25:00\" isn't a time like 09:00.");
+        assert_eq!(with(&|w| w.when = When::Weekly { day: "funday".into(), time: "09:00".into() }), "\"funday\" isn't a day of the week.");
+        assert_eq!(with(&|w| w.works_in.project = Some("nope".into())), "There is no project nope.");
+        assert_eq!(with(&|w| w.works_in.channel = Some("nope".into())), "There is no channel #nope.");
+    }
+
+    #[test]
+    fn create_list_save_and_delete_in_a_company() {
+        let root = crate::fixture::loomfox();
+        let company = Company::open(&root.path().join(crate::fixture::KS)).unwrap();
+        let mut workflow = Workflow {
+            name: "Weekly review".into(),
+            budget_per_run: 5.0,
+            steps: vec![
+                Step { title: "Review".into(), rule: String::new(), who: Who::Worker { id: "ren".into() } },
+                Step { title: "Approve".into(), rule: String::new(), who: Who::You },
+            ],
+            ..Workflow::default()
+        };
+        // A pending or unknown worker is refused, and nothing is written.
+        let bad = Workflow { steps: vec![Step { title: "x".into(), rule: String::new(), who: Who::Worker { id: "ghost".into() } }], ..workflow.clone() };
+        assert!(create(&company, &bad).is_err());
+        assert!(list(&company.path).is_empty());
+        let made = create(&company, &workflow).unwrap();
+        assert_eq!(made.id, "weekly-review");
+        assert!(!made.created.is_empty() && made.created == made.updated);
+        let again = create(&company, &workflow).unwrap();
+        assert_eq!(again.id, "weekly-review-2");
+        assert_eq!(list(&company.path).iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["weekly-review", "weekly-review-2"]);
+        workflow = Workflow { id: made.id.clone(), budget_per_run: 7.0, ..made.clone() };
+        let saved = save(&company, &workflow).unwrap();
+        assert_eq!((saved.created.as_str(), load(&company.path, "weekly-review").unwrap().budget_per_run), (made.created.as_str(), 7.0));
+        assert!(load(&company.path, "../weekly-review").is_err());
+        let trash = root.path().join("trash");
+        delete(&company.path, "weekly-review", &trash).unwrap();
+        assert!(trash.join("workflow-weekly-review/workflow.toml").is_file());
+        assert_eq!(list(&company.path).len(), 1);
+    }
+
+    #[test]
+    fn a_draft_names_workers_by_id_or_name_and_says_why_it_fails() {
+        let offer = offer();
+        let reply = r##"Sure:
+{"name": "Weekly top complaint", "when": {"kind": "weekly", "day": "Monday", "time": "09:00"}, "budget_per_run": 10,
+ "steps": [{"title": "Read", "rule": "Last week", "who": {"kind": "worker", "id": "Morgan"}},
+           {"title": "Fix", "rule": "Small only", "who": {"kind": "by_where", "options": ["fern", "Wren"], "rule": "By where the fix is"}},
+           {"title": "Approve", "who": {"kind": "you"}}],
+ "project": "shop-site", "channel": "#shop-launch"}"##;
+        let draft = parse_draft(reply, &offer).unwrap();
+        assert_eq!(draft.when, When::Weekly { day: "monday".into(), time: "09:00".into() });
+        assert_eq!(draft.steps[0].who, Who::Worker { id: "morgan".into() });
+        assert_eq!(draft.steps[1].who.workers(), ["fern", "wren"]);
+        assert_eq!(draft.works_in.channel.as_deref(), Some("shop-launch"));
+        assert_eq!(parse_draft("no idea", &offer).unwrap_err(), "the reply wasn't a workflow");
+        let ghost = reply.replace("\"Morgan\"", "\"Ivy\"");
+        assert_eq!(parse_draft(&ghost, &offer).unwrap_err(), "step 1 names Ivy, who isn't a worker here");
+        let free = reply.replace("\"budget_per_run\": 10", "\"budget_per_run\": 0");
+        assert_eq!(parse_draft(&free, &offer).unwrap_err(), "set a budget per run above $0");
+    }
+
+    #[test]
+    fn attached_files_go_in_the_prompt_and_binaries_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let csv = dir.path().join("complaints.csv");
+        std::fs::write(&csv, "order,complaint\n1,late\n").unwrap();
+        let text = attachments(std::slice::from_ref(&csv)).unwrap();
+        assert!(text.contains("<file name=\"complaints.csv\">\norder,complaint\n1,late\n"), "{text}");
+        let prompt = draft_prompt("Every Monday", &text, &offer());
+        assert!(prompt.contains("1,late") && prompt.contains("fern (Fern, backend)") && prompt.contains("shop-site"), "{prompt}");
+        let png = dir.path().join("a.png");
+        std::fs::write(&png, [0x89, b'P', b'N', b'G', 0, 1]).unwrap();
+        assert_eq!(attachments(&[png]).unwrap_err(), "a.png isn't a text file.");
+    }
+}

@@ -1,0 +1,500 @@
+//! The New workflow page's left side: the draft's steps on the org chart, or as a list.
+//!
+//! The chart is the org chart's tree ([`layout`]) with each worker's step numbers on its card;
+//! workers with no step are dimmed ("not in this workflow"), or hidden when Show whole company
+//! is off. Clicking a worker (or You) selects their step, or gives them a new one; "Add a step"
+//! picks anyone. The list shows the steps in order, and either list reorders by dragging.
+
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use loomfox_core::fox::GOD;
+use loomfox_core::workflow::Who;
+
+use crate::data::CompanyView;
+use crate::shell::Shell;
+use crate::shell::pages::onboarding::probed;
+use crate::shell::pages::org_chart::{GAP_X, Item, NODE_H, NODE_W, grid, hex, layout, line_color, node_bg, org_badge, waiting_color};
+use crate::shell::pages::workflows::who_label;
+use crate::tokens::brand;
+use crate::tokens::icons::{MINUS, PLUS, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::checkbox::Checkbox;
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::popover::Align;
+
+const MIN_SCALE: f32 = 0.3;
+const MAX_SCALE: f32 = 2.0;
+const ZOOM_STEP: f32 = 0.1;
+/// A step number's circle.
+const BADGE: f32 = 20.0;
+
+/// A step being dragged to a new place.
+#[derive(Clone)]
+pub(in crate::shell) struct StepDrag {
+    pub ix: usize,
+    pub title: String,
+}
+
+impl Render for StepDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(brand::fox_orange())
+            .bg(node_bg())
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(brand::cream())
+            .child(format!("{} · {}", self.ix + 1, self.title))
+    }
+}
+
+/// A step number in its circle; the selected step's is filled.
+pub(in crate::shell) fn step_number(n: usize, selected: bool, size: f32, mono: SharedString) -> Div {
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .border_1()
+        .border_color(brand::fox_orange())
+        .bg(if selected { brand::fox_orange() } else { hex(0x2a1a10) })
+        .font_family(mono)
+        .text_size(px(size * 0.55))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(if selected { hex(0x1a1410) } else { brand::apricot() })
+        .child(n.to_string())
+}
+
+impl Shell {
+    /// The left side: the view toggle, Show whole company, and the chart or the list.
+    pub(in crate::shell) fn workflow_left(&self, company: &CompanyView, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let toggle = |id: &'static str, label: &'static str, on: bool, list: bool, cx: &mut Context<Self>| {
+            probed(
+                id,
+                div()
+                    .id(id)
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .when(on, |this| this.bg(hex(0x2a2a2d)).text_color(theme.foreground))
+                    .when(!on, |this| this.text_color(theme.muted_foreground).hover(|this| this.text_color(theme.foreground)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.wf.list_view = list;
+                        cx.notify();
+                    })),
+            )
+        };
+        let whole = probed(
+            "wf-whole",
+            Checkbox::new("wf-whole", self.wf.whole_company).label("Show whole company").on_toggle({
+                let this = cx.entity().downgrade();
+                move |on, _, cx| {
+                    let on = *on;
+                    let _ = this.update(cx, |this, cx| {
+                        this.wf.whole_company = on;
+                        cx.notify();
+                    });
+                }
+            }),
+        );
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_3()
+            .child(
+                div()
+                    .flex()
+                    .p(px(3.0))
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(line_color())
+                    .bg(node_bg())
+                    .child(toggle("wf-view-chart", "Org chart", !self.wf.list_view, false, cx))
+                    .child(toggle("wf-view-list", "Step list", self.wf.list_view, true, cx)),
+            )
+            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(if self.wf.list_view {
+                "Draft · drag a step to reorder"
+            } else {
+                "Draft · click a worker to give them a step"
+            }))
+            .when(!self.wf.list_view, |this| this.child(div().flex_none().child(whole)));
+        let body = if self.wf.list_view { self.wf_step_list(company, theme, cx) } else { self.wf_chart(company, theme, window, cx) };
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .border_1()
+            .border_color(line_color())
+            .bg(hex(0x0b0b0c))
+            .overflow_hidden()
+            .child(bar)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn wf_chart(&self, company: &CompanyView, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let draft = &self.wf.draft;
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let taking: Vec<&str> = draft.workers();
+        let hired: Vec<_> = company.profiles.iter().filter(|fox| !fox.pending).collect();
+        let shown: Vec<_> = hired.iter().filter(|fox| self.wf.whole_company || taking.contains(&fox.id.as_str())).copied().collect();
+        let visible = |id: &str| shown.iter().any(|fox| fox.id == id);
+        // Who a shown worker hangs under: its manager, else the nearest one shown, else You.
+        let parent_of = |id: &str| {
+            let mut at = company.profile(id).map(|fox| fox.reports_to.clone()).unwrap_or_default();
+            let mut seen = std::collections::HashSet::new();
+            while at != GOD && !at.is_empty() && seen.insert(at.clone()) {
+                if visible(&at) {
+                    return Some(at);
+                }
+                at = company.profile(&at).map(|fox| fox.reports_to.clone()).unwrap_or_default();
+            }
+            None
+        };
+        let items: Vec<Item> = shown
+            .iter()
+            .map(|fox| Item { id: fox.id.clone(), parent: parent_of(&fox.id), loose: false, w: NODE_W, below: 0.0, dashed: false })
+            .collect();
+        let tree = layout(&items);
+        let scale = self.wf.scale.get();
+        let k = move |value: f32| px(value * scale);
+        let (view_w, _) = self.wf.view.get();
+        // Room below the tree for Add a step.
+        let width = tree.width.max(NODE_W + 2.0 * GAP_X);
+        let height = tree.height + NODE_H + 40.0;
+        let offset = ((view_w - width * scale) / 2.0).max(0.0);
+        let selected_who = self.wf.selected.and_then(|ix| draft.steps.get(ix)).map(|step| step.who.clone());
+        let numbers = |is: &dyn Fn(&Who) -> bool| -> Vec<usize> {
+            draft.steps.iter().enumerate().filter(|(_, step)| is(&step.who)).map(|(ix, _)| ix).collect()
+        };
+        let badges = |steps: &[usize], mono: SharedString| {
+            div().absolute().left(k(-8.0)).top(k(-10.0)).flex().gap(k(4.0)).children(
+                steps.iter().map(|ix| step_number(ix + 1, Some(*ix) == self.wf.selected, BADGE * scale.max(0.8), mono.clone())),
+            )
+        };
+        let titles = |steps: &[usize]| steps.iter().map(|ix| draft.steps[*ix].title.to_lowercase()).collect::<Vec<_>>().join(", ");
+
+        let segments = tree.segments.iter().map(|segment| {
+            div().absolute().left(k(segment.x)).top(k(segment.y)).w(k(segment.w)).h(k(segment.h)).bg(line_color())
+        });
+
+        // You: the approval steps.
+        let you_steps = numbers(&|who| *who == Who::You);
+        let you_selected = selected_who.as_ref() == Some(&Who::You);
+        let you = div()
+            .id("wf-you")
+            .relative()
+            .w(k(NODE_W))
+            .h(k(NODE_H - 2.0))
+            .flex()
+            .items_center()
+            .gap(k(10.0))
+            .px(k(14.0))
+            .rounded(k(10.0))
+            .border_1()
+            .border_color(if you_selected { brand::fox_orange() } else { line_color() })
+            .bg(node_bg())
+            .cursor_pointer()
+            .hover(|this| this.bg(hex(0x1c1c1f)))
+            .child(self.user_avatar(32.0 * scale, theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.user_label()))
+                    .child(div().font_family(mono.clone()).text_size(k(11.0)).text_color(theme.muted_foreground).truncate().child(
+                        if you_steps.is_empty() { "you · approves".to_string() } else { format!("you · {}", titles(&you_steps)) },
+                    )),
+            )
+            .when(!you_steps.is_empty(), |this| this.child(badges(&you_steps, mono.clone())))
+            .on_click(cx.listener(|this, _, window, cx| this.wf_pick(Who::You, window, cx)));
+
+        let mut nodes: Vec<AnyElement> = Vec::new();
+        for (ix, fox) in shown.iter().enumerate() {
+            let (x, y) = tree.at[ix];
+            let steps = numbers(&|who| who.workers().contains(&fox.id.as_str()));
+            let taking = !steps.is_empty();
+            let selected = selected_who.as_ref().is_some_and(|who| who.workers().contains(&fox.id.as_str()));
+            let line = if taking {
+                titles(&steps)
+            } else {
+                match fox.role.as_deref().filter(|role| !role.is_empty()) {
+                    Some(role) => format!("{role} · not in this workflow"),
+                    None => "not in this workflow".into(),
+                }
+            };
+            let id = fox.id.clone();
+            let node = div()
+                .id(("wf-node", ix))
+                .relative()
+                .w(k(NODE_W))
+                .h(k(NODE_H))
+                .flex()
+                .items_center()
+                .gap(k(10.0))
+                .px(k(14.0))
+                .rounded(k(10.0))
+                .border_1()
+                .border_color(if selected { brand::fox_orange() } else if taking { line_color() } else { hex(0x242426) })
+                .when(!taking, |this| this.border_dashed().opacity(0.5))
+                .bg(node_bg())
+                .cursor_pointer()
+                .hover(|this| this.bg(hex(0x1c1c1f)))
+                .child(org_badge(fox, scale))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(fox.name.clone()))
+                        .child(
+                            div()
+                                .font_family(mono.clone())
+                                .text_size(k(11.0))
+                                .text_color(if taking { brand::apricot() } else { theme.muted_foreground })
+                                .line_clamp(2)
+                                .child(line),
+                        ),
+                )
+                .when(taking, |this| this.child(badges(&steps, mono.clone())))
+                .on_click(cx.listener(move |this, _, window, cx| this.wf_pick(Who::Worker { id: id.clone() }, window, cx)));
+            nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed(format!("wf-node-{}", fox.id), node)).into_any_element());
+        }
+
+        // Add a step: anyone, or hire someone first.
+        let mut add = DropdownMenu::new("wf-add-menu", self.wf.menu == Some("add"))
+            .align(Align::Start)
+            .width(px(220.0))
+            .trigger(
+                div()
+                    .w(k(NODE_W))
+                    .h(k(NODE_H - 10.0))
+                    .flex()
+                    .items_center()
+                    .gap(k(10.0))
+                    .px(k(14.0))
+                    .rounded(k(10.0))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(waiting_color())
+                    .bg(hex(0x120e0b))
+                    .cursor_pointer()
+                    .hover(|this| this.border_color(brand::fox_orange()))
+                    .child(icon(PLUS).size(k(14.0)).text_color(brand::apricot()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::fox_orange()).child("Add a step"))
+                            .child(div().text_size(k(12.0)).text_color(theme.muted_foreground).child("Pick a worker or hire one")),
+                    ),
+            )
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.wf.menu = open.then_some("add");
+                cx.notify();
+            }))
+            .label("Who does it");
+        for fox in &hired {
+            let id = fox.id.clone();
+            add = add.item(
+                MenuItem::new(fox.name.clone())
+                    .on_select(cx.listener(move |this, _, window, cx| this.wf_add_step(Who::Worker { id: id.clone() }, window, cx))),
+            );
+        }
+        add = add
+            .item(MenuItem::new("You, to approve").on_select(cx.listener(|this, _, window, cx| this.wf_add_step(Who::You, window, cx))))
+            .separator()
+            .item(MenuItem::new("Hire a worker…").on_select(cx.listener(|this, _, window, cx| {
+                this.wf.menu = None;
+                this.open_hire(None, window, cx);
+            })));
+        let add_at = (tree.you.0, tree.height + 16.0);
+
+        let legend = div()
+            .absolute()
+            .left(px(20.0))
+            .bottom(px(18.0))
+            .flex()
+            .items_center()
+            .gap_4()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(div().flex().items_center().gap_2().child(div().w(px(18.0)).h(px(1.0)).bg(line_color())).child("reports to"))
+            .child(div().flex().items_center().gap_2().child(step_number(3, false, 16.0, mono.clone())).child("step number"));
+
+        let zoom = self.wf_zoom(width, height, theme, cx);
+        let canvas = div().id("wf-canvas").size_full().overflow_scroll().child(
+            div()
+                .relative()
+                .ml(px(offset))
+                .mt(px(12.0))
+                .w(k(width))
+                .h(k(height))
+                .children(segments)
+                .child(div().absolute().left(k(tree.you.0)).top(k(tree.you.1)).child(probed("wf-you", you)))
+                .children(nodes)
+                .child(div().absolute().left(k(add_at.0)).top(k(add_at.1)).child(probed("wf-add-step", add))),
+        );
+        let (view, fit, zoom_to) = (self.wf.view.clone(), self.wf.fit.clone(), self.wf.scale.clone());
+        div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(grid())
+            .on_children_prepainted(move |bounds, window, _| {
+                if let Some(bounds) = bounds.get(1) {
+                    let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    if view.get() != size {
+                        view.set(size);
+                        fit.set(true);
+                        window.refresh();
+                    }
+                    // A chart wider or taller than its view starts fitted to it.
+                    if fit.get() && size.0 > 0.0 {
+                        fit.set(false);
+                        let scale = ((size.0 - 24.0) / width).min((size.1 - 24.0) / height).clamp(MIN_SCALE, 1.0);
+                        if (zoom_to.get() - scale).abs() > 0.001 {
+                            zoom_to.set(scale);
+                            window.refresh();
+                        }
+                    }
+                }
+            })
+            .child(canvas)
+            .child(legend)
+            .child(zoom)
+            .into_any_element()
+    }
+
+    /// − 100% + Fit, as on the org chart.
+    fn wf_zoom(&self, width: f32, height: f32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let scale = self.wf.scale.get();
+        let part = |id: &'static str, content: AnyElement, first: bool| {
+            div()
+                .id(id)
+                .h(px(32.0))
+                .px(px(11.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|this| this.bg(hex(0x232326)).text_color(theme.foreground))
+                .when(!first, |this| this.border_l_1().border_color(line_color()))
+                .child(content)
+        };
+        let set = |this: &mut Shell, scale: f32, cx: &mut Context<Shell>| {
+            this.wf.scale.set(scale.clamp(MIN_SCALE, MAX_SCALE));
+            cx.notify();
+        };
+        div()
+            .absolute()
+            .right(px(20.0))
+            .bottom(px(16.0))
+            .flex()
+            .items_center()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(line_color())
+            .bg(node_bg())
+            .overflow_hidden()
+            .child(probed(
+                "wf-zoom-out",
+                part("wf-zoom-out", icon(MINUS).size(px(14.0)).text_color(theme.muted_foreground).into_any_element(), true)
+                    .on_click(cx.listener(move |this, _, _, cx| set(this, scale - ZOOM_STEP, cx))),
+            ))
+            .child(part("wf-zoom-reset", format!("{}%", (scale * 100.0).round() as u32).into_any_element(), false).on_click(cx.listener(
+                move |this, _, _, cx| set(this, 1.0, cx),
+            )))
+            .child(probed(
+                "wf-zoom-in",
+                part("wf-zoom-in", icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground).into_any_element(), false)
+                    .on_click(cx.listener(move |this, _, _, cx| set(this, scale + ZOOM_STEP, cx))),
+            ))
+            .child(probed(
+                "wf-fit",
+                part("wf-fit", "Fit".into_any_element(), false).on_click(cx.listener(move |this, _, _, cx| {
+                    let (view_w, view_h) = this.wf.view.get();
+                    let fit = ((view_w - 24.0) / width).min((view_h - 24.0) / height).min(1.0);
+                    set(this, fit, cx);
+                })),
+            ))
+            .into_any_element()
+    }
+
+    /// The steps as a list, each with who does it and its rule; drag one to move it.
+    fn wf_step_list(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let draft = &self.wf.draft;
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        if draft.steps.is_empty() {
+            return div()
+                .flex_1()
+                .p_6()
+                .child(probed("wf-list-empty", div().text_color(theme.muted_foreground).child("No steps yet. Describe the workflow, or add a step on the org chart.")))
+                .into_any_element();
+        }
+        let rows = draft.steps.iter().enumerate().map(|(ix, step)| {
+            let selected = self.wf.selected == Some(ix);
+            let drag = StepDrag { ix, title: step.title.clone() };
+            let then = if ix + 1 < draft.steps.len() { format!("then step {}", ix + 2) } else { "ends the run".to_string() };
+            probed(
+                format!("wf-lstep-{ix}"),
+                div()
+                    .id(("wf-lstep", ix))
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .p_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if selected { brand::fox_orange() } else { line_color() })
+                    .bg(node_bg())
+                    .cursor_pointer()
+                    .hover(|this| this.bg(hex(0x1c1c1f)))
+                    .on_drag(drag, |drag: &StepDrag, _, _, cx| cx.new(|_| drag.clone()))
+                    .drag_over::<StepDrag>(|style, _, _, _| style.border_color(brand::fox_orange()))
+                    .on_drop(cx.listener(move |this, drag: &StepDrag, window, cx| this.wf_move_step(drag.ix, ix, window, cx)))
+                    .child(step_number(ix + 1, selected, 24.0, mono.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(div().flex_1().font_weight(FontWeight::SEMIBOLD).truncate().child(step.title.clone()))
+                                    .child(div().text_sm().text_color(brand::apricot()).child(who_label(&step.who, company))),
+                            )
+                            .when(!step.rule.trim().is_empty(), |this| {
+                                this.child(div().text_sm().text_color(theme.muted_foreground).line_clamp(2).child(step.rule.clone()))
+                            })
+                            .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(then)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.wf_select(ix, window, cx))),
+            )
+        });
+        div().id("wf-list").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_2().px_4().pb_4().children(rows).into_any_element()
+    }
+}

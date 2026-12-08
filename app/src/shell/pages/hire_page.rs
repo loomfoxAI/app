@@ -223,6 +223,25 @@ impl Shell {
         Ok(Writer { who: spec.name.clone(), agent: spec.id.clone(), command: spec.command.clone(), model: String::new(), system: String::new() })
     }
 
+    /// Starts one call to the writer ([`Shell::hire_writer`]) off the UI thread: who it is, and
+    /// its reply to come.
+    pub(in crate::shell) fn ask_writer(
+        &self,
+        prompt: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(String, gpui::Task<Result<String, String>>), String> {
+        let writer = self.hire_writer()?;
+        let args = hire::one_shot_args(&writer.agent, &writer.model, &writer.system)?;
+        let prompt = hire::full_prompt(&writer.agent, &writer.system, &prompt);
+        let scratch = hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
+        let command = writer.command.clone();
+        let task = cx.background_executor().spawn(async move {
+            let (program, path) = agent_program(&command)?;
+            hire::run(&program, &args, &prompt, &path, &scratch, DRAFT_TIMEOUT)
+        });
+        Ok((writer.who, task))
+    }
+
     /// Runs one agent call off the UI thread; `done` gets its reply unless the page has moved on.
     fn hire_ask(
         &mut self,
@@ -232,34 +251,19 @@ impl Shell {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let writer = match self.hire_writer() {
-            Ok(writer) => writer,
+        let (who, task) = match self.ask_writer(prompt, cx) {
+            Ok(started) => started,
             Err(error) => {
                 self.hire.error = Some(error);
                 cx.notify();
                 return;
             },
         };
-        let args = match hire::one_shot_args(&writer.agent, &writer.model, &writer.system) {
-            Ok(args) => args,
-            Err(error) => {
-                self.hire.error = Some(error);
-                cx.notify();
-                return;
-            },
-        };
-        let prompt = hire::full_prompt(&writer.agent, &writer.system, &prompt);
-        let scratch = hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
         self.hire.run += 1;
         let run = self.hire.run;
-        self.hire.busy = Some(busy.replace("{who}", &writer.who));
+        self.hire.busy = Some(busy.replace("{who}", &who));
         self.hire.error = None;
         cx.notify();
-        let command = writer.command.clone();
-        let task = cx.background_executor().spawn(async move {
-            let (program, path) = agent_program(&command)?;
-            hire::run(&program, &args, &prompt, &path, &scratch, DRAFT_TIMEOUT)
-        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| {

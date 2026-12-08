@@ -802,15 +802,4 @@ impl Shell {
                 }),
         )
     }
-
-    pub(in crate::shell) fn workflows_page(&self, theme: &Theme) -> AnyElement {
-        page_scroll(
-            "workflows-scroll",
-            div().flex().flex_col().gap_3().max_w(px(720.0)).child(title("Workflows")).child(quiet(
-                "No workflows yet. A workflow runs workers on a schedule, such as a weekly report; Loomfox doesn't \
-                 run them yet. Until then, give workers tasks from Code mode.",
-                theme,
-            )),
-        )
-    }
 }

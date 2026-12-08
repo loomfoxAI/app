@@ -1,0 +1,743 @@
+//! Workflows: the company's list of routines, and the page that makes or edits one.
+//!
+//! The New workflow page (the approved WorkflowNew board): a header with the name, a summary
+//! line and Cancel / Dry run / Create workflow; on the left the steps drawn on the org chart (or
+//! as a list), on the right "Describe it" (Generate a draft from a few sentences and attached
+//! files), the selected step's editor, the steps in order and the settings. Nothing is written
+//! until Create workflow; a draft that names a worker the company doesn't have is refused.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use loomfox_core::workflow::{self, Offer, Step, When, Who, Workflow};
+
+use crate::data::CompanyView;
+use crate::shell::Shell;
+use crate::shell::organisms::prompt_input::{PromptActions, PromptInput, prompt_input};
+use crate::shell::pages::onboarding::probed;
+use crate::shell::templates::companies::{Page, card, error_line, page_scroll, probed_wide, quiet};
+use crate::tokens::brand;
+use crate::tokens::icons::{ARROW_LEFT, PLUS, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::input::{InputEvent, TextInput};
+use crate::ui::textarea::Textarea;
+use crate::ui::tooltip::Tooltip;
+
+/// The New workflow page's state: the draft and the inputs that edit it.
+pub(in crate::shell) struct WorkflowUi {
+    /// What the page shows; its id is empty until it is saved.
+    pub draft: Workflow,
+    pub name: Entity<TextInput>,
+    /// The selected step's title, rule, and (one of several workers) how one is picked.
+    pub title: Entity<TextInput>,
+    pub rule: Entity<TextInput>,
+    pub pick_rule: Entity<TextInput>,
+    pub budget: Entity<TextInput>,
+    pub time: Entity<TextInput>,
+    pub describe: PromptInput,
+    pub selected: Option<usize>,
+    /// The left side shows the steps as a list instead of on the org chart.
+    pub list_view: bool,
+    /// The chart shows workers with no step too (dimmed).
+    pub whole_company: bool,
+    /// Which dropdown is open.
+    pub menu: Option<&'static str>,
+    pub scale: Rc<Cell<f32>>,
+    /// The chart fits itself to its view at its next drawing (a new draft, a new view).
+    pub fit: Rc<Cell<bool>>,
+    /// The chart's visible size, for Fit.
+    pub view: Rc<Cell<(f32, f32)>>,
+    /// Bumped by every Generate and when the page closes: an older reply is dropped.
+    pub run: u64,
+    /// Who is drafting, while they are.
+    pub busy: Option<String>,
+    /// Why the last Generate gave nothing.
+    pub gen_error: Option<String>,
+    /// Why Create workflow refused.
+    pub error: Option<String>,
+}
+
+impl WorkflowUi {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        Self {
+            draft: Workflow::default(),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Name this workflow").bare()),
+            title: cx.new(|cx| TextInput::new(cx).placeholder("What this step is, in a few words")),
+            rule: cx.new(|cx| Textarea::new(cx).multi_line(3).placeholder("What to do, and when to stop or hand it back")),
+            pick_rule: cx.new(|cx| TextInput::new(cx).placeholder("How the step before picks one, e.g. by where the fix is")),
+            budget: cx.new(|cx| TextInput::new(cx).placeholder("10")),
+            time: cx.new(|cx| TextInput::new(cx).placeholder("09:00")),
+            describe: PromptInput::new(
+                "e.g. Every Monday, look at last week's orders and emails, pick the top complaint, fix it if it's small, and tell me before anything goes live.",
+                cx,
+            ),
+            selected: None,
+            list_view: false,
+            whole_company: true,
+            menu: None,
+            scale: Rc::new(Cell::new(1.0)),
+            fit: Rc::new(Cell::new(true)),
+            view: Rc::new(Cell::new((0.0, 0.0))),
+            run: 0,
+            busy: None,
+            gen_error: None,
+            error: None,
+        }
+    }
+}
+
+/// Dollars from a budget field: "10", "$10", "7.5"; anything else is 0 (refused on Create).
+fn dollars(text: &str) -> f64 {
+    text.trim().trim_start_matches('$').trim().parse::<f64>().ok().filter(|usd| usd.is_finite()).unwrap_or(0.0)
+}
+
+fn budget_text(usd: f64) -> String {
+    if usd <= 0.0 {
+        String::new()
+    } else if usd.fract() == 0.0 {
+        format!("{usd:.0}")
+    } else {
+        format!("{usd:.2}")
+    }
+}
+
+/// Who does a step, in words: a worker's name, "Fern or Wren", or "you".
+pub(in crate::shell) fn who_label(who: &Who, company: &CompanyView) -> String {
+    let name = |id: &str| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+    match who {
+        Who::Worker { id } => name(id),
+        Who::ByWhere { options, .. } => {
+            let names: Vec<String> = options.iter().map(|id| name(id)).collect();
+            match names.len() {
+                0 => "one of several workers".into(),
+                1 => names[0].clone(),
+                _ => format!("{} or {}", names[..names.len() - 1].join(", "), names[names.len() - 1]),
+            }
+        },
+        Who::You => "you".into(),
+    }
+}
+
+impl Shell {
+    /// Keeps the draft in step with its inputs, each field as it is typed.
+    pub(in crate::shell) fn wire_workflows(&mut self, cx: &mut Context<Self>) {
+        let wf = &self.wf;
+        type Set = fn(&mut Shell, &str);
+        let fields: [(Entity<TextInput>, Set); 6] = [
+            (wf.name.clone(), |this, text| this.wf.draft.name = text.to_string()),
+            (wf.title.clone(), |this, text| {
+                if let Some(step) = this.wf.selected.and_then(|ix| this.wf.draft.steps.get_mut(ix)) {
+                    step.title = text.to_string();
+                }
+            }),
+            (wf.rule.clone(), |this, text| {
+                if let Some(step) = this.wf.selected.and_then(|ix| this.wf.draft.steps.get_mut(ix)) {
+                    step.rule = text.to_string();
+                }
+            }),
+            (wf.pick_rule.clone(), |this, text| {
+                if let Some(Who::ByWhere { rule, .. }) = this.wf.selected.and_then(|ix| this.wf.draft.steps.get_mut(ix)).map(|step| &mut step.who) {
+                    *rule = text.to_string();
+                }
+            }),
+            (wf.budget.clone(), |this, text| this.wf.draft.budget_per_run = dollars(text)),
+            (wf.time.clone(), |this, text| match &mut this.wf.draft.when {
+                When::Weekly { time, .. } | When::Daily { time } => *time = text.trim().to_string(),
+                When::Manual => {},
+            }),
+        ];
+        for (input, set) in fields {
+            let changed = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
+                if let InputEvent::Change(text) = event {
+                    set(this, text);
+                    cx.notify();
+                }
+            });
+            self._subscriptions.push(changed);
+        }
+        let described = cx.subscribe(&self.wf.describe.text, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change(_) = event {
+                cx.notify();
+            }
+        });
+        self._subscriptions.push(described);
+    }
+
+    /// Opens the New workflow page with an empty draft.
+    pub(in crate::shell) fn new_workflow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = Workflow { budget_per_run: 10.0, ..Workflow::default() };
+        self.edit_workflow(draft, window, cx);
+        self.wf.describe.files.clear();
+        self.wf.describe.text.update(cx, |input, cx| input.set_text("", window, cx));
+        let handle = gpui::Focusable::focus_handle(self.wf.describe.text.read(cx), cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Opens `draft` in the editor (a saved workflow, or a new one).
+    pub(in crate::shell) fn edit_workflow(&mut self, draft: Workflow, window: &mut Window, cx: &mut Context<Self>) {
+        self.wf.run += 1;
+        self.wf.busy = None;
+        self.wf.gen_error = None;
+        self.wf.error = None;
+        self.wf.menu = None;
+        self.wf.selected = (!draft.steps.is_empty()).then_some(0);
+        self.wf.draft = draft;
+        self.wf.fit.set(true);
+        self.wf_fill_inputs(window, cx);
+        self.go(Page::Workflow, cx);
+    }
+
+    /// Puts the draft's values in its inputs.
+    fn wf_fill_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = &self.wf.draft;
+        let time = match &draft.when {
+            When::Weekly { time, .. } | When::Daily { time } => time.clone(),
+            When::Manual => String::new(),
+        };
+        let values = [
+            (self.wf.name.clone(), draft.name.clone()),
+            (self.wf.budget.clone(), budget_text(draft.budget_per_run)),
+            (self.wf.time.clone(), time),
+        ];
+        for (input, text) in values {
+            input.update(cx, |input, cx| input.set_text(text, window, cx));
+        }
+        self.wf_fill_step(window, cx);
+    }
+
+    /// Puts the selected step's values in the step editor.
+    fn wf_fill_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let step = self.wf.selected.and_then(|ix| self.wf.draft.steps.get(ix)).cloned();
+        let pick = match step.as_ref().map(|step| &step.who) {
+            Some(Who::ByWhere { rule, .. }) => rule.clone(),
+            _ => String::new(),
+        };
+        let values = [
+            (self.wf.title.clone(), step.as_ref().map(|step| step.title.clone()).unwrap_or_default()),
+            (self.wf.rule.clone(), step.as_ref().map(|step| step.rule.clone()).unwrap_or_default()),
+            (self.wf.pick_rule.clone(), pick),
+        ];
+        for (input, text) in values {
+            input.update(cx, |input, cx| input.set_text(text, window, cx));
+        }
+    }
+
+    pub(in crate::shell) fn wf_select(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.wf.draft.steps.len() {
+            self.wf.selected = Some(ix);
+            self.wf_fill_step(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// A new last step for `who`, selected, its title ready to type.
+    pub(in crate::shell) fn wf_add_step(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
+        let title = if who == Who::You { "Approve" } else { "New step" };
+        self.wf.draft.steps.push(Step { title: title.into(), rule: String::new(), who });
+        self.wf.menu = None;
+        self.wf_select(self.wf.draft.steps.len() - 1, window, cx);
+        let handle = gpui::Focusable::focus_handle(self.wf.title.read(cx), cx);
+        window.focus(&handle, cx);
+    }
+
+    /// A click on a worker (or You) on the chart: their first step, else a new one for them.
+    pub(in crate::shell) fn wf_pick(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match &who {
+            Who::Worker { id } => Some(id.clone()),
+            _ => None,
+        };
+        let found = self.wf.draft.steps.iter().position(|step| match (&id, &step.who) {
+            (Some(id), who) => who.workers().contains(&id.as_str()),
+            (None, who) => *who == Who::You,
+        });
+        match found {
+            Some(ix) => self.wf_select(ix, window, cx),
+            None => self.wf_add_step(who, window, cx),
+        }
+    }
+
+    pub(in crate::shell) fn wf_remove_step(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.wf.draft.steps.len() {
+            self.wf.draft.steps.remove(ix);
+            let len = self.wf.draft.steps.len();
+            self.wf.selected = (len > 0).then(|| ix.min(len - 1));
+            self.wf_fill_step(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Moves step `from` to where `to` is; the selection follows the moved step.
+    pub(in crate::shell) fn wf_move_step(&mut self, from: usize, to: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let steps = &mut self.wf.draft.steps;
+        if from == to || from >= steps.len() || to >= steps.len() {
+            return;
+        }
+        let step = steps.remove(from);
+        steps.insert(to, step);
+        self.wf.selected = Some(to);
+        self.wf_fill_step(window, cx);
+        cx.notify();
+    }
+
+    /// Who does the selected step.
+    pub(in crate::shell) fn wf_set_who(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(step) = self.wf.selected.and_then(|ix| self.wf.draft.steps.get_mut(ix)) {
+            step.who = who;
+            self.wf_fill_step(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// A worker chip under Who: picks that worker, or (choosing one of several) adds or drops
+    /// them from the choices.
+    pub(in crate::shell) fn wf_who_worker(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.wf.selected.and_then(|ix| self.wf.draft.steps.get_mut(ix)) else { return };
+        match &mut step.who {
+            Who::ByWhere { options, .. } => {
+                if let Some(at) = options.iter().position(|option| option == id) {
+                    options.remove(at);
+                } else {
+                    options.push(id.to_string());
+                }
+                cx.notify();
+            },
+            _ => self.wf_set_who(Who::Worker { id: id.to_string() }, window, cx),
+        }
+    }
+
+    /// "One of several": the step's worker becomes the first of its choices, and back.
+    pub(in crate::shell) fn wf_who_several(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.wf.selected.and_then(|ix| self.wf.draft.steps.get(ix)) else { return };
+        let who = match &step.who {
+            Who::ByWhere { options, .. } => match options.first() {
+                Some(id) => Who::Worker { id: id.clone() },
+                None => Who::You,
+            },
+            Who::Worker { id } => Who::ByWhere { options: vec![id.clone()], rule: String::new() },
+            Who::You => Who::ByWhere { options: Vec::new(), rule: String::new() },
+        };
+        self.wf_set_who(who, window, cx);
+    }
+
+    pub(in crate::shell) fn wf_set_when(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let time = match &self.wf.draft.when {
+            When::Weekly { time, .. } | When::Daily { time } => time.clone(),
+            When::Manual => self.wf.time.read(cx).text().trim().to_string(),
+        };
+        let time = if time.is_empty() { "09:00".to_string() } else { time };
+        let day = match &self.wf.draft.when {
+            When::Weekly { day, .. } => day.clone(),
+            _ => workflow::DAYS[0].to_string(),
+        };
+        self.wf.draft.when = match kind {
+            "weekly" => When::Weekly { day, time },
+            "daily" => When::Daily { time },
+            _ => When::Manual,
+        };
+        self.wf.menu = None;
+        cx.notify();
+    }
+
+    /// "+" in Describe it: files whose text goes with the description. Screenshot runs take
+    /// them from `LOOMFOX_PICK_FILES` (paths split by `:`), as no file dialog can be driven.
+    fn wf_attach(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "screenshot")]
+        if let Some(paths) = std::env::var_os("LOOMFOX_PICK_FILES") {
+            let picked = std::env::split_paths(&paths).filter(|path| !path.as_os_str().is_empty());
+            for path in picked {
+                if !self.wf.describe.files.contains(&path) {
+                    self.wf.describe.files.push(path);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Attach".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                for path in paths {
+                    if !this.wf.describe.files.contains(&path) {
+                        this.wf.describe.files.push(path);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What the company offers a workflow, from what is loaded.
+    fn wf_offer(&self) -> Offer {
+        let Some(company) = self.current_company() else { return Offer::default() };
+        Offer {
+            company: company.name.clone(),
+            workers: company
+                .profiles
+                .iter()
+                .filter(|fox| !fox.pending)
+                .map(|fox| (fox.id.clone(), fox.name.clone(), fox.role.clone().unwrap_or_default()))
+                .collect(),
+            projects: company.projects.iter().map(|project| project.id.clone()).collect(),
+            channels: company.channels.iter().map(|channel| channel.name.clone()).collect(),
+        }
+    }
+
+    /// Generate: the description (and attached files) to the company's lead worker, whose
+    /// draft fills the page. A draft that can't be used says why, with Try again.
+    pub(in crate::shell) fn wf_generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let description = self.wf.describe.text.read(cx).text().trim().to_string();
+        if description.is_empty() || self.wf.busy.is_some() {
+            return;
+        }
+        let files = match workflow::attachments(&self.wf.describe.files) {
+            Ok(files) => files,
+            Err(error) => {
+                self.wf.gen_error = Some(error);
+                cx.notify();
+                return;
+            },
+        };
+        let offer = self.wf_offer();
+        let prompt = workflow::draft_prompt(&description, &files, &offer);
+        let (who, task) = match self.ask_writer(prompt, cx) {
+            Ok(started) => started,
+            Err(error) => {
+                self.wf.gen_error = Some(error);
+                cx.notify();
+                return;
+            },
+        };
+        self.wf.run += 1;
+        let run = self.wf.run;
+        self.wf.busy = Some(format!("{who} is drafting the workflow…"));
+        self.wf.gen_error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = task.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.wf.run != run {
+                    return;
+                }
+                this.wf.busy = None;
+                match reply.and_then(|reply| workflow::parse_draft(&reply, &offer).map_err(|reason| format!("Couldn't draft that: {reason}."))) {
+                    Ok(draft) => {
+                        let draft = Workflow { id: this.wf.draft.id.clone(), created: this.wf.draft.created.clone(), ..draft };
+                        this.wf.draft = draft;
+                        this.wf.selected = (!this.wf.draft.steps.is_empty()).then_some(0);
+                        this.wf.fit.set(true);
+                        this.wf_fill_inputs(window, cx);
+                    },
+                    Err(error) => this.wf.gen_error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Create workflow (or Save for one that exists): checked against the company, then written.
+    pub(in crate::shell) fn wf_save(&mut self, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().and_then(|company| loomfox_core::Company::open(&company.path)) else { return };
+        let draft = self.wf.draft.clone();
+        let saved = if draft.id.is_empty() { workflow::create(&company, &draft) } else { workflow::save(&company, &draft) };
+        match saved {
+            Ok(saved) => {
+                if let Some(view) = self.companies.get_mut(self.company) {
+                    view.workflows.retain(|other| other.id != saved.id);
+                    view.workflows.push(saved);
+                    view.workflows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+                }
+                self.wf.run += 1;
+                self.go(Page::Workflows, cx);
+            },
+            Err(error) => {
+                self.wf.error = Some(error);
+                cx.notify();
+            },
+        }
+    }
+
+    /// The page's state for the screenshot harness: steps, the selection, the view, who does
+    /// each step.
+    #[cfg(feature = "screenshot")]
+    pub(in crate::shell) fn wf_state(&self) -> String {
+        let draft = &self.wf.draft;
+        let who: Vec<String> = draft
+            .steps
+            .iter()
+            .map(|step| match &step.who {
+                Who::Worker { id } => id.clone(),
+                Who::ByWhere { options, .. } => options.join("|"),
+                Who::You => "you".into(),
+            })
+            .collect();
+        format!(
+            "{{steps:{},sel:{:?},list:{},who:{},files:{},busy:{}}}",
+            draft.steps.len(),
+            self.wf.selected,
+            self.wf.list_view,
+            who.join(","),
+            self.wf.describe.files.len(),
+            self.wf.busy.is_some()
+        )
+    }
+
+    /// Cancel and "← Workflows": the draft is dropped.
+    pub(in crate::shell) fn wf_cancel(&mut self, cx: &mut Context<Self>) {
+        self.wf.run += 1;
+        self.wf.busy = None;
+        self.go(Page::Workflows, cx);
+    }
+
+    /// The Workflows page: each workflow with when it runs, its steps and who, and its last run.
+    pub(in crate::shell) fn workflows_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let new = probed(
+            "wf-new",
+            Button::new("wf-new", "New workflow")
+                .size(ButtonSize::Sm)
+                .leading(icon(PLUS).size(px(14.0)))
+                .on_click(cx.listener(|this, _, window, cx| this.new_workflow(window, cx))),
+        );
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Workflows"))
+            .child(div().flex_1())
+            .child(new);
+        let body = if company.workflows.is_empty() {
+            probed(
+                "wf-empty",
+                div().flex().flex_col().gap_2().child(quiet(
+                    "No workflows yet. A workflow runs workers step by step, on a schedule or when you start it: \
+                     a weekly report, or a fix that waits for your approval. Describe one and Loomfox drafts the steps.",
+                    theme,
+                )),
+            )
+        } else {
+            let rows: Vec<AnyElement> = company
+                .workflows
+                .iter()
+                .enumerate()
+                .map(|(ix, item)| {
+                    let workers: Vec<String> =
+                        item.workers().into_iter().map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string())).collect();
+                    let open = item.clone();
+                    probed_wide(
+                        format!("wf-row-{ix}"),
+                        div()
+                            .id(("wf-row", ix))
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .px_4()
+                            .py_3()
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.accent))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(div().font_weight(FontWeight::MEDIUM).truncate().child(item.name.clone()))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(format!("{} · {}", item.when.label(), item.summary())),
+                                    ),
+                            )
+                            .child(div().w(px(200.0)).text_sm().text_color(theme.muted_foreground).truncate().child(workers.join(", ")))
+                            .child(div().w(px(110.0)).text_sm().text_color(theme.muted_foreground).child("Last run never"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(open.clone(), window, cx))),
+                    )
+                })
+                .collect();
+            card(rows, theme)
+        };
+        page_scroll("workflows-scroll", div().flex().flex_col().gap_4().max_w(px(960.0)).child(header).child(body))
+    }
+
+    /// The New workflow page.
+    pub(in crate::shell) fn workflow_page(&self, company: &CompanyView, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let draft = &self.wf.draft;
+        let saved = !draft.id.is_empty();
+        let summary = format!(
+            "{} · {} · {}",
+            if saved { "Workflow" } else { "New workflow · draft" },
+            draft.when.label(),
+            draft.summary()
+        );
+        let back = probed(
+            "wf-back",
+            div()
+                .id("wf-back")
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|this| this.text_color(theme.foreground))
+                .child(icon(ARROW_LEFT).size(px(14.0)).text_color(theme.muted_foreground))
+                .child("Workflows")
+                .on_click(cx.listener(|this, _, _, cx| this.wf_cancel(cx))),
+        );
+        let name = probed(
+            "wf-name",
+            div().w(px(440.0)).text_size(px(30.0)).font_family(crate::tokens::fonts::headline()).border_b_1().border_dashed().border_color(theme.border).child(self.wf.name.clone()),
+        );
+        let dry = Tooltip::new("wf-dryrun-tip", "Comes in the next step").trigger(
+            div().child(Button::new("wf-dryrun", "Dry run").variant(ButtonVariant::Outline).size(ButtonSize::Sm).rounded_full().disabled(true)),
+        );
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().font_family(crate::tokens::fonts::mono(cx)).text_xs().text_color(theme.muted_foreground).child(if saved { "Saved" } else { "Not saved yet" }))
+            .child(probed(
+                "wf-cancel",
+                Button::new("wf-cancel", "Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.wf_cancel(cx))),
+            ))
+            .child(probed("wf-dryrun", dry))
+            .child(probed(
+                "wf-create",
+                Button::new("wf-create", if saved { "Save changes" } else { "Create workflow" })
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(|this, _, _, cx| this.wf_save(cx))),
+            ));
+        let header = div()
+            .flex()
+            .items_end()
+            .gap_4()
+            .px_8()
+            .pt_5()
+            .pb_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(back)
+                    .child(name)
+                    .child(probed("wf-summary", div().text_sm().text_color(theme.muted_foreground).child(summary))),
+            )
+            .child(actions);
+
+        let left = self.workflow_left(company, theme, window, cx);
+        let right = div()
+            .id("wf-right")
+            .w(px(400.0))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(self.wf_describe_box(theme, cx))
+            .child(self.wf_step_editor(company, theme, cx))
+            .child(self.wf_steps_card(company, theme, cx))
+            .child(self.wf_settings(company, theme, cx));
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .when_some(self.wf.error.clone(), |this, error| this.child(div().px_8().pb_2().child(probed("wf-error", error_line(error, theme)))))
+            .child(div().flex_1().min_h_0().flex().gap_4().px_8().pb_6().child(left).child(right))
+            .into_any_element()
+    }
+
+    /// Describe it: the prompt box, who drafts, and Generate's progress or what went wrong.
+    fn wf_describe_box(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let entity = cx.entity().downgrade();
+        let (attach, remove, send) = (entity.clone(), entity.clone(), entity);
+        let actions = PromptActions {
+            attach: Rc::new(move |_, cx| {
+                let _ = attach.update(cx, |this, cx| this.wf_attach(cx));
+            }),
+            remove: Rc::new(move |ix, _, cx| {
+                let _ = remove.update(cx, |this, cx| {
+                    if ix < this.wf.describe.files.len() {
+                        this.wf.describe.files.remove(ix);
+                    }
+                    cx.notify();
+                });
+            }),
+            send: Rc::new(move |window, cx| {
+                let _ = send.update(cx, |this, cx| this.wf_generate(window, cx));
+            }),
+        };
+        let who = self.hire_writer().ok().map(|writer| writer.who);
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let status = match (&self.wf.busy, &self.wf.gen_error) {
+            (Some(busy), _) => Some(probed("wf-busy", div().text_sm().text_color(brand::apricot()).child(busy.clone()))),
+            (None, Some(error)) => Some(probed(
+                "wf-gen-error",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().text_sm().text_color(theme.destructive).child(error.clone()))
+                    .child(probed(
+                        "wf-retry",
+                        Button::new("wf-retry", "Try again")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, window, cx| this.wf_generate(window, cx))),
+                    )),
+            )),
+            _ => None,
+        };
+        panel(theme)
+            .border_color(brand::fox_orange().opacity(0.45))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Describe it"))
+                    .child(div().flex_1())
+                    .child(div().font_family(mono).text_xs().text_color(theme.muted_foreground).child("↵ to generate · ⇧↵ new line")),
+            )
+            .child(prompt_input("wf-describe", &self.wf.describe, who, self.wf.busy.is_some(), actions, theme, cx))
+            .children(status)
+            .into_any_element()
+    }
+}
+
+/// A right-hand card.
+pub(in crate::shell) fn panel(theme: &Theme) -> gpui::Div {
+    div().flex().flex_col().gap_3().p_4().rounded_lg().border_1().border_color(theme.border).bg(brand::panel_raised())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn budgets_read_as_dollars() {
+        assert_eq!(dollars("10"), 10.0);
+        assert_eq!(dollars(" $7.5 "), 7.5);
+        assert_eq!(dollars("ten"), 0.0);
+        assert_eq!(budget_text(10.0), "10");
+        assert_eq!(budget_text(7.5), "7.50");
+        assert_eq!(budget_text(0.0), "");
+    }
+}

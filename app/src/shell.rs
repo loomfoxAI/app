@@ -124,6 +124,7 @@ pub struct Shell {
     ws: organisms::worker_settings::WorkerSettingsUi,
     /// Settings › Hire a worker, beyond the shared `new_fox` form.
     hire: pages::hire_page::HireUi,
+    wf: pages::workflows::WorkflowUi,
     /// The menu bar's state and dialogs.
     bar: organisms::menu_bar::MenuBarUi,
     /// New company, while it is open: a full page in place of the mode.
@@ -232,6 +233,7 @@ impl Shell {
             ch: pages::channels::ChannelUi::new(cx),
             ws: organisms::worker_settings::WorkerSettingsUi::new(cx),
             hire: pages::hire_page::HireUi::new(cx),
+            wf: pages::workflows::WorkflowUi::new(cx),
             bar: Default::default(),
             new_co: None,
             kickoff: None,
@@ -310,6 +312,7 @@ impl Shell {
             }
         });
         shell._subscriptions.push(group_named);
+        shell.wire_workflows(cx);
         // Settings › a project: Return saves its name, its letters, or its colour.
         for (input, save) in [
             (shell.projects.settings_name.clone(), Shell::save_settings_name as fn(&mut Shell, &mut Context<Shell>)),
@@ -1177,7 +1180,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} mode={} {}",
+             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1256,6 +1259,7 @@ impl Shell {
             self.tp.tab,
             self.tp.panel,
             self.new_co.as_ref().map(|new| new.step),
+            self.wf_state(),
             self.mode,
             self.install_summary(),
         )

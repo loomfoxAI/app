@@ -25,14 +25,14 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
 use crate::ui::popover::{Align, Side};
 use crate::ui::tooltip::Tooltip;
 
-const NODE_W: f32 = 248.0;
+pub(in crate::shell) const NODE_W: f32 = 248.0;
 /// A worker with a broken line: room for "No manager · can't take tasks".
 const LOOSE_W: f32 = 290.0;
-const NODE_H: f32 = 70.0;
-const GAP_X: f32 = 40.0;
+pub(in crate::shell) const NODE_H: f32 = 70.0;
+pub(in crate::shell) const GAP_X: f32 = 40.0;
 /// From the bottom of a row (and what hangs under it) to the top of the next.
 const ROW_GAP: f32 = 72.0;
-const LINE: f32 = 2.0;
+pub(in crate::shell) const LINE: f32 = 2.0;
 const PAD: f32 = 32.0;
 /// What hangs under a node starts this far below it.
 const BELOW_GAP: f32 = 10.0;
@@ -52,20 +52,20 @@ const GRID_MAJOR: f32 = 120.0;
 /// The ids of a manager's "Hire for …'s team" slots, after the worker's index.
 const SLOT: &str = "\u{1}slot-";
 
-fn hex(value: u32) -> Hsla {
+pub(in crate::shell) fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-fn line_color() -> Hsla {
+pub(in crate::shell) fn line_color() -> Hsla {
     hex(0x303032)
 }
 
 /// The dashed, broken-line brown of a hire waiting for you and a worker with no manager.
-fn waiting_color() -> Hsla {
+pub(in crate::shell) fn waiting_color() -> Hsla {
     hex(0x6a4430)
 }
 
-fn node_bg() -> Hsla {
+pub(in crate::shell) fn node_bg() -> Hsla {
     hex(0x161618)
 }
 
@@ -1323,7 +1323,7 @@ fn end_sessions(files: Vec<String>, cx: &mut Context<Shell>) {
 
 /// A worker's face on the chart: its portrait, else its initial on cream (dashed while it
 /// waits for your approval).
-fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
+pub(in crate::shell) fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
     let size = px(32.0 * scale);
     let radius = px(6.0 * scale);
     if let Some(portrait) = &fox.portrait {
@@ -1349,7 +1349,7 @@ fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
 }
 
 /// The faint grid behind the chart: a line every [`GRID`], a stronger one every [`GRID_MAJOR`].
-fn grid() -> AnyElement {
+pub(in crate::shell) fn grid() -> AnyElement {
     canvas(
         |_, _, _| (),
         |bounds, _, window, _| {

@@ -183,6 +183,8 @@ pub(in crate::shell) enum Page {
     Worker(String),
     Org,
     Workflows,
+    /// The New workflow page (also a saved workflow, opened to edit).
+    Workflow,
     Spend,
     Skills,
     /// A task's own page (which one is in `Shell::tp`).
@@ -390,7 +392,8 @@ impl Shell {
             Page::Workers => self.workers_page(company, theme, cx),
             Page::Worker(id) => self.worker_page(company, id, theme, window, cx),
             Page::Org => self.org_page(company, theme, cx),
-            Page::Workflows => self.workflows_page(theme),
+            Page::Workflows => self.workflows_page(company, theme, cx),
+            Page::Workflow => self.workflow_page(company, theme, window, cx),
             Page::Spend => self.spend_page(company, theme, cx),
             Page::Skills => self.skills_page(company, theme),
             Page::Task => self.task_page(company, theme, window, cx),
@@ -430,7 +433,8 @@ impl Shell {
         let nav = |id: &'static str, label: String, target: Page, extra: Option<AnyElement>, cx: &mut Context<Self>| {
             let selected = page == target
                 || (target == Page::Inbox && matches!(page, Page::Approval(_)))
-                || (target == Page::Workers && matches!(page, Page::Worker(_)));
+                || (target == Page::Workers && matches!(page, Page::Worker(_)))
+                || (target == Page::Workflows && page == Page::Workflow);
             probed(
                 format!("co-nav-{id}"),
                 div()

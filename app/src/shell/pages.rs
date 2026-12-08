@@ -10,3 +10,4 @@ pub(super) mod onboarding;
 pub(super) mod org_chart;
 pub(super) mod settings_page;
 pub(super) mod task_page;
+pub(super) mod workflows;
