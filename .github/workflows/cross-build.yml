@@ -1,0 +1,67 @@
+name: cross-build
+
+# Checks that the CLI (`loomfox`) and the app (`loomfox-app`) build on Linux and Windows.
+# Run by hand from the Actions tab, or by pushing to ci/cross-build.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/cross-build]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux libraries GPUI needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config libasound2-dev libfontconfig-dev \
+            libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
+            libxkbcommon-dev libvulkan-dev libssl-dev libzstd-dev libsqlite3-dev
+
+      # rust-toolchain.toml pins the channel; rustup installs it on first use.
+      - run: rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build the CLI (loomfox)
+        id: cli
+        run: cargo build --release --locked -p loomfox-cli
+
+      - name: CLI smoke test
+        shell: bash
+        run: |
+          ./target/release/loomfox --version
+          ./target/release/loomfox --help | head -20
+
+      - name: Build the app (loomfox-app)
+        id: app
+        if: always()
+        run: cargo build --release --locked -p loomfox
+
+      - name: Tests (informational)
+        if: always()
+        continue-on-error: true
+        run: cargo test --locked --workspace --exclude loomfox
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: loomfox-${{ matrix.target }}
+          if-no-files-found: warn
+          path: |
+            target/release/loomfox
+            target/release/loomfox.exe
+            target/release/loomfox-app
+            target/release/loomfox-app.exe
