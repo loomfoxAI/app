@@ -189,6 +189,8 @@ pub(super) enum Page {
     Task,
     /// A channel's page, by name.
     Channel(String),
+    /// Your notes (Direct › You).
+    Notes,
 }
 
 /// What the Needs you inbox lists.
@@ -393,6 +395,7 @@ impl Shell {
             Page::Skills => self.skills_page(company, theme),
             Page::Task => self.task_page(company, theme, window, cx),
             Page::Channel(name) => self.channel_page(company, name, theme, cx),
+            Page::Notes => self.notes_page(company, theme, cx),
         };
         div()
             .flex_1()
@@ -525,6 +528,8 @@ impl Shell {
                         .child(nav("home", "Home".into(), Page::Home, None, cx))
                         .child(channels_heading)
                         .children(channels)
+                        .child(section("Direct"))
+                        .child(self.notes_row(theme, cx))
                         .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
                         .child(section("Company"))
                         .child(nav("workers", "Workers".into(), Page::Workers, None, cx))

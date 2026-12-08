@@ -34,7 +34,7 @@ pub fn agent_for(globe: &Path, company: &Company, worker: &str) -> Option<AgentS
 /// The project a channel's runs go in: its own; else the one project its goal's tasks are in;
 /// else none, and nobody is woken (a worker is never started in unrelated code).
 pub fn project_for(company: &Company, channel: &Channel) -> Result<Project, String> {
-    let link = || format!("Link #{} to a project so workers can be woken.", channel.name);
+    let link = || format!("Link #{} to a project so workers can be woken", channel.name);
     let projects = company.projects();
     if let Some(id) = &channel.project {
         return projects.into_iter().find(|project| project.id == *id && !project.removed).ok_or_else(link);
@@ -148,6 +148,12 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
     Ok(run.n)
 }
 
+/// Why a mention waits, as one line: the reason, then that the worker sees it on its next run.
+/// The same words in the thread's note, under the app's composer and in the CLI.
+pub fn waiting_line(why: &str) -> String {
+    format!("{}. They'll see it on their next run.", why.trim().trim_end_matches('.'))
+}
+
 /// What came of waking a worker for a mention.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Woken {
@@ -195,7 +201,7 @@ pub fn answer(
                 interrupt: false,
             };
             let _ = loomfox_core::orchestrate::send(company, &loomfox_core::orchestrate::Sender::You, message, &[]);
-            let _ = channel::note(channel, &thread, &format!("{why}. They'll see this on their next run."));
+            let _ = channel::note(channel, &thread, &waiting_line(&why));
             Woken::Waiting(why)
         },
     }
@@ -297,7 +303,7 @@ mod tests {
         // No link and no goal with a single project: never a guess.
         let loose = channel::create(&company.path, &NewChannel { name: "random".into(), ..Default::default() }).unwrap();
         let (post, _) = mention(&host, &company, &loose, "@morgan hi");
-        assert_eq!(wake(&host, &company, &loose, &post, "morgan", stub()).unwrap_err(), "Link #random to a project so workers can be woken.");
+        assert_eq!(wake(&host, &company, &loose, &post, "morgan", stub()).unwrap_err(), "Link #random to a project so workers can be woken");
         assert!(dispatch::list(&company).is_empty(), "nothing was started or recorded");
         assert!(live_files(&host).is_empty());
     }
@@ -318,7 +324,8 @@ mod tests {
         let note = channel::posts(&channel).pop().unwrap();
         assert_eq!(note.by, channel::LOOMFOX);
         assert_eq!(note.thread.as_deref(), Some(posted.post.id.as_str()));
-        assert!(note.text.starts_with("Wren is paused · over budget."), "{}", note.text);
+        assert_eq!(note.text, "Wren is paused · over budget. They'll see it on their next run.");
+        assert_eq!(waiting_line("Link #x to a project so workers can be woken."), "Link #x to a project so workers can be woken. They'll see it on their next run.");
     }
 
     #[test]

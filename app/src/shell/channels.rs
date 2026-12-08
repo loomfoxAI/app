@@ -72,6 +72,8 @@ pub(super) struct ChannelUi {
     pub reading: Vec<Reading>,
     pub sending: bool,
     pub link_menu: bool,
+    /// The note whose Send to a channel menu is open.
+    pub send_menu: Option<usize>,
     /// What the last post couldn't do (a mention that failed).
     pub notice: Option<String>,
     pub new: Option<NewChannelForm>,
@@ -94,6 +96,7 @@ impl ChannelUi {
             reading: Vec::new(),
             sending: false,
             link_menu: false,
+            send_menu: None,
             notice: None,
             new: None,
         }
@@ -140,6 +143,9 @@ pub(super) fn mention_ranges(text: &str, known: &[String]) -> Vec<Range<usize>> 
     ranges
 }
 
+/// Your notes' key: no channel can be called this (names are letters, digits and dashes).
+const NOTES: &str = ":notes";
+
 fn stamp(channel: &Channel) -> Option<(u64, SystemTime)> {
     let meta = std::fs::metadata(channel.messages_file()).ok()?;
     Some((meta.len(), meta.modified().ok()?))
@@ -164,15 +170,40 @@ impl Shell {
         self.load_channel(cx);
     }
 
+    /// Your notes' page.
+    pub(super) fn open_notes(&mut self, cx: &mut Context<Self>) {
+        if self.ch.data.as_ref().is_none_or(|data| data.name != NOTES) {
+            self.ch.data = None;
+            self.ch.thread = None;
+            self.ch.notice = None;
+        }
+        self.go(Page::Notes, cx);
+        self.load_channel(cx);
+    }
+
+    /// What `ChannelData` is kept under for the page shown: a channel's name, or [`NOTES`].
+    fn shown_key(&self) -> Option<String> {
+        match &self.co.page {
+            Page::Channel(name) => Some(name.clone()),
+            Page::Notes => Some(NOTES.to_string()),
+            _ => None,
+        }
+    }
+
     /// Reads the shown channel's posts off the UI thread, if they changed since last time.
     pub(super) fn load_channel(&mut self, cx: &mut Context<Self>) {
-        let Page::Channel(name) = &self.co.page else { return };
+        let Some(key) = self.shown_key() else { return };
         let Some(company) = self.current_company() else { return };
-        let Some(channel) = company.channels.iter().find(|channel| &channel.name == name).cloned() else { return };
+        let channel = if key == NOTES {
+            channel::notes(&company.path)
+        } else {
+            let Some(channel) = company.channels.iter().find(|channel| channel.name == key).cloned() else { return };
+            channel
+        };
         let company_path = company.path.clone();
         let now = stamp(&channel);
-        let reading: Vec<Reading> = self.ch.reading.iter().filter(|item| item.channel == channel.name).cloned().collect();
-        let same = self.ch.data.as_ref().is_some_and(|data| data.name == channel.name && data.stamp == now);
+        let reading: Vec<Reading> = self.ch.reading.iter().filter(|item| item.channel == key).cloned().collect();
+        let same = self.ch.data.as_ref().is_some_and(|data| data.name == key && data.stamp == now);
         if (same && reading.is_empty()) || self.ch.loading {
             return;
         }
@@ -198,14 +229,14 @@ impl Shell {
                 })
                 .map(|item| item.n)
                 .collect();
-            (ChannelData { name: channel.name.clone(), posts, stamp: now }, done)
+            (ChannelData { name: key, posts, stamp: now }, done)
         });
         cx.spawn(async move |this, cx| {
             let (data, done) = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.ch.loading = false;
                 this.ch.reading.retain(|item| !done.contains(&item.n));
-                if matches!(&this.co.page, Page::Channel(name) if *name == data.name) {
+                if this.shown_key().as_deref() == Some(data.name.as_str()) {
                     this.ch.data = Some(data);
                 }
                 cx.notify();
@@ -214,24 +245,42 @@ impl Shell {
         .detach();
     }
 
-    /// Posts what is in the composer (or the thread's reply box) as you. Mentions go out, and a
-    /// worker with no run going is woken, all off the UI thread.
+    /// Posts what is in the composer (or the thread's reply box) as you.
     fn send_channel_post(&mut self, in_thread: bool, cx: &mut Context<Self>) {
         let input = if in_thread { self.ch.reply.clone() } else { self.ch.composer.clone() };
         let text = input.read(cx).text().trim().to_string();
-        if text.is_empty() || self.ch.sending {
+        let Some(key) = self.shown_key() else { return };
+        let thread = if in_thread { self.ch.thread.clone() } else { None };
+        self.post_text(key, text, thread, Some(input), cx);
+    }
+
+    /// Posts `text` as you to the channel `key` (or your notes), in `thread` if given. Mentions
+    /// go out, and a worker with no run going is woken, all off the UI thread. `clear` is the
+    /// box it came from, emptied once it is posted; posting from your notes opens the channel.
+    fn post_text(&mut self, key: String, text: String, thread: Option<String>, clear: Option<Entity<TextInput>>, cx: &mut Context<Self>) {
+        if text.trim().is_empty() || self.ch.sending {
             return;
         }
-        let Page::Channel(name) = self.co.page.clone() else { return };
         let Some(company) = self.current_company() else { return };
         let (company_path, globe) = (company.path.clone(), company.globe.clone());
-        let thread = if in_thread { self.ch.thread.clone() } else { None };
         self.ch.sending = true;
         self.ch.notice = None;
         let job = cx.background_executor().spawn(async move {
             let company = loomfox_core::Company::open(&company_path).ok_or("The company's folder is gone.")?;
-            let item = channel::get(&company_path, &name).ok_or_else(|| format!("#{name} is gone."))?;
             let live = super::live_session_files();
+            if key == NOTES {
+                let posted = channel::note_to_self(&company, &text, &live)?;
+                let failed = posted
+                    .calls
+                    .into_iter()
+                    .filter_map(|call| match call.outcome {
+                        Outcome::Failed(error) => Some(error),
+                        _ => None,
+                    })
+                    .collect();
+                return Ok::<_, String>((key, posted.post, Vec::new(), failed));
+            }
+            let item = channel::get(&company_path, &key).ok_or_else(|| format!("#{key} is gone."))?;
             let posted = channel::post(&company, &item, &Sender::You, &text, thread.as_deref(), &live)?;
             let mut woke = Vec::new();
             let mut failed = Vec::new();
@@ -243,27 +292,34 @@ impl Shell {
                         // it is shown under the composer too.
                         match summon::answer(host, &globe, &company, &item, &posted.post, &worker) {
                             Woken::Started(n) => woke.push((worker, n)),
-                            Woken::Waiting(why) => failed.push(format!("{why}. They'll see your message on their next run.")),
+                            Woken::Waiting(why) => failed.push(summon::waiting_line(&why)),
                         }
                     },
                     Outcome::Failed(error) => failed.push(error),
                     Outcome::Sent(_) => {},
                 }
             }
-            Ok::<_, String>((name, posted.post, woke, failed))
+            Ok((key, posted.post, woke, failed))
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.ch.sending = false;
                 match result {
-                    Ok((name, post, woke, failed)) => {
-                        input.update(cx, |input, cx| input.prefill("", cx));
+                    Ok((key, post, woke, failed)) => {
+                        if let Some(input) = &clear {
+                            input.update(cx, |input, cx| input.prefill("", cx));
+                        }
                         let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
                         for (worker, n) in woke {
-                            this.ch.reading.push(Reading { channel: name.clone(), post: post.id.clone(), thread: thread.clone(), worker, n });
+                            this.ch.reading.push(Reading { channel: key.clone(), post: post.id.clone(), thread: thread.clone(), worker, n });
                         }
-                        this.ch.notice = (!failed.is_empty()).then(|| failed.join(" "));
+                        let notice = (!failed.is_empty()).then(|| failed.join(" "));
+                        // Sent on from your notes: you see it where it went.
+                        if clear.is_none() && key != NOTES && this.shown_key().as_deref() == Some(NOTES) {
+                            this.open_channel(&key, cx);
+                        }
+                        this.ch.notice = notice;
                     },
                     Err(error) => this.ch.notice = Some(error),
                 }
@@ -739,6 +795,138 @@ impl Shell {
         div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
     }
 
+    /// The Direct section's row for your notes.
+    pub(super) fn notes_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.co.page == Page::Notes;
+        probed(
+            "co-notes",
+            div()
+                .id("co-notes")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
+                .hover(|this| this.bg(theme.accent))
+                .child(self.user_avatar(18.0, theme))
+                .child(div().truncate().child("You"))
+                .child(div().text_xs().text_color(theme.muted_foreground).child("notes"))
+                .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
+        )
+    }
+
+    /// Your notes: what you wrote, by day, each with who it went to and Send to #….
+    pub(super) fn notes_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let now = loomfox_core::time::now_secs();
+        let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == NOTES).map(|data| data.posts.as_slice()).unwrap_or(&[]);
+        let known: Vec<String> = company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("You"))
+                    .child(div().text_color(theme.muted_foreground).child("· notes")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Only you see this. A worker you @-mention gets the note as a message; no one else is called."),
+            );
+        let mut body: Vec<AnyElement> = Vec::new();
+        let mut last_day = String::new();
+        for (ix, post) in posts.iter().enumerate() {
+            let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
+            let day = super::home_work::day_word(when, now);
+            if day != last_day {
+                body.push(
+                    div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(capitalize(&day)).into_any_element(),
+                );
+                last_day = day;
+            }
+            let sent_to: Vec<String> = post
+                .mentions
+                .iter()
+                .map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone()))
+                .collect();
+            let mut menu = DropdownMenu::new(("nt-send-menu", ix), self.ch.send_menu == Some(ix))
+                .width(px(220.0))
+                .trigger(probed(
+                    format!("nt-send-{ix}"),
+                    div()
+                        .id(("nt-send", ix))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .hover(|this| this.text_color(theme.foreground))
+                        .child("Send to a channel")
+                        .child(icon(CHEVRON_DOWN).size(px(11.0))),
+                ))
+                .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
+                    this.ch.send_menu = open.then_some(ix);
+                    cx.notify();
+                }));
+            for item in &company.channels {
+                let (name, text) = (item.name.clone(), post.text.clone());
+                menu = menu.item(MenuItem::new(format!("# {}", item.name)).on_select(cx.listener(move |this, _, _, cx| {
+                    this.ch.send_menu = None;
+                    this.post_text(name.clone(), text.clone(), None, None, cx);
+                })));
+            }
+            let footer = div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .mt_1()
+                .children((!sent_to.is_empty()).then(|| {
+                    div().text_xs().text_color(theme.muted_foreground).child(format!("{} got this as a message", sent_to.join(", ")))
+                }))
+                .when(!company.channels.is_empty(), |this| this.child(menu))
+                .into_any_element();
+            body.push(self.post_row(company, post, ix, false, &known, Some(footer), theme, cx));
+        }
+        if body.is_empty() {
+            body.push(quiet("Nothing here yet. Write a note for later, or @ a worker to send it on.", theme));
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child(div().flex().flex_col().gap_3().px_6().py_4().children(body)))
+            .child(
+                div()
+                    .flex_none()
+                    .px_6()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
+                    .child(self.channel_composer(company, false, "Write a note · @ to send it to a worker", theme, cx)),
+            )
+            .into_any_element()
+    }
+
     /// "Fern is reading the thread…" for workers woken in `channel` (in `thread`, when given).
     fn reading_line(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme) -> Option<AnyElement> {
         let names: Vec<String> = self
@@ -921,6 +1109,7 @@ impl Shell {
 
     /// The box you write in, with the @ picker above it while an @word is being typed.
     fn channel_composer(&self, company: &CompanyView, in_thread: bool, placeholder: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let notes = self.shown_key().as_deref() == Some(NOTES);
         let input = if in_thread { self.ch.reply.clone() } else { self.ch.composer.clone() };
         input.update(cx, |input, cx| input.set_placeholder(placeholder.to_string(), cx));
         let text = input.read(cx).text().to_string();
@@ -934,7 +1123,7 @@ impl Shell {
                 .filter(|fox| fox.id.to_lowercase().starts_with(&word) || fox.name.to_lowercase().starts_with(&word))
                 .map(|fox| (fox.id.clone(), fox.name.clone(), fox.role.clone().unwrap_or_default()))
                 .collect();
-            if "channel".starts_with(&word) {
+            if !notes && "channel".starts_with(&word) {
                 choices.push(("channel".into(), "@channel".into(), "every member".into()));
             }
             let rows = choices.into_iter().take(6).enumerate().map(|(ix, (id, label, role))| {
@@ -972,7 +1161,7 @@ impl Shell {
                 .border_color(theme.border)
                 .bg(brand::panel_raised())
                 .children(rows)
-                .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child("A worker you @-mention starts on it"))
+                .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(if notes { "They get your note as a message" } else { "A worker you @-mention starts on it" }))
         });
         let id: &'static str = if in_thread { "ch-thread-send" } else { "ch-send" };
         div()
@@ -997,13 +1186,17 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("@ a worker to hand them work"))
+                            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes { "@ a worker to send them this note" } else { "@ a worker to hand them work" }))
                             .child(div().flex_1())
                             .child(probed(
                                 id,
                                 super::onboarding::pill_button(
                                     id,
-                                    if self.ch.sending { "Sending…".into() } else { "Send".into() },
+                                    match (self.ch.sending, notes) {
+                                        (true, _) => "Sending…".into(),
+                                        (false, true) => "Save".into(),
+                                        (false, false) => "Send".into(),
+                                    },
                                     false,
                                     cx.listener(move |this, _, _, cx| this.send_channel_post(in_thread, cx)),
                                 ),

@@ -409,6 +409,59 @@ pub fn post(
     Ok(Posted { post, calls })
 }
 
+/// Your notes: a channel only you see, in `companies/{co}/notes/` (not under `channels/`, so no
+/// worker lists or reads it).
+pub fn notes(company: &Path) -> Channel {
+    Channel { name: "notes".into(), dir: company.join("notes"), ..Channel::default() }
+}
+
+/// Writes `text` in your notes. A worker it @-mentions gets it as a message (never woken: a
+/// note isn't a conversation it answers in); nothing else is called.
+pub fn note_to_self(company: &Company, text: &str, live: Live) -> Result<Posted, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("Write something to save.".into());
+    }
+    if text.len() > MAX_BODY {
+        return Err(format!("Keep a note under {} KB; put longer text in a file and link it.", MAX_BODY / 1024));
+    }
+    let channel = notes(&company.path);
+    std::fs::create_dir_all(&channel.dir).map_err(|error| format!("{}: {error}", channel.dir.display()))?;
+    let called: Vec<Mention> =
+        mentions(company, text).into_iter().filter(|mention| matches!(mention, Mention::Worker(_))).collect();
+    let post = Post {
+        id: new_id(),
+        ts: crate::time::rfc3339(std::time::SystemTime::now()),
+        by: GOD.into(),
+        by_name: "You".into(),
+        text: text.to_string(),
+        thread: None,
+        mentions: called.iter().map(Mention::key).collect(),
+    };
+    append(&channel, &post)?;
+    let calls = called
+        .into_iter()
+        .map(|mention| {
+            let to = format!("worker:{}", mention.key());
+            let message = Message {
+                to: &to,
+                kind: crate::mail::Kind::Message,
+                subject: "A note from you".into(),
+                body: text.to_string(),
+                reply_to: None,
+                task: None,
+                interrupt: false,
+            };
+            let outcome = match orchestrate::send(company, &Sender::You, message, live) {
+                Ok(sent) => Outcome::Sent(sent),
+                Err(error) => Outcome::Failed(error),
+            };
+            Call { mention, outcome }
+        })
+        .collect();
+    Ok(Posted { post, calls })
+}
+
 /// A note from Loomfox in a channel's thread (why a worker wasn't woken, …).
 pub fn note(channel: &Channel, thread: &str, text: &str) -> Result<Post, String> {
     let post = Post {
@@ -686,6 +739,26 @@ mod tests {
         assert_eq!(get(&company.path, "launch").unwrap().members, ["fern"]);
         set_project(&company, &linked, None).unwrap();
         assert_eq!(get(&company.path, "launch").unwrap().project, None);
+    }
+
+    #[test]
+    fn your_notes_are_yours_and_a_mention_there_is_only_a_message() {
+        use crate::mail::waiting;
+        let (_dir, company) = company();
+        create(&company.path, &new("general", &["fern"])).unwrap();
+        let first = note_to_self(&company, "Idea: gift a mug with a note.", &[]).unwrap();
+        assert!(first.calls.is_empty());
+        let asked = note_to_self(&company, "@fern sketch the mug idea? @channel @you", &[]).unwrap();
+        // Only the worker is called, by message, never woken.
+        assert_eq!(asked.post.mentions, ["fern"]);
+        assert!(matches!(asked.calls[..], [Call { outcome: Outcome::Sent(Sent::Posted(_)), .. }]), "{:?}", asked.calls);
+        let mail = waiting(&company.path, &Mailbox::Worker("fern".into()));
+        assert_eq!((mail.len(), mail[0].subject.as_str()), (1, "A note from you"));
+        assert_eq!(posts(&notes(&company.path)).len(), 2);
+        // Not a channel anyone can list or read.
+        assert_eq!(list(&company.path).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["general"]);
+        assert!(get(&company.path, "notes").is_none());
+        assert!(note_to_self(&company, "  ", &[]).is_err());
     }
 
     #[test]

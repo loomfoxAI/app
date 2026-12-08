@@ -253,7 +253,7 @@ pub fn channel(global: &Global, command: crate::cli::ChannelCommand) -> Result<O
                                 calls.push(json!({ "mention": who, "woke": n }));
                             },
                             loomfox_host::summon::Woken::Waiting(why) => {
-                                lines.push(format!("{why}. The mention waits for {who}'s next run."));
+                                lines.push(loomfox_host::summon::waiting_line(&why));
                                 calls.push(json!({ "mention": who, "waiting": why }));
                             },
                         }
