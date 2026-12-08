@@ -178,13 +178,18 @@ pub fn full_prompt(agent: &str, system: &str, prompt: &str) -> String {
 /// under `scratch`. Returns what it printed, or a plain error; past `timeout` it is ended with
 /// everything it started.
 pub fn run(program: &Path, args: &[String], prompt: &str, path: &str, scratch: &Path, timeout: Duration) -> Result<String, String> {
-    use std::os::unix::process::CommandExt;
     std::fs::create_dir_all(scratch).map_err(|error| format!("{}: {error}", scratch.display()))?;
     let cwd = tempfile::Builder::new().prefix("hire-").tempdir_in(scratch).map_err(|error| error.to_string())?;
+    run_in(program, args, prompt, path, cwd.path(), timeout)
+}
+
+/// [`run`], in `cwd` itself.
+pub fn run_in(program: &Path, args: &[String], prompt: &str, path: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
+    use std::os::unix::process::CommandExt;
     let agent = program.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
     let mut child = Command::new(program)
         .args(args)
-        .current_dir(cwd.path())
+        .current_dir(cwd)
         .env("PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

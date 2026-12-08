@@ -50,6 +50,13 @@ pub(super) struct Reading {
     pub n: u32,
 }
 
+/// A note's skill run, while it goes or after it failed (a finished one is in the notes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum SkillRun {
+    Running,
+    Failed(String),
+}
+
 /// New channel, while it is open.
 pub(super) struct NewChannelForm {
     pub name: Entity<TextInput>,
@@ -74,6 +81,10 @@ pub(super) struct ChannelUi {
     pub link_menu: bool,
     /// The note whose Send to a channel menu is open.
     pub send_menu: Option<usize>,
+    /// Your own skills (name, description), read when your notes open.
+    pub skills: Vec<(String, String)>,
+    /// A note's skill run: going, or why it didn't finish. One goes at a time.
+    pub skill_runs: std::collections::HashMap<String, SkillRun>,
     /// What the last post couldn't do (a mention that failed).
     pub notice: Option<String>,
     pub new: Option<NewChannelForm>,
@@ -97,6 +108,8 @@ impl ChannelUi {
             sending: false,
             link_menu: false,
             send_menu: None,
+            skills: Vec::new(),
+            skill_runs: std::collections::HashMap::new(),
             notice: None,
             new: None,
         }
@@ -176,6 +189,12 @@ impl Shell {
             self.ch.data = None;
             self.ch.thread = None;
             self.ch.notice = None;
+        }
+        if let Some(company) = self.current_company() {
+            self.ch.skills = loomfox_core::notes_skill::yours(&company.globe)
+                .into_iter()
+                .map(|skill| (skill.name, skill.description.unwrap_or_default()))
+                .collect();
         }
         self.go(Page::Notes, cx);
         self.load_channel(cx);
@@ -261,6 +280,16 @@ impl Shell {
         if text.trim().is_empty() || self.ch.sending {
             return;
         }
+        // A note naming one of your skills runs it; one run at a time.
+        let skill = (key == NOTES)
+            .then(|| loomfox_core::notes_skill::parse(&text).map(|(name, _)| name.to_string()))
+            .flatten();
+        let known = skill.as_ref().is_some_and(|name| self.ch.skills.iter().any(|(skill, _)| skill == name));
+        if known && self.ch.skill_runs.values().any(|run| *run == SkillRun::Running) {
+            self.ch.notice = Some("One skill runs at a time. Save this when the one running finishes.".into());
+            cx.notify();
+            return;
+        }
         let Some(company) = self.current_company() else { return };
         let (company_path, globe) = (company.path.clone(), company.globe.clone());
         self.ch.sending = true;
@@ -314,7 +343,12 @@ impl Shell {
                         for (worker, n) in woke {
                             this.ch.reading.push(Reading { channel: key.clone(), post: post.id.clone(), thread: thread.clone(), worker, n });
                         }
-                        let notice = (!failed.is_empty()).then(|| failed.join(" "));
+                        let mut notice = (!failed.is_empty()).then(|| failed.join(" "));
+                        match (&skill, known) {
+                            (Some(_), true) => this.run_note_skill(post.clone(), cx),
+                            (Some(name), false) => notice = Some(format!("No skill named /{name}")),
+                            _ => {},
+                        }
                         // Sent on from your notes: you see it where it went.
                         if clear.is_none() && key != NOTES && this.shown_key().as_deref() == Some(NOTES) {
                             this.open_channel(&key, cx);
@@ -795,6 +829,45 @@ impl Shell {
         div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
     }
 
+    /// Runs the skill `note` names with your agent (Claude Code, else Codex), off the UI thread.
+    /// Its answer lands in your notes; a failure is shown under the note with Try again.
+    fn run_note_skill(&mut self, note: Post, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let (company_path, globe) = (company.path.clone(), company.globe.clone());
+        let installed = self.installed_agents();
+        let agent = installed.iter().find(|spec| spec.id == "claude").or_else(|| installed.iter().find(|spec| spec.id == "codex")).cloned();
+        let id = note.id.clone();
+        let Some(agent) = agent else {
+            self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code or Codex; install one in Settings › Agents".into()));
+            cx.notify();
+            return;
+        };
+        self.ch.skill_runs.insert(id.clone(), SkillRun::Running);
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let (program, path) = super::hire_page::agent_program(&agent.command)?;
+            let runner = loomfox_core::notes_skill::Agent { id: &agent.id, program: &program, path: &path };
+            loomfox_core::notes_skill::run(&company_path, &globe, &note, &runner, super::hire_page::DRAFT_TIMEOUT)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        this.ch.skill_runs.remove(&id);
+                    },
+                    Err(error) => {
+                        let short: String = error.lines().next().unwrap_or_default().chars().take(160).collect();
+                        this.ch.skill_runs.insert(id.clone(), SkillRun::Failed(short.trim_end_matches('.').to_string()));
+                    },
+                }
+                this.load_channel(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The Direct section's row for your notes.
     pub(super) fn notes_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.co.page == Page::Notes;
@@ -849,7 +922,7 @@ impl Shell {
             );
         let mut body: Vec<AnyElement> = Vec::new();
         let mut last_day = String::new();
-        for (ix, post) in posts.iter().enumerate() {
+        for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.thread.is_none()) {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
             let day = super::home_work::day_word(when, now);
             if day != last_day {
@@ -890,7 +963,64 @@ impl Shell {
                     this.post_text(name.clone(), text.clone(), None, None, cx);
                 })));
             }
+            let skill_name = loomfox_core::notes_skill::parse(&post.text).map(|(name, _)| name.to_string());
+            let answers: Vec<AnyElement> = posts
+                .iter()
+                .filter(|answer| answer.thread.as_deref() == Some(post.id.as_str()) && answer.by.starts_with(loomfox_core::notes_skill::BY))
+                .map(|answer| {
+                    let mut line = format!("{} · your skill · ran on this machine", answer.by_name);
+                    if let Some(micros) = answer.usd_micros {
+                        line.push_str(&format!(" · {}", super::companies::dollars(micros as f64 / 1_000_000.0)));
+                    }
+                    div()
+                        .mt_2()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(line))
+                        .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
+                        .into_any_element()
+                })
+                .collect();
+            let state = self.ch.skill_runs.get(&post.id).cloned().zip(skill_name.clone()).map(|(run, name)| match run {
+                SkillRun::Running => probed(
+                    format!("nt-running-{ix}"),
+                    div().mt_1().text_xs().text_color(theme.muted_foreground).child(format!("running /{name}…")),
+                ),
+                SkillRun::Failed(why) => {
+                    let note = post.clone();
+                    div()
+                        .mt_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(probed(
+                            format!("nt-failed-{ix}"),
+                            div().text_xs().text_color(brand::fox_orange()).child(format!("/{name} didn't finish: {why}")),
+                        ))
+                        .child(probed(
+                            format!("nt-retry-{ix}"),
+                            Button::new(("nt-retry", ix), "Try again").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if !this.ch.skill_runs.values().any(|run| *run == SkillRun::Running) {
+                                        this.run_note_skill(note.clone(), cx);
+                                    }
+                                }),
+                            ),
+                        ))
+                        .into_any_element()
+                },
+            });
             let footer = div()
+                .flex()
+                .flex_col()
+                .children(answers)
+                .children(state)
+                .child(
+                    div()
                 .flex()
                 .items_center()
                 .gap_3()
@@ -898,7 +1028,8 @@ impl Shell {
                 .children((!sent_to.is_empty()).then(|| {
                     div().text_xs().text_color(theme.muted_foreground).child(format!("{} got this as a message", sent_to.join(", ")))
                 }))
-                .when(!company.channels.is_empty(), |this| this.child(menu))
+                .when(!company.channels.is_empty(), |this| this.child(menu)),
+                )
                 .into_any_element();
             body.push(self.post_row(company, post, ix, false, &known, Some(footer), theme, cx));
         }
@@ -922,7 +1053,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
-                    .child(self.channel_composer(company, false, "Write a note · @ to send it to a worker", theme, cx)),
+                    .child(self.channel_composer(company, false, "Write a note · / for your skills · @ to send to a worker", theme, cx)),
             )
             .into_any_element()
     }
@@ -1163,12 +1294,65 @@ impl Shell {
                 .children(rows)
                 .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(if notes { "They get your note as a message" } else { "A worker you @-mention starts on it" }))
         });
+        let slash = (notes && picker.is_none())
+            .then(|| text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace)))
+            .flatten()
+            .map(|word| {
+                let rows = self.ch.skills.iter().filter(|(name, _)| name.starts_with(word)).take(8).enumerate().map(|(ix, (name, description))| {
+                    let input = input.clone();
+                    let name = name.clone();
+                    probed(
+                        format!("nt-skill-{ix}"),
+                        div()
+                            .id(("nt-skill", ix))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.accent))
+                            .child(div().text_sm().font_family(self.mono.clone()).child(format!("/{name}")))
+                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(description.clone()))
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                input.update(cx, |input, cx| input.set_text(format!("/{name} "), window, cx));
+                                let handle = input.focus_handle(cx);
+                                window.focus(&handle, cx);
+                            })),
+                    )
+                });
+                let rows: Vec<AnyElement> = rows.collect();
+                let folder = company.globe.join("skills");
+                let shown = match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+                    Some(home) if folder.starts_with(&home) => format!("~/{}", folder.strip_prefix(&home).unwrap_or(&folder).display()),
+                    _ => folder.display().to_string(),
+                };
+                probed(
+                    "nt-skills",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .p_1()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(brand::panel_raised())
+                        .child(div().px_2().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Your skills"))
+                        .when(rows.is_empty(), |this| {
+                            this.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("No skill by that name"))
+                        })
+                        .children(rows)
+                        .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your agent"))),
+                )
+            });
         let id: &'static str = if in_thread { "ch-thread-send" } else { "ch-send" };
         div()
             .flex()
             .flex_col()
             .gap_2()
             .children(picker)
+            .children(slash)
             .child(
                 div()
                     .flex()

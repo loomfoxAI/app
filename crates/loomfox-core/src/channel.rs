@@ -76,6 +76,9 @@ pub struct Post {
     /// Who the post called: worker ids, `GOD`, or `@channel`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mentions: Vec<String>,
+    /// What a skill's run cost, in millionths of a dollar (a skill's answer in your notes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usd_micros: Option<u64>,
 }
 
 pub fn root(company: &Path) -> PathBuf {
@@ -357,6 +360,7 @@ pub fn post(
         text: text.to_string(),
         thread: thread.clone(),
         mentions: called.iter().map(Mention::key).collect(),
+        usd_micros: None,
     };
     append(channel, &post)?;
     let answer_in = thread.clone().unwrap_or_else(|| post.id.clone());
@@ -437,6 +441,7 @@ pub fn note_to_self(company: &Company, text: &str, live: Live) -> Result<Posted,
         text: text.to_string(),
         thread: None,
         mentions: called.iter().map(Mention::key).collect(),
+        usd_micros: None,
     };
     append(&channel, &post)?;
     let calls = called
@@ -472,6 +477,7 @@ pub fn note(channel: &Channel, thread: &str, text: &str) -> Result<Post, String>
         text: text.to_string(),
         thread: Some(thread.to_string()),
         mentions: Vec::new(),
+        usd_micros: None,
     };
     append(channel, &post)?;
     Ok(post)
@@ -522,6 +528,12 @@ pub fn wake_prompt(channel: &Channel, all: &[Post], post: &Post, worker_name: &s
 /// A name or purpose on one line.
 fn flat(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect()
+}
+
+/// Appends `post` to `channel` (made if missing): for a skill's answer in your notes.
+pub fn append_to(channel: &Channel, post: &Post) -> Result<(), String> {
+    std::fs::create_dir_all(&channel.dir).map_err(|error| format!("{}: {error}", channel.dir.display()))?;
+    append(channel, post)
 }
 
 /// Appends `post` as one line, after a fresh line break if a crash cut the last one off.
