@@ -330,7 +330,7 @@ impl Shell {
                             .items_center()
                             .gap_2()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(ceo.name.clone()))
-                            .child(div().text_xs().text_color(brand::apricot()).child(ceo.role.clone().unwrap_or_default())),
+                            .child(div().text_xs().text_color(brand::apricot()).child(crate::shell::organisms::workflow_chat::role_label(ceo.role.as_deref().unwrap_or_default()))),
                     )
                     .child(div().text_color(theme.foreground).child(says)),
             );
@@ -400,8 +400,8 @@ impl Shell {
                 let n = item.n;
                 let on = !self.co.ceo_off.contains(&n);
                 let (name, role) = match (fox, &item.hire) {
-                    (Some(fox), _) => (fox.name.clone(), fox.role.clone().unwrap_or_default()),
-                    (None, Some(hire)) => (hire.name.clone(), hire.role.clone()),
+                    (Some(fox), _) => (fox.name.clone(), crate::shell::organisms::workflow_chat::role_label(fox.role.as_deref().unwrap_or_default())),
+                    (None, Some(hire)) => (hire.name.clone(), crate::shell::organisms::workflow_chat::role_label(&hire.role)),
                     (None, None) => (item.title.clone(), String::new()),
                 };
                 let face = crate::shell::molecules::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 32.0);

@@ -253,10 +253,17 @@ fn skill_json(home: &Path, target: agent_skill::Target) -> serde_json::Value {
         agent_skill::State::Missing => "missing",
         agent_skill::State::Current => "current",
         agent_skill::State::Outdated(_) => "outdated",
+        agent_skill::State::New(_) => "new",
         agent_skill::State::Edited => "edited",
         agent_skill::State::Linked => "linked",
     };
-    json!({ "agent": target.id, "name": target.name, "path": target.file(home), "state": word, "detail": state.label() })
+    let skills: Vec<_> = agent_skill::SKILLS
+        .into_iter()
+        .map(|skill| {
+            json!({ "skill": skill.name, "path": target.file_of(home, skill), "detail": agent_skill::skill_state(home, target, skill).label() })
+        })
+        .collect();
+    json!({ "agent": target.id, "name": target.name, "path": target.file(home), "state": word, "detail": state.label(), "skills": skills })
 }
 
 pub fn skills(command: SkillsCommand) -> Result<Out> {
@@ -284,8 +291,10 @@ pub fn skills(command: SkillsCommand) -> Result<Out> {
             let mut failed = Vec::new();
             for target in targets {
                 match agent_skill::install(&home, target, force) {
-                    Ok(file) => {
-                        text.push_str(&format!("{}: {} ({})\n", target.name, file.display(), agent_skill::version()))
+                    Ok(_) => {
+                        let files: Vec<String> =
+                            agent_skill::SKILLS.into_iter().map(|skill| target.file_of(&home, skill).display().to_string()).collect();
+                        text.push_str(&format!("{}: {} ({})\n", target.name, files.join(", "), agent_skill::version()))
                     },
                     Err(error) => failed.push(format!("{}: {error}", target.name)),
                 }
@@ -298,7 +307,7 @@ pub fn skills(command: SkillsCommand) -> Result<Out> {
         },
         SkillsCommand::Status => {
             let items: Vec<_> = agent_skill::TARGETS.into_iter().map(|target| skill_json(&home, target)).collect();
-            let mut text = format!("Loomfox skill {}\n", agent_skill::version());
+            let mut text = format!("Loomfox skills {}\n", agent_skill::version());
             for item in &items {
                 text.push_str(&format!(
                     "{:<24} {:<40} {}\n",

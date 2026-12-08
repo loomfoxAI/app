@@ -774,7 +774,7 @@ impl Shell {
     ) -> AnyElement {
         let profile = run.fox.as_deref().and_then(|id| company.profile(id));
         let name = profile.map(|fox| fox.name.clone()).unwrap_or_else(|| run.agent.clone());
-        let title = match profile.and_then(|fox| fox.role.clone()) {
+        let title = match profile.and_then(|fox| fox.role.as_deref()).map(crate::shell::organisms::workflow_chat::role_label) {
             Some(role) => format!("{name} · {role}"),
             None => name.clone(),
         };

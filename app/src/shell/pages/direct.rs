@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
-use crate::shell::organisms::workflow_chat::lead_of;
+use crate::shell::organisms::workflow_chat::{lead_of, role_label};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::templates::companies::{Page, quiet};
 use crate::tokens::brand;
@@ -60,13 +60,13 @@ impl Shell {
                     .items_baseline()
                     .gap_2()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(lead.name.clone()))
-                    .child(div().text_color(theme.muted_foreground).child(format!("· {}", lead.role.clone().unwrap_or_else(|| "lead".into())))),
+                    .child(div().text_color(theme.muted_foreground).child(format!("· {}", lead.role.as_deref().map(role_label).unwrap_or_else(|| "lead".into())))),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Draft a workflow by talking it through. Each message is one call with no tools; nothing runs until you create it."),
+                    .child("Draft a workflow by talking it through. Nothing runs until you create it."),
             );
         div()
             .flex_1()

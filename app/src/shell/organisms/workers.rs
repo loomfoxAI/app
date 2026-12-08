@@ -442,7 +442,7 @@ impl Shell {
                             .when(you && self.user_named(), |this| {
                                 this.child(div().flex_none().text_color(theme.muted_foreground).child("(you)"))
                             })
-                            .when_some(worker.role.clone(), |this, role| {
+                            .when_some(worker.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label), |this, role| {
                                 this.child(
                                     div()
                                         .min_w_0()

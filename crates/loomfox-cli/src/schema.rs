@@ -64,6 +64,11 @@ pub fn schema() -> Value {
             "LOOMFOX_STATE_DIR": "Where the app's own state is kept, including trusted-repos.toml from `project trust` (default ~/Library/Application Support/Loomfox).",
             "LOOMFOX_SESSION": "Set in every Loomfox session: its session file. In an agent's session, deciding approvals and changing reporting lines or budgets is refused, and `worker create` files a hire approval instead.",
             "LOOMFOX_FOX": "The worker a session runs as; `approval request` uses it as the asker.",
+            "LOOMFOX_COMPANY": "The session's company; used when --company isn't given, so commands in a session work with several companies.",
+            "LOOMFOX_DISPATCH": "Set in a session started on a task: its dispatch number (handle `dispatch:<n>`); `ask` and `done` need it.",
+            "LOOMFOX_TASK": "The task a dispatched session works on.",
+            "LOOMFOX_PROJECT": "The project of the task a dispatched session works on.",
+            "LOOMFOX_MEMORY": "A dispatched session's own copy of its worker's MEMORY.md, merged back at `done`.",
         },
         "output": "Text by default; --json prints one JSON document. Errors: exit code 1 with a message on stderr (and {\"error\": …} on stdout with --json); `agent wait` exits 2 on timeout.",
         "concepts": {

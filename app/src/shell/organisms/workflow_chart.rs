@@ -309,7 +309,7 @@ impl Shell {
                 titles(&steps)
             } else {
                 match fox.role.as_deref().filter(|role| !role.is_empty()) {
-                    Some(role) => format!("{role} · not in this workflow"),
+                    Some(role) => format!("{} · not in this workflow", crate::shell::organisms::workflow_chat::role_label(role)),
                     None => "not in this workflow".into(),
                 }
             };

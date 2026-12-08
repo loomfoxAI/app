@@ -1,12 +1,17 @@
 ---
 name: loomfox-cli
-description: Work with Loomfox from the command line through `loomfox`: list and create projects, workers and tasks, start agents on a task in their own git branch, read and steer their sessions, review the diff and merge. Use when the user mentions Loomfox, a Loomfox task or worker, or asks to hand work to another agent in Loomfox.
+description: Manage Loomfox from the command line through `loomfox`: companies, projects, workers and tasks, hiring, handing a task to a worker, approvals, channels, reviewing a task's diff and merging it. Use when the user mentions Loomfox, a Loomfox task or worker, or asks to hand work to another agent in Loomfox. To split work across workers and get their results back (dispatch, --deps, mail, done reports), use loomfox-orchestration.
 ---
 
 # Loomfox CLI
 
 `loomfox` drives the same data and sessions as the Loomfox app. What you do here shows up in
-the app live: a task you create is a row in the sidebar, an agent you launch is a tab in it.
+the app live: a task you create is a row in the sidebar, a session started on it is a tab in it.
+
+Agents coordinate by mail, never by watching each other: hand work out with a dispatch, and
+the worker's `done` report (or its question) arrives as a message that wakes you. Don't poll,
+and don't read another agent's screen. How that loop works is in the loomfox-orchestration
+skill.
 
 Run `loomfox agent-context` once for every command and option as JSON. Add `--json` to any
 command for machine-readable output. Errors exit 1 with a message on stderr.
@@ -14,6 +19,8 @@ command for machine-readable output. Errors exit 1 with a message on stderr.
 ## Concepts
 
 - **Company**: a folder of projects and workers. `--company ID` picks one; it is remembered.
+  In a Loomfox session `LOOMFOX_COMPANY` names the session's company, so commands there need
+  no `--company` even when there are several.
 - **Project**: `code` (a git repository) or `folder`. Named by its id (`loomfox project list`).
 - **Task**: work on a project, named by its number. In a code project a started task has its
   own folder and branch `task/{n}-{slug}`, so tasks never step on each other. Statuses:
@@ -30,14 +37,27 @@ command for machine-readable output. Errors exit 1 with a message on stderr.
 
 ```sh
 loomfox task create --project website --title "Add a newsletter signup" \
-  --body "A signup form in the footer that adds people to the list." --worker ren --agent claude
-loomfox agent launch --project website --task 5        # prints the session number
-loomfox agent wait 3 --until idle --timeout 900        # exit 2 on timeout
-loomfox agent read 3 --lines 40                        # the screen, as text
-loomfox agent send 3 "Also cover cancellations." --enter
+  --body "A signup form in the footer that adds people to the list." --worker ren
+loomfox task start 5 --project website --agent claude  # its branch, and Ren's session on it
+# … carry on; Ren's `done` report arrives as a message and wakes you …
+loomfox send --to dispatch:7 --body "Also cover cancellations."   # more for the running session
 loomfox task diff 5                                    # review the changes
-loomfox task move 5 --status review
 loomfox task merge 5 --commit-all                      # into its base; folder and branch removed
+```
+
+Handing out several pieces, with some waiting on others, is loomfox-orchestration's job.
+
+## Managing the company
+
+```sh
+loomfox company list
+loomfox worker list
+loomfox worker show ren
+loomfox task list --project website --status doing
+loomfox task assign 5 --worker sora                    # hand it over; --you takes it back
+loomfox task block 5 --by you --reason "Which payment provider?"
+loomfox dispatch list                                  # running sessions on tasks, with their mail
+loomfox inbox                                          # (the user's) questions and reports
 ```
 
 ## Asking the user to decide
@@ -90,8 +110,20 @@ loomfox channel post shop-launch --thread p18f2c… --body "API is up: POST /gif
 - A repository you clone (`--clone`) or add (`--path`) runs git with its own hooks and filters
   off unless the user asks for them: add `--trust-hooks` only then. `project trust ID` turns
   them on later, and only when the user asked; never to get past an error.
-- `agent send` and `agent keys` go only to running sessions. Don't type into a session the
-  user is working in unless asked.
-- `agent keys 3 ctrl-c` interrupts an agent; `esc`, `enter`, `up`, `down`, `tab` also work.
-- `agent wait --until needs-you` returns when an agent is asking for a person: read its screen
-  and tell the user what it needs.
+- To reach another agent, use `send`, `ask` and `reply` (they arrive at the end of its turn).
+  `agent send` and `agent keys` type into a session's terminal: only for the user's own
+  sessions, and only when asked.
+
+## For people and debugging only
+
+`agent read`, `agent wait`, `agent send` and `agent keys` show and drive a session's terminal.
+They are for a person at the keyboard, or for debugging Loomfox itself. **Agents: don't use
+them to coordinate.** Don't wait on another agent or read its screen to see how it's doing:
+its report or question comes to you by mail.
+
+```sh
+loomfox agent list
+loomfox agent read 3 --lines 40                        # the screen, as text
+loomfox agent wait 3 --until needs-you --timeout 900   # exit 2 on timeout
+loomfox agent keys 3 ctrl-c                            # interrupt; esc, enter, up, down, tab too
+```

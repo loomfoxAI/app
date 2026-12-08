@@ -386,7 +386,7 @@ impl Shell {
                     } else {
                         brand::apricot()
                     };
-                    (fox.role.clone().filter(|role| !role.is_empty()), state.label().to_string(), color)
+                    (fox.role.as_deref().filter(|role| !role.is_empty()).map(crate::shell::organisms::workflow_chat::role_label), state.label().to_string(), color)
                 },
             };
             let working = matches!(state, WorkerState::Working | WorkerState::NeedsYou);

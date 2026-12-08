@@ -1,5 +1,5 @@
-//! The Loomfox skill (`skills/loomfox-cli/SKILL.md` in this repository), installed where agents
-//! read skills: Claude Code's own folder (`~/.claude/skills`, or `$CLAUDE_CONFIG_DIR/skills`), and
+//! The Loomfox skills (`skills/loomfox-cli/SKILL.md` and `skills/loomfox-orchestration/SKILL.md`
+//! in this repository), installed together where agents read skills: Claude Code's own folder (`~/.claude/skills`, or `$CLAUDE_CONFIG_DIR/skills`), and
 //! the shared `~/.agents/skills` that Codex and other agents read (as Orca's bundled skills do).
 //!
 //! The installed copy carries a stamp line after its front matter:
@@ -16,11 +16,29 @@
 
 use std::path::{Path, PathBuf};
 
-/// The skill as this build ships it.
+/// The main skill (loomfox-cli) as this build ships it.
 pub const SOURCE: &str = include_str!("../../../skills/loomfox-cli/SKILL.md");
 
-/// The skill's folder name.
+/// The main skill's folder name.
 pub const NAME: &str = "loomfox-cli";
+
+/// One skill Loomfox ships: its folder name and text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Skill {
+    pub name: &'static str,
+    pub source: &'static str,
+}
+
+/// Every skill Loomfox installs, in order: managing the company, then handing work out.
+pub const SKILLS: [Skill; 2] = [
+    Skill { name: NAME, source: SOURCE },
+    Skill { name: "loomfox-orchestration", source: include_str!("../../../skills/loomfox-orchestration/SKILL.md") },
+];
+
+/// Whether `name` is one of the skills Loomfox ships.
+pub fn is_bundled(name: &str) -> bool {
+    SKILLS.iter().any(|skill| skill.name == name)
+}
 
 const STAMP: &str = "<!-- loomfox-skill ";
 
@@ -87,7 +105,12 @@ impl Target {
 
     /// `{root}/loomfox-cli/SKILL.md`.
     pub fn file(&self, home: &Path) -> PathBuf {
-        self.root(home).join(NAME).join("SKILL.md")
+        self.file_of(home, SKILLS[0])
+    }
+
+    /// `{root}/{skill}/SKILL.md`.
+    pub fn file_of(&self, home: &Path, skill: Skill) -> PathBuf {
+        self.root(home).join(skill.name).join("SKILL.md")
     }
 }
 
@@ -112,15 +135,22 @@ fn hash(text: &str) -> String {
     format!("{value:08x}")
 }
 
-/// This build's skill version: the app's version and the text's hash, e.g. `0.1.0+1a2b3c4d`.
+/// This build's skills' version: the app's version and a hash of their texts, e.g.
+/// `0.1.0+1a2b3c4d`.
 pub fn version() -> String {
-    format!("{}+{}", env!("CARGO_PKG_VERSION"), hash(SOURCE))
+    let all: String = SKILLS.iter().map(|skill| skill.source).collect();
+    format!("{}+{}", env!("CARGO_PKG_VERSION"), hash(&all))
 }
 
-/// The text written to disk: `SOURCE` with the stamp after the front matter.
+/// The main skill's text as written to disk (see [`stamped_of`]).
 pub fn stamped() -> String {
-    let stamp = format!("{STAMP}version={} sha={} -->\n", env!("CARGO_PKG_VERSION"), hash(SOURCE));
-    let (head, body) = split_front_matter(SOURCE);
+    stamped_of(SKILLS[0])
+}
+
+/// The text written to disk: the skill with the stamp after the front matter.
+pub fn stamped_of(skill: Skill) -> String {
+    let stamp = format!("{STAMP}version={} sha={} -->\n", env!("CARGO_PKG_VERSION"), hash(skill.source));
+    let (head, body) = split_front_matter(skill.source);
     format!("{head}{stamp}{body}")
 }
 
@@ -154,14 +184,17 @@ fn unstamp(text: &str) -> (String, Option<(String, String)>) {
     (rest, stamp)
 }
 
-/// What is installed for one agent.
+/// What is installed for one agent (or, from [`skill_state`], of one skill).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
     Missing,
-    /// This build's skill.
+    /// This build's skills.
     Current,
     /// Another build's, untouched since: replaced without asking. Holds its version.
     Outdated(String),
+    /// Some of this build's skills are there and these, new in it, aren't yet. They are only
+    /// written when the user installs them (nothing is added silently).
+    New(Vec<&'static str>),
     /// Changed after it was written (or not written by Loomfox): replaced only when asked.
     Edited,
     /// The folder or file is a symlink, or not a file: never written to.
@@ -174,14 +207,29 @@ impl State {
             State::Missing => "not installed".into(),
             State::Current => format!("installed · {}", version()),
             State::Outdated(old) => format!("update available · {old} → {}", version()),
+            State::New(names) => new_label(names),
             State::Edited => "edited by you".into(),
             State::Linked => "managed elsewhere (a link)".into(),
         }
     }
+
+    /// Something to install or update (with no confirm needed).
+    pub fn wants_install(&self) -> bool {
+        matches!(self, State::Missing | State::Outdated(_) | State::New(_))
+    }
 }
 
-pub fn state(home: &Path, target: Target) -> State {
-    let file = target.file(home);
+/// "1 new Loomfox skill", "2 new Loomfox skills".
+pub fn new_label(names: &[&str]) -> String {
+    match names.len() {
+        1 => "1 new Loomfox skill".into(),
+        n => format!("{n} new Loomfox skills"),
+    }
+}
+
+/// The state of one of the skills for `target`.
+pub fn skill_state(home: &Path, target: Target, skill: Skill) -> State {
+    let file = target.file_of(home, skill);
     let folder = file.parent().unwrap_or(home);
     let is_link = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink());
     if is_link(folder) || is_link(&file) {
@@ -193,64 +241,101 @@ pub fn state(home: &Path, target: Target) -> State {
     }
     let Ok(text) = std::fs::read_to_string(&file) else { return State::Edited };
     let (body, stamp) = unstamp(&text);
-    let ours = hash(SOURCE);
+    let ours = hash(skill.source);
     match stamp {
         Some((_, sha)) if sha == ours && hash(&body) == ours => State::Current,
         Some((version, sha)) if hash(&body) == sha => {
             State::Outdated(if version.is_empty() { "older".into() } else { format!("{version}+{sha}") })
         },
         // Unstamped but exactly the text: nothing of the user's would be lost.
-        None if body == SOURCE => State::Outdated("unversioned".into()),
+        None if body == skill.source => State::Outdated("unversioned".into()),
         _ => State::Edited,
     }
 }
 
-/// How the installed copy differs from this build's: lines only in it, and lines only in ours.
+/// The skills for `target`, as one state: a link or an edited copy first (those need the user),
+/// then nothing installed, skills new in this build, an older build's, or all current.
+pub fn state(home: &Path, target: Target) -> State {
+    let states: Vec<State> = SKILLS.iter().map(|skill| skill_state(home, target, *skill)).collect();
+    if states.iter().all(|state| *state == State::Missing) {
+        return State::Missing;
+    }
+    if states.contains(&State::Linked) {
+        return State::Linked;
+    }
+    if states.contains(&State::Edited) {
+        return State::Edited;
+    }
+    let new: Vec<&'static str> =
+        SKILLS.iter().zip(&states).filter(|(_, state)| **state == State::Missing).map(|(skill, _)| skill.name).collect();
+    if !new.is_empty() {
+        return State::New(new);
+    }
+    states.into_iter().find(|state| matches!(state, State::Outdated(_))).unwrap_or(State::Current)
+}
+
+/// How the installed copies differ from this build's: lines only in them, and lines only in ours.
 pub fn diff_summary(home: &Path, target: Target) -> Option<(usize, usize)> {
-    let text = std::fs::read_to_string(target.file(home)).ok()?;
-    let (theirs, _) = unstamp(&text);
     let count = |a: &str, b: &str| a.lines().filter(|line| !b.lines().any(|other| other == *line)).count();
-    Some((count(&theirs, SOURCE), count(SOURCE, &theirs)))
+    let mut sum: Option<(usize, usize)> = None;
+    for skill in SKILLS {
+        let Ok(text) = std::fs::read_to_string(target.file_of(home, skill)) else { continue };
+        let (theirs, _) = unstamp(&text);
+        let (a, b) = sum.unwrap_or_default();
+        sum = Some((a + count(&theirs, skill.source), b + count(skill.source, &theirs)));
+    }
+    sum
 }
 
-/// Writes this build's skill for `target`. `replace_edited` must be set to replace an edited
-/// copy; a linked one is always refused. Returns the file written.
+/// Writes this build's skills for `target`. `replace_edited` must be set to replace an edited
+/// copy; a linked one is always refused. Returns the main skill's file.
 pub fn install(home: &Path, target: Target, replace_edited: bool) -> Result<PathBuf, String> {
-    let file = target.file(home);
-    match state(home, target) {
-        State::Current => return Ok(file),
-        State::Linked => {
-            return Err(format!("{} is a link, managed elsewhere; Loomfox leaves it alone.", file.display()));
-        },
-        State::Edited if !replace_edited => {
-            return Err(format!("{} was edited; replacing it needs a confirm (--force).", file.display()));
-        },
-        _ => {},
+    let mut wanted = Vec::new();
+    for skill in SKILLS {
+        let file = target.file_of(home, skill);
+        match skill_state(home, target, skill) {
+            State::Current => {},
+            State::Linked => {
+                return Err(format!("{} is a link, managed elsewhere; Loomfox leaves it alone.", file.display()));
+            },
+            State::Edited if !replace_edited => {
+                return Err(format!("{} was edited; replacing it needs a confirm (--force).", file.display()));
+            },
+            _ => wanted.push((skill, file)),
+        }
     }
-    let folder = file.parent().unwrap_or(home);
-    std::fs::create_dir_all(folder).map_err(|error| format!("Could not make {}: {error}", folder.display()))?;
-    crate::fs::write_atomic(&file, stamped().as_bytes())
-        .map_err(|error| format!("Could not write {}: {error}", file.display()))?;
-    Ok(file)
+    // Checked all first, so a refusal writes nothing.
+    for (skill, file) in wanted {
+        let folder = file.parent().unwrap_or(home);
+        std::fs::create_dir_all(folder).map_err(|error| format!("Could not make {}: {error}", folder.display()))?;
+        crate::fs::write_atomic(&file, stamped_of(skill).as_bytes())
+            .map_err(|error| format!("Could not write {}: {error}", file.display()))?;
+    }
+    Ok(target.file(home))
 }
 
-/// Removes Loomfox's skill for `target` when it is one Loomfox wrote and nobody changed (this
-/// build's or an older one's), then its folder if that is empty. Returns `false` when there is
-/// none. An edited copy or a link is left.
+/// Removes Loomfox's skills for `target` that Loomfox wrote and nobody changed (this build's or
+/// an older one's), then their folders if empty. Returns `false` when there were none. An edited
+/// copy or a link is left, and named in the error (after the others are removed).
 pub fn remove(home: &Path, target: Target) -> Result<bool, String> {
-    let file = target.file(home);
-    match state(home, target) {
-        State::Missing => Ok(false),
-        State::Current | State::Outdated(_) => {
-            std::fs::remove_file(&file).map_err(|error| format!("Could not remove {}: {error}", file.display()))?;
-            if let Some(folder) = file.parent() {
-                let _ = std::fs::remove_dir(folder);
-            }
-            Ok(true)
-        },
-        State::Edited => Err(format!("{} was edited, so Loomfox left it.", file.display())),
-        State::Linked => Err(format!("{} is a link, managed elsewhere; Loomfox left it.", file.display())),
+    let mut removed = false;
+    let mut left = Vec::new();
+    for skill in SKILLS {
+        let file = target.file_of(home, skill);
+        match skill_state(home, target, skill) {
+            State::Missing | State::New(_) => {},
+            State::Current | State::Outdated(_) => {
+                std::fs::remove_file(&file).map_err(|error| format!("Could not remove {}: {error}", file.display()))?;
+                if let Some(folder) = file.parent() {
+                    let _ = std::fs::remove_dir(folder);
+                }
+                removed = true;
+            },
+            State::Edited => left.push(format!("{} was edited, so Loomfox left it.", file.display())),
+            State::Linked => left.push(format!("{} is a link, managed elsewhere; Loomfox left it.", file.display())),
+        }
     }
+    if left.is_empty() { Ok(removed) } else { Err(left.join(" ")) }
 }
 
 #[cfg(test)]
@@ -334,5 +419,38 @@ mod tests {
         std::fs::write(&file, format!("{}\nMy own note.\n", std::fs::read_to_string(&file).unwrap())).unwrap();
         assert!(remove(home, CLAUDE).is_err());
         assert!(file.is_file());
+        // The other skill, untouched, went; the edited one stayed.
+        assert!(!CLAUDE.file_of(home, SKILLS[1]).exists());
+    }
+
+    #[test]
+    fn both_skills_install_and_a_pre_orchestration_home_sees_the_new_one_as_pending() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        install(home, CLAUDE, false).unwrap();
+        for skill in SKILLS {
+            let text = std::fs::read_to_string(CLAUDE.file_of(home, skill)).unwrap();
+            assert!(text.starts_with(&format!("---\nname: {}\n", skill.name)), "{}", skill.name);
+        }
+        assert_eq!(state(home, CLAUDE), State::Current);
+
+        // A home from before loomfox-orchestration: only loomfox-cli. Nothing writes the new
+        // one until it is installed; until then the row says so.
+        std::fs::remove_dir_all(CLAUDE.root(home).join("loomfox-orchestration")).unwrap();
+        assert_eq!(state(home, CLAUDE), State::New(vec!["loomfox-orchestration"]));
+        assert_eq!(state(home, CLAUDE).label(), "1 new Loomfox skill");
+        assert!(state(home, CLAUDE).wants_install());
+        assert!(!CLAUDE.file_of(home, SKILLS[1]).exists());
+        install(home, CLAUDE, false).unwrap();
+        assert_eq!(state(home, CLAUDE), State::Current);
+
+        // Edits are seen per skill: an edited orchestration copy makes the row edited, and
+        // install leaves both alone without a confirm.
+        let file = CLAUDE.file_of(home, SKILLS[1]);
+        std::fs::write(&file, "my own orchestration rules").unwrap();
+        assert_eq!(skill_state(home, CLAUDE, SKILLS[0]), State::Current);
+        assert_eq!(state(home, CLAUDE), State::Edited);
+        assert!(install(home, CLAUDE, false).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "my own orchestration rules");
     }
 }

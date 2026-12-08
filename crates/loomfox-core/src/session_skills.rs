@@ -27,9 +27,11 @@ pub fn scratch(host_dir: &Path) -> PathBuf {
 }
 
 /// The skills a session can use: those of `skills` whose file can be read (a broken link, or a
-/// folder with no `SKILL.md` yet, is left out).
+/// folder with no `SKILL.md` yet, is left out). Loomfox's own skills (loomfox-cli,
+/// loomfox-orchestration) are left out too: the agent already reads them from where Settings ›
+/// Setup installed them, so a second copy would only shadow an update.
 pub fn usable(skills: Vec<SkillEntry>) -> Vec<SkillEntry> {
-    skills.into_iter().filter(|skill| skill.path.is_file()).collect()
+    skills.into_iter().filter(|skill| skill.path.is_file() && !crate::agent_skill::is_bundled(&skill.name)).collect()
 }
 
 /// Worker `id`'s skills in `company`, as its sessions get them (see [`usable`]).
@@ -170,7 +172,8 @@ mod tests {
         let broken = tmp.path().join("gone.md");
         std::os::unix::fs::symlink(tmp.path().join("nowhere.md"), &broken).unwrap();
         let entry = |name: &str, path: PathBuf| SkillEntry { name: name.into(), level: Level::Globe, path };
-        let kept = usable(vec![good.clone(), entry("empty", empty), entry("gone", broken)]);
+        let ours = skill(tmp.path(), "loomfox-orchestration", "bundled");
+        let kept = usable(vec![good.clone(), entry("empty", empty), entry("gone", broken), ours]);
         assert_eq!(kept, [good]);
     }
 

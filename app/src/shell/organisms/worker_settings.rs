@@ -262,8 +262,8 @@ impl Shell {
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|since| crate::shell::organisms::home_work::ago(since.as_secs(), loomfox_core::time::now_secs()));
         let mut line = vec![];
-        if let Some(role) = fox.role.clone() {
-            line.push(role);
+        if let Some(role) = fox.role.as_deref() {
+            line.push(crate::shell::organisms::workflow_chat::role_label(role));
         }
         line.push(format!("reports to {manager}"));
         line.push(format!("{running} running"));
@@ -604,14 +604,18 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The worker's skill rows: loomfox-cli, then its own and the library's, by name; each with
-    /// whether it is on, its subline and whether it can be turned off.
+    /// The worker's skill rows: Loomfox's own (loomfox-cli, loomfox-orchestration), then its own
+    /// and the library's, by name; each with whether it is on, its subline and whether it can be
+    /// turned off.
     fn ws_skill_rows(&self, fox: &FoxView) -> Vec<(String, bool, String, bool, Option<std::path::PathBuf>)> {
-        let mut rows = vec![("loomfox-cli".to_string(), true, "installed by Loomfox".to_string(), false, None)];
+        let mut rows: Vec<_> = loomfox_core::agent_skill::SKILLS
+            .iter()
+            .map(|skill| (skill.name.to_string(), true, "installed by Loomfox".to_string(), false, None))
+            .collect();
         let mut names: Vec<String> = self.ws.own.iter().map(|s| s.name.clone()).chain(self.ws.library.iter().map(|s| s.name.clone())).collect();
         names.sort();
         names.dedup();
-        for name in names.into_iter().filter(|name| name != "loomfox-cli") {
+        for name in names.into_iter().filter(|name| !loomfox_core::agent_skill::is_bundled(name)) {
             let own = self.ws.own.iter().find(|s| s.name == name);
             let lib = self.ws.library.iter().find(|s| s.name == name);
             let line = match (own, lib) {
@@ -633,7 +637,7 @@ impl Shell {
         let rows = self.ws_skill_rows(fox);
         let on = rows.iter().filter(|row| row.1).count();
         let list = rows.into_iter().enumerate().map(|(ix, (name, enabled, line, can_change, source))| {
-            let locked = name == "loomfox-cli";
+            let locked = loomfox_core::agent_skill::is_bundled(&name);
             let toggle = Switch::new(("ws-skill", ix), enabled).disabled(!can_change).on_toggle(cx.listener({
                 let name = name.clone();
                 move |this, on: &bool, _, cx| {
@@ -684,7 +688,7 @@ impl Shell {
             .when(!hints.is_empty(), |this| {
                 this.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
                     "Suggested for a {}: {}",
-                    fox.role.clone().unwrap_or_default(),
+                    crate::shell::organisms::workflow_chat::role_label(fox.role.as_deref().unwrap_or_default()),
                     hints.join(", ")
                 )))
             })

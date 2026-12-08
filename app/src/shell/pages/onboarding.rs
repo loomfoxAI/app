@@ -219,7 +219,7 @@ pub(in crate::shell) fn scan_bring(home: &Path) -> Vec<BringSource> {
         let Some(level) = dir.parent() else { continue };
         let items: Vec<PathBuf> = loomfox_core::skills::level_skills(level)
             .into_iter()
-            .filter(|skill| !skill.broken && skill.name != agent_skill::NAME)
+            .filter(|skill| !skill.broken && !agent_skill::is_bundled(&skill.name))
             .filter_map(|skill| {
                 let real = skill.entry.canonicalize().ok()?;
                 if seen.contains(&real) {
@@ -388,7 +388,27 @@ impl SetupStatus {
 
     /// A skill Loomfox wrote earlier, from another build.
     pub fn skill_update(&self) -> bool {
-        self.skills.iter().any(|row| matches!(row.state, SkillState::Outdated(_)))
+        self.skills.iter().any(|row| matches!(row.state, SkillState::Outdated(_) | SkillState::New(_)))
+    }
+
+    /// A skill new in this build that isn't installed yet where the others are.
+    pub fn skill_new(&self) -> bool {
+        !self.new_skills().is_empty()
+    }
+
+    /// The skills new in this build, not yet installed where Loomfox's others are, once each.
+    pub fn new_skills(&self) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = Vec::new();
+        for row in &self.skills {
+            if let SkillState::New(new) = &row.state {
+                for name in new {
+                    if !names.contains(name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
     }
 
     pub(in crate::shell) fn found(&self) -> impl Iterator<Item = &AgentFound> {
@@ -1119,7 +1139,7 @@ impl Shell {
         // An agent whose skills folder isn't set up yet (no row) has the skill once it was written.
         let skill = match Target::by_agent(id) {
             Some(target) => match status.skills.iter().find(|row| row.target == target) {
-                Some(row) => !matches!(row.state, SkillState::Missing | SkillState::Outdated(_)),
+                Some(row) => !row.state.wants_install(),
                 None => target.file(&status.skills_home).is_file(),
             },
             None => true,
@@ -1155,7 +1175,7 @@ impl Shell {
         // Where the agent reads skills, even when its folder isn't made yet (an agent just installed).
         if let Some(target) = Target::by_agent(id) {
             let wanted = match status.skills.iter().find(|row| row.target == target) {
-                Some(row) => matches!(row.state, SkillState::Missing | SkillState::Outdated(_)),
+                Some(row) => row.state.wants_install(),
                 None => !target.file(&status.skills_home).is_file(),
             };
             if wanted {
@@ -1345,7 +1365,7 @@ impl Shell {
         failed.dedup();
         self.onboarding.message = Some(match (removed.is_empty(), failed.is_empty()) {
             (_, false) => (false, failed.join(" ")),
-            (false, true) => (true, format!("Removed the Loomfox skill for {}.", and_list(&removed))),
+            (false, true) => (true, format!("Removed the Loomfox skills for {}.", and_list(&removed))),
             (true, true) => (true, "Nothing of Loomfox's to remove.".into()),
         });
         self.check_setup(cx);
@@ -1369,7 +1389,7 @@ impl Shell {
         let mut failed = Vec::new();
         for row in &status.skills {
             let wanted = match &row.state {
-                SkillState::Missing | SkillState::Outdated(_) => replace.is_none() || replace == Some(row.target),
+                SkillState::Missing | SkillState::Outdated(_) | SkillState::New(_) => replace.is_none() || replace == Some(row.target),
                 SkillState::Edited => replace == Some(row.target),
                 SkillState::Current | SkillState::Linked => false,
             };
@@ -1433,7 +1453,12 @@ impl Shell {
             CEO => self.ceo_body(theme, cx),
             BRING => self.bring_body(theme, cx),
             CLI => self.detail_head("The loomfox command", "Agents and Terminal use it to list projects, start tasks and read status.", self.cli_body(theme, cx), theme),
-            SKILLS => self.detail_head("The Loomfox skill", "Teaches your agents how to use the loomfox command.", self.skills_body(theme, cx), theme),
+            SKILLS => self.detail_head(
+                "The Loomfox skills",
+                "Two skills, written into each folder below: loomfox-cli teaches your agents the loomfox command, and loomfox-orchestration how to hand work to workers and report back by mail.",
+                self.skills_body(theme, cx),
+                theme,
+            ),
             _ => self.done_body(theme, cx),
         };
         let message = self.onboarding.message.clone().map(|(ok, text)| {
@@ -1947,7 +1972,7 @@ impl Shell {
             .gap_2()
             .child(title_line("Connect your AI agents"))
             .child(div().text_color(theme.muted_foreground).child(
-                "Connecting teaches an agent the Loomfox skill, so it can take tasks from your workers and report back.",
+                "Connecting teaches an agent the Loomfox skills (loomfox-cli and loomfox-orchestration), so it can take tasks from your workers and report back.",
             ));
         let Some(status) = &self.onboarding.status else {
             return div().flex().flex_col().gap_5().child(head).child(checking(theme)).into_any_element();
@@ -2559,20 +2584,24 @@ impl Shell {
     fn skills_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(status) = &self.onboarding.status else { return checking(theme) };
         let version = agent_skill::version();
-        let needs_install =
-            status.skills.iter().any(|row| matches!(row.state, SkillState::Missing | SkillState::Outdated(_)));
+        let needs_install = status.skills.iter().any(|row| row.state.wants_install());
         let rows = status.skills.iter().map(|row| {
-            let file = status.short(&row.target.file(&status.skills_home));
+            let files: Vec<String> =
+                agent_skill::SKILLS.into_iter().map(|skill| status.short(&row.target.file_of(&status.skills_home, skill))).collect();
             let (done, text) = match &row.state {
                 SkillState::Missing => (false, "Not installed".to_string()),
                 SkillState::Current => (true, format!("Installed · {version}")),
                 SkillState::Outdated(old) => (false, format!("Update ready · {old} → {version}")),
+                SkillState::New(names) => (false, format!("{} · {}", agent_skill::new_label(names), names.join(", "))),
                 SkillState::Edited => {
                     let (theirs, ours) = row.diff.unwrap_or_default();
                     (false, format!("Edited by you · {theirs} lines of yours, {ours} of this version's differ"))
                 },
                 SkillState::Linked => (true, "A link managed elsewhere; Loomfox leaves it".to_string()),
             };
+            if let SkillState::New(_) = &row.state {
+                crate::probe::record(format!("setup-skill-new-{}", row.target.id), gpui::Bounds::default());
+            }
             let action = matches!(row.state, SkillState::Edited).then(|| {
                 let target = row.target;
                 probed(
@@ -2592,10 +2621,16 @@ impl Shell {
                 .flex_col()
                 .gap_1()
                 .child(check_row(row.target.name, done, text, action, theme))
-                .child(div().ml(px(28.0)).child(code_line(&file, self.mono.clone(), theme)))
+                .children(files.iter().map(|file| div().ml(px(28.0)).child(code_line(file, self.mono.clone(), theme))))
                 .into_any_element()
         });
-        let label = if status.skill_update() { "Update skill" } else { "Install skill" };
+        let label = if status.skill_new() {
+            "Install"
+        } else if status.skill_update() {
+            "Update skills"
+        } else {
+            "Install skills"
+        };
         div()
             .flex()
             .flex_col()
@@ -2857,10 +2892,13 @@ impl Shell {
         for row in &status.skills {
             match &row.state {
                 SkillState::Missing => {
-                    lines.push(format!("The Loomfox skill isn't installed for {}.", row.target.name))
+                    lines.push(format!("The Loomfox skills aren't installed for {}.", row.target.name))
                 },
                 SkillState::Outdated(_) => {
-                    lines.push(format!("The Loomfox skill for {} has an update.", row.target.name))
+                    lines.push(format!("The Loomfox skills for {} have an update.", row.target.name))
+                },
+                SkillState::New(names) => {
+                    lines.push(format!("{} for {}: {}.", agent_skill::new_label(names), row.target.name, names.join(", ")))
                 },
                 SkillState::Edited => {
                     lines.push(format!("Your edited skill for {} differs from this version.", row.target.name))
@@ -2893,8 +2931,16 @@ impl Shell {
             return None;
         }
         let update_only = self.update_only();
-        let title = if update_only { "Update Loomfox skill" } else { "Finish setup" };
-        let button = if update_only { "Update skill" } else { "Finish setup" };
+        // A skill new in this build is never written from the card: it opens the skills step,
+        // which names each folder, and Install there writes it.
+        let new = self.onboarding.status.as_ref().map(SetupStatus::new_skills).unwrap_or_default();
+        let new_title = agent_skill::new_label(&new);
+        let (title, button) = match (update_only, new.is_empty()) {
+            (true, false) => (new_title, "Review and install"),
+            (true, true) => ("Update Loomfox skill".to_string(), "Update skill"),
+            _ => ("Finish setup".to_string(), "Finish setup"),
+        };
+        let install_now = update_only && new.is_empty();
         Some(
             div()
                 .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-card-", &bounds))
@@ -2943,9 +2989,11 @@ impl Shell {
                 )
                 .child(Button::new("setup-card-finish", button).full_width().on_click(cx.listener(
                     move |this, _, window, cx| {
-                        if update_only {
+                        if install_now {
                             this.open_setup(SKILLS, window, cx);
                             this.install_skills(None, cx);
+                        } else if update_only {
+                            this.open_setup(SKILLS, window, cx);
                         } else {
                             let step = this.first_missing_step();
                             this.open_setup(step, window, cx);
@@ -2962,7 +3010,12 @@ impl Shell {
             return None;
         }
         let update = self.update_only();
-        let label = if update { "Update Loomfox skill" } else { "Setup incomplete · Finish" };
+        let new = self.onboarding.status.as_ref().map(SetupStatus::new_skills).unwrap_or_default();
+        let label = match (update, new.is_empty()) {
+            (true, false) => format!("{} · Install", agent_skill::new_label(&new)),
+            (true, true) => "Update Loomfox skill".to_string(),
+            _ => "Setup incomplete · Finish".to_string(),
+        };
         Some(
             div()
                 .on_children_prepainted(|bounds, _, _| {
@@ -3083,12 +3136,12 @@ impl Shell {
                 skills.join(" · "),
                 Some(pair(
                     (!status.skills_done()).then(|| {
-                        open("settings-setup-skills", if status.skill_update() { "Update" } else { "Install" }, SKILLS, cx)
+                        open("settings-setup-skills", if status.skill_update() && !status.skill_new() { "Update" } else { "Install" }, SKILLS, cx)
                     }),
                     status
                         .skills
                         .iter()
-                        .any(|row| matches!(row.state, SkillState::Current | SkillState::Outdated(_)))
+                        .any(|row| matches!(row.state, SkillState::Current | SkillState::Outdated(_) | SkillState::New(_)))
                         .then(|| remove("settings-setup-skills-remove", Box::new(cx.listener(|this, _, _, cx| this.remove_skills(cx))))),
                 )),
                 theme,

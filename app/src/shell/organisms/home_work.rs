@@ -716,7 +716,7 @@ impl Shell {
                     let hire = item.hire.as_ref().expect("checked above");
                     let mut about: Vec<String> = Vec::new();
                     if !hire.role.is_empty() {
-                        about.push(hire.role.clone());
+                        about.push(crate::shell::organisms::workflow_chat::role_label(&hire.role));
                     }
                     if let Some(budget) = hire.budget_usd {
                         about.push(format!("{} a month", dollars(budget)));

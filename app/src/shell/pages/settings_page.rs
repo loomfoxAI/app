@@ -156,7 +156,7 @@ impl Shell {
             ),
             SettingsSection::Setup => self.page_frame(
                 "Setup",
-                Some("The loomfox command, the Loomfox skill and the rest of first-run setup.".into()),
+                Some("The loomfox command, the Loomfox skills and the rest of first-run setup.".into()),
                 self.setup_page(theme, cx),
                 theme,
             ),
@@ -303,7 +303,7 @@ impl Shell {
                     section == SettingsSection::Setup,
                     icon(SQUARE_TERMINAL).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
                     "Setup".into(),
-                    Some("command and skill"),
+                    Some("command and skills"),
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Setup, window, cx))),
             ));

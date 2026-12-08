@@ -698,15 +698,19 @@ impl Shell {
     fn hire_skills(&self, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let library = library();
         let wanted = suggested(&self.new_fox.role.read(cx).text());
-        let required = row(
-            initials_tile("loomfox-cli", theme),
-            div().flex().items_center().gap_2().child(div().text_sm().child("loomfox-cli")).child(tag("required", theme)),
-            "installed by Loomfox".into(),
-            Switch::new("hire-skill-cli", true).disabled(true).into_any_element(),
-            mono,
-            theme,
-        );
-        let rows = library.iter().filter(|skill| skill.name != "loomfox-cli").enumerate().map(|(ix, skill)| {
+        let required = loomfox_core::agent_skill::SKILLS.iter().enumerate().map(|(ix, skill)| {
+            row(
+                initials_tile(skill.name, theme),
+                div().flex().items_center().gap_2().child(div().text_sm().child(skill.name)).child(tag("required", theme)),
+                "installed by Loomfox".into(),
+                Switch::new(if ix == 0 { "hire-skill-cli".into() } else { SharedString::from(format!("hire-skill-req-{ix}")) }, true)
+                    .disabled(true)
+                    .into_any_element(),
+                mono,
+                theme,
+            )
+        });
+        let rows = library.iter().filter(|skill| !loomfox_core::agent_skill::is_bundled(&skill.name)).enumerate().map(|(ix, skill)| {
             let on = self.hire.library.contains(&skill.name);
             let name = skill.name.clone();
             let title = div()
@@ -734,8 +738,8 @@ impl Shell {
                 theme,
             )
         });
-        section("Skills", Some(1 + self.hire.library.len()), theme)
-            .child(required)
+        section("Skills", Some(loomfox_core::agent_skill::SKILLS.len() + self.hire.library.len()), theme)
+            .children(required)
             .children(rows)
             .when(library.is_empty(), |this| {
                 this.child(div().text_xs().text_color(theme.muted_foreground).child("The skills library is empty. Skills installed with skills.sh show here."))

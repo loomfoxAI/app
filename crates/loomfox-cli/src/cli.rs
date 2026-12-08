@@ -572,7 +572,8 @@ pub enum AgentCommand {
     },
     /// Sessions in the session host.
     List,
-    /// The session's screen as text.
+    /// The session's screen as text. For people and debugging: agents don't coordinate by
+    /// reading another session's screen; reports and questions come by mail.
     Read {
         session: u64,
         /// Only the last N lines.
@@ -596,7 +597,8 @@ pub enum AgentCommand {
         #[arg(required = true)]
         keys: Vec<String>,
     },
-    /// Wait until the session is idle, needs you, or exits.
+    /// Wait until the session is idle, needs you, or exits. For people and debugging: agents
+    /// don't wait on each other; `done` reports and `ask` questions arrive as messages.
     Wait {
         session: u64,
         #[arg(long, value_enum)]
@@ -611,8 +613,9 @@ pub enum AgentCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
-    /// Install (or update) the Loomfox skill for agents: ~/.claude/skills/loomfox-cli for Claude
-    /// Code, ~/.agents/skills/loomfox-cli for Codex and other agents, and Cursor's, Droid's, Grok's
+    /// Install (or update) the Loomfox skills, loomfox-cli and loomfox-orchestration, for agents:
+    /// ~/.claude/skills/{loomfox-cli,loomfox-orchestration} for Claude Code,
+    /// ~/.agents/skills/{loomfox-cli,loomfox-orchestration} for Codex and other agents, and Cursor's, Droid's, Grok's
     /// and Kiro's own folders. Without --agent, for each agent found on the PATH (Claude Code
     /// when none is). An edited copy is left alone unless --force.
     Install {
@@ -692,4 +695,96 @@ pub enum DispatchCommand {
         #[arg(long)]
         live: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The `loomfox …` lines in a skill's fenced code blocks, with `\` continuations joined and
+    /// trailing `# …` comments dropped.
+    fn commands(skill: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut fenced = false;
+        let mut line = String::new();
+        for raw in skill.lines() {
+            let trimmed = raw.trim();
+            if trimmed.starts_with("```") {
+                fenced = !fenced;
+                continue;
+            }
+            if !fenced {
+                continue;
+            }
+            line.push_str(trimmed.trim_end_matches('\\').trim_end());
+            if trimmed.ends_with('\\') {
+                line.push(' ');
+                continue;
+            }
+            let command = std::mem::take(&mut line);
+            let command = match command.find("  #") {
+                Some(at) => command[..at].trim().to_string(),
+                None => command.trim().to_string(),
+            };
+            if command.starts_with("loomfox ") {
+                out.push(command);
+            }
+        }
+        out
+    }
+
+    /// Splits a command line as a shell would: words, with "…" and '…' quoting.
+    fn words(line: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut word = String::new();
+        let mut quote: Option<char> = None;
+        let mut any = false;
+        for ch in line.chars() {
+            match (quote, ch) {
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), c) => word.push(c),
+                (None, '"' | '\'') => {
+                    quote = Some(ch);
+                    any = true;
+                },
+                (None, c) if c.is_whitespace() => {
+                    if any || !word.is_empty() {
+                        out.push(std::mem::take(&mut word));
+                    }
+                    any = false;
+                },
+                (None, c) => word.push(c),
+            }
+        }
+        if any || !word.is_empty() {
+            out.push(word);
+        }
+        out
+    }
+
+    #[test]
+    fn every_command_the_skills_show_parses() {
+        for (name, skill) in [
+            ("loomfox-cli", include_str!("../../../skills/loomfox-cli/SKILL.md")),
+            ("loomfox-orchestration", include_str!("../../../skills/loomfox-orchestration/SKILL.md")),
+        ] {
+            let lines = commands(skill);
+            assert!(lines.len() >= 8, "{name}: only {} commands found", lines.len());
+            for line in lines {
+                if let Err(error) = Cli::try_parse_from(words(&line)) {
+                    panic!("{name}: `{line}` doesn't parse:\n{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_splitter_reads_quotes_and_continuations() {
+        assert_eq!(words(r#"loomfox send --to dispatch:7 --body "Also, cancellations.""#), ["loomfox", "send", "--to", "dispatch:7", "--body", "Also, cancellations."]);
+        let skill = "```sh\nloomfox task create --title \"A\" \\\n  --worker ren   # hand it over\necho no\n```\nloomfox outside\n";
+        assert_eq!(commands(skill), ["loomfox task create --title \"A\" --worker ren"]);
+        // The check has teeth: a command or option the CLI doesn't have fails.
+        assert!(Cli::try_parse_from(words("loomfox agent spawn --project website --task 5")).is_err());
+        assert!(Cli::try_parse_from(words("loomfox task create --title A --dependencies 3")).is_err());
+    }
 }

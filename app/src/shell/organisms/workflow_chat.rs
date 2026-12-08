@@ -72,6 +72,12 @@ pub(in crate::shell) fn lead_of(company: &CompanyView) -> Option<&FoxView> {
         .or_else(|| hired().find(|fox| fox.reports_to == loomfox_core::fox::GOD))
 }
 
+/// A role as people read it: the usual short titles ("ceo") in capitals, others as written.
+pub(in crate::shell) fn role_label(role: &str) -> String {
+    const SHORT: [&str; 7] = ["ceo", "cto", "cfo", "coo", "cmo", "cpo", "vp"];
+    if SHORT.contains(&role.to_lowercase().as_str()) { role.to_uppercase() } else { role.to_string() }
+}
+
 /// Whether `post` asks the lead for something that reads like a workflow: it @-mentions the lead
 /// and has a word like "every" or "workflow".
 pub(in crate::shell) fn asks_for_a_workflow(company: &CompanyView, post: &loomfox_core::channel::Post) -> bool {
@@ -401,7 +407,8 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(status)
-                    .child(prompt_input("dm", &dm.input, Some(lead.name.clone()), dm.busy.is_some(), actions, theme, cx)),
+                    // No "who answers" chip: the conversation is already with the lead.
+                    .child(prompt_input("dm", &dm.input, None, dm.busy.is_some(), actions, theme, cx)),
             )
             .into_any_element()
     }
@@ -564,5 +571,11 @@ mod tests {
         assert_eq!(strip_mention("@morgan every Monday, send the numbers", "morgan", "Morgan"), "every Monday, send the numbers");
         assert_eq!(strip_mention("@Morgan: a weekly report", "morgan", "Morgan"), "a weekly report");
         assert_eq!(strip_mention("please @morgan set it up", "morgan", "Morgan"), "please @morgan set it up");
+    }
+
+    #[test]
+    fn short_titles_read_in_capitals() {
+        assert_eq!(role_label("ceo"), "CEO");
+        assert_eq!(role_label("backend"), "backend");
     }
 }

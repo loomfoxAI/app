@@ -311,7 +311,7 @@ impl Shell {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(format!("{} · reports to {manager}", hire.role)),
+                                            .child(format!("{} · reports to {manager}", crate::shell::organisms::workflow_chat::role_label(&hire.role))),
                                     ),
                             ),
                     )
@@ -415,7 +415,7 @@ impl Shell {
                 };
                 let line = format!(
                     "{} · reports to {} · {money} this month",
-                    fox.role.clone().unwrap_or_else(|| "no role".into()),
+                    fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "no role".into()),
                     manager_name(company, fox)
                 );
                 let id = fox.id.clone();
@@ -478,7 +478,7 @@ impl Shell {
                     .child(title(fox.name.clone()))
                     .child(div().text_color(theme.muted_foreground).child(format!(
                         "{} · reports to {}",
-                        fox.role.clone().unwrap_or_else(|| "no role".into()),
+                        fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "no role".into()),
                         manager_name(company, fox)
                     )))
                     .child(status_label(state, theme)),
@@ -761,10 +761,12 @@ impl Shell {
     }
 
     pub(in crate::shell) fn skills_page(&self, company: &CompanyView, theme: &Theme) -> AnyElement {
-        let skills: Vec<AnyElement> = company
-            .skills
+        // Loomfox's own first: every worker has them, through the consent in Settings › Setup.
+        let bundled = loomfox_core::agent_skill::SKILLS
             .iter()
-            .map(|skill| {
+            .map(|skill| list_row(div().into_any_element(), skill.name, "installed by Loomfox · every worker", theme).into_any_element());
+        let skills: Vec<AnyElement> = bundled
+            .chain(company.skills.iter().filter(|skill| !loomfox_core::agent_skill::is_bundled(&skill.name)).map(|skill| {
                 let users: Vec<String> = company
                     .profiles
                     .iter()
@@ -773,7 +775,7 @@ impl Shell {
                     .collect();
                 let line = if users.is_empty() { "no worker uses it".to_string() } else { users.join(", ") };
                 list_row(div().into_any_element(), &skill.name, &line, theme).into_any_element()
-            })
+            }))
             .collect();
         let mut connectors: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for fox in &company.profiles {
@@ -794,7 +796,7 @@ impl Shell {
                 .max_w(px(960.0))
                 .child(title("Skills & connectors"))
                 .child(heading("Skills", Some(skills.len()), None))
-                .child(if skills.is_empty() { quiet("No company skills yet.", theme) } else { card(skills, theme) })
+                .child(card(skills, theme))
                 .child(heading("Connectors", Some(connectors.len()), None))
                 .child(if connectors.is_empty() {
                     quiet("No worker uses a connector.", theme)
