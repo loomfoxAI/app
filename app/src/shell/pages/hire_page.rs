@@ -894,7 +894,8 @@ impl Shell {
             company.profile(&self.new_fox.reports_to).map(|fox| format!("{}'s team", fox.name)).unwrap_or_else(|| "your team".into())
         };
         let agent = self.agent_label(self.new_fox.agent.as_deref().unwrap_or("claude"));
-        let skills = 1 + self.hire.library.len();
+        // As many as the Skills list shows: Loomfox's own, then the ones linked from the library.
+        let skills = loomfox_core::agent_skill::SKILLS.len() + self.hire.library.len();
         let connectors = self.hire.connectors.len();
         let mut summary = format!(
             "{shown} joins {team} · {agent} · {skills} skill{} · {connectors} connector{}",
@@ -921,7 +922,10 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().truncate().text_sm().text_color(theme.muted_foreground).child(summary))
+                    .child(probed(
+                        format!("hire-footer-skills-{skills}"),
+                        div().truncate().text_sm().text_color(theme.muted_foreground).child(summary),
+                    ))
                     .children(self.new_fox.error.clone().map(|error| {
                         probed("hire-footer-error", div().text_xs().text_color(theme.destructive).child(error))
                     })),

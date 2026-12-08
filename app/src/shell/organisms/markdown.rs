@@ -90,7 +90,8 @@ impl Render for LinkTip {
 struct Links {
     dir: PathBuf,
     root: Option<PathBuf>,
-    view: WeakEntity<MarkdownView>,
+    /// None for text shown outside a viewer, where a file link has nowhere to open.
+    view: Option<WeakEntity<MarkdownView>>,
 }
 
 /// A run of inline text with one style.
@@ -530,7 +531,9 @@ fn spans_element(id: impl Into<gpui::ElementId>, spans: &[Span], colors: &Colors
             Some(LinkTarget::External(url)) => cx.open_url(url),
             Some(LinkTarget::File(path)) => {
                 let path = path.clone();
-                let _ = view.update(cx, |_, cx| cx.emit(OpenFile(path)));
+                if let Some(view) = &view {
+                    let _ = view.update(cx, |_, cx| cx.emit(OpenFile(path)));
+                }
             },
             _ => {},
         })
@@ -553,6 +556,21 @@ struct Colors {
     link: Hsla,
     code_bg: Hsla,
     links: Links,
+}
+
+/// Markdown text shown in place (a card, not a file): the same blocks as the viewer's preview.
+/// Links to the web still open; there is no folder for relative file links.
+pub fn render_text(text: &str, prefix: &str, cx: &gpui::App) -> Vec<AnyElement> {
+    let theme = cx.theme();
+    let colors = Colors {
+        fg: theme.foreground,
+        muted: theme.muted_foreground,
+        border: theme.border,
+        link: brand::apricot(),
+        code_bg: brand::panel_raised(),
+        links: Links { dir: PathBuf::new(), root: None, view: None },
+    };
+    render_blocks(&parse(text), prefix, &colors, &crate::tokens::fonts::mono(cx))
 }
 
 fn render_blocks(blocks: &[Block], prefix: &str, colors: &Colors, mono: &SharedString) -> Vec<AnyElement> {
@@ -670,7 +688,7 @@ impl Render for MarkdownView {
             links: Links {
                 dir: self.path.parent().map(Path::to_path_buf).unwrap_or_default(),
                 root: self.root.clone(),
-                view: cx.entity().downgrade(),
+                view: Some(cx.entity().downgrade()),
             },
         };
         let toggle = |id: &'static str, label: &'static str, on: bool, preview: bool, cx: &mut Context<Self>| {

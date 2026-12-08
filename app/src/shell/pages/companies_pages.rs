@@ -587,6 +587,20 @@ impl Shell {
                 )
                 .into_any_element()
             };
+            // The soul as it reads to the agent (hints dropped), without the "# {name}" the page
+            // header already shows.
+            let soul = {
+                let text = loomfox_core::worker::soul_text(&soul);
+                let mut lines = text.lines();
+                match lines.next() {
+                    Some(first) if first.trim().trim_start_matches('#').trim().eq_ignore_ascii_case(&fox.name)
+                        && first.trim_start().starts_with("# ") =>
+                    {
+                        lines.collect::<Vec<_>>().join("\n").trim().to_string()
+                    },
+                    _ => text,
+                }
+            };
             let soul_section = if soul.trim().is_empty() {
                 div()
                     .flex()
@@ -605,25 +619,15 @@ impl Shell {
                         ),
                     )
             } else {
-                let lines: Vec<AnyElement> = soul
-                    .lines()
-                    .map(|line| {
-                        // A starter's hints read as hints, without their comment marks.
-                        let hint = line.trim().strip_prefix("<!--").and_then(|rest| rest.strip_suffix("-->")).map(str::trim);
-                        match hint {
-                            Some(hint) => div().text_sm().text_color(theme.muted_foreground).child(hint.to_string()),
-                            None if line.trim().is_empty() => div().h(px(6.0)),
-                            None => div().text_sm().child(line.to_string()),
-                        }
-                        .into_any_element()
-                    })
-                    .collect();
+                let blocks = crate::shell::organisms::markdown::render_text(&soul, "worker-soul", cx);
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(heading("Soul", None, Some(open("worker-soul-edit", "Edit", 0, cx))))
-                    .child(panel(theme).child(div().flex().flex_col().gap(px(2.0)).children(lines)))
+                    .child(panel(theme).child(
+                        probed("worker-soul-text", div().flex().flex_col().gap_2().text_sm().children(blocks)),
+                    ))
             };
             div()
                 .flex()
