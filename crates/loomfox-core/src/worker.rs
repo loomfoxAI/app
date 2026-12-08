@@ -416,6 +416,20 @@ pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
         .collect()
 }
 
+/// What a worker's agent is told besides its task, the same for every agent: its instructions,
+/// then which connectors it may only read, then (for an agent with no plugin of skills) the index
+/// of its skills. Empty parts are left out.
+pub fn system_prompt(instructions: &str, read_only: &[&str], skills_index: &str) -> String {
+    let connectors = (!read_only.is_empty())
+        .then(|| format!("Use these connectors to read only, never to change anything: {}.", read_only.join(", ")));
+    [Some(instructions.trim().to_string()), connectors, Some(skills_index.trim_end().to_string())]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// What a session for worker `id` running agent `agent` starts with, before its own arguments:
 /// the worker's model, its instructions (with its connectors' access levels), its connectors'
 /// servers and its skills ([`crate::session_skills`]). Claude Code gets `--model`,
@@ -427,15 +441,8 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
     let settings = settings(company, id)?;
     let skills = crate::session_skills::of_worker(company, id);
     let connectors = worker_connectors(company, id);
-    let mut prompt = settings.instructions.trim().to_string();
     let read_only: Vec<&str> =
         connectors.iter().filter(|(_, read_only)| *read_only).map(|(c, _)| c.name.as_str()).collect();
-    if !read_only.is_empty() {
-        if !prompt.is_empty() {
-            prompt.push_str("\n\n");
-        }
-        prompt.push_str(&format!("Use these connectors to read only, never to change anything: {}.", read_only.join(", ")));
-    }
     let access = |read_only: bool| if read_only { "read" } else { "write" }.to_string();
     let model = table(&fox_dir(company, id)?.join("fox.toml"))
         .get("model")
@@ -448,6 +455,8 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             if let Some(model) = &model {
                 args.extend(["--model".to_string(), model.clone()]);
             }
+            // Claude Code loads the skills as a plugin (below), so its prompt has no index.
+            let prompt = system_prompt(&settings.instructions, &read_only, "");
             if !prompt.is_empty() {
                 args.push("--append-system-prompt".into());
                 args.push(prompt);
@@ -492,8 +501,7 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
             // Codex has no flag for a system prompt or for skills: both go in as its
             // developer instructions.
-            let index = crate::session_skills::index(&skills);
-            let instructions = [prompt.as_str(), index.trim_end()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+            let instructions = system_prompt(&settings.instructions, &read_only, &crate::session_skills::index(&skills));
             if !instructions.is_empty() {
                 args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
             }
@@ -627,6 +635,30 @@ mod tests {
     }
 
     #[test]
+    fn every_agent_is_told_the_same_and_codex_gets_it_quoted() {
+        assert_eq!(system_prompt("  ", &[], ""), "");
+        assert_eq!(
+            system_prompt("Be kind.\n", &["Linear", "Stripe"], "Your skills.\n- a (/x)\n"),
+            "Be kind.\n\nUse these connectors to read only, never to change anything: Linear, Stripe.\n\nYour skills.\n- a (/x)"
+        );
+        let (dir, co) = company();
+        let tricky = "Say \"hi\" twice.\nPaths look like C:\\tmp\\new and 'single' too.\n\"\"\" and ''' as well.";
+        set_instructions(&co, "fern", tricky).unwrap();
+        add_connector(&co, Connector { name: "Linear".into(), url: "https://mcp.linear.app/sse".into(), ..Connector::default() }).unwrap();
+        set_connector(&co, "fern", "linear", true).unwrap();
+        set_access(&co, "fern", "linear", true).unwrap();
+        let want = system_prompt(tricky, &["Linear"], "");
+        assert!(want.contains("C:\\tmp\\new") && want.contains("\"\"\""), "{want}");
+        let claude = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
+        assert_eq!(claude[claude.iter().position(|a| a == "--append-system-prompt").unwrap() + 1], want);
+        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
+        let value = codex.iter().find_map(|a| a.strip_prefix("developer_instructions=")).unwrap();
+        // What `-c` reads back is exactly what Claude Code gets.
+        let table: toml::Table = format!("v = {value}").parse().unwrap();
+        assert_eq!(table["v"].as_str(), Some(want.as_str()));
+    }
+
+    #[test]
     fn a_workers_skills_reach_its_session_the_most_specific_winning() {
         let root = crate::fixture::loomfox();
         let co = root.path().join(crate::fixture::KS);
@@ -635,6 +667,7 @@ mod tests {
         let args = session_args(&co, "ren", "claude", &out, Some((&scratch, "s1"))).unwrap();
         let plugin = PathBuf::from(&args[args.iter().position(|a| a == "--plugin-dir").unwrap() + 1]);
         assert_eq!(plugin, scratch.join("skills-ren-s1"));
+        assert!(!args.iter().any(|a| a.contains("Your skills")), "Claude Code gets the plugin, not the index: {args:?}");
         let mut names: Vec<String> =
             std::fs::read_dir(plugin.join("skills")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
