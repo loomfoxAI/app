@@ -80,7 +80,7 @@ pub struct Profile {
     pub name: String,
     /// The light that stands for them (never a fox: fox portraits are for workers).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub light: Option<crate::shell::lights::Light>,
+    pub light: Option<crate::shell::atoms::lights::Light>,
 }
 
 impl Profile {
@@ -403,7 +403,7 @@ mod tests {
         assert!(old.profile.is_empty());
         assert!(!serde_json::to_string(&old).unwrap().contains("profile"));
         let mut state = old;
-        let light = Some(crate::shell::lights::Light { form: crate::shell::lights::Form::Ring, hue: 210 });
+        let light = Some(crate::shell::atoms::lights::Light { form: crate::shell::atoms::lights::Form::Ring, hue: 210 });
         state.profile = Profile { name: "Alex Kim".into(), light };
         let back: UiState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(back.profile, Profile { name: "Alex Kim".into(), light });

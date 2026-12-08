@@ -1,0 +1,178 @@
+//! Agent marks: each tool's own logo (see `assets/agents/SOURCES.md`), used to show which tool a
+//! row or tab is. One-colour marks are tinted with the brand colour on a neutral tile; full-colour
+//! app icons are drawn as they are. Tools without an official mark, and custom agents, get a
+//! letter tile.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::{Div, FontWeight, Hsla, Image, ImageFormat, ObjectFit, Styled, div, img, prelude::*, px, svg};
+
+use crate::tokens::brand;
+
+enum Logo {
+    /// A one-colour mark and its brand colour. Black brand colours are drawn light, since the
+    /// tile is dark.
+    Mono(&'static [u8], u32),
+    /// A full-colour icon, drawn as is.
+    Color(&'static [u8], ImageFormat),
+}
+
+fn logo(id: &str) -> Option<Logo> {
+    macro_rules! asset {
+        ($file:literal) => {
+            include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/agents/", $file))
+        };
+    }
+    Some(match id {
+        "claude" | "claude-teams" => Logo::Mono(asset!("claude.svg"), 0xD97757),
+        "codex" => Logo::Mono(asset!("codex.svg"), 0x000000),
+        "gemini" => Logo::Mono(asset!("gemini.svg"), 0x8E75B2),
+        "cursor-agent" => Logo::Mono(asset!("cursor-agent.svg"), 0x000000),
+        "copilot" => Logo::Mono(asset!("copilot.svg"), 0x000000),
+        "opencode" => Logo::Mono(asset!("opencode.svg"), 0x000000),
+        "qwen" => Logo::Mono(asset!("qwen.svg"), 0x6950EF),
+        "grok" => Logo::Color(asset!("grok.svg"), ImageFormat::Svg),
+        "amp" => Logo::Color(asset!("amp.svg"), ImageFormat::Svg),
+        "droid" => Logo::Color(asset!("droid.svg"), ImageFormat::Svg),
+        "kiro" => Logo::Color(asset!("kiro.svg"), ImageFormat::Svg),
+        "goose" => Logo::Color(asset!("goose.svg"), ImageFormat::Svg),
+        "aider" => Logo::Color(asset!("aider.png"), ImageFormat::Png),
+        _ => return None,
+    })
+}
+
+thread_local! {
+    static IMAGES: RefCell<HashMap<usize, Arc<Image>>> = RefCell::new(HashMap::new());
+}
+
+/// The decoded-once image for a full-colour icon, keyed by its bytes' address.
+fn image(bytes: &'static [u8], format: ImageFormat) -> Arc<Image> {
+    IMAGES.with(|images| {
+        images
+            .borrow_mut()
+            .entry(bytes.as_ptr() as usize)
+            .or_insert_with(|| Arc::new(Image::from_bytes(format, bytes.to_vec())))
+            .clone()
+    })
+}
+
+/// Whether `id` has a logo (rather than a letter tile).
+#[cfg(test)]
+fn has_logo(id: &str) -> bool {
+    logo(id).is_some()
+}
+
+/// The agent's mark, `size` points square.
+pub fn agent_mark(id: &str, name: &str, size: f32) -> Div {
+    let tile = div().flex_none().size(px(size)).flex().items_center().justify_center().rounded(px(size / 4.0));
+    let mark = match logo(id) {
+        Some(Logo::Mono(data, hex)) => {
+            // Near-black brand colours would vanish on the dark tile.
+            let color: Hsla = if hex == 0 { gpui::rgb(0xECECEC).into() } else { gpui::rgb(hex).into() };
+            tile.bg(brand::panel_raised())
+                .border_1()
+                .border_color(gpui::rgb(0x3A3A40))
+                .child(svg().data(data).size(px(size * 0.66)).text_color(color))
+        },
+        Some(Logo::Color(bytes, format)) => tile
+            .overflow_hidden()
+            .child(img(image(bytes, format)).size(px(size)).rounded(px(size / 4.0)).object_fit(ObjectFit::Cover)),
+        None => letter_tile(id, name, size),
+    };
+    if id != "claude-teams" {
+        return mark;
+    }
+    // Agent Teams: the Claude mark with a small "team" badge.
+    let badge = px((size * 0.42).max(7.0));
+    div().flex_none().relative().child(mark).child(
+        div()
+            .absolute()
+            .right(px(-2.0))
+            .bottom(px(-2.0))
+            .size(badge)
+            .rounded_full()
+            .bg(gpui::rgb(0xD97757))
+            .border_1()
+            .border_color(brand::panel())
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(svg().data(crate::tokens::icons::USERS).size(badge * 0.7).text_color(gpui::rgb(0x1A1A1A))),
+    )
+}
+
+/// A connector's mark from the built-in connectors list, tinted its brand colour on a dark tile;
+/// a custom connector (or one the list lacks) gets a letter tile.
+pub fn connector_mark(catalog: &str, name: &str, size: f32) -> Div {
+    let Some(entry) = loomfox_core::worker::entry(catalog).filter(|entry| !entry.logo_svg.is_empty()) else {
+        return letter_tile(catalog, name, size);
+    };
+    let hex = u32::from_str_radix(entry.brand_color.trim_start_matches('#'), 16).unwrap_or(0xECECEC);
+    let (r, g, b) = ((hex >> 16) & 0xFF, (hex >> 8) & 0xFF, hex & 0xFF);
+    // Near-black brand colours (GitHub, Notion) would vanish on the dark tile.
+    let dark = r * 299 + g * 587 + b * 114 < 60_000;
+    let color: Hsla = gpui::rgb(if dark { 0xECECEC } else { hex }).into();
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size / 4.0))
+        .bg(brand::panel_raised())
+        .border_1()
+        .border_color(gpui::rgb(0x3A3A40))
+        .child(svg().data(entry.logo_svg.as_bytes()).size(px(size * 0.6)).text_color(color))
+}
+
+fn letter_tile(id: &str, name: &str, size: f32) -> Div {
+    const HUES: [u32; 5] = [0x7aa7ff, 0xc792ea, 0x5fd3c4, 0xf2a65a, 0xb4be82];
+    let letters: String = name.split_whitespace().filter_map(|word| word.chars().next()).take(2).collect();
+    let hash = id.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as usize));
+    let hue: Hsla = gpui::rgb(HUES[hash % HUES.len()]).into();
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size / 4.0))
+        .bg(hue.opacity(0.18))
+        .border_1()
+        .border_color(hue.opacity(0.35))
+        .text_color(hue)
+        .text_size(px(if letters.chars().count() > 1 { size * 0.5 } else { size * 0.6 }))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(letters.to_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_builtin_but_crush_has_a_logo() {
+        for spec in loomfox_agents::catalog::builtins() {
+            assert_eq!(has_logo(&spec.id), spec.id != "crush", "{}", spec.id);
+        }
+        assert!(!has_logo("my-custom-agent"));
+    }
+
+    #[test]
+    fn logo_files_parse() {
+        for spec in loomfox_agents::catalog::builtins() {
+            match logo(&spec.id) {
+                Some(Logo::Mono(data, _)) | Some(Logo::Color(data, ImageFormat::Svg)) => {
+                    let text = std::str::from_utf8(data).expect("utf-8 svg");
+                    assert!(text.contains("<svg") && text.contains("<path"), "{}", spec.id);
+                },
+                Some(Logo::Color(data, _)) => {
+                    image::load_from_memory(data).expect("decodable image");
+                },
+                None => {},
+            }
+        }
+    }
+}

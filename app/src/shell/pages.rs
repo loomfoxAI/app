@@ -1,0 +1,12 @@
+//! Pages: whole screens a mode shows in its main area (a company's home, a task, a channel,
+//! settings, onboarding), built from organisms.
+
+pub(super) mod channels;
+pub(super) mod companies_pages;
+pub(super) mod company_home;
+pub(super) mod hire_page;
+pub(super) mod new_company;
+pub(super) mod onboarding;
+pub(super) mod org_chart;
+pub(super) mod settings_page;
+pub(super) mod task_page;

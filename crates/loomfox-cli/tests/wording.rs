@@ -17,15 +17,23 @@ fn files() -> Vec<PathBuf> {
     let root = root();
     let mut out = vec![root.join("app/src/shell.rs"), root.join("app/src/main.rs"), root.join("app/src/ui_state.rs")];
     for dir in ["app/src/shell", "crates/loomfox-cli/src"] {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(root.join(dir))
-            .unwrap()
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
-            .collect();
+        let mut entries = Vec::new();
+        rust_files(&root.join(dir), &mut entries);
         entries.sort();
         out.extend(entries);
     }
     out
+}
+
+/// The `.rs` files under `dir`, its layer folders included.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for path in std::fs::read_dir(dir).unwrap().filter_map(|entry| entry.ok().map(|entry| entry.path())) {
+        if path.is_dir() {
+            rust_files(&path, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            out.push(path);
+        }
+    }
 }
 
 /// The string literals of `source` (before its first test module), each with its line, and the

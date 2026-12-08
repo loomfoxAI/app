@@ -1,0 +1,446 @@
+//! Browser tabs: a WKWebView (through wry) placed as a child view of the app window, over the
+//! tab's content area. GPUI draws the URL bar and the blank page; the web page itself is a
+//! native view on top, so it is hidden whenever the tab isn't the one showing or an overlay
+//! (menu, dialog) would sit under it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui::{
+    App, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task, Window, canvas,
+    div, prelude::*, px,
+};
+
+use crate::tokens::theme::ActiveTheme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::input::{InputEvent, TextInput};
+
+const MAX_RECENT: usize = 12;
+
+thread_local! {
+    /// URLs opened this run, newest first. Kept in memory only.
+    static RECENT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What the URL bar's text means: a URL as typed, `http://localhost:PORT` for a bare port,
+/// `https://` added to something that looks like a host, and a web search for anything else.
+pub fn normalize_url(input: &str) -> Option<String> {
+    let text = input.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(port) = text.parse::<u16>()
+        && port > 0
+    {
+        return Some(format!("http://localhost:{port}"));
+    }
+    if text.contains("://") || text.starts_with("about:") || text.starts_with("data:") {
+        return Some(text.to_string());
+    }
+    let host = text.split(['/', '?', '#']).next().unwrap_or(text);
+    let local = host == "localhost"
+        || host.starts_with("localhost:")
+        || host.starts_with("127.0.0.1")
+        || host.starts_with("0.0.0.0")
+        || host.starts_with("[::1]");
+    if local {
+        return Some(format!("http://{text}"));
+    }
+    if !text.contains(char::is_whitespace) && host.contains('.') && !host.starts_with('.') && !host.ends_with('.') {
+        return Some(format!("https://{text}"));
+    }
+    let mut query = String::new();
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => query.push(byte as char),
+            b' ' => query.push('+'),
+            _ => query.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    Some(format!("https://www.google.com/search?q={query}"))
+}
+
+/// Whether the web view may load `url`. Pages can't send it to other apps (`vscode:`, `file:`,
+/// system settings links): only web pages and in-page content load.
+pub fn web_allowed(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|url| {
+        matches!(url.scheme().to_ascii_lowercase().as_str(), "http" | "https" | "about" | "data" | "blob")
+    })
+}
+
+fn remember(url: &str) {
+    RECENT.with(|recent| {
+        let mut recent = recent.borrow_mut();
+        recent.retain(|old| old != url);
+        recent.insert(0, url.to_string());
+        recent.truncate(MAX_RECENT);
+    });
+}
+
+pub fn recent_urls() -> Vec<String> {
+    RECENT.with(|recent| recent.borrow().clone())
+}
+
+/// What the page reported, written by wry's callbacks and read by a polling task.
+#[derive(Default)]
+struct PageState {
+    title: Option<String>,
+    url: Option<String>,
+    loading: bool,
+    changed: bool,
+}
+
+pub struct BrowserView {
+    url_bar: Entity<TextInput>,
+    /// The page to show; None shows the blank page.
+    url: Option<String>,
+    webview: Rc<RefCell<Option<wry::WebView>>>,
+    page: Rc<RefCell<PageState>>,
+    /// Set by the shell while a menu or dialog is open.
+    suppressed: Rc<Cell<bool>>,
+    /// Why the page can't be embedded, if it can't.
+    error: Rc<RefCell<Option<String>>>,
+    focus: FocusHandle,
+    _submit: Subscription,
+    _poll: Task<()>,
+}
+
+impl BrowserView {
+    pub fn new(url: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let url = url.filter(|url| web_allowed(url));
+        let url_bar = cx.new(|cx| TextInput::new(cx).placeholder("Search or enter address, or a port like 3000"));
+        if let Some(url) = &url {
+            url_bar.update(cx, |input, cx| input.set_text(url.clone(), window, cx));
+        }
+        let submit = cx.subscribe_in(&url_bar, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::Submit(text) = event
+                && let Some(url) = normalize_url(text)
+            {
+                this.navigate(url, window, cx);
+            }
+        });
+        let page = Rc::new(RefCell::new(PageState::default()));
+        let poll_page = page.clone();
+        let poll = cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(300)).await;
+                let changed = std::mem::take(&mut poll_page.borrow_mut().changed);
+                if changed && std::env::var_os("LOOMFOX_LOG_PAGES").is_some() {
+                    let page = poll_page.borrow();
+                    eprintln!("loomfox: page {:?} title {:?} loading={}", page.url, page.title, page.loading);
+                }
+                if changed {
+                    let url = poll_page.borrow().url.clone();
+                    let alive = this.update_in(cx, |this, window, cx| {
+                        if let Some(url) = url
+                            && Some(&url) != this.url.as_ref()
+                            && !url.starts_with("about:")
+                        {
+                            this.url = Some(url.clone());
+                            remember(&url);
+                            if !this.url_bar.read(cx).is_focused(window) {
+                                this.url_bar.update(cx, |input, cx| input.set_text(url, window, cx));
+                            }
+                        }
+                        cx.notify();
+                    });
+                    if alive.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        if let Some(url) = &url {
+            remember(url);
+        }
+        Self {
+            url_bar,
+            url,
+            webview: Rc::default(),
+            page,
+            suppressed: Rc::default(),
+            error: Rc::default(),
+            focus: cx.focus_handle(),
+            _submit: submit,
+            _poll: poll,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let page = self.page.borrow();
+        if let Some(title) = page.title.as_ref().filter(|title| !title.trim().is_empty()) {
+            return title.clone();
+        }
+        match &self.url {
+            Some(url) => url.split("://").nth(1).unwrap_or(url).trim_end_matches('/').to_string(),
+            None => "New tab".into(),
+        }
+    }
+
+    pub fn navigate(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !web_allowed(&url) {
+            self.url_bar.update(cx, |input, cx| input.set_invalid(true, cx));
+            return;
+        }
+        self.url_bar.update(cx, |input, cx| input.set_invalid(false, cx));
+        remember(&url);
+        self.url = Some(url.clone());
+        {
+            let mut page = self.page.borrow_mut();
+            page.title = None;
+            page.loading = true;
+        }
+        if let Some(webview) = self.webview.borrow().as_ref() {
+            let _ = webview.load_url(&url);
+        }
+        self.url_bar.update(cx, |input, cx| input.set_text(url, window, cx));
+        cx.notify();
+    }
+
+    fn script(&self, js: &str) {
+        if let Some(webview) = self.webview.borrow().as_ref() {
+            let _ = webview.evaluate_script(js);
+        }
+    }
+
+    fn reload(&self) {
+        if let Some(webview) = self.webview.borrow().as_ref() {
+            let _ = webview.reload();
+        }
+    }
+
+    /// Hides the native page. The tab's canvas shows it again when it next paints.
+    pub fn hide(&self) {
+        if let Some(webview) = self.webview.borrow().as_ref() {
+            let _ = webview.set_visible(false);
+        }
+    }
+
+    pub fn set_suppressed(&self, suppressed: bool) {
+        self.suppressed.set(suppressed);
+        if suppressed {
+            self.hide();
+        }
+    }
+
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.url.is_none() { self.url_bar.read(cx).focus_handle(cx) } else { self.focus.clone() }
+    }
+
+    /// The native view's frame for `bounds`, built on first use.
+    fn place(
+        bounds: Bounds<Pixels>,
+        url: &str,
+        slot: &Rc<RefCell<Option<wry::WebView>>>,
+        page: &Rc<RefCell<PageState>>,
+        error: &Rc<RefCell<Option<String>>>,
+        window: &mut Window,
+    ) {
+        let rect = wry::Rect {
+            position: wry::dpi::LogicalPosition::new(f64::from(bounds.origin.x), f64::from(bounds.origin.y)).into(),
+            size: wry::dpi::LogicalSize::new(f64::from(bounds.size.width), f64::from(bounds.size.height)).into(),
+        };
+        if let Some(webview) = slot.borrow().as_ref() {
+            let _ = webview.set_bounds(rect);
+            let _ = webview.set_visible(true);
+            return;
+        }
+        if error.borrow().is_some() {
+            return;
+        }
+        let title_page = page.clone();
+        let load_page = page.clone();
+        let built = wry::WebViewBuilder::new()
+            .with_url(url)
+            .with_bounds(rect)
+            .with_navigation_handler(|url| web_allowed(&url))
+            .with_document_title_changed_handler(move |title| {
+                let mut page = title_page.borrow_mut();
+                page.title = Some(title);
+                page.changed = true;
+            })
+            .with_on_page_load_handler(move |event, url| {
+                let mut page = load_page.borrow_mut();
+                page.loading = matches!(event, wry::PageLoadEvent::Started);
+                page.url = Some(url);
+                page.changed = true;
+            })
+            .build_as_child(window);
+        match built {
+            Ok(webview) => {
+                if std::env::var_os("LOOMFOX_LOG_PAGES").is_some() {
+                    eprintln!("loomfox: web view embedded at {bounds:?}, frame {:?}", webview.bounds().ok());
+                }
+                *slot.borrow_mut() = Some(webview);
+            },
+            Err(failure) => {
+                let message = format!("Couldn't embed a web view: {failure}");
+                if std::env::var_os("LOOMFOX_LOG_PAGES").is_some() {
+                    eprintln!("loomfox: {message}");
+                }
+                *error.borrow_mut() = Some(message);
+            },
+        }
+    }
+}
+
+impl Drop for BrowserView {
+    fn drop(&mut self) {
+        self.hide();
+    }
+}
+
+impl Focusable for BrowserView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for BrowserView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let nav = |id: &'static str, label: &'static str| {
+            Button::new(id, label).variant(ButtonVariant::Ghost).size(ButtonSize::Sm)
+        };
+        let loading = self.page.borrow().loading;
+        let toolbar = div()
+            .flex_none()
+            .h(px(40.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(nav("web-back", "←").on_click(cx.listener(|this, _, _, _| this.script("history.back()"))))
+            .child(nav("web-forward", "→").on_click(cx.listener(|this, _, _, _| this.script("history.forward()"))))
+            .child(nav("web-reload", if loading { "×" } else { "↻" }).on_click(cx.listener(|this, _, _, _| {
+                if this.page.borrow().loading {
+                    this.script("window.stop()");
+                } else {
+                    this.reload();
+                }
+            })))
+            .child(div().flex_1().min_w_0().child(self.url_bar.clone()));
+        let body = match self.url.clone() {
+            None => {
+                self.hide();
+                let recent = recent_urls();
+                div()
+                    .id("web-blank")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p_8()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().pb_2().text_base().font_weight(gpui::FontWeight::SEMIBOLD).child("New tab"))
+                    .child(
+                        div()
+                            .pb_4()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Type an address, a search, or just a port number (3000 opens localhost:3000)."),
+                    )
+                    .when(!recent.is_empty(), |this| {
+                        this.child(div().pb_1().text_xs().text_color(theme.muted_foreground).child("Recent"))
+                    })
+                    .children(recent.into_iter().enumerate().map(|(ix, url)| {
+                        let open = url.clone();
+                        div()
+                            .id(("web-recent", ix))
+                            .max_w(px(560.0))
+                            .h(px(30.0))
+                            .px_2()
+                            .flex()
+                            .items_center()
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.accent))
+                            .text_sm()
+                            .truncate()
+                            .on_click(cx.listener(move |this, _, window, cx| this.navigate(open.clone(), window, cx)))
+                            .child(SharedString::from(url))
+                    }))
+                    .into_any_element()
+            },
+            Some(url) => {
+                let slot = self.webview.clone();
+                let page = self.page.clone();
+                let error = self.error.clone();
+                let suppressed = self.suppressed.clone();
+                let failure = self.error.borrow().clone();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                if suppressed.get() {
+                                    if let Some(webview) = slot.borrow().as_ref() {
+                                        let _ = webview.set_visible(false);
+                                    }
+                                    return;
+                                }
+                                Self::place(bounds, &url, &slot, &page, &error, window);
+                            },
+                        )
+                        .size_full(),
+                    )
+                    .when_some(failure, |this, failure| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .p_8()
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(failure),
+                        )
+                    })
+                    .into_any_element()
+            },
+        };
+        div()
+            .track_focus(&self.focus)
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .child(toolbar)
+            .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_what_the_url_bar_gets() {
+        assert_eq!(normalize_url("3000").as_deref(), Some("http://localhost:3000"));
+        assert_eq!(normalize_url(" localhost:5173/app ").as_deref(), Some("http://localhost:5173/app"));
+        assert_eq!(normalize_url("example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(normalize_url("https://x.dev/a?b=1").as_deref(), Some("https://x.dev/a?b=1"));
+        assert_eq!(normalize_url("rust gpui").as_deref(), Some("https://www.google.com/search?q=rust+gpui"));
+        assert_eq!(normalize_url("c++").as_deref(), Some("https://www.google.com/search?q=c%2B%2B"));
+        assert_eq!(normalize_url("   "), None);
+        assert_eq!(normalize_url("0").as_deref(), Some("https://www.google.com/search?q=0"));
+    }
+
+    #[test]
+    fn the_web_view_loads_only_web_pages() {
+        assert!(web_allowed("https://example.com"));
+        assert!(web_allowed("HTTP://localhost:3000"));
+        assert!(web_allowed("about:blank"));
+        for refused in ["file:///etc/passwd", "vscode://file/x", "javascript:alert(1)", "x-apple.systempreferences:x"] {
+            assert!(!web_allowed(refused), "{refused}");
+        }
+    }
+}

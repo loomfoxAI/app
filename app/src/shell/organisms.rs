@@ -1,0 +1,28 @@
+//! Organisms: self-contained parts of a screen with their own state or behaviour (the project
+//! list, task rows, menus, the terminal and file views).
+
+pub(super) mod activity;
+pub(super) mod agent_cards;
+pub(super) mod agent_install;
+pub(crate) mod browser;
+pub(super) mod commands_menu;
+pub(crate) mod diff_view;
+pub(crate) mod files_panel;
+pub(super) mod home_work;
+pub(crate) mod markdown;
+pub(super) mod menu;
+pub(super) mod menu_bar;
+pub(super) mod new_worktree;
+pub(super) mod pane_view;
+pub(super) mod plans;
+pub(super) mod projects;
+pub(super) mod setup_guide;
+pub(crate) mod simulator;
+pub(super) mod skills_sheet;
+pub(super) mod storage;
+pub(super) mod tasks;
+pub(crate) mod terminal_view;
+pub(super) mod update_card;
+pub(crate) mod viewer;
+pub(super) mod worker_settings;
+pub(super) mod workers;

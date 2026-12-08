@@ -1,0 +1,1247 @@
+//! Settings › a worker: who it is (portrait, name, role, manager, instructions), the agent and
+//! model it runs, its skills and connectors, its memory, its budget and what it asks before,
+//! and Pause or Remove. Every change saves as it is made. Also Settings › Connectors (the
+//! company's MCP servers), Settings › Skills library and Settings › You.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, Bounds, Context, Entity, FontWeight, Pixels, ScrollHandle, SharedString, Window, div, img, point,
+    prelude::*, px,
+};
+use loomfox_core::fox::{self, GOD};
+use loomfox_core::skills::{self, LevelSkill, Mode};
+use loomfox_core::worker::{self, ASK_BEFORE, Connector, Server};
+
+use crate::shell::Shell;
+use crate::shell::pages::onboarding::probed;
+use crate::shell::molecules::portraits::{Choice, Picker, SAMPLES, sample_image};
+use crate::shell::pages::settings_page::SettingsSection;
+use crate::tokens::brand;
+use crate::data::FoxView;
+use crate::tokens::icons::{CHEVRON_DOWN, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::input::TextInput;
+use crate::ui::popover::Side;
+use crate::ui::switch::Switch;
+use crate::ui::textarea::Textarea;
+use crate::ui::tooltip::Tooltip;
+
+/// The worker page's sections, in order, as its jump tabs name them.
+pub(in crate::shell) const SECTIONS: [&str; 7] = ["Identity", "Agent", "Skills", "Connectors", "Memory", "Budget", "Remove"];
+
+/// Models offered for an agent: `""` is the agent's own default.
+pub(in crate::shell) fn models(agent: &str) -> &'static [(&'static str, &'static str)] {
+    match agent {
+        "claude" => &[("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
+        _ => &[("", "Default")],
+    }
+}
+
+/// The agents a worker can run, in the order the page shows them.
+pub(in crate::shell) const AGENTS: [&str; 5] = ["claude", "codex", "gemini", "cursor-agent", "grok"];
+
+/// Skills a role usually wants, by a word in the role.
+pub(in crate::shell) fn suggested(role: &str) -> &'static [&'static str] {
+    let role = role.to_lowercase();
+    if role.contains("back") || role.contains("engineer") || role.contains("developer") {
+        &["tdd", "diagnosing-bugs", "code-review"]
+    } else if role.contains("front") || role.contains("design") {
+        &["frontend-design", "make-interfaces-feel-better"]
+    } else if role.contains("writ") || role.contains("copy") {
+        &["documentation", "writing-for-agents"]
+    } else if role.contains("research") {
+        &["research", "deep-research"]
+    } else {
+        &[]
+    }
+}
+
+pub(in crate::shell) struct WorkerSettingsUi {
+    /// Which of these pages Settings shows, when it shows one.
+    pub page: Option<SettingsSection>,
+    /// The worker shown (an id), when Settings shows a worker.
+    pub worker: String,
+    pub name: Entity<TextInput>,
+    pub role: Entity<TextInput>,
+    pub instructions: Entity<TextInput>,
+    pub monthly: Entity<TextInput>,
+    pub per_task: Entity<TextInput>,
+    /// "Add a custom MCP server…": its name and its command or URL.
+    pub mcp_name: Entity<TextInput>,
+    pub mcp_target: Entity<TextInput>,
+    pub adding: bool,
+    pub picker: Picker,
+    pub reports_open: bool,
+    pub model_open: bool,
+    pub max_open: bool,
+    /// The connector whose access menu is open.
+    pub access_open: Option<String>,
+    pub settings: worker::Settings,
+    pub library: Vec<LevelSkill>,
+    pub own: Vec<LevelSkill>,
+    pub memory: String,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+    pub scroll: ScrollHandle,
+    /// Where each section was last painted, for the jump tabs.
+    pub tops: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+}
+
+impl WorkerSettingsUi {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        Self {
+            page: None,
+            worker: String::new(),
+            name: cx.new(|cx| TextInput::new(cx).placeholder("Any name")),
+            role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. backend")),
+            instructions: cx.new(|cx| {
+                Textarea::new(cx).placeholder("How this worker should work: what it owns, what to check, what to avoid.")
+            }),
+            monthly: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
+            per_task: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
+            mcp_name: cx.new(|cx| TextInput::new(cx).placeholder("Name, e.g. Postgres")),
+            mcp_target: cx.new(|cx| TextInput::new(cx).placeholder("A command (npx -y my-server) or a URL")),
+            adding: false,
+            picker: Picker::new(None, None),
+            reports_open: false,
+            model_open: false,
+            max_open: false,
+            access_open: None,
+            settings: worker::Settings::default(),
+            library: Vec::new(),
+            own: Vec::new(),
+            memory: String::new(),
+            notice: None,
+            error: None,
+            scroll: ScrollHandle::new(),
+            tops: Rc::new(RefCell::new(Vec::new())),
+        }
+    }
+}
+
+impl Shell {
+    /// Opens Settings at worker `id`'s page.
+    pub(in crate::shell) fn open_worker_settings(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.workers.menu = None;
+        self.go_code(cx);
+        self.ws.worker = id;
+        self.open_settings_section(SettingsSection::Worker, window, cx);
+    }
+
+    /// Fills the worker page from its folder.
+    pub(in crate::shell) fn load_worker_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let Some(fox) = company.profile(&self.ws.worker).cloned() else { return };
+        let settings = worker::settings(&company.path, &fox.id).unwrap_or_default();
+        let budget = fox.budget.map(|budget| format!("{}", budget.limit / 100)).unwrap_or_default();
+        let per_task = settings.per_task_usd.map(|usd| format!("{usd}")).unwrap_or_default();
+        self.ws.picker = Picker::current(self.current_company(), &fox.id);
+        let ws = &mut self.ws;
+        ws.name.update(cx, |input, cx| input.set_text(fox.name.clone(), window, cx));
+        ws.role.update(cx, |input, cx| input.set_text(fox.role.clone().unwrap_or_default(), window, cx));
+        ws.instructions.update(cx, |input, cx| input.set_text(settings.instructions.trim().to_string(), window, cx));
+        ws.monthly.update(cx, |input, cx| input.set_text(budget, window, cx));
+        ws.per_task.update(cx, |input, cx| input.set_text(per_task, window, cx));
+        ws.settings = settings;
+        ws.own = skills::level_skills(&fox.path);
+        ws.library = skills::home().map(|home| skills::level_skills(&skills::store(&home))).unwrap_or_default();
+        ws.memory = std::fs::read_to_string(fox.path.join("memories").join("MEMORY.md")).unwrap_or_default();
+        ws.adding = false;
+        ws.error = None;
+        ws.notice = None;
+    }
+
+    /// Runs one change to the worker's files, then shows the result and reloads.
+    fn ws_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&std::path::Path, &str) -> Result<(), String>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        let id = self.ws.worker.clone();
+        match change(&company, &id) {
+            Ok(()) => {
+                self.ws.error = None;
+                self.ws.notice = Some(format!("Saved {what}."));
+                self.ws.settings = worker::settings(&company, &id).unwrap_or_default();
+                if let Some(path) = self.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.path.clone()) {
+                    self.ws.own = skills::level_skills(&path);
+                }
+            },
+            Err(error) => {
+                self.ws.notice = None;
+                self.ws.error = Some(error);
+            },
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Return in Name, Role, the budgets, or leaving Instructions: saves that field.
+    pub(in crate::shell) fn ws_save_field(&mut self, field: &'static str, cx: &mut Context<Self>) {
+        if self.ws.worker.is_empty() || self.settings_section() != SettingsSection::Worker {
+            return;
+        }
+        let text = |input: &Entity<TextInput>, cx: &Context<Self>| input.read(cx).text().trim().to_string();
+        match field {
+            "name" => {
+                let name = text(&self.ws.name, cx);
+                let Some(company) = self.current_company() else { return };
+                if company.fox_name(&self.ws.worker) == name {
+                    return;
+                }
+                let others: Vec<String> =
+                    company.profiles.iter().filter(|p| p.id != self.ws.worker).map(|p| p.name.clone()).collect();
+                self.ws_save("the name", cx, move |co, id| {
+                    let name = fox::validate_display_name(&name, &others)?;
+                    fox::set_name(co, id, &name)
+                });
+            },
+            "role" => {
+                let role = text(&self.ws.role, cx);
+                self.ws_save("the role", cx, move |co, id| fox::set_role(co, id, &role));
+            },
+            "instructions" => {
+                let instructions = self.ws.instructions.read(cx).text().to_string();
+                if instructions.trim() == self.ws.settings.instructions.trim() {
+                    return;
+                }
+                self.ws_save("the instructions", cx, move |co, id| worker::set_instructions(co, id, &instructions));
+            },
+            "monthly" => {
+                let value = text(&self.ws.monthly, cx);
+                self.ws_save("the monthly budget", cx, move |co, id| {
+                    let usd: f64 = value.trim_start_matches('$').parse().map_err(|_| "A budget is a number of dollars.".to_string())?;
+                    fox::set_monthly_budget(co, id, usd)
+                });
+            },
+            "per_task" => {
+                let value = text(&self.ws.per_task, cx);
+                self.ws_save("the per task limit", cx, move |co, id| {
+                    let usd: f64 = value.trim_start_matches('$').parse().map_err(|_| "A limit is a number of dollars.".to_string())?;
+                    worker::set_per_task_usd(co, id, usd)
+                });
+            },
+            _ => {},
+        }
+    }
+
+    /// A sample portrait, or Upload…'s image, becomes the worker's portrait.
+    fn ws_portrait(&mut self, choice: Choice, cx: &mut Context<Self>) {
+        self.ws.picker.choice = choice;
+        let Some(portrait) = self.ws.picker.portrait() else { return };
+        self.ws_save("the portrait", cx, move |co, id| fox::set_portrait(co, id, &portrait).map(|path| {
+            // Same file name, new image.
+            drop(path);
+        }));
+    }
+
+    /// Scrolls the page to section `ix`.
+    fn ws_jump(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let tops = self.ws.tops.borrow();
+        let (Some(first), Some(target)) = (tops.first(), tops.get(ix)) else { return };
+        let y = target.top() - first.top();
+        self.ws.scroll.set_offset(point(px(0.0), -(y - px(8.0)).max(px(0.0))));
+        cx.notify();
+    }
+
+    /// Settings › a worker.
+    pub(in crate::shell) fn worker_settings_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(company) = self.current_company() else { return div().into_any_element() };
+        let Some(fox) = company.profile(&self.ws.worker) else {
+            return div().text_sm().text_color(theme.muted_foreground).child("This worker isn't in the company any more.").into_any_element();
+        };
+        let ws = &self.ws;
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let name = fox.name.clone();
+        let running = company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).count();
+        let manager = if fox.reports_to == GOD || fox.reports_to.is_empty() { "you".to_string() } else { company.fox_name(&fox.reports_to) };
+        let hired = std::fs::metadata(&fox.path)
+            .and_then(|meta| meta.created())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|since| crate::shell::organisms::home_work::ago(since.as_secs(), loomfox_core::time::now_secs()));
+        let mut line = vec![];
+        if let Some(role) = fox.role.clone() {
+            line.push(role);
+        }
+        line.push(format!("reports to {manager}"));
+        line.push(format!("{running} running"));
+        if let Some(hired) = hired {
+            line.push(format!("hired {hired}"));
+        }
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(crate::shell::molecules::foxes::fox_badge(&name, fox.portrait.as_ref(), 56.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .text_xl()
+                            .child(div().text_color(theme.muted_foreground).child("Worker settings ›"))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone())),
+                    )
+                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.join(" · "))),
+            )
+            .child(probed(
+                "ws-open-page",
+                Button::new("ws-open-page", format!("Open {name}'s page")).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                    cx.listener({
+                        let id = fox.id.clone();
+                        move |this, _, _, cx| {
+                            this.close_settings(cx);
+                            this.mode = crate::shell::COMPANIES_MODE;
+                            this.go(crate::shell::templates::companies::Page::Worker(id.clone()), cx);
+                        }
+                    }),
+                ),
+            ));
+        let counts = [None, None, Some(self.ws_skill_rows(fox).len()), Some(worker::connectors(&company.path).len()), None, None, None];
+        let tabs = div()
+            .flex()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-tab-", &bounds))
+            .children(SECTIONS.iter().enumerate().map(|(ix, label)| {
+                div()
+                    .id(("ws-tab", ix))
+                    .px_2()
+                    .py(px(6.0))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(theme.foreground))
+                    .child(match counts[ix] {
+                        Some(n) => format!("{label} {n}"),
+                        None => label.to_string(),
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.ws_jump(ix, cx)))
+            }));
+        let status = match (&ws.error, &ws.notice) {
+            (Some(error), _) => div().text_xs().text_color(theme.destructive).child(error.clone()),
+            (None, Some(notice)) => div().text_xs().text_color(theme.muted_foreground).child(notice.clone()),
+            (None, None) => div().text_xs().text_color(theme.muted_foreground).child("Changes save as you make them."),
+        };
+        let tops = self.ws.tops.clone();
+        let sections = div()
+            .flex()
+            .flex_col()
+            .gap_8()
+            .on_children_prepainted(move |bounds, _, _| *tops.borrow_mut() = bounds)
+            .child(self.ws_identity(company, fox, theme, cx))
+            .child(self.ws_agent(fox, theme, cx))
+            .child(self.ws_skills(fox, &mono, theme, cx))
+            .child(self.ws_connectors(company, fox, &mono, theme, cx))
+            .child(self.ws_memory(fox, &mono, theme, cx))
+            .child(self.ws_budget(fox, theme, cx))
+            .child(self.ws_remove(fox, theme, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Settings / {name}")))
+            .child(header)
+            .child(tabs)
+            .child(status)
+            .child(sections)
+            .into_any_element()
+    }
+
+    fn ws_identity(&self, company: &crate::data::CompanyView, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let current = match self.ws.picker.choice {
+            Choice::Sample(ix) => Some(ix),
+            _ => None,
+        };
+        let circles = (0..SAMPLES.len()).map(|ix| {
+            let on = current == Some(ix);
+            div()
+                .id(("ws-portrait", ix))
+                .flex_none()
+                .size(px(44.0))
+                .rounded_full()
+                .overflow_hidden()
+                .cursor_pointer()
+                .border_2()
+                .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                .child(img(sample_image(ix)).size_full().rounded_full())
+                .on_click(cx.listener(move |this, _, _, cx| this.ws_portrait(Choice::Sample(ix), cx)))
+        });
+        let portraits = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(crate::shell::molecules::foxes::fox_badge(&fox.name, fox.portrait.as_ref(), 44.0))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-portrait-", &bounds))
+                    .children(circles),
+            )
+            .child(
+                Button::new("ws-upload", "Upload…").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
+                    |this, _, window, cx| this.upload_portrait(|this| &mut this.ws.picker, window, cx),
+                )),
+            )
+            .child(
+                Button::new("ws-generate", "Generate").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.ws.picker.shuffle();
+                        let choice = this.ws.picker.choice.clone();
+                        this.ws_portrait(choice, cx);
+                    },
+                )),
+            );
+        // An upload waiting to be saved.
+        let upload = matches!(self.ws.picker.choice, Choice::Upload { .. }).then(|| {
+            Button::new("ws-upload-save", "Use this portrait").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| {
+                let choice = this.ws.picker.choice.clone();
+                this.ws_portrait(choice, cx);
+            }))
+        });
+        // Reports to.
+        let manager = if fox.reports_to == GOD || fox.reports_to.is_empty() { None } else { company.profile(&fox.reports_to) };
+        let trigger = div()
+            .id("ws-reports")
+            .h(px(32.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .child(match manager {
+                Some(manager) => crate::shell::molecules::foxes::fox_badge(&manager.name, manager.portrait.as_ref(), 18.0),
+                None => crate::shell::molecules::foxes::you_avatar(18.0, theme),
+            })
+            .child(div().flex_1().text_sm().child(manager.map(|m| m.name.clone()).unwrap_or_else(|| "You".into())))
+            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
+        let mut reports = DropdownMenu::new("ws-reports-menu", self.ws.reports_open)
+            .side(Side::Bottom)
+            .width(px(220.0))
+            .trigger(probed("ws-reports", trigger))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.ws.reports_open = *open;
+                cx.notify();
+            }));
+        let choices = std::iter::once((GOD.to_string(), "You".to_string()))
+            .chain(company.profiles.iter().filter(|p| p.id != fox.id && !p.pending).map(|p| (p.id.clone(), p.name.clone())));
+        for (to, label) in choices {
+            let on = fox.reports_to == to || (to == GOD && fox.reports_to.is_empty());
+            reports = reports.item(MenuItem::new(label).checked(on).on_select(cx.listener(move |this, _, _, cx| {
+                this.ws.reports_open = false;
+                let refusal = this.current_company().and_then(|c| crate::shell::pages::org_chart::loop_refusal(c, &this.ws.worker, &to));
+                match refusal {
+                    Some(refusal) => {
+                        this.ws.error = Some(refusal);
+                        cx.notify();
+                    },
+                    None => {
+                        let to = to.clone();
+                        this.ws_save("the manager", cx, move |co, id| fox::set_reports_to(co, id, &to));
+                    },
+                }
+            })));
+        }
+        let field = |label: &'static str, input: AnyElement| {
+            div().flex().flex_col().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child(label)).child(input)
+        };
+        let grid = div()
+            .grid()
+            .grid_cols(2)
+            .gap_3()
+            .child(field("Name", probed("ws-name", self.ws.name.clone()).into_any_element()))
+            .child(field("Role", probed("ws-role", self.ws.role.clone()).into_any_element()))
+            .child(field("Reports to", reports.into_any_element()));
+        let instructions = field(
+            "Instructions · written to AGENTS.md",
+            probed("ws-instructions", self.ws.instructions.clone()).into_any_element(),
+        );
+        section("Identity", None, theme)
+            .child(portraits)
+            .children(upload)
+            .children(self.ws.picker.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
+            .child(grid)
+            .child(instructions)
+            .into_any_element()
+    }
+
+    fn ws_agent(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let agent = if fox.agent.is_empty() { "claude".to_string() } else { fox.agent.clone() };
+        let chips = AGENTS.iter().enumerate().map(|(ix, id)| {
+            let label = self.agent_label(id);
+            let on = agent == *id;
+            div()
+                .id(("ws-agent", ix))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .h(px(36.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(if on { brand::fox_orange() } else { theme.border })
+                .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
+                .cursor_pointer()
+                .child(crate::shell::atoms::logos::agent_mark(id, &label, 18.0))
+                .child(div().text_sm().child(label))
+                .when(*id == "claude", |this| {
+                    this.child(div().text_xs().text_color(brand::apricot()).child("Recommended"))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let id = id.to_string();
+                    this.ws_save("the agent", cx, move |co, worker| {
+                        worker::set_agent(co, worker, &id)?;
+                        // A model of another agent's would not start.
+                        worker::set_model(co, worker, "")
+                    });
+                }))
+        });
+        let model = self.current_company().and_then(|c| c.profile(&fox.id)).map(|_| {
+            loomfox_core::fox::fox_dir(&self.current_company().map(|c| c.path.clone()).unwrap_or_default(), &fox.id)
+                .ok()
+                .and_then(|dir| std::fs::read_to_string(dir.join("fox.toml")).ok())
+                .and_then(|text| text.parse::<toml::Table>().ok())
+                .and_then(|table| table.get("model").and_then(|v| v.as_str()).map(str::to_string))
+                .unwrap_or_default()
+        });
+        let model = model.unwrap_or_default();
+        let shown = models(&agent).iter().find(|(id, _)| *id == model).map(|(_, label)| label.to_string()).unwrap_or_else(|| model.clone());
+        let trigger = div()
+            .id("ws-model")
+            .h(px(32.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .child(div().flex_1().text_sm().child(shown))
+            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
+        let mut menu = DropdownMenu::new("ws-model-menu", self.ws.model_open)
+            .side(Side::Bottom)
+            .width(px(200.0))
+            .trigger(probed("ws-model", trigger))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.ws.model_open = *open;
+                cx.notify();
+            }));
+        for (id, label) in models(&agent) {
+            menu = menu.item(MenuItem::new(*label).checked(model == *id).on_select(cx.listener(move |this, _, _, cx| {
+                this.ws.model_open = false;
+                this.ws_save("the model", cx, move |co, worker| worker::set_model(co, worker, id));
+            })));
+        }
+        let max = self.ws.settings.max_tasks.unwrap_or(1);
+        let max_trigger = div()
+            .id("ws-max")
+            .h(px(32.0))
+            .w(px(64.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .child(div().flex_1().text_sm().child(max.to_string()))
+            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
+        let mut max_menu = DropdownMenu::new("ws-max-menu", self.ws.max_open)
+            .side(Side::Bottom)
+            .width(px(80.0))
+            .trigger(probed("ws-max", max_trigger))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.ws.max_open = *open;
+                cx.notify();
+            }));
+        for n in 1..=5u32 {
+            max_menu = max_menu.item(MenuItem::new(n.to_string()).checked(max == n).on_select(cx.listener(move |this, _, _, cx| {
+                this.ws.max_open = false;
+                this.ws_save("how many tasks it runs at once", cx, move |co, worker| worker::set_max_tasks(co, worker, n));
+            })));
+        }
+        section("Agent", None, theme)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-agent-", &bounds))
+                    .children(chips),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .child(div().flex().items_center().gap_2().child(div().text_sm().child("Model")).child(div().w(px(200.0)).child(menu)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_sm().child("Runs at most"))
+                            .child(max_menu)
+                            .child(div().text_sm().child(if max == 1 { "task at once" } else { "tasks at once" })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// The worker's skill rows: loomfox-cli, then its own and the library's, by name; each with
+    /// whether it is on, its subline and whether it can be turned off.
+    fn ws_skill_rows(&self, fox: &FoxView) -> Vec<(String, bool, String, bool, Option<std::path::PathBuf>)> {
+        let mut rows = vec![("loomfox-cli".to_string(), true, "installed by Loomfox".to_string(), false, None)];
+        let mut names: Vec<String> = self.ws.own.iter().map(|s| s.name.clone()).chain(self.ws.library.iter().map(|s| s.name.clone())).collect();
+        names.sort();
+        names.dedup();
+        for name in names.into_iter().filter(|name| name != "loomfox-cli") {
+            let own = self.ws.own.iter().find(|s| s.name == name);
+            let lib = self.ws.library.iter().find(|s| s.name == name);
+            let line = match (own, lib) {
+                (Some(own), _) if own.link.is_some() => {
+                    format!("linked · {}", crate::shell::display_path(own.link.as_ref().unwrap_or(&own.path)))
+                },
+                (Some(_), _) => "its own copy".to_string(),
+                (None, Some(_)) => "from skills.sh".to_string(),
+                (None, None) => continue,
+            };
+            let inherited = fox.skills.iter().any(|(n, level)| *n == name && *level != loomfox_core::Level::Fox);
+            let line = if inherited && own.is_none() { "from the company".to_string() } else { line };
+            rows.push((name, own.is_some() || inherited, line, own.is_some() || !inherited, lib.map(|s| s.path.clone())));
+        }
+        rows
+    }
+
+    fn ws_skills(&self, fox: &FoxView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.ws_skill_rows(fox);
+        let on = rows.iter().filter(|row| row.1).count();
+        let list = rows.into_iter().enumerate().map(|(ix, (name, enabled, line, can_change, source))| {
+            let locked = name == "loomfox-cli";
+            let toggle = Switch::new(("ws-skill", ix), enabled).disabled(!can_change).on_toggle(cx.listener({
+                let name = name.clone();
+                move |this, on: &bool, _, cx| {
+                    let (name, source, on) = (name.clone(), source.clone(), *on);
+                    let fox = this.current_company().and_then(|c| c.profile(&this.ws.worker)).map(|f| f.path.clone());
+                    let Some(fox) = fox else { return };
+                    this.ws_save("the skills", cx, move |_, _| match (on, source) {
+                        (true, Some(source)) => skills::add_skill(&fox, &source, Mode::Link).map(|_| ()),
+                        (true, None) => Err(format!("{name} isn't in the library.")),
+                        (false, _) => skills::remove_skill(&fox, &name),
+                    });
+                }
+            }));
+            row(
+                initials_tile(&name, theme),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(name.clone()))
+                    .when(locked, |this| this.child(tag("required", theme))),
+                line,
+                probed(format!("ws-skill-{ix}"), toggle).into_any_element(),
+                mono,
+                theme,
+            )
+        });
+        let hints: Vec<&str> = suggested(fox.role.as_deref().unwrap_or_default()).to_vec();
+        section("Skills", Some(on), theme)
+            .child(div().flex().flex_col().children(list))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("ws-skill-add", "+ Add from library").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                let id = this.ws.worker.clone();
+                                this.open_skills_sheet(id, window, cx);
+                            }),
+                        ),
+                    )
+                    .child(Button::new("ws-skill-browse", "Browse skills.sh").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
+                        cx.listener(|_, _, _, cx| cx.open_url("https://skills.sh")),
+                    )),
+            )
+            .when(!hints.is_empty(), |this| {
+                this.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                    "Suggested for a {}: {}",
+                    fox.role.clone().unwrap_or_default(),
+                    hints.join(", ")
+                )))
+            })
+            .into_any_element()
+    }
+
+    fn ws_connectors(
+        &self,
+        company: &crate::data::CompanyView,
+        fox: &FoxView,
+        mono: &SharedString,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let all = worker::connectors(&company.path);
+        let on = all.iter().filter(|c| fox.connectors.contains(&c.id)).count();
+        let list = all.into_iter().enumerate().map(|(ix, connector)| {
+            let enabled = fox.connectors.contains(&connector.id);
+            let read_only = self.ws.settings.access.get(&connector.id).is_some_and(|level| level == "read");
+            let open = self.ws.access_open.as_deref() == Some(connector.id.as_str());
+            let trigger = div()
+                .id(("ws-access", ix))
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .h(px(26.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .cursor_pointer()
+                .child(if read_only { "Read only" } else { "Read and write" })
+                .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
+            let id = connector.id.clone();
+            let mut access = DropdownMenu::new(("ws-access-menu", ix), open)
+                .side(Side::Bottom)
+                .width(px(160.0))
+                .trigger(probed(format!("ws-access-{ix}"), trigger))
+                .on_open_change(cx.listener({
+                    let id = id.clone();
+                    move |this, open: &bool, _, cx| {
+                        this.ws.access_open = if *open { Some(id.clone()) } else { None };
+                        cx.notify();
+                    }
+                }));
+            for (label, read) in [("Read and write", false), ("Read only", true)] {
+                let id = id.clone();
+                access = access.item(MenuItem::new(label).checked(read_only == read).on_select(cx.listener(move |this, _, _, cx| {
+                    this.ws.access_open = None;
+                    let id = id.clone();
+                    this.ws_save("the access", cx, move |co, worker| worker::set_access(co, worker, &id, read));
+                })));
+            }
+            let toggle = Switch::new(("ws-connector", ix), enabled).on_toggle(cx.listener({
+                let id = id.clone();
+                move |this, on: &bool, _, cx| {
+                    let (id, on) = (id.clone(), *on);
+                    this.ws_save("the connectors", cx, move |co, worker| worker::set_connector(co, worker, &id, on));
+                }
+            }));
+            let where_ = where_line(&connector);
+            row(
+                crate::shell::atoms::logos::connector_mark(&connector.catalog, &connector.name, 28.0).into_any_element(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(connector.name.clone()))
+                    .when(connector.asks_before_writes, |this| this.child(tag("asks before writes", theme))),
+                where_,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(enabled, |this| this.child(access))
+                    .child(probed(format!("ws-connector-{ix}"), toggle))
+                    .into_any_element(),
+                mono,
+                theme,
+            )
+        });
+        let form = self.ws.adding.then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(160.0)).child(probed("ws-mcp-name", self.ws.mcp_name.clone())))
+                .child(div().flex_1().child(probed("ws-mcp-target", self.ws.mcp_target.clone())))
+                .child(probed(
+                    "ws-mcp-save",
+                    Button::new("ws-mcp-save", "Add").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.ws_add_mcp(cx))),
+                ))
+        });
+        section("Connectors", Some(on), theme)
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Started with each of its sessions. Access is asked of the worker, not enforced by the server.",
+            ))
+            .child(div().flex().flex_col().children(list))
+            .children(form)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("ws-connector-add", "+ Add connector").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                            cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Connectors, window, cx)),
+                        ),
+                    )
+                    .child(probed(
+                        "ws-mcp-custom",
+                        Button::new("ws-mcp-custom", "Add a custom MCP server…").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.ws.adding = true;
+                                let handle = gpui::Focusable::focus_handle(this.ws.mcp_name.read(cx), cx);
+                                window.focus(&handle, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// "Add a custom MCP server…": adds it to the company and gives it to this worker.
+    pub(in crate::shell) fn ws_add_mcp(&mut self, cx: &mut Context<Self>) {
+        let name = self.ws.mcp_name.read(cx).text().trim().to_string();
+        let target = self.ws.mcp_target.read(cx).text().trim().to_string();
+        let connector = parse_target(&name, &target);
+        let worker_page = self.settings_section() == SettingsSection::Worker;
+        self.ws_save(&name.clone(), cx, move |co, id| {
+            let connector = connector?;
+            let cid = if connector.id.is_empty() { fox::slug_or(&connector.name, "connector") } else { connector.id.clone() };
+            worker::add_connector(co, connector)?;
+            if worker_page { worker::set_connector(co, id, &cid, true) } else { Ok(()) }
+        });
+        if self.ws.error.is_none() {
+            self.ws.adding = false;
+            self.ws.mcp_name.update(cx, |input, cx| input.prefill("", cx));
+            self.ws.mcp_target.update(cx, |input, cx| input.prefill("", cx));
+        }
+    }
+
+    fn ws_memory(&self, fox: &FoxView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let path = fox.path.join("memories").join("MEMORY.md");
+        let preview: String = self.ws.memory.lines().take(12).collect::<Vec<_>>().join("\n");
+        section("Memory", None, theme)
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel())
+                    .text_xs()
+                    .font_family(mono.clone())
+                    .text_color(if preview.trim().is_empty() { theme.muted_foreground } else { theme.foreground })
+                    .child(if preview.trim().is_empty() { "Nothing remembered yet.".to_string() } else { preview }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Button::new("ws-memory-edit", "Edit").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener({
+                        let path = path.clone();
+                        move |this, _, window, cx| {
+                            this.close_settings(cx);
+                            this.open_file(path.clone(), window, cx);
+                        }
+                    })))
+                    .child(Button::new("ws-memory-folder", "Open folder").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
+                        cx.listener({
+                            let dir = fox.path.join("memories");
+                            move |_, _, _, cx| cx.reveal_path(&dir)
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(crate::shell::display_path(&path)),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn ws_budget(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let spent = fox.budget.map(|budget| {
+            format!("${} spent · pauses at ${}", budget.used / 100, budget.limit / 100)
+        });
+        let chips = ASK_BEFORE.iter().enumerate().map(|(ix, (key, label))| {
+            let on = self.ws.settings.ask_before.iter().any(|item| item == key);
+            div()
+                .id(("ws-ask", ix))
+                .px_3()
+                .h(px(28.0))
+                .flex()
+                .items_center()
+                .rounded_full()
+                .border_1()
+                .border_color(if on { brand::fox_orange() } else { theme.border })
+                .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
+                .text_xs()
+                .cursor_pointer()
+                .child(*label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ws_save("what it asks before", cx, move |co, id| worker::set_ask_before(co, id, key, !on));
+                }))
+        });
+        let field = |label: &'static str, id: &'static str, input: AnyElement, note: Option<String>| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(div().flex().items_center().gap_2().child(div().w(px(120.0)).child(probed(id, input))).children(
+                    note.map(|note| div().text_xs().text_color(theme.muted_foreground).child(note)),
+                ))
+        };
+        section("Budget and approvals", None, theme)
+            .child(
+                div()
+                    .flex()
+                    .gap_6()
+                    .child(field("Monthly budget ($)", "ws-monthly", self.ws.monthly.clone().into_any_element(), spent))
+                    .child(field("Per task limit ($)", "ws-per-task", self.ws.per_task.clone().into_any_element(), None)),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child("Ask before"))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-ask-", &bounds))
+                    .children(chips),
+            )
+            .into_any_element()
+    }
+
+    fn ws_remove(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let paused = self.workers.paused.contains(&fox.id);
+        let name = fox.name.clone();
+        section("Pause or remove", None, theme)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(probed(
+                        "ws-pause",
+                        Button::new("ws-pause", if paused { format!("Resume {name}") } else { format!("Pause {name}") })
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener({
+                                let id = fox.id.clone();
+                                move |this, _, _, cx| {
+                                    if paused {
+                                        this.resume(&id, cx);
+                                    } else {
+                                        this.pause_worker(&id, cx);
+                                    }
+                                }
+                            })),
+                    ))
+                    .child(probed(
+                        "ws-remove",
+                        Button::new("ws-remove", format!("Remove {name} from the company…"))
+                            .variant(ButtonVariant::Destructive)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener({
+                                let id = fox.id.clone();
+                                move |this, _, _, cx| {
+                                    this.co.org_remove = Some((id.clone(), false));
+                                    cx.notify();
+                                }
+                            })),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Settings › Connectors: the company's connectors and who uses each, the built-in list to
+    /// add from, and a custom MCP server of your own.
+    pub(in crate::shell) fn connectors_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(company) = self.current_company() else { return div().into_any_element() };
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let all = worker::connectors(&company.path);
+        let added = all.iter().enumerate().map(|(ix, connector)| {
+            let users: Vec<String> =
+                company.profiles.iter().filter(|p| p.connectors.contains(&connector.id)).map(|p| p.name.clone()).collect();
+            let id = connector.id.clone();
+            row(
+                crate::shell::atoms::logos::connector_mark(&connector.catalog, &connector.name, 28.0).into_any_element(),
+                div().text_sm().child(connector.name.clone()),
+                format!("{} · {}", where_line(connector), if users.is_empty() { "no worker uses it".to_string() } else { users.join(", ") }),
+                probed(
+                    format!("connector-remove-{ix}"),
+                    Button::new(("connector-remove", ix), "Remove").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let id = id.clone();
+                            this.ws_save("the connectors", cx, move |co, _| worker::remove_connector(co, &id));
+                        }),
+                    ),
+                )
+                .into_any_element(),
+                &mono,
+                theme,
+            )
+        });
+        let listed = worker::catalog().iter().enumerate().filter(|(_, entry)| !all.iter().any(|c| c.catalog == entry.id)).map(|(ix, entry)| {
+            let add = |label: &'static str, probe: String, local: bool| {
+                let id = entry.id.clone();
+                probed(
+                    probe.clone(),
+                    Button::new(SharedString::from(probe), label).variant(if local { ButtonVariant::Ghost } else { ButtonVariant::Outline }).size(ButtonSize::Sm).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let Some(entry) = worker::entry(&id) else { return };
+                            let connector = Connector::from_entry(entry, local);
+                            this.ws_save(&entry.name, cx, move |co, _| worker::add_connector(co, connector));
+                        }),
+                    ),
+                )
+            };
+            // What Run locally means, on its tooltip rather than in the row.
+            let local_tip = entry.server.local.as_ref().map(|local| match local.secrets.as_slice() {
+                [] => "Runs on your Mac".to_string(),
+                secrets => format!("Runs on your Mac · needs {} in your shell", secrets.join(", ")),
+            });
+            text_row(
+                crate::shell::atoms::logos::connector_mark(&entry.id, &entry.name, 28.0).into_any_element(),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(entry.name.clone()))
+                    .child(tag(if entry.status == "verified" { "Verified" } else { "Community" }, theme)),
+                entry.description.clone(),
+                div()
+                    .flex()
+                    .gap_1()
+                    .children(local_tip.map(|tip| {
+                        Tooltip::new(("catalog-local-tip", ix), tip).trigger(add("Run locally", format!("catalog-local-{ix}"), true))
+                    }))
+                    .child(add("Add", format!("catalog-add-{ix}"), false))
+                    .into_any_element(),
+                theme,
+            )
+        });
+        let heading = |text: &'static str| div().text_sm().font_weight(FontWeight::SEMIBOLD).child(text);
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(heading("In this company"))
+            .child(if all.is_empty() {
+                div().text_sm().text_color(theme.muted_foreground).child("No connectors yet. Add one below, then give it to workers in their settings.")
+            } else {
+                div().flex().flex_col().children(added)
+            })
+            .child(heading("Add from the list"))
+            .child(div().flex().flex_col().children(listed))
+            .child(heading("A custom MCP server"))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(160.0)).child(probed("ws-mcp-name", self.ws.mcp_name.clone())))
+                    .child(div().flex_1().child(probed("ws-mcp-target", self.ws.mcp_target.clone())))
+                    .child(probed(
+                        "ws-mcp-save",
+                        Button::new("ws-mcp-save", "Add").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.ws_add_mcp(cx))),
+                    )),
+            )
+            .children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
+            .children(self.ws.notice.clone().map(|notice| div().text_xs().text_color(theme.muted_foreground).child(notice)))
+            .into_any_element()
+    }
+
+    /// Settings › Skills library: the skills.sh library and which workers have each.
+    pub(in crate::shell) fn library_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let library = skills::home().map(|home| skills::level_skills(&skills::store(&home))).unwrap_or_default();
+        let company = self.current_company();
+        let rows = library.iter().map(|skill| {
+            let users: Vec<String> = company
+                .map(|c| c.profiles.iter().filter(|p| p.skills.iter().any(|(n, _)| *n == skill.name)).map(|p| p.name.clone()).collect())
+                .unwrap_or_default();
+            let users = div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(if users.is_empty() { "no worker".to_string() } else { users.join(", ") })
+                .into_any_element();
+            let title = div().text_sm().child(skill.name.clone());
+            match &skill.description {
+                Some(description) => text_row(initials_tile(&skill.name, theme), title, description.clone(), users, theme),
+                None => row(initials_tile(&skill.name, theme), title, crate::shell::display_path(&skill.path), users, &mono, theme),
+            }
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(if library.is_empty() {
+                div().text_sm().text_color(theme.muted_foreground).child("The library is empty. Skills installed with skills.sh show here.")
+            } else {
+                div().flex().flex_col().children(rows)
+            })
+            .child(
+                div().child(Button::new("library-browse", "Browse skills.sh").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                    cx.listener(|_, _, _, cx| cx.open_url("https://skills.sh")),
+                )),
+            )
+            .into_any_element()
+    }
+
+    /// Settings › You: who reports to you and what waits for you.
+    pub(in crate::shell) fn you_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(company) = self.current_company() else { return div().into_any_element() };
+        let reports: Vec<String> = company.profiles.iter().filter(|p| p.reports_to == GOD).map(|p| p.name.clone()).collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(div().flex().items_center().gap_4().child(crate::shell::molecules::foxes::you_avatar(56.0, theme)).child(
+                div().flex().flex_col().gap_1().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("You")).child(
+                    div().text_sm().text_color(theme.muted_foreground).child(if reports.is_empty() {
+                        "No one reports to you yet.".to_string()
+                    } else {
+                        format!("{} report to you.", reports.join(", "))
+                    }),
+                ),
+            ))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                "Questions, approvals and hires from your workers come to Needs you. Your picture is avatar.png in Loomfox's folder.",
+            ))
+            .child(div().flex().gap_2().child(
+                Button::new("you-shell", "Open a shell").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
+                    |this, _, window, cx| {
+                        this.close_settings(cx);
+                        this.open_your_shell(window, cx);
+                    },
+                )),
+            ))
+            .into_any_element()
+    }
+}
+
+/// Where a connector's server is, in a line: its URL, or the command it runs (and the secrets
+/// that command takes from your shell).
+fn where_line(connector: &Connector) -> String {
+    match connector.server() {
+        Some(Server::Http { url }) => url,
+        Some(Server::Stdio { command, args, secrets, .. }) => {
+            let command = std::iter::once(command).chain(args).collect::<Vec<_>>().join(" ");
+            // The part that matters first, so a narrow row keeps it.
+            match secrets.as_slice() {
+                [] if connector.local => format!("Runs on your Mac · {command}"),
+                [] => command,
+                secrets => format!("Runs on your Mac · needs {} in your shell · {command}", secrets.join(", ")),
+            }
+        },
+        None => "not in the connectors list any more".into(),
+    }
+}
+
+/// "Name" and "npx -y server" or "https://…" as a connector.
+fn parse_target(name: &str, target: &str) -> Result<Connector, String> {
+    if name.trim().is_empty() {
+        return Err("Give the server a name.".into());
+    }
+    if target.starts_with("http://") || target.starts_with("https://") {
+        return Ok(Connector { name: name.into(), url: target.into(), ..Connector::default() });
+    }
+    let mut words = target.split_whitespace().map(str::to_string);
+    let command = words.next().ok_or("Enter the command that starts the server, or its URL.")?;
+    Ok(Connector { name: name.into(), command, args: words.collect(), ..Connector::default() })
+}
+
+/// A page section: its heading (with a count) over its rows.
+pub(in crate::shell) fn section(title: &str, count: Option<usize>, theme: &Theme) -> gpui::Div {
+    div().flex().flex_col().gap_3().child(
+        div()
+            .flex()
+            .items_baseline()
+            .gap_2()
+            .pb_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+            .children(count.map(|n| div().text_xs().text_color(theme.muted_foreground).child(n.to_string()))),
+    )
+}
+
+pub(in crate::shell) fn tag(text: &'static str, theme: &Theme) -> gpui::Div {
+    div().px_2().rounded(px(6.0)).border_1().border_color(theme.border).text_xs().text_color(theme.muted_foreground).child(text)
+}
+
+pub(in crate::shell) fn initials_tile(name: &str, theme: &Theme) -> AnyElement {
+    div()
+        .flex_none()
+        .size(px(28.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(8.0))
+        .bg(brand::panel_raised())
+        .border_1()
+        .border_color(theme.border)
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(loomfox_core::initials(&name.replace(['-', '_'], " ")))
+        .into_any_element()
+}
+
+/// A settings row whose subline is prose (a description), in the body font.
+pub(in crate::shell) fn text_row(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, theme: &Theme) -> AnyElement {
+    row_in(tile, title, line, control, None, theme)
+}
+
+/// A settings row: tile, title, a mono subline (a command or path), and a control on the right.
+pub(in crate::shell) fn row(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, mono: &SharedString, theme: &Theme) -> AnyElement {
+    row_in(tile, title, line, control, Some(mono.clone()), theme)
+}
+
+fn row_in(tile: AnyElement, title: impl IntoElement, line: String, control: AnyElement, font: Option<SharedString>, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .py_2()
+        .border_b_1()
+        .border_color(theme.border.opacity(0.5))
+        .child(tile)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(title)
+                .child(
+                    div()
+                        .truncate()
+                        .text_xs()
+                        .when_some(font, |this, font| this.font_family(font))
+                        .text_color(theme.muted_foreground)
+                        .child(line),
+                ),
+        )
+        .child(control)
+        .into_any_element()
+}

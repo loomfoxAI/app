@@ -14,19 +14,25 @@ Cargo.toml              workspace; pins GPUI to the Zed commit hyuskui is tested
 rust-toolchain.toml     Rust 1.100.0, the version that Zed commit builds with
 app/                    package `loomfox`, binary `loomfox-app`: the GPUI window
   src/main.rs           opens the window (1440x900, transparent titlebar)
-  src/shell.rs          the Code mode shell (see "The window" below); shell/menu.rs is the
-                        + menu and Agent settings, shell/foxes.rs the fox folders, New fox
-                        and the fox header
-  src/shell/tasks.rs    task rows, the task header, New task / New project / Merge / Discard
-  src/shell/live.rs     changes made outside the app (the CLI, agents) show up live
-  src/diff_view.rs      a task's changes as a tab
-  src/terminal_view.rs  one tab's live terminal: input, scrolling, painting the grid
+  src/shell.rs          Shell state, actions and the render dispatch (see "The window" below)
+  src/shell/            the UI by atomic design, one folder per layer:
+    templates/          each mode's frame: companies.rs (Companies' sidebar and pages),
+                        code_mode.rs (top bar, rail, sidebar, main column, right panel)
+    pages/              whole screens: company home, task page, channels, hire, settings,
+                        new company, onboarding
+    organisms/          parts with their own state: projects, agent cards, task rows (tasks.rs),
+                        menus (menu.rs: the + menu and Agent settings), the terminal
+                        (terminal_view.rs), diffs, files, viewers
+    molecules/          small shared pieces: a worker's badge and folders (foxes.rs), project
+                        tiles, portraits
+    atoms/              Loomfox's own smallest pieces: status lights, illustrations, agent logos
+    live.rs             changes made outside the app (the CLI, agents) show up live
   src/data.rs           what the shell shows: companies, code projects, foxes and their
                         folders, from loomfox-core and git
-  src/brand.rs          brandbook colors the theme has no slot for (apricot, success, ...)
-  src/fonts.rs          bundled Inter and JetBrains Mono; IBM Plex Mono if installed
-  src/theme.rs          hyuskui theme; the dark palette is edited toward the brandbook
-  src/icons.rs          hyuskui's Lucide icons
+  src/tokens/           design tokens: brand.rs (brandbook colors the theme has no slot for),
+                        fonts.rs (bundled Inter and JetBrains Mono; IBM Plex Mono if installed),
+                        theme.rs (hyuskui theme, edited toward the brandbook), icons.rs
+                        (hyuskui's Lucide icons)
   src/ui/               hyuskui components (button, badge, avatar, tabs, tooltip, kbd,
                         scroll_area, progress, separator, popover, dropdown_menu, dialog,
                         input, label, switch, checkbox, textarea), copied in

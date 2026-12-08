@@ -369,9 +369,9 @@ mod tests {
     fn every_menu_item_has_a_handler() {
         let sources = [
             include_str!("shell.rs"),
-            include_str!("shell/menu_bar.rs"),
+            include_str!("shell/organisms/menu_bar.rs"),
             include_str!("ui/input.rs"),
-            include_str!("terminal_view.rs"),
+            include_str!("shell/organisms/terminal_view.rs"),
         ]
         .concat();
         let state = MenuState {

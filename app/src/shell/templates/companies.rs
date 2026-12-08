@@ -1,0 +1,1430 @@
+//! Companies mode: one company at a time, run as a control room. The sidebar has Needs you and
+//! Home, the company's channels (its projects, for now) and the company's own pages: Workers,
+//! Org chart, Workflows, Spend, Skills & connectors. Every worker shows one status
+//! ([`WorkerState`]). Home answers, in order, what is happening, what needs you and what it
+//! costs: banners for paused workers, four tiles, then Needs you and Working now side by side.
+//! Everything shown is read off the UI thread by [`crate::data::load`] into
+//! [`crate::data::HomeView`]; the inbox, approval cards, worker page and org chart are in
+//! `companies_pages.rs`.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use loomfox_core::approval::{Approval, Kind, Status};
+use loomfox_core::fox::{self, GOD};
+
+use crate::shell::molecules::foxes::fox_badge;
+use crate::shell::pages::onboarding::probed;
+use crate::shell::{CODE_MODE, SIDEBAR, Shell};
+use crate::tokens::brand;
+use crate::data::{CompanyView, FoxView, HomeView, RunView};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::dialog::Dialog;
+use crate::ui::input::TextInput;
+use crate::ui::scroll_area::ScrollArea;
+
+/// What a worker is doing, as one word or two: the one status every Companies screen shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum WorkerState {
+    NeedsYou,
+    Working,
+    Idle,
+    Paused,
+    OverBudget,
+    Pending,
+    NoManager,
+}
+
+impl WorkerState {
+    pub(in crate::shell) fn label(self) -> &'static str {
+        match self {
+            Self::NeedsYou => "needs you",
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::Paused => "paused",
+            Self::OverBudget => "over budget",
+            Self::Pending => "waiting for approval",
+            Self::NoManager => "no manager",
+        }
+    }
+
+    pub(in crate::shell) fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::NeedsYou | Self::OverBudget | Self::NoManager => brand::fox_orange(),
+            Self::Working => brand::success(),
+            Self::Paused | Self::Pending => brand::apricot(),
+            Self::Idle => theme.muted_foreground,
+        }
+    }
+}
+
+/// A worker's one status: waiting hires and broken reporting lines first, then a budget hard
+/// stop, a pause, a question, work.
+pub(in crate::shell) fn worker_state(fox: &FoxView, home: &HomeView) -> WorkerState {
+    let runs = || home.runs.iter().filter(|run| run.fox.as_deref() == Some(&fox.id));
+    if fox.pending {
+        WorkerState::Pending
+    } else if fox.blocked.is_some() {
+        WorkerState::NoManager
+    } else if over_budget(fox) {
+        WorkerState::OverBudget
+    } else if fox.paused_reason.is_some() {
+        WorkerState::Paused
+    } else if runs().any(|run| run.needs_you) {
+        WorkerState::NeedsYou
+    } else if runs().next().is_some() {
+        WorkerState::Working
+    } else {
+        WorkerState::Idle
+    }
+}
+
+/// At its limit with a hard stop.
+pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
+    fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
+}
+
+/// The status component: a dot and its word, in the state's color.
+pub(in crate::shell) fn status_label(state: WorkerState, theme: &Theme) -> AnyElement {
+    let color = state.color(theme);
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .text_xs()
+        .text_color(color)
+        .child(div().flex_none().size(px(6.0)).rounded_full().bg(color))
+        .child(state.label())
+        .into_any_element()
+}
+
+/// "$184", or "$0.38" under ten dollars.
+pub(in crate::shell) fn dollars(usd: f64) -> String {
+    // An empty sum is -0.0, which would print "$-0.00".
+    let usd = usd + 0.0;
+    if usd >= 10.0 { format!("${usd:.0}") } else { format!("${usd:.2}") }
+}
+
+/// A worker's monthly limit in dollars.
+pub(in crate::shell) fn limit_usd(fox: &FoxView) -> Option<f64> {
+    fox.budget.map(|budget| budget.limit as f64 / 100.0)
+}
+
+/// "2026-12" → "December".
+pub(in crate::shell) fn month_name(month: &str) -> &'static str {
+    const NAMES: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    month
+        .get(5..7)
+        .and_then(|m| m.parse::<usize>().ok())
+        .and_then(|m| NAMES.get(m.wrapping_sub(1)))
+        .copied()
+        .unwrap_or("This month's")
+}
+
+/// "4 min", "2 h 5 min".
+pub(in crate::shell) fn elapsed(since: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(since) / 60;
+    if minutes < 60 { format!("{} min", minutes.max(1)) } else { format!("{} h {} min", minutes / 60, minutes % 60) }
+}
+
+pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// The Companies sidebar's line under the company name: "2 workers · 1 working", leaving out
+/// the zeros (None for a company with no workers).
+pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
+    let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
+    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::NeedsYou)).count();
+    counts(&[(states.len(), "worker", "workers"), (working, "working", "working")])
+}
+
+/// Counts joined with " · ", leaving out the zero ones: "2 workers · 1 working", never
+/// "0 workers". None when every count is zero, so the label is left out whole.
+pub(in crate::shell) fn counts(parts: &[(usize, &str, &str)]) -> Option<String> {
+    let shown: Vec<String> =
+        parts.iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(*n, one, many)).collect();
+    (!shown.is_empty()).then(|| shown.join(" · "))
+}
+
+/// "Ren, Kit and Mika".
+pub(in crate::shell) fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The pages of a company in Companies mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum Page {
+    Inbox,
+    #[default]
+    Home,
+    /// An approval, by number.
+    Approval(u32),
+    Workers,
+    Worker(String),
+    Org,
+    Workflows,
+    Spend,
+    Skills,
+    /// A task's own page (which one is in `Shell::tp`).
+    Task,
+    /// A channel's page, by name.
+    Channel(String),
+    /// Your notes (Direct › You).
+    Notes,
+}
+
+/// What the Needs you inbox lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum InboxFilter {
+    #[default]
+    All,
+    Approvals,
+    Questions,
+    Budgets,
+    Decided,
+    /// Mail to you and the task chats: read and unread, newest first.
+    Messages,
+}
+
+impl InboxFilter {
+    pub(in crate::shell) const ALL: [Self; 6] = [Self::All, Self::Approvals, Self::Questions, Self::Budgets, Self::Decided, Self::Messages];
+
+    pub(in crate::shell) fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Approvals => "Approvals",
+            Self::Questions => "Questions",
+            Self::Budgets => "Budgets",
+            Self::Decided => "Decided",
+            Self::Messages => "Messages",
+        }
+    }
+}
+
+/// Companies mode's state.
+#[derive(Default)]
+pub(in crate::shell) struct CompaniesUi {
+    pub page: Page,
+    pub inbox: InboxFilter,
+    /// Workers whose budget banner you answered with Keep paused (this run only).
+    pub kept_paused: HashSet<String>,
+    /// A live run waiting for you to confirm Stop.
+    pub stop: Option<RunView>,
+    /// Request changes: the approval and its note.
+    pub changes: Option<(u32, Entity<TextInput>)>,
+    /// Answering a message to you: the message and the answer being written.
+    pub answer: Option<(loomfox_core::mail::Mail, Entity<TextInput>)>,
+    /// The last action's error, shown on the page.
+    pub error: Option<String>,
+    /// The CEO's proposed hires unchecked on Home, by approval number.
+    pub ceo_off: HashSet<u32>,
+    /// Home's reply box to the CEO is open over its proposal or brief.
+    pub ceo_reply: bool,
+    /// The worker page's tab: 0 Overview, 1 Budget.
+    pub worker_tab: usize,
+    /// The org chart's open reporting-line picker, by worker id.
+    pub reports_menu: Option<String>,
+    /// The org chart hides live tasks (Show live tasks unchecked).
+    pub org_hide_tasks: bool,
+    /// The org chart's zoom (−, +, Fit); None at 100%.
+    pub org_fit: Option<f32>,
+    /// The org chart card whose ⋯ menu is open, by worker id.
+    pub org_menu: Option<String>,
+    /// Remove {name} from the company?: the worker, and Keep its skills and memory.
+    pub org_remove: Option<(String, bool)>,
+    /// A card dropped on another, waiting for Change manager: (worker, new manager).
+    pub org_move: Option<(String, String)>,
+    /// The org chart canvas's last drawn size, for centering and Fit.
+    pub org_view: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    /// The org chart canvas's scroll, and the chart width it was last centered on You for.
+    pub org_scroll: gpui::ScrollHandle,
+    pub org_centered: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Hard stops already written (or tried) this month, by (month, company, worker): a write
+    /// that fails isn't retried on every refresh.
+    pub budget_tried: HashSet<(String, PathBuf, String)>,
+    /// Hard stops that couldn't be written, by (company, worker): shown in Needs you.
+    pub pause_failed: HashMap<(PathBuf, String), String>,
+    /// The last agent launch refused for a budget, shown above the tabs in Code mode.
+    pub launch_refused: Option<String>,
+    /// Task folders whose agents were paused from the task page.
+    pub task_paused: HashSet<PathBuf>,
+}
+
+/// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
+/// `"budget"` (not yet tried this month, and not under a stricter manual pause).
+#[derive(Debug, PartialEq)]
+pub(in crate::shell) struct BudgetStop {
+    pub company: PathBuf,
+    pub id: String,
+    pub name: String,
+    pub write: bool,
+}
+
+/// Every company's workers past a hard stop. `over_budget` decides, whatever `paused_reason`
+/// says: another reason gives way to `"budget"`, a manual pause stays (it is stricter), and
+/// either way the worker's live sessions are paused.
+pub(in crate::shell) fn budget_stops(
+    companies: &[CompanyView],
+    tried: &HashSet<(String, PathBuf, String)>,
+    month: &str,
+) -> Vec<BudgetStop> {
+    companies
+        .iter()
+        .flat_map(|company| {
+            company.profiles.iter().filter(|fox| over_budget(fox)).map(move |fox| {
+                let reason = fox.paused_reason.as_deref();
+                let write = reason != Some("budget")
+                    && reason != Some("manual")
+                    && !tried.contains(&(month.to_string(), company.path.clone(), fox.id.clone()));
+                BudgetStop { company: company.path.clone(), id: fox.id.clone(), name: fox.name.clone(), write }
+            })
+        })
+        .collect()
+}
+
+/// Writes the stops that need it, each at most once a month. True when one took, so one
+/// refresh is due; failures are kept for Needs you ("Couldn't pause …").
+pub(in crate::shell) fn write_budget_stops(
+    stops: &[BudgetStop],
+    month: &str,
+    tried: &mut HashSet<(String, PathBuf, String)>,
+    failed: &mut HashMap<(PathBuf, String), String>,
+) -> bool {
+    let mut wrote = false;
+    for stop in stops.iter().filter(|stop| stop.write) {
+        tried.insert((month.to_string(), stop.company.clone(), stop.id.clone()));
+        let key = (stop.company.clone(), stop.id.clone());
+        match fox::set_paused_reason(&stop.company, &stop.id, Some("budget")) {
+            Ok(()) => {
+                wrote = true;
+                failed.remove(&key);
+            },
+            Err(error) => {
+                failed.insert(key, format!("Couldn't pause {}: {error}", stop.name));
+            },
+        }
+    }
+    wrote
+}
+
+/// SIGSTOPs (or SIGCONTs) a host session's process group, as a paused tab does.
+fn signal_group(pid: u32, paused: bool) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return };
+    if pid <= 1 {
+        return;
+    }
+    // SAFETY: plain syscalls on a pid; no memory is shared.
+    unsafe {
+        let group = libc::getpgid(pid);
+        if group != pid || group == libc::getpgrp() {
+            return;
+        }
+        libc::killpg(group, if paused { libc::SIGSTOP } else { libc::SIGCONT });
+    }
+}
+
+/// Something waiting on you.
+pub(in crate::shell) enum Need<'a> {
+    Approval(&'a Approval),
+    Question(&'a RunView),
+    /// A message to you from a worker's session: a question, a message, a reply or a done report.
+    Mail(&'a loomfox_core::mail::Mail),
+    /// A run's memory changes clash with another run's.
+    Memory(&'a loomfox_core::dispatch::Run),
+    Budget(&'a FoxView),
+}
+
+/// What waits on you, approvals first (oldest first), then questions, then budgets at a hard stop.
+pub(in crate::shell) fn needs(company: &CompanyView, now: u64) -> Vec<Need<'_>> {
+    let mut out: Vec<Need> = Vec::new();
+    let mut waiting: Vec<&Approval> = company.home.approvals.iter().filter(|item| item.waiting(now)).collect();
+    waiting.sort_by_key(|item| item.n);
+    out.extend(waiting.into_iter().map(Need::Approval));
+    out.extend(company.home.runs.iter().filter(|run| run.needs_you).map(Need::Question));
+    out.extend(company.home.mail.iter().map(Need::Mail));
+    out.extend(company.home.conflicts.iter().map(Need::Memory));
+    out.extend(company.profiles.iter().filter(|fox| over_budget(fox)).map(Need::Budget));
+    out
+}
+
+impl Need<'_> {
+    pub(in crate::shell) fn filter(&self) -> InboxFilter {
+        match self {
+            Need::Approval(_) => InboxFilter::Approvals,
+            Need::Question(_) | Need::Mail(_) | Need::Memory(_) => InboxFilter::Questions,
+            Need::Budget(_) => InboxFilter::Budgets,
+        }
+    }
+}
+
+impl Shell {
+    /// Companies mode: the rail, the company's sidebar, and its current page.
+    pub(in crate::shell) fn companies_mode(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(company) = self.current_company() else {
+            return div().into_any_element();
+        };
+        let page = match &self.co.page {
+            Page::Home => self.company_home(company, theme, cx),
+            Page::Inbox => self.inbox(company, theme, cx),
+            Page::Approval(n) => self.approval_page(company, *n, theme, cx),
+            Page::Workers => self.workers_page(company, theme, cx),
+            Page::Worker(id) => self.worker_page(company, id, theme, window, cx),
+            Page::Org => self.org_page(company, theme, cx),
+            Page::Workflows => self.workflows_page(theme),
+            Page::Spend => self.spend_page(company, theme, cx),
+            Page::Skills => self.skills_page(company, theme),
+            Page::Task => self.task_page(company, theme, window, cx),
+            Page::Channel(name) => self.channel_page(company, name, theme, cx),
+            Page::Notes => self.notes_page(company, theme, cx),
+        };
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .child(self.rail(theme, cx))
+            .when(self.projects.state.view.sidebar, |this| this.child(self.companies_sidebar(company, theme, cx)))
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(page))
+            .child(self.stop_dialog(theme, cx))
+            .child(self.changes_dialog(theme, cx))
+            .child(self.answer_dialog(theme, cx))
+            .child(self.org_dialogs(theme, cx))
+            .child(self.new_worktree_dialog(theme, cx))
+            .child(self.new_channel_dialog(theme, cx))
+            .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
+            .into_any_element()
+    }
+
+    pub(in crate::shell) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.co.page = page;
+        self.co.error = None;
+        self.co.reports_menu = None;
+        cx.notify();
+    }
+
+    fn companies_sidebar(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let home = &company.home;
+        let now = loomfox_core::time::now_secs();
+        let subtitle = companies_subtitle(company);
+        let need_count = needs(company, now).len();
+        let page = self.co.page.clone();
+        let nav = |id: &'static str, label: String, target: Page, extra: Option<AnyElement>, cx: &mut Context<Self>| {
+            let selected = page == target
+                || (target == Page::Inbox && matches!(page, Page::Approval(_)))
+                || (target == Page::Workers && matches!(page, Page::Worker(_)));
+            probed(
+                format!("co-nav-{id}"),
+                div()
+                    .id(id)
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
+                    .hover(|this| this.bg(theme.accent))
+                    .child(div().truncate().child(label))
+                    .children(extra)
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(target.clone(), cx))),
+            )
+        };
+        let section =
+            |label: &'static str| div().px_2().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child(label);
+        let badge = (need_count > 0).then(|| count_badge(need_count));
+        // No spend and no budget: no "$0.00".
+        let spend = match home.budget {
+            Some(budget) => Some(format!("{} / {}", dollars(home.spend), dollars(budget.monthly_usd))),
+            None => (home.spend > 0.0).then(|| dollars(home.spend)),
+        };
+        let spend =
+            spend.map(|spend| div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element());
+        let projects =
+            company.projects.iter().enumerate().filter(|(_, project)| !project.hidden).map(|(ix, project)| {
+                let main =
+                    company.rows.iter().find(|row| row.project == ix && row.task.is_none()).map(|row| row.path.clone());
+                probed(
+                    format!("co-project-{ix}"),
+                    div()
+                        .id(("co-project", ix))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
+                        .truncate()
+                        .child(project.name.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // A project's work is in Code mode, on the project.
+                            this.mode = CODE_MODE;
+                            if let Some(path) = main.clone() {
+                                this.select_worktree(Some(path), window, cx);
+                            }
+                            cx.notify();
+                        })),
+                )
+            });
+        let projects: Vec<AnyElement> = projects.collect();
+        let channels = self.channel_rows(company, theme, cx);
+        let channels_heading = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr_1()
+            .child(section("Channels"))
+            .child(div().pt_3().child(self.new_channel_button(theme, cx)));
+        div()
+            .flex_none()
+            .w(px(SIDEBAR))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(brand::panel())
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_none()
+                    .px_4()
+                    .pt_4()
+                    .pb_3()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_base().truncate().child(company.name.clone()))
+                    .children(
+                        subtitle.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
+                    ),
+            )
+            .child(
+                ScrollArea::new("co-sidebar-scroll").flex_1().min_h_0().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .px_2()
+                        .pb_3()
+                        .child(nav("needs", "Needs you".into(), Page::Inbox, badge, cx))
+                        .child(nav("home", "Home".into(), Page::Home, None, cx))
+                        .child(channels_heading)
+                        .children(channels)
+                        .child(section("Direct"))
+                        .child(self.notes_row(theme, cx))
+                        .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
+                        .child(section("Company"))
+                        .child(nav("workers", "Workers".into(), Page::Workers, None, cx))
+                        .child(nav("org", "Org chart".into(), Page::Org, None, cx))
+                        .child(nav("workflows", "Workflows".into(), Page::Workflows, None, cx))
+                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
+                        .child(nav("skills", "Skills & connectors".into(), Page::Skills, None, cx)),
+                ),
+            )
+    }
+
+    /// "{Name} is paused." with Keep paused and Raise and resume (a budget stop), or Resume.
+    pub(in crate::shell) fn pause_banner(&self, ix: usize, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let budget_stop = over_budget(fox) || fox.paused_reason.as_deref() == Some("budget");
+        let limit = limit_usd(fox).unwrap_or_default();
+        let raise = loomfox_core::usage::suggested_raise(limit);
+        let line = if budget_stop {
+            format!("{} reached the {} monthly budget, so its agent sessions are paused.", fox.name, dollars(limit))
+        } else {
+            match fox.paused_reason.as_deref() {
+                Some(reason) if !reason.is_empty() => format!("Paused: {reason}."),
+                _ => "Its agent sessions are paused.".to_string(),
+            }
+        };
+        let id = fox.id.clone();
+        let keep =
+            Button::new(("banner-keep", ix), "Keep paused").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener({
+                let id = id.clone();
+                move |this, _, _, cx| {
+                    this.co.kept_paused.insert(id.clone());
+                    cx.notify();
+                }
+            }));
+        let act = if budget_stop {
+            // The same size as the budget alert's Raise.
+            crate::shell::pages::onboarding::chalk_button(("banner-raise", ix), format!("Raise to {} and resume", dollars(raise)), cx.listener(
+                move |this, _, _, cx| this.raise_and_resume(&id, raise, cx),
+            ))
+        } else {
+            crate::shell::pages::onboarding::chalk_button(("banner-raise", ix), "Resume", cx.listener(move |this, _, _, cx| this.resume(&id, cx)))
+        }
+        .h(px(32.0))
+        .px_4()
+        .text_sm();
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .px_4()
+            .py_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} is paused.", fox.name)))
+                    .child(div().text_color(theme.muted_foreground).child(line)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap_2()
+                    .on_children_prepainted(move |bounds, _, _| {
+                        crate::probe::record_all(&format!("banner-{ix}-"), &bounds)
+                    })
+                    .child(keep)
+                    .child(act),
+            )
+            .into_any_element()
+    }
+
+    /// What a thing waiting on you says and does: who, their portrait, the title, the line
+    /// under it, the button's word, the page it opens and what the button does. Needs you, the
+    /// Inbox and Code's Messages all show it this way.
+    pub(in crate::shell) fn need_parts(&self, company: &CompanyView, need: &Need, now: u64) -> NeedParts {
+        let name_of = |id: &str| loomfox_core::approval::requester_words(id).or_else(|| company.profile(id).map(|fox| fox.name.clone())).unwrap_or_else(|| id.to_string());
+        let portrait_of = |id: &str| company.profile(id).and_then(|fox| fox.portrait.clone());
+        let (who, portrait, title, line, action): (String, _, String, String, &'static str) = match need {
+            Need::Approval(item) => {
+                let mut line = vec![name_of(&item.requested_by)];
+                if let Some(channel) = &item.channel {
+                    line.push(format!("# {channel}"));
+                }
+                if let Some(hire) = &item.hire {
+                    if let Some(budget) = hire.budget_usd {
+                        line.push(format!("asks for {} / month", dollars(budget)));
+                    }
+                    if !hire.skills.is_empty() {
+                        line.push(plural(hire.skills.len(), "skill", "skills"));
+                    }
+                }
+                if let Some(by) = item.decide_by.as_deref().and_then(loomfox_core::time::parse_rfc3339) {
+                    line.push(format!("decide by {}", crate::shell::organisms::home_work::day_word(by, now)));
+                }
+                let action = if item.kind == Kind::Hire { "Approve hire" } else { "Approve" };
+                (
+                    name_of(&item.requested_by),
+                    portrait_of(&item.requested_by),
+                    item.title.clone(),
+                    line.join(" · "),
+                    action,
+                )
+            },
+            Need::Question(run) => {
+                let who = run.fox.as_deref().map(name_of).unwrap_or_else(|| run.agent.clone());
+                let ask = run.detail.clone().unwrap_or_else(|| "is waiting for your answer".into());
+                let portrait = run.fox.as_deref().and_then(portrait_of);
+                (who.clone(), portrait, format!("Answer {who}: {ask}"), run_line(run, now), "Answer")
+            },
+            Need::Mail(mail) => {
+                let who = mail_sender(mail);
+                let about = mail_about(mail);
+                let title = match mail.kind {
+                    MailKind::Question => format!("{who} asks: {about}"),
+                    MailKind::Done => format!("{who} finished: {about}"),
+                    MailKind::Reply => format!("{who} replied: {about}"),
+                    MailKind::Message => format!("{who}: {about}"),
+                };
+                let mut line = vec![first_line(&mail.body)];
+                if let Some(task) = &mail.task {
+                    line.push(task.clone());
+                }
+                let action = if mail.kind == MailKind::Done { "Mark read" } else { "Answer" };
+                (who, None, title, line.join(" · "), action)
+            },
+            Need::Memory(run) => {
+                let worker = run.worker.as_deref().unwrap_or_default();
+                let who = name_of(worker);
+                (
+                    who.clone(),
+                    portrait_of(worker),
+                    format!("Settle {who}'s memory"),
+                    format!("Run #{} changed the same lines as another run", run.n),
+                    "Settle",
+                )
+            },
+            Need::Budget(fox) => {
+                let limit = limit_usd(fox).unwrap_or_default();
+                (
+                    fox.name.clone(),
+                    fox.portrait.clone(),
+                    format!("Raise {}'s budget", fox.name),
+                    self.co
+                        .pause_failed
+                        .get(&(company.path.clone(), fox.id.clone()))
+                        .cloned()
+                        .unwrap_or_else(|| format!("paused at its {} monthly budget", dollars(limit))),
+                    "Raise budget",
+                )
+            },
+        };
+        // What the row and its button do.
+        let (open, act): (Page, NeedAction) = match need {
+            Need::Approval(item) => (Page::Approval(item.n), NeedAction::Approve(item.n)),
+            Need::Question(run) => (Page::Home, NeedAction::Answer((*run).clone())),
+            Need::Mail(mail) if mail.kind == MailKind::Done => (Page::Inbox, NeedAction::Read((*mail).clone())),
+            Need::Mail(mail) => (Page::Inbox, NeedAction::Reply((*mail).clone())),
+            Need::Memory(run) => {
+                let worker = run.worker.clone().unwrap_or_default();
+                (Page::Worker(worker.clone()), NeedAction::Settle(worker))
+            },
+            Need::Budget(fox) => {
+                (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), limit_usd(fox).unwrap_or_default()))
+            },
+        };
+        NeedParts { who, portrait, title, line, action, open, act }
+    }
+
+    /// One thing waiting on you: who, what, and its action at the right. The row opens its
+    /// detail (an approval's card, the worker's budget, the session that asks).
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::shell) fn need_row(
+        &self,
+        place: &'static str,
+        ix: usize,
+        company: &CompanyView,
+        need: &Need,
+        now: u64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let NeedParts { who, portrait, title, line, action, open, act } = self.need_parts(company, need, now);
+        let open_action = act.clone();
+        let button = crate::shell::pages::onboarding::chalk_button((SharedString::from(format!("{place}-act")), ix), action, cx.listener(
+            move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.need_action(act.clone(), window, cx);
+            },
+        ));
+        let row = div()
+            .id((SharedString::from(format!("{place}-need")), ix))
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.accent))
+            .child(
+                list_row(fox_badge(&who, portrait.as_ref(), 28.0), &title, &line, theme)
+                    .child(probed(format!("{place}-act-{ix}"), button)),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| match &open_action {
+                // A question's detail is its session; a message's is answering it.
+                NeedAction::Answer(_) | NeedAction::Reply(_) | NeedAction::Read(_) | NeedAction::Settle(_) => {
+                    this.need_action(open_action.clone(), window, cx)
+                },
+                _ => {
+                    if matches!(open, Page::Worker(_)) {
+                        this.co.worker_tab = 1;
+                    }
+                    this.go(open.clone(), cx);
+                },
+            }));
+        probed_wide(format!("{place}-need-{ix}"), row.w_full())
+    }
+
+    /// A live run: who, on what, how long, what it cost so far, and Stop.
+    pub(in crate::shell) fn run_row(
+        &self,
+        ix: usize,
+        company: &CompanyView,
+        run: &RunView,
+        now: u64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let profile = run.fox.as_deref().and_then(|id| company.profile(id));
+        let name = profile.map(|fox| fox.name.clone()).unwrap_or_else(|| run.agent.clone());
+        let title = match profile.and_then(|fox| fox.role.clone()) {
+            Some(role) => format!("{name} · {role}"),
+            None => name.clone(),
+        };
+        let stop_run = run.clone();
+        let stop = Button::new(("run-stop", ix), "Stop").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+            cx.listener(move |this, _, _, cx| {
+                this.co.stop = Some(stop_run.clone());
+                cx.notify();
+            }),
+        );
+        probed_wide(
+            format!("home-run-{ix}"),
+            list_row(
+                fox_badge(&name, profile.and_then(|fox| fox.portrait.as_ref()), 28.0),
+                &title,
+                &run_line(run, now),
+                theme,
+            )
+            .child(probed(format!("run-stop-{ix}"), stop)),
+        )
+    }
+
+    pub(in crate::shell) fn need_action(&mut self, action: NeedAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            NeedAction::Approve(n) => self.decide(n, Status::Approved, None, cx),
+            NeedAction::Answer(run) => {
+                // The question is in its session: Code mode, on its folder.
+                self.mode = CODE_MODE;
+                if let Some(path) = run.worktree.clone() {
+                    self.select_worktree(Some(path), window, cx);
+                }
+                cx.notify();
+            },
+            NeedAction::Raise(id, limit) => self.raise_and_resume(&id, loomfox_core::usage::suggested_raise(limit), cx),
+            NeedAction::Reply(mail) => {
+                let input = cx.new(|cx| TextInput::new(cx).placeholder("Your answer"));
+                window.focus(&input.focus_handle(cx), cx);
+                self.co.answer = Some((mail, input));
+                cx.notify();
+            },
+            NeedAction::Read(mail) => {
+                loomfox_core::mail::mark_read(&mail);
+                self.reload(cx);
+                cx.notify();
+            },
+            NeedAction::Settle(worker) => {
+                self.co.worker_tab = 0;
+                self.go(Page::Worker(worker), cx);
+            },
+        }
+    }
+
+    /// Sends your answer to the message being answered: to its sender's mailbox, typed in at
+    /// once if that session sits idle.
+    fn send_answer(&mut self, cx: &mut Context<Self>) {
+        let Some((mail, input)) = self.co.answer.clone() else { return };
+        let text = input.read(cx).text().trim().to_string();
+        if text.is_empty() {
+            self.co.error = Some("Write your answer first.".into());
+            cx.notify();
+            return;
+        }
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        let result = loomfox_core::Company::open(&company).ok_or_else(|| "The company is gone.".to_string()).and_then(|view| {
+            loomfox_core::orchestrate::reply(
+                &view,
+                &loomfox_core::orchestrate::Sender::You,
+                &mail.id,
+                text,
+                &crate::shell::live_session_files(),
+            )
+        });
+        match result {
+            Ok(_) => {
+                self.co.answer = None;
+                self.co.error = None;
+                if let Some(dir) = crate::host::dir() {
+                    std::thread::spawn(move || crate::host::wake::deliver_all(&dir, &company, false));
+                }
+            },
+            Err(error) => self.co.error = Some(error),
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    pub(in crate::shell) fn answer_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.co.answer.is_some();
+        let (asked, input) = match &self.co.answer {
+            Some((mail, input)) => (Some(mail.clone()), Some(input.clone())),
+            None => (None, None),
+        };
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("answer-footer-", &bounds))
+            .child(Button::new("answer-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.co.answer = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("answer-send", "Send").on_click(cx.listener(|this, _, _, cx| this.send_answer(cx))));
+        let title = asked.as_ref().map(|mail| format!("Answer {}", mail_sender(mail))).unwrap_or_default();
+        Dialog::new("answer-mail", open)
+            .width(px(520.0))
+            .title(title)
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.co.answer = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(asked.map(|mail| {
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .max_h(px(160.0))
+                            .overflow_hidden()
+                            .child(if mail.subject.is_empty() { mail.body.clone() } else { format!("{}\n\n{}", mail.subject, mail.body) })
+                    }))
+                    .children(input.map(|input| probed("answer-text", input))),
+            )
+            .footer(footer)
+            .into_any_element()
+    }
+
+    /// Decides approval `n` as you, from the app: a hire's worker is made able to work, or (on
+    /// decline) its folder goes to the Trash.
+    pub(in crate::shell) fn decide(&mut self, n: u32, status: Status, note: Option<&str>, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        let result = loomfox_core::approval::get(&company, &n.to_string()).and_then(|item| {
+            let trash = crate::data::trash_for_discovery();
+            if status == Status::Declined && item.kind == Kind::Hire && trash.is_none() {
+                return Err("Loomfox can't find the Trash to put the declined worker's folder in.".to_string());
+            }
+            let decided = loomfox_core::approval::decide(&company, &item, status, note, trash.as_deref())?;
+            // A held message to everyone goes out once you approve it.
+            if status == Status::Approved
+                && let Some(held) = &decided.mail
+                && let Some(view) = loomfox_core::Company::open(&company)
+            {
+                loomfox_core::orchestrate::send_held(&view, held, &crate::shell::live_session_files())?;
+                // Typed into idle sessions off the UI thread: it waits on the host.
+                if let Some(dir) = crate::host::dir() {
+                    let company = company.clone();
+                    std::thread::spawn(move || crate::host::wake::deliver_all(&dir, &company, false));
+                }
+            }
+            Ok(decided)
+        });
+        self.co.error = result.err();
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Sets the worker's monthly budget to `usd`, clears its pause and resumes its agents.
+    pub(in crate::shell) fn raise_and_resume(&mut self, id: &str, usd: f64, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        // Only a limit above the spend lifts the stop; a manual pause stays.
+        let profile = self.current_company().and_then(|c| c.profile(id));
+        let manual = profile.and_then(|fox| fox.paused_reason.as_deref()) == Some("manual");
+        let name = profile.map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+        let result =
+            fox::set_monthly_budget(&company, id, usd).and_then(|()| {
+                match loomfox_core::usage::launch_refusal(&company, id) {
+                    Some(_) => Err(format!("{name} has spent {} or more; raise the budget above that.", dollars(usd))),
+                    None if manual => Ok(()),
+                    None => fox::set_paused_reason(&company, id, None),
+                }
+            });
+        let month = loomfox_core::usage::this_month();
+        self.co.budget_tried.remove(&(month, company.clone(), id.to_string()));
+        self.co.pause_failed.remove(&(company.clone(), id.to_string()));
+        match result {
+            Ok(()) => {
+                self.co.kept_paused.remove(id);
+                self.co.error = None;
+                if !manual {
+                    self.set_worker_paused(id, false, cx);
+                }
+            },
+            Err(error) => self.co.error = Some(error),
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Clears a pause that wasn't a budget's.
+    pub(in crate::shell) fn resume(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        if let Some(refusal) = loomfox_core::usage::launch_refusal(&company, id) {
+            self.co.error = Some(refusal);
+            cx.notify();
+            return;
+        }
+        match fox::set_paused_reason(&company, id, None) {
+            Ok(()) => self.set_worker_paused(id, false, cx),
+            Err(error) => self.co.error = Some(error),
+        }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// The budget hard stop, in every company: a worker at its limit with `hard_stop` gets
+    /// `paused_reason = "budget"` (written once a month; a failure shows in Needs you) and its
+    /// live agent sessions paused, wherever they run. Runs after every load; never reloads
+    /// itself: one refresh is scheduled, only when a write took.
+    pub(in crate::shell) fn enforce_budgets(&mut self, cx: &mut Context<Self>) {
+        let month = loomfox_core::usage::this_month();
+        let stops = budget_stops(&self.companies, &self.co.budget_tried, &month);
+        if stops.is_empty() {
+            return;
+        }
+        let wrote = write_budget_stops(&stops, &month, &mut self.co.budget_tried, &mut self.co.pause_failed);
+        let current = self.current_company().map(|company| company.path.clone());
+        for stop in stops.iter().filter(|stop| Some(&stop.company) == current.as_ref()) {
+            self.set_worker_paused(&stop.id, true, cx);
+        }
+        // Sessions in every company, tabs or not: the host knows each one's folder and worker.
+        let targets: Vec<(String, Vec<PathBuf>, PathBuf)> = stops
+            .iter()
+            .map(|stop| {
+                let company = self.companies.iter().find(|company| company.path == stop.company);
+                let rows = company.map(|company| company.rows.iter().map(|row| row.path.clone()).collect());
+                (stop.id.clone(), rows.unwrap_or_default(), stop.company.clone())
+            })
+            .collect();
+        if let Some(host) = crate::host::shared() {
+            cx.background_executor()
+                .spawn(async move {
+                    for info in host.list().unwrap_or_default() {
+                        if info.exited.is_some() || info.meta.get("launch").and_then(|v| v.as_str()) == Some("shell") {
+                            continue;
+                        }
+                        let fox = info.meta.get("fox").and_then(|v| v.as_str());
+                        let dir = info.meta.get("worktree").and_then(|v| v.as_str()).map(PathBuf::from);
+                        let hit = targets.iter().any(|(id, rows, company)| {
+                            fox == Some(id.as_str())
+                                && dir.as_ref().is_some_and(|dir| rows.contains(dir) || dir.starts_with(company))
+                        });
+                        if hit {
+                            signal_group(info.pid, true);
+                        }
+                    }
+                })
+                .detach();
+        }
+        if wrote {
+            self.refresh(cx);
+        }
+    }
+
+    fn stop_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let run = self.co.stop.clone();
+        let name = run
+            .as_ref()
+            .and_then(|run| {
+                let id = run.fox.as_deref()?;
+                self.current_company()?.profile(id).map(|fox| fox.name.clone())
+            })
+            .or_else(|| run.as_ref().map(|run| run.agent.clone()))
+            .unwrap_or_default();
+        let what = run.as_ref().and_then(|run| run.task.clone()).unwrap_or_else(|| "its work".into());
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("stop-footer-", &bounds))
+            .child(Button::new("stop-cancel", "Keep running").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.co.stop = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("stop-confirm", "Stop").variant(ButtonVariant::Destructive).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(run) = this.co.stop.take() {
+                        this.stop_run(run, cx);
+                    }
+                    cx.notify();
+                },
+            )));
+        Dialog::new("stop-run", run.is_some())
+            .width(px(440.0))
+            .title(format!("Stop {name}?"))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.co.stop = None;
+                    cx.notify();
+                }
+            }))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                "{name}'s agent session on “{what}” ends now. What it changed so far stays in its folder."
+            )))
+            .footer(footer)
+            .into_any_element()
+    }
+
+    /// Ends a run's session in the session host, off the UI thread.
+    fn stop_run(&mut self, run: RunView, cx: &mut Context<Self>) {
+        let Some(host) = crate::host::shared() else {
+            self.co.error = Some("There's no session host running, so there is no session to stop.".into());
+            return;
+        };
+        let file = run.file.to_string_lossy().into_owned();
+        let task = cx.background_executor().spawn(async move {
+            let sessions = host.list().map_err(|error| error.to_string())?;
+            let found: Vec<u64> = sessions
+                .iter()
+                .filter(|info| {
+                    info.exited.is_none() && info.meta.get("session").and_then(|v| v.as_str()) == Some(file.as_str())
+                })
+                .map(|info| info.id)
+                .collect();
+            if found.is_empty() {
+                return Err("That session has already ended.".to_string());
+            }
+            for id in found {
+                host.kill_session(id).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.co.error = result.err();
+                this.reload(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn changes_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.co.changes.is_some();
+        let input = self.co.changes.as_ref().map(|(_, input)| input.clone());
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("changes-footer-", &bounds))
+            .child(Button::new("changes-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.co.changes = None;
+                    cx.notify();
+                },
+            )))
+            .child(Button::new("changes-send", "Request changes").on_click(cx.listener(|this, _, _, cx| {
+                let Some((n, input)) = this.co.changes.clone() else { return };
+                let note = input.read(cx).text().trim().to_string();
+                if note.is_empty() {
+                    this.co.error = Some("Say what should change.".into());
+                    cx.notify();
+                    return;
+                }
+                this.co.changes = None;
+                this.decide(n, Status::ChangesRequested, Some(&note), cx);
+            })));
+        Dialog::new("request-changes", open)
+            .width(px(480.0))
+            .title("Request changes")
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.co.changes = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("The worker who asked reads your note and asks again when it's done."),
+                    )
+                    .children(input.map(|input| probed("changes-note", input))),
+            )
+            .footer(footer)
+            .into_any_element()
+    }
+
+    pub(in crate::shell) fn open_changes(&mut self, n: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextInput::new(cx).placeholder("What should change"));
+        window.focus(&input.focus_handle(cx), cx);
+        self.co.changes = Some((n, input));
+        cx.notify();
+    }
+}
+
+/// See [`Shell::need_parts`].
+pub(in crate::shell) struct NeedParts {
+    pub who: String,
+    pub portrait: Option<PathBuf>,
+    pub title: String,
+    pub line: String,
+    pub action: &'static str,
+    pub open: Page,
+    pub act: NeedAction,
+}
+
+#[derive(Clone)]
+pub(in crate::shell) enum NeedAction {
+    Approve(u32),
+    Answer(RunView),
+    Raise(String, f64),
+    /// Answer a message to you.
+    Reply(loomfox_core::mail::Mail),
+    /// Mark a done report read.
+    Read(loomfox_core::mail::Mail),
+    /// Open the worker whose memory changes clash.
+    Settle(String),
+}
+
+use loomfox_core::mail::Kind as MailKind;
+
+/// Who a message is from, as one line.
+pub(in crate::shell) fn mail_sender(mail: &loomfox_core::mail::Mail) -> String {
+    let name = mail.from_name.split_whitespace().collect::<Vec<_>>().join(" ");
+    name.chars().take(60).collect()
+}
+
+/// A message's subject, else its first line.
+pub(in crate::shell) fn mail_about(mail: &loomfox_core::mail::Mail) -> String {
+    if mail.subject.trim().is_empty() { first_line(&mail.body) } else { first_line(&mail.subject) }
+}
+
+/// The first line of `text`, cut to a row's length.
+pub(in crate::shell) fn first_line(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    let mut cut: String = line.chars().take(120).collect();
+    if line.chars().count() > 120 {
+        cut.push('…');
+    }
+    cut
+}
+
+/// "Fix the signup form's time zones · 4 min · $0.38 so far".
+pub(in crate::shell) fn run_line(run: &RunView, now: u64) -> String {
+    let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| run.project.clone());
+    format!("{what} · {} · {} so far", elapsed(run.started, now), dollars(run.usd))
+}
+
+pub(in crate::shell) fn list_row(badge: AnyElement, title: &str, line: &str, theme: &Theme) -> Div {
+    div().w_full().flex().items_center().gap_3().px_4().py_3().child(badge).child(
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(div().truncate().child(SharedString::from(title.to_string())))
+            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line.to_string())),
+    )
+}
+
+pub(in crate::shell) fn card(rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
+    let last = rows.len().saturating_sub(1);
+    div()
+        .flex()
+        .flex_col()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(brand::panel_raised())
+        .overflow_hidden()
+        .children(
+            rows.into_iter()
+                .enumerate()
+                .map(|(ix, row)| div().when(ix < last, |this| this.border_b_1().border_color(theme.border)).child(row)),
+        )
+        .into_any_element()
+}
+
+pub(in crate::shell) fn count_badge(n: usize) -> AnyElement {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded_full()
+        .text_xs()
+        .bg(brand::fox_orange().opacity(0.18))
+        .text_color(brand::apricot())
+        .child(n.to_string())
+        .into_any_element()
+}
+
+pub(in crate::shell) fn heading(text: &'static str, count: Option<usize>, right: Option<AnyElement>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text)
+        .children(count.filter(|n| *n > 0).map(count_badge))
+        .child(div().flex_1())
+        .children(right)
+}
+
+pub(in crate::shell) fn quiet(text: &str, theme: &Theme) -> AnyElement {
+    div().text_color(theme.muted_foreground).child(text.to_string()).into_any_element()
+}
+
+pub(in crate::shell) fn error_line(error: String, theme: &Theme) -> AnyElement {
+    div().text_sm().text_color(theme.destructive).child(error).into_any_element()
+}
+
+/// [`probed`] for a row that spans its list: the probe's wrapper takes the full width.
+pub(in crate::shell) fn probed_wide(name: impl Into<String>, element: impl IntoElement) -> AnyElement {
+    div().w_full().child(probed(name, div().w_full().flex_1().child(element))).into_any_element()
+}
+
+/// A page's scrolling body, padded.
+pub(in crate::shell) fn page_scroll(id: &'static str, content: Div) -> AnyElement {
+    ScrollArea::new(id).flex_1().min_h_0().child(content.px_8().py_6()).into_any_element()
+}
+
+/// Who `fox` reports to, by name ("You" for GOD).
+pub(in crate::shell) fn manager_name(company: &CompanyView, fox: &FoxView) -> String {
+    if fox.reports_to == GOD || fox.reports_to.is_empty() {
+        "You".into()
+    } else {
+        company.profile(&fox.reports_to).map(|manager| manager.name.clone()).unwrap_or_else(|| fox.reports_to.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{HashMap, HashSet};
+    use std::path::PathBuf;
+
+    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
+
+    #[test]
+    fn counts_leave_out_zeros() {
+        let none = counts(&[(0, "worker", "workers"), (0, "working", "working")]);
+        assert_eq!(none, None);
+        assert_eq!(counts(&[(2, "worker", "workers"), (0, "working", "working")]).as_deref(), Some("2 workers"));
+        assert_eq!(
+            counts(&[(1, "project", "projects"), (3, "worker", "workers")]).as_deref(),
+            Some("1 project · 3 workers")
+        );
+    }
+
+    #[test]
+    fn home_words() {
+        assert_eq!(dollars(184.2), "$184");
+        assert_eq!(dollars(0.375), "$0.38");
+        // The spend of a company with no workers is an empty sum: -0.0.
+        assert_eq!(dollars(-0.0), "$0.00");
+        assert_eq!(month_name("2026-12"), "December");
+        assert_eq!(elapsed(0, 4 * 60), "4 min");
+        assert_eq!(elapsed(0, 125 * 60), "2 h 5 min");
+        assert_eq!(and_list(&["Piper".into(), "Reed".into()]), "Piper and Reed");
+        assert_eq!(and_list(&["Kit".into(), "Mika".into(), "Ren".into()]), "Kit, Mika and Ren");
+    }
+
+    /// A root with two companies, each with one worker past a $60 hard stop.
+    fn two_companies(reason_b: &str) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let month = loomfox_core::usage::this_month();
+        for (company, fox, name, extra) in
+            [("alpha", "sora", "Sora", String::new()), ("beta", "ren", "Ren", reason_b.to_string())]
+        {
+            let dir = root.path().join("globes/demo/companies").join(company);
+            std::fs::create_dir_all(dir.join("foxes").join(fox)).unwrap();
+            std::fs::create_dir_all(dir.join("usage")).unwrap();
+            std::fs::write(
+                dir.join("foxes").join(fox).join("fox.toml"),
+                format!("name = \"{name}\"\nreports_to = \"GOD\"\n{extra}\n[budget]\nmonthly_usd = 60\n"),
+            )
+            .unwrap();
+            let line = format!(
+                r#"{{"fox":"{fox}","session":"s1","model":"claude-sonnet-4-5","input":1,"output":1,"cache_write":0,"cache_read":0,"usd":61.4}}"#
+            );
+            std::fs::write(dir.join("usage").join(format!("{month}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        root
+    }
+
+    fn reason(root: &std::path::Path, company: &str, fox: &str) -> String {
+        std::fs::read_to_string(
+            root.join("globes/demo/companies").join(company).join("foxes").join(fox).join("fox.toml"),
+        )
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("paused_reason = ").map(str::to_string))
+        .unwrap_or_default()
+    }
+
+    /// apply → enforce → (one refresh when a write took) → apply …, counted.
+    fn applies_until_quiet(
+        root: &std::path::Path,
+        tried: &mut HashSet<(String, PathBuf, String)>,
+        failed: &mut HashMap<(PathBuf, String), String>,
+    ) -> usize {
+        let month = loomfox_core::usage::this_month();
+        let mut applies = 0;
+        loop {
+            applies += 1;
+            assert!(applies <= 5, "the hard stop keeps reloading");
+            let companies = crate::data::load(Some(root.to_path_buf()));
+            let stops = budget_stops(&companies, tried, &month);
+            if !write_budget_stops(&stops, &month, tried, failed) {
+                return applies;
+            }
+        }
+    }
+
+    #[test]
+    fn a_worker_over_budget_in_a_company_not_shown_is_paused_too() {
+        let root = two_companies("paused_reason = \"vacation\"");
+        let (mut tried, mut failed) = (HashSet::new(), HashMap::new());
+        let companies = crate::data::load(Some(root.path().to_path_buf()));
+        assert_eq!(companies.len(), 2);
+        let stops = budget_stops(&companies, &tried, &loomfox_core::usage::this_month());
+        assert_eq!(stops.iter().map(|stop| stop.id.as_str()).collect::<Vec<_>>(), ["sora", "ren"]);
+        // One write each, then one refresh that finds nothing left to write.
+        assert_eq!(applies_until_quiet(root.path(), &mut tried, &mut failed), 2);
+        assert_eq!(reason(root.path(), "alpha", "sora"), "\"budget\"");
+        // Another reason gives way to the budget's.
+        assert_eq!(reason(root.path(), "beta", "ren"), "\"budget\"");
+        assert!(failed.is_empty());
+    }
+
+    #[test]
+    fn a_manual_pause_stays_but_its_sessions_still_stop() {
+        let root = two_companies("paused_reason = \"manual\"");
+        let companies = crate::data::load(Some(root.path().to_path_buf()));
+        let stops = budget_stops(&companies, &HashSet::new(), &loomfox_core::usage::this_month());
+        let ren = stops.iter().find(|stop| stop.id == "ren").unwrap();
+        assert!(!ren.write, "a manual pause is stricter and stays");
+        let beta = root.path().join("globes/demo/companies/beta");
+        assert_eq!(
+            loomfox_core::usage::launch_refusal(&beta, "ren").as_deref(),
+            Some("Ren is over budget. Raise the budget to continue.")
+        );
+    }
+
+    #[test]
+    fn a_hard_stop_that_cannot_be_written_does_not_loop() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = two_companies("");
+        let dir = root.path().join("globes/demo/companies/alpha/foxes/sora");
+        std::fs::set_permissions(dir.join("fox.toml"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (mut tried, mut failed) = (HashSet::new(), HashMap::new());
+        // Ren's write takes (one refresh); Sora's fails once and isn't tried again.
+        let first = applies_until_quiet(root.path(), &mut tried, &mut failed);
+        let again = applies_until_quiet(root.path(), &mut tried, &mut failed);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!((first, again), (2, 1));
+        let key = (root.path().join("globes/demo/companies/alpha"), "sora".to_string());
+        let message = failed.get(&key).cloned().unwrap_or_default();
+        assert!(message.starts_with("Couldn't pause Sora: "), "{message}");
+        assert_eq!(reason(root.path(), "alpha", "sora"), "");
+        // Tried this month: not written again on later loads.
+        let companies = crate::data::load(Some(root.path().to_path_buf()));
+        let stops = budget_stops(&companies, &tried, &loomfox_core::usage::this_month());
+        assert!(stops.iter().all(|stop| !stop.write));
+    }
+}

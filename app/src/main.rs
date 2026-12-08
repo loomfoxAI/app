@@ -2,33 +2,24 @@
 
 mod activity;
 mod app_menu;
-mod brand;
-mod browser;
 mod commands;
 mod data;
-mod diff_view;
 mod file_drop;
 mod files;
-mod files_panel;
-mod fonts;
-mod icons;
-mod logos;
-mod markdown;
 mod pan_zoom;
 mod panes;
 mod plan_usage;
 mod probe;
 mod search;
 mod shell;
-mod simulator;
 mod tabs;
-mod terminal_view;
-mod theme;
+mod tokens;
 mod host;
 mod update;
 mod ui_state;
-mod viewer;
 mod window_state;
+// hyuskui's atoms (ui/, kept as the registry has them) name crate::theme and crate::icons.
+use tokens::{icons, theme};
 // Copied in from the hyuskui registry; kept as the registry has it.
 #[allow(
     clippy::collapsible_if,
@@ -84,7 +75,7 @@ fn main() {
     });
     app.run(|cx: &mut App| {
         theme::init(cx);
-        fonts::load(cx);
+        tokens::fonts::load(cx);
         shell::bind_keys(cx);
         app_menu::bind_keys(cx);
         let window = open_main_window(cx);
@@ -93,7 +84,7 @@ fn main() {
         }
         // Dev: `LOOMFOX_OPEN_URL=https://example.com` opens a Browser tab on start; with
         // `LOOMFOX_LOG_PAGES=1` the page's address and title are printed as they change.
-        if let Some(url) = std::env::var("LOOMFOX_OPEN_URL").ok().and_then(|url| browser::normalize_url(&url)) {
+        if let Some(url) = std::env::var("LOOMFOX_OPEN_URL").ok().and_then(|url| shell::organisms::browser::normalize_url(&url)) {
             let _ = window.update(cx, |shell, window, cx| shell.open_url(url, window, cx));
         }
         #[cfg(feature = "screenshot")]
@@ -103,7 +94,7 @@ fn main() {
 
 /// The Loomfox window.
 fn open_main_window(cx: &mut App) -> gpui::WindowHandle<shell::Shell> {
-    let mono = fonts::mono(cx);
+    let mono = tokens::fonts::mono(cx);
     let window_bounds = if cfg!(feature = "screenshot") {
         WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))
     } else {

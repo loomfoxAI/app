@@ -4,12 +4,12 @@
 use gpui::{AnyView, App, Entity, FocusHandle, Focusable};
 use loomfox_agents::SessionStatus;
 
-use crate::browser::BrowserView;
-use crate::diff_view::DiffView;
-use crate::markdown::MarkdownView;
-use crate::simulator::SimulatorView;
-use crate::terminal_view::{Launch, TerminalView};
-use crate::viewer::FileViewer;
+use crate::shell::organisms::browser::BrowserView;
+use crate::shell::organisms::diff_view::DiffView;
+use crate::shell::organisms::markdown::MarkdownView;
+use crate::shell::organisms::simulator::SimulatorView;
+use crate::shell::organisms::terminal_view::{Launch, TerminalView};
+use crate::shell::organisms::viewer::FileViewer;
 
 #[derive(Clone)]
 pub enum Tab {

@@ -11,74 +11,37 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-mod activity;
-mod agent_cards;
-mod agent_install;
-mod channels;
-mod commands_menu;
-mod companies;
-mod companies_pages;
-mod company_home;
-mod home_work;
-mod foxes;
-mod hire_page;
-mod illustrations;
-pub(crate) mod lights;
+pub(crate) mod atoms;
 mod live;
-mod menu;
-mod menu_bar;
-mod new_company;
-mod new_worktree;
-mod onboarding;
-mod org_chart;
-mod pane_view;
-mod plans;
-mod portraits;
-mod project_tile;
-mod projects;
-mod settings_page;
-mod setup_guide;
-mod skills_sheet;
-mod storage;
-pub(crate) use storage::live_session_files;
-mod task_page;
-mod tasks;
-mod update_card;
-mod worker_settings;
-mod workers;
+pub(crate) use organisms::storage::live_session_files;
+mod molecules;
+pub(crate) mod organisms;
+mod pages;
+mod templates;
 
-use foxes::NewFoxForm;
-use menu::{AgentSettings, Agents, Menu};
+use molecules::foxes::NewFoxForm;
+use organisms::menu::{AgentSettings, Agents, Menu};
+use templates::code_mode::{empty_state, placeholder_mode};
 
-use gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, App, Context, Div, Hsla, SharedString, Subscription, Window, div, prelude::*, px};
 use loomfox_agents::SessionStatus;
 use loomfox_agents::session::SessionFile;
-use loomfox_core::WorktreeKind;
 use loomfox_core::git::GitStatus;
 
-use crate::brand;
-use crate::browser::BrowserView;
 use crate::data::{self, CompanyView, ProjectView, WorktreeRow};
-use crate::fonts;
-use crate::icons::{
-    CHECK, CHEVRON_DOWN, CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, PLUS, SMARTPHONE,
-    SQUARE_TERMINAL, USERS, icon,
-};
-use crate::markdown::MarkdownView;
-use crate::simulator::SimulatorView;
+use crate::shell::organisms::browser::BrowserView;
+use crate::shell::organisms::markdown::MarkdownView;
+use crate::shell::organisms::simulator::SimulatorView;
+use crate::shell::organisms::terminal_view::{Exited, Launch, Record, TerminalView};
+use crate::shell::organisms::viewer::FileViewer;
 use crate::tabs::{Mark, OpenTab, Tab};
-use crate::terminal_view::{Exited, Launch, Record, TerminalView};
-use crate::theme::{ActiveTheme, Theme};
-use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::tokens::brand;
+use crate::tokens::fonts;
+use crate::tokens::icons::{
+    CHECK, CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
+};
+use crate::tokens::theme::{ActiveTheme, Theme};
 use crate::ui::input::{InputEvent, TextInput};
-use crate::ui::kbd::Kbd;
-use crate::ui::scroll_area::ScrollArea;
-use crate::ui::separator::Separator;
-use crate::ui::tabs::Tabs;
-use crate::ui::tooltip::Tooltip;
-use crate::viewer::FileViewer;
 
 gpui::actions!(
     loomfox,
@@ -105,7 +68,7 @@ gpui::actions!(
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui::KeyBinding::new("cmd-t", NewTerminal, None),
-        gpui::KeyBinding::new("cmd-s", crate::markdown::Save, Some("Markdown")),
+        gpui::KeyBinding::new("cmd-s", crate::shell::organisms::markdown::Save, Some("Markdown")),
         gpui::KeyBinding::new("cmd-alt-t", StartLastAgent, None),
         gpui::KeyBinding::new("cmd-w", CloseTab, None),
         gpui::KeyBinding::new("cmd-1", ActivateTab1, None),
@@ -150,49 +113,49 @@ pub struct Shell {
     mode: usize,
     company: usize,
     /// Companies mode: its page and what its dialogs hold.
-    co: companies::CompaniesUi,
+    co: templates::companies::CompaniesUi,
     /// Home's Give someone a task.
-    home: company_home::HomeComposer,
+    home: pages::company_home::HomeComposer,
     /// The task page: which task, its tab, and its reply box.
-    tp: task_page::TaskPageUi,
+    tp: pages::task_page::TaskPageUi,
     /// The channel shown, its thread, composer and New channel.
-    ch: channels::ChannelUi,
+    ch: pages::channels::ChannelUi,
     /// Settings › a worker, Connectors, Skills library and You.
-    ws: worker_settings::WorkerSettingsUi,
+    ws: organisms::worker_settings::WorkerSettingsUi,
     /// Settings › Hire a worker, beyond the shared `new_fox` form.
-    hire: hire_page::HireUi,
+    hire: pages::hire_page::HireUi,
     /// The menu bar's state and dialogs.
-    bar: menu_bar::MenuBarUi,
+    bar: organisms::menu_bar::MenuBarUi,
     /// New company, while it is open: a full page in place of the mode.
-    new_co: Option<new_company::NewCo>,
+    new_co: Option<pages::new_company::NewCo>,
     /// The new company's CEO drafting its first hires and tasks.
-    kickoff: Option<new_company::KickoffRun>,
+    kickoff: Option<pages::new_company::KickoffRun>,
     /// Settings › Storage: the last scan and measure.
-    storage: storage::StorageUi,
+    storage: organisms::storage::StorageUi,
     /// Each AI agent's plan usage: the status bar's Plans and its popover.
-    plans: plans::PlansUi,
+    plans: organisms::plans::PlansUi,
     /// The selected worktree's folder.
     selected: Option<PathBuf>,
     right_tab: usize,
     /// The Files panel.
-    files: gpui::Entity<crate::files_panel::FilesPanel>,
+    files: gpui::Entity<crate::shell::organisms::files_panel::FilesPanel>,
     tab_sets: HashMap<PathBuf, TabSet>,
     menu: Menu,
     agents: Agents,
     agent_settings: AgentSettings,
     new_fox: NewFoxForm,
-    profile: portraits::ProfileForm,
-    skills_sheet: skills_sheet::SkillsSheet,
-    updates: update_card::UpdateState,
-    tasks: tasks::TaskUi,
-    projects: projects::ProjectsUi,
-    workers: workers::WorkersUi,
-    activity: activity::ActivityUi,
-    panes: pane_view::PanesUi,
-    commands: commands_menu::CommandsUi,
-    onboarding: onboarding::OnboardingUi,
+    profile: molecules::portraits::ProfileForm,
+    skills_sheet: organisms::skills_sheet::SkillsSheet,
+    updates: organisms::update_card::UpdateState,
+    tasks: organisms::tasks::TaskUi,
+    projects: organisms::projects::ProjectsUi,
+    workers: organisms::workers::WorkersUi,
+    activity: organisms::activity::ActivityUi,
+    panes: organisms::pane_view::PanesUi,
+    commands: organisms::commands_menu::CommandsUi,
+    onboarding: pages::onboarding::OnboardingUi,
     /// Installing agents: the confirm sheet and each install's terminal.
-    install: agent_install::InstallUi,
+    install: organisms::agent_install::InstallUi,
     /// Changed files' status letters in rows with a file tab open, by full path.
     file_status: HashMap<PathBuf, char>,
     /// Startup is putting tabs back (in their saved panes).
@@ -230,9 +193,9 @@ impl Shell {
             }
         })
         .detach();
-        let files = cx.new(crate::files_panel::FilesPanel::new);
+        let files = cx.new(crate::shell::organisms::files_panel::FilesPanel::new);
         let file_events = cx.subscribe_in(&files, window, |this: &mut Self, _, event, window, cx| match event {
-            crate::files_panel::FilesEvent::Open(path, line, focus_tab) => {
+            crate::shell::organisms::files_panel::FilesEvent::Open(path, line, focus_tab) => {
                 this.open_file(path.clone(), window, cx);
                 if !focus_tab {
                     let handle = gpui::Focusable::focus_handle(&this.files, cx);
@@ -264,11 +227,11 @@ impl Shell {
             mode: CODE_MODE,
             company: 0,
             co: Default::default(),
-            home: company_home::HomeComposer::new(cx),
-            tp: task_page::TaskPageUi::new(cx),
-            ch: channels::ChannelUi::new(cx),
-            ws: worker_settings::WorkerSettingsUi::new(cx),
-            hire: hire_page::HireUi::new(cx),
+            home: pages::company_home::HomeComposer::new(cx),
+            tp: pages::task_page::TaskPageUi::new(cx),
+            ch: pages::channels::ChannelUi::new(cx),
+            ws: organisms::worker_settings::WorkerSettingsUi::new(cx),
+            hire: pages::hire_page::HireUi::new(cx),
             bar: Default::default(),
             new_co: None,
             kickoff: None,
@@ -298,17 +261,17 @@ impl Shell {
                 error: None,
             },
             new_fox: NewFoxForm::new(cx),
-            updates: update_card::UpdateState::new(),
-            profile: portraits::ProfileForm::new(cx),
-            skills_sheet: skills_sheet::SkillsSheet::new(cx),
-            tasks: tasks::TaskUi::new(cx),
-            projects: projects::ProjectsUi::new(cx),
-            workers: workers::WorkersUi::default(),
-            activity: activity::ActivityUi::new(),
-            panes: pane_view::PanesUi::new(cx),
-            commands: commands_menu::CommandsUi::new(cx),
-            onboarding: onboarding::OnboardingUi::new(cx),
-            install: agent_install::InstallUi::default(),
+            updates: organisms::update_card::UpdateState::new(),
+            profile: molecules::portraits::ProfileForm::new(cx),
+            skills_sheet: organisms::skills_sheet::SkillsSheet::new(cx),
+            tasks: organisms::tasks::TaskUi::new(cx),
+            projects: organisms::projects::ProjectsUi::new(cx),
+            workers: organisms::workers::WorkersUi::default(),
+            activity: organisms::activity::ActivityUi::new(),
+            panes: organisms::pane_view::PanesUi::new(cx),
+            commands: organisms::commands_menu::CommandsUi::new(cx),
+            onboarding: pages::onboarding::OnboardingUi::new(cx),
+            install: organisms::agent_install::InstallUi::default(),
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
@@ -457,7 +420,7 @@ impl Shell {
             shell.mode = path.mode();
         }
         crate::ui::motion::prime();
-        onboarding::prime_default_company_name();
+        pages::onboarding::prime_default_company_name();
         shell.check_setup(cx);
         shell
     }
@@ -811,7 +774,7 @@ impl Shell {
             Tab::Terminal(view) => cx.observe(view, |_, _, cx| cx.notify()).detach(),
             Tab::Markdown(view) => {
                 cx.observe(view, |_, _, cx| cx.notify()).detach();
-                cx.subscribe_in(view, window, |this, _, event: &crate::markdown::OpenFile, window, cx| {
+                cx.subscribe_in(view, window, |this, _, event: &crate::shell::organisms::markdown::OpenFile, window, cx| {
                     this.open_file(event.0.clone(), window, cx)
                 })
                 .detach();
@@ -842,7 +805,7 @@ impl Shell {
             NewTabKind::Browser => Tab::Browser(cx.new(|cx| BrowserView::new(None, window, cx))),
             NewTabKind::Markdown => {
                 let Some(dir) = self.new_file_dir() else { return };
-                let path = crate::markdown::untitled_path(&dir);
+                let path = crate::shell::organisms::markdown::untitled_path(&dir);
                 // create_new: never truncate a file that appeared since the name was picked.
                 if let Err(error) = std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
                     eprintln!("loomfox: couldn't create {}: {error}", path.display());
@@ -878,7 +841,7 @@ impl Shell {
         }
         let mono = self.mono.clone();
         let root = self.current_company().map(|company| company.path.clone());
-        let tab = if crate::viewer::is_markdown(&path) {
+        let tab = if crate::shell::organisms::viewer::is_markdown(&path) {
             Tab::Markdown(cx.new(|cx| MarkdownView::new(path, root, mono, window, cx)))
         } else {
             Tab::Viewer(cx.new(|cx| FileViewer::new(path, mono, cx)))
@@ -1252,7 +1215,7 @@ impl Shell {
             self.panes.pane_menu,
             self.onboarding.open,
             self.onboarding.step,
-            onboarding::STEPS[self.setup_kind()].to_lowercase().replace(' ', "-"),
+            pages::onboarding::STEPS[self.setup_kind()].to_lowercase().replace(' ', "-"),
             self.onboarding.skip_confirm,
             self.onboarding.rc_confirm,
             self.onboarding.replace_confirm.is_some(),
@@ -1276,7 +1239,7 @@ impl Shell {
             self.you_row_label(),
             self.projects.group_edit,
             self.welcome_company_name(cx),
-            self.shown_counts(cx).iter().any(|label| onboarding::shows_zero(label)),
+            self.shown_counts(cx).iter().any(|label| pages::onboarding::shows_zero(label)),
             (
                 &self.tasks.new_task.fox,
                 &self.tasks.new_task.agent,
@@ -1284,8 +1247,8 @@ impl Shell {
                 self.tasks.new_task.open.then(|| self.new_worktree_branch(cx)),
             ),
             match (&self.co.page, &self.tp.data) {
-                (companies::Page::Task, Some(data)) => data.task.id.clone().unwrap_or_else(|| data.task.key.clone()),
-                (companies::Page::Task, None) => "loading".into(),
+                (templates::companies::Page::Task, Some(data)) => data.task.id.clone().unwrap_or_else(|| data.task.key.clone()),
+                (templates::companies::Page::Task, None) => "loading".into(),
                 _ => "none".into(),
             },
             self.tp.tab,
@@ -1300,7 +1263,7 @@ impl Shell {
     /// rows, the first step's companies), for the click checks' "no zero counts".
     pub fn shown_counts(&self, cx: &App) -> Vec<String> {
         let Some(company) = self.current_company() else { return Vec::new() };
-        let mut labels: Vec<String> = [code_sidebar_subtitle(company), companies::companies_subtitle(company)]
+        let mut labels: Vec<String> = [code_sidebar_subtitle(company), templates::companies::companies_subtitle(company)]
             .into_iter()
             .flatten()
             .collect();
@@ -1311,7 +1274,7 @@ impl Shell {
         labels.extend(
             self.companies
                 .iter()
-                .filter_map(|company| onboarding::company_counts(company.code_projects().count(), company.foxes.len())),
+                .filter_map(|company| pages::onboarding::company_counts(company.code_projects().count(), company.foxes.len())),
         );
         labels
     }
@@ -1432,345 +1395,7 @@ impl Render for Shell {
 /// what there is none of (None for an empty company).
 fn code_sidebar_subtitle(company: &CompanyView) -> Option<String> {
     let projects = company.code_projects().filter(|(_, project)| !project.hidden).count();
-    companies::counts(&[(projects, "code project", "code projects"), (company.foxes.len(), "worker", "workers")])
-}
-
-fn empty_state(title: &str, line: &str, theme: &Theme) -> Div {
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .bg(theme.background)
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
-        .child(div().text_xs().text_color(theme.muted_foreground).child(line.to_string()))
-}
-
-// Top bar and modes.
-impl Shell {
-    fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let switcher = MODES.iter().fold(Tabs::new("mode", self.mode), |tabs, mode| tabs.tab(*mode)).on_select(
-            cx.listener(|this, ix: &usize, _, cx| {
-                this.mode = *ix;
-                cx.notify();
-            }),
-        );
-        div()
-            .flex_none()
-            .h(px(TOP_BAR))
-            .flex()
-            .items_center()
-            .justify_center()
-            .relative()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(brand::panel())
-            .child(onboarding::probed("top-modes", switcher))
-            .child(
-                div()
-                    .absolute()
-                    .right(px(12.0))
-                    .top_0()
-                    .bottom_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        div()
-                            .id("top-search")
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .cursor_pointer()
-                            .hover(|this| this.text_color(theme.foreground))
-                            .child("Search")
-                            .child(Kbd::new("⌘K"))
-                            .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app_menu::Search), cx)),
-                    ),
-            )
-    }
-}
-
-fn placeholder_mode(name: &str, theme: &Theme) -> Div {
-    let line = "Publish and buy company snapshots. Coming after Companies mode.";
-    div()
-        .flex_1()
-        .min_h_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap_2()
-        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(format!("{name} mode")))
-        .child(div().text_color(theme.muted_foreground).child(line))
-}
-
-// Company rail and worktree sidebar.
-impl Shell {
-    fn rail(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let buttons = self.companies.iter().enumerate().map(|(ix, company)| {
-            let selected = ix == self.company;
-            let button = div()
-                .id(("company", ix))
-                .size(px(40.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(10.0))
-                .border_2()
-                .border_color(if selected { brand::fox_orange() } else { gpui::transparent_black() })
-                .cursor_pointer()
-                .child(project_tile::company_tile(company, 32.0))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_company(ix, window, cx);
-                    cx.notify();
-                }));
-            Tooltip::new(("company-tip", ix), company.name.clone()).trigger(button)
-        });
-        div()
-            .flex_none()
-            .w(px(RAIL))
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap_2()
-            .py_3()
-            .bg(theme.background)
-            .border_r_1()
-            .border_color(theme.border)
-            .children(buttons)
-            .child(
-                Tooltip::new("add-company-tip", "New company").trigger(
-                    Button::new("add-company", "")
-                        .variant(ButtonVariant::Ghost)
-                        .icon_only()
-                        .leading(icon(PLUS).text_color(theme.muted_foreground))
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app_menu::NewCompany), cx)),
-                ),
-            )
-    }
-
-    fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let Some(company) = self.current_company() else {
-            return div();
-        };
-        let subtitle = code_sidebar_subtitle(company);
-
-        // Workers first, then Projects (or the activity list in its place).
-        let mut worktrees: Vec<AnyElement> = self.workers_section(theme, cx);
-        if self.activity.showing {
-            worktrees.push(self.activity_header(theme, cx));
-            worktrees.extend(self.activity_body(theme, cx));
-        } else {
-            worktrees.push(self.projects_header(theme, cx));
-            if !self.company_ui().projects_collapsed {
-                worktrees.extend(self.worker_chip(theme, cx));
-                let notify = self.company_ui().notify;
-                if notify {
-                    worktrees.extend(self.messages_group(theme, cx));
-                }
-                // Every project stays listed whatever the worker filter: several workers share one.
-                let listed = self.listed_projects();
-                if company.projects.is_empty() {
-                    worktrees.push(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_color(theme.foreground).child("No projects yet"))
-                            .child(self.first_project_actions("sidebar", cx))
-                            .into_any_element(),
-                    );
-                }
-                // Groups first, each with its projects (unless folded), then the projects in none.
-                let ui = self.company_ui();
-                let shown_project = |this: &Self, worktrees: &mut Vec<AnyElement>, ix: usize, cx: &mut Context<Self>| {
-                    let project = &company.projects[ix];
-                    worktrees.push(this.project_header(ix, &project.name, project.repo.is_some(), theme, cx));
-                    // Bell on: the flat task list; off: each worktree as a card with its agents.
-                    worktrees.extend(if notify { this.project_rows(ix, theme, cx) } else { this.worktree_cards(ix, theme, cx) });
-                };
-                for (group_ix, group) in ui.groups.iter().enumerate() {
-                    let members: Vec<usize> = listed
-                        .iter()
-                        .copied()
-                        .filter(|ix| group.projects.contains(&company.projects[*ix].id))
-                        .collect();
-                    if members.is_empty() {
-                        continue;
-                    }
-                    worktrees.push(self.group_heading(group_ix, &group.name, group.collapsed, theme, cx));
-                    if !group.collapsed {
-                        for ix in members {
-                            shown_project(self, &mut worktrees, ix, cx);
-                        }
-                    }
-                }
-                for ix in listed.iter().copied().filter(|ix| ui.group_of(&company.projects[*ix].id).is_none()) {
-                    shown_project(self, &mut worktrees, ix, cx);
-                }
-                worktrees.extend(self.hidden_projects(theme, cx));
-            }
-        }
-        worktrees.push(div().h(px(4.0)).into_any_element());
-        worktrees.push(self.profile_dialog(theme, cx));
-        worktrees.push(self.skills_sheet_dialog(theme, cx));
-        worktrees.push(self.new_worktree_dialog(theme, cx));
-        worktrees.push(self.new_project_dialog(theme, cx));
-        worktrees.push(self.merge_dialog(theme, cx));
-        worktrees.push(self.discard_dialog(theme, cx));
-        worktrees.push(self.rename_tab_dialog(cx));
-        worktrees.push(self.answer_dialog(theme, cx));
-        worktrees.push(self.command_dialog(theme, cx));
-        worktrees.push(self.command_confirm_dialog(theme, cx));
-        worktrees.push(self.remove_project_dialog(theme, cx));
-        worktrees.push(self.assign_confirm_dialog(theme, cx));
-
-        div()
-            .flex_none()
-            .w(px(SIDEBAR))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(brand::panel())
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .px_4()
-                    .pt_4()
-                    .pb_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_base().truncate().child(company.name.clone()))
-                    .children(
-                        subtitle.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
-                    ),
-            )
-            .child(
-                ScrollArea::new("sidebar-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().flex().flex_col().gap_1().px_2().pb_3().children(worktrees)),
-            )
-    }
-
-    fn worktree_row(&self, ix: usize, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let selected = self.selected.as_ref() == Some(&row.path);
-        let status = self.worktree_status(&row.path, cx);
-        let agent = self.worktree_agent(&row.path, cx);
-        let main = row.kind == WorktreeKind::Main;
-        let profile = row.fox.as_deref().and_then(|fox| self.current_company()?.profile(fox));
-        let line = if main {
-            format!("your shell · {} · {}", row.label, status.label())
-        } else {
-            let name = agent.as_ref().map(|(_, name)| name.as_str()).unwrap_or("shell");
-            format!("{name} · {}", status.label())
-        };
-        // The git line: ahead/behind and changes, or why there is none.
-        let (git_line, git_color) = if row.kind == WorktreeKind::NotGit {
-            ("not a git folder".to_string(), brand::apricot())
-        } else if !row.exists {
-            ("folder missing".to_string(), brand::apricot())
-        } else {
-            match self.git.get(&row.path) {
-                Some(status) => (status.summary(), theme.muted_foreground),
-                None if self.hooks_off_on_old_git(row.project) => {
-                    (loomfox_core::git::OLD_GIT_STATUS.to_string(), brand::apricot())
-                },
-                None => ("…".to_string(), theme.muted_foreground),
-            }
-        };
-        let avatar = match &row.fox {
-            None => div()
-                .flex_none()
-                .size(px(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .bg(theme.secondary)
-                .child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
-                .into_any_element(),
-            Some(fox) => {
-                foxes::fox_avatar(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 26.0)
-            },
-        };
-        let name = row.fox.as_deref().map(|fox| foxes::display(profile, fox)).unwrap_or_else(|| self.user_label());
-        let role = profile.and_then(|p| p.role.clone());
-        let path = row.path.clone();
-        let probe = format!("row-{}", row.fox.as_deref().unwrap_or("you"));
-        div()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .id(("worktree", ix))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .border_1()
-            .when(selected, |this| this.bg(brand::panel_raised()).border_color(theme.border))
-            .when(!selected, |this| this.border_color(gpui::transparent_black()))
-            .hover(|style| style.bg(brand::panel_raised()))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
-            .child(profile_target(("row-avatar", ix), row.fox.clone(), avatar, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap_2()
-                            .min_w_0()
-                            .child(profile_target(
-                                ("row-name", ix),
-                                row.fox.clone(),
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .when(row.fox.is_some(), |this| {
-                                        this.hover(|style| style.text_color(brand::apricot()))
-                                    })
-                                    .child(name)
-                                    .into_any_element(),
-                                cx,
-                            ))
-                            .when_some(role, |this, role| {
-                                this.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(role))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .min_w_0()
-                            .when_some(agent.filter(|_| !main), |this, (id, name)| {
-                                this.child(menu::agent_mark(&id, &name, 13.0))
-                            })
-                            .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line)),
-                    )
-                    .child(div().truncate().text_size(px(11.0)).text_color(git_color).child(git_line)),
-            )
-            .child(div().flex_none().size(px(8.0)).rounded_full().bg(status_color(status)))
-    }
+    templates::companies::counts(&[(projects, "code project", "code projects"), (company.foxes.len(), "worker", "workers")])
 }
 
 /// A part of a sidebar row (the avatar or the name) that opens Edit profile for the row's fox
@@ -1803,78 +1428,6 @@ fn status_color(status: SessionStatus) -> Hsla {
     }
 }
 
-// Main column: header, session tabs, terminal.
-impl Shell {
-    /// Add project: what to do first in a company with no projects; opens the add-project menu.
-    fn first_project_actions(&self, place: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let probe = format!("{place}-add-project");
-        div()
-            .flex()
-            .pt_1()
-            .child(onboarding::probed(
-                probe.clone(),
-                Button::new(SharedString::from(probe), "Add project")
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.projects.add_open = true;
-                        cx.notify();
-                    })),
-            ))
-            .into_any_element()
-    }
-
-    fn main(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        if self.company_view().is_some_and(|company| company.projects.is_empty()) {
-            return div().flex_1().min_w_0().h_full().flex().flex_col().child(self.add_first_project(theme, cx));
-        }
-        let Some(row) = self.selected_row() else {
-            return div().flex_1().min_w_0().h_full().flex().flex_col().child(empty_state(
-                "No code projects yet",
-                "Give a project a repo/ folder (a git repository) to work on it here.",
-                theme,
-            ));
-        };
-        let row = row.clone();
-        let header = match &row.task {
-            Some(task) => self.task_header(&row, task, theme, cx),
-            None => self.fox_header(&row, theme, cx),
-        };
-
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .flex()
-            .flex_col()
-            .child(header)
-            .when_some(self.co.launch_refused.clone(), |this, refusal| {
-                this.child(
-                    div()
-                        .px_3()
-                        .py_1p5()
-                        .text_sm()
-                        .text_color(brand::apricot())
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .child(refusal),
-                )
-            })
-            .children(self.first_task_banner(theme, cx))
-            .child(div().flex_1().min_h_0().flex().child(self.panes_view(theme, cx)))
-    }
-
-    fn new_tab(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_menu(cx);
-        if let Some(path) = self.selected.clone() {
-            let fox = self.selected_row().and_then(|row| row.fox.clone());
-            self.open_tab(&path, launch, fox, cx);
-        }
-        self.focus_active(window, cx);
-        cx.notify();
-    }
-}
-
 fn status_icon(status: SessionStatus) -> AnyElement {
     let color = status_color(status);
     let ring = || div().flex_none().size(px(10.0)).rounded_full().border_color(color);
@@ -1890,7 +1443,7 @@ fn status_icon(status: SessionStatus) -> AnyElement {
 /// The tab's mark: an icon for its kind, the agent's letter tile for agents.
 fn tab_mark(mark: &Mark, theme: &Theme) -> Div {
     let glyph = match mark {
-        Mark::Agent { id, name } => return menu::agent_mark(id, name, 16.0),
+        Mark::Agent { id, name } => return organisms::menu::agent_mark(id, name, 16.0),
         Mark::Shell => SQUARE_TERMINAL,
         Mark::Markdown => FILE_TEXT,
         Mark::File => FILE_CODE,
@@ -1919,173 +1472,6 @@ pub(crate) fn display_path(path: &Path) -> String {
     match std::env::var("HOME") {
         Ok(home) if text.starts_with(&home) => format!("~{}", &text[home.len()..]),
         _ => text,
-    }
-}
-
-// Right panel: Files, Agents, Source control, Checks.
-impl Shell {
-    fn right_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let tabs = RIGHT_TABS
-            .iter()
-            .enumerate()
-            .map(|(ix, (glyph, label))| {
-                let selected = ix == self.right_tab;
-                Tooltip::new(("right-tab-tip", ix), *label).trigger(
-                    Button::new(("right-tab", ix), "")
-                        .variant(if selected { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
-                        .size(ButtonSize::Sm)
-                        .icon_only()
-                        .leading(icon(glyph).size(px(15.0)).text_color(if selected {
-                            brand::fox_orange()
-                        } else {
-                            theme.muted_foreground
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.right_tab = ix;
-                            cx.notify();
-                        })),
-                )
-            })
-            .collect::<Vec<_>>();
-        let title = RIGHT_TABS[self.right_tab].1;
-        let content = if self.right_tab == 0 {
-            self.files(theme, cx).into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .p_6()
-                .text_color(theme.muted_foreground)
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(title))
-                .child(div().text_xs().child("Not built yet."))
-                .into_any_element()
-        };
-        div()
-            .flex_none()
-            .w(px(RIGHT_PANEL))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(brand::panel())
-            .border_l_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(40.0))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .children(tabs)
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(theme.muted_foreground).pr_1().child(title)),
-            )
-            .child(content)
-    }
-
-    fn files(&self, _theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let company = self.current_company().map(|company| company.path.clone());
-        let code = self.selected_row().filter(|row| row.exists).map(|row| row.path.clone());
-        let active = self.active_tab().and_then(|tab| match &tab.tab {
-            Tab::Viewer(view) => Some(view.read(cx).path().to_path_buf()),
-            Tab::Markdown(view) => Some(view.read(cx).path().to_path_buf()),
-            _ => None,
-        });
-        let known = self.current_company().map_or_else(Default::default, |company| {
-            let mut repos: Vec<PathBuf> = company.rows.iter().map(|row| row.path.clone()).collect();
-            let mains: Vec<PathBuf> = company.projects.iter().filter_map(|project| project.repo.clone()).collect();
-            repos.extend(mains.iter().cloned());
-            crate::files_panel::Known { repos, managed: mains }
-        });
-        self.files.update(cx, |files, cx| files.sync(company, code, active, known, cx));
-        let old_git = self.selected_row().is_some_and(|row| self.hooks_off_on_old_git(row.project));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .when(old_git, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_2()
-                        .text_xs()
-                        .text_color(brand::apricot())
-                        .child(format!("{}.", loomfox_core::git::OLD_GIT_STATUS)),
-                )
-            })
-            .child(div().flex_1().min_h_0().child(self.files.clone()))
-            .into_any_element()
-    }
-
-    /// The project's repository isn't trusted and the installed git is too old to run there.
-    fn hooks_off_on_old_git(&self, project: usize) -> bool {
-        self.current_company().and_then(|company| company.projects.get(project)).is_some_and(|p| p.hooks_off)
-            && loomfox_core::git::too_old_for_untrusted()
-    }
-
-    fn footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let plans = self.plans_segment(theme, cx);
-        let Some(company) = self.current_company() else {
-            return div();
-        };
-        let needs: Vec<String> = company
-            .rows
-            .iter()
-            .filter(|row| self.worktree_status(&row.path, cx) == SessionStatus::NeedsYou)
-            .map(|row| {
-                let project = company.projects.get(row.project).map(|project| project.name.as_str()).unwrap_or("");
-                format!(
-                    "{project} · {}",
-                    row.fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "you".into())
-                )
-            })
-            .collect();
-        // Nothing waiting and no workers show nothing: no "nothing", no "All 0 workers".
-        let needs = (!needs.is_empty()).then(|| needs.join(", "));
-        let foxes = company.foxes.len();
-        // Up to four faces, overlapping, in front of "All N foxes".
-        let faces = div().flex().children(company.profiles.iter().take(4).enumerate().map(|(ix, profile)| {
-            div()
-                .when(ix > 0, |this| this.ml(px(-4.0)))
-                .rounded_full()
-                .border_1()
-                .border_color(brand::panel())
-                .child(foxes::fox_badge(&profile.name, profile.portrait.as_ref(), 16.0))
-        }));
-        div()
-            .flex_none()
-            .h(px(FOOTER))
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .text_xs()
-            .bg(brand::panel())
-            .border_t_1()
-            .border_color(theme.border)
-            .child(plans)
-            .child(div().h(px(14.0)).child(Separator::vertical()))
-            .child(div().flex_1().min_w_0().flex().gap_1().overflow_hidden().when_some(needs, |this, needs| {
-                this.child(div().flex_none().text_color(theme.muted_foreground).child("Needs a look:"))
-                    .child(div().min_w_0().truncate().text_color(brand::fox_orange()).child(needs))
-            }))
-            .when(foxes > 0, |this| {
-                this.child(
-                    Button::new("all-foxes", format!("All {foxes} worker{}", if foxes == 1 { "" } else { "s" }))
-                        .leading(faces)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .trailing(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.foreground)),
-                )
-            })
     }
 }
 

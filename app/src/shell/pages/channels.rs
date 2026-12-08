@@ -1,0 +1,1436 @@
+//! A company's channels, in Companies mode: the sidebar's Channels, a channel's page (its posts
+//! by day, a thread open at the side, the composer with its @ picker) and New channel.
+//!
+//! Posts are read off the UI thread, again only when `messages.jsonl` changed (a woken worker
+//! answers through `loomfox channel post`, not through the app). Your @-mention of a worker
+//! with no run going wakes it (`loomfox_host::summon`), also off the UI thread; while that run
+//! hasn't answered or ended, the channel says the worker is reading the thread.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::time::SystemTime;
+
+use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, div, prelude::*, px};
+use loomfox_core::channel::{self, Channel, NewChannel, Outcome, Post};
+use loomfox_core::fox::GOD;
+use loomfox_core::orchestrate::Sender;
+use loomfox_host::summon::{self, Woken};
+
+use crate::shell::Shell;
+use crate::shell::templates::companies::{Page, quiet};
+use crate::shell::organisms::home_work::ago;
+use crate::shell::pages::onboarding::probed;
+use crate::tokens::brand;
+use crate::data::CompanyView;
+use crate::tokens::icons::{CHEVRON_DOWN, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::checkbox::Checkbox;
+use crate::ui::dialog::Dialog;
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::input::{InputEvent, TextInput};
+use crate::ui::scroll_area::ScrollArea;
+use crate::ui::textarea::Textarea;
+
+/// A channel's posts as last read, and what told whether they changed.
+pub(in crate::shell) struct ChannelData {
+    pub name: String,
+    pub posts: Vec<Post>,
+    stamp: Option<(u64, SystemTime)>,
+}
+
+/// A worker woken by your mention, until it answers in the thread or its run ends.
+#[derive(Clone, Debug)]
+pub(in crate::shell) struct Reading {
+    pub channel: String,
+    /// The mention's post: the worker reads its thread.
+    pub post: String,
+    pub thread: String,
+    pub worker: String,
+    pub n: u32,
+}
+
+/// A note's skill run, while it goes or after it failed (a finished one is in the notes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum SkillRun {
+    Running,
+    Failed(String),
+}
+
+/// New channel, while it is open.
+pub(in crate::shell) struct NewChannelForm {
+    pub name: Entity<TextInput>,
+    pub purpose: Entity<TextInput>,
+    pub goal: Option<u32>,
+    pub project: Option<String>,
+    pub members: BTreeSet<String>,
+    pub goal_menu: bool,
+    pub project_menu: bool,
+    pub error: Option<String>,
+}
+
+pub(in crate::shell) struct ChannelUi {
+    pub data: Option<ChannelData>,
+    pub loading: bool,
+    /// The thread open at the side: its first post's id.
+    pub thread: Option<String>,
+    pub composer: Entity<TextInput>,
+    pub reply: Entity<TextInput>,
+    pub reading: Vec<Reading>,
+    pub sending: bool,
+    pub link_menu: bool,
+    /// The note whose Send to a channel menu is open.
+    pub send_menu: Option<usize>,
+    /// Your own skills (name, description), read when your notes open.
+    pub skills: Vec<(String, String)>,
+    /// A note's skill run: going, or why it didn't finish. One goes at a time.
+    pub skill_runs: std::collections::HashMap<String, SkillRun>,
+    /// What the last post couldn't do (a mention that failed).
+    pub notice: Option<String>,
+    pub new: Option<NewChannelForm>,
+}
+
+impl ChannelUi {
+    pub fn new(cx: &mut Context<Shell>) -> Self {
+        let composer = cx.new(|cx| Textarea::new(cx).placeholder("Message the channel"));
+        let reply = cx.new(|cx| Textarea::new(cx).placeholder("Reply in the thread"));
+        // The @ picker follows what is typed.
+        for input in [&composer, &reply] {
+            cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()).detach();
+        }
+        Self {
+            data: None,
+            loading: false,
+            thread: None,
+            composer,
+            reply,
+            reading: Vec::new(),
+            sending: false,
+            link_menu: false,
+            send_menu: None,
+            skills: Vec::new(),
+            skill_runs: std::collections::HashMap::new(),
+            notice: None,
+            new: None,
+        }
+    }
+}
+
+/// The `@word` being typed at the end of `text`: its byte offset (at the `@`) and the word.
+pub(in crate::shell) fn trailing_mention(text: &str) -> Option<(usize, &str)> {
+    let at = text.rfind('@')?;
+    let word = &text[at + 1..];
+    let starts = text[..at].chars().next_back().is_none_or(|c| !(c.is_alphanumeric() || c == '.'));
+    (starts && word.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_')).then_some((at, word))
+}
+
+/// Where `text` @-mentions someone in `known` (ids and names, any case), `@you` or `@channel`:
+/// the byte ranges to highlight, `@` included.
+pub(in crate::shell) fn mention_ranges(text: &str, known: &[String]) -> Vec<Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut prev: Option<char> = None;
+    let mut iter = text.char_indices().peekable();
+    while let Some((at, c)) = iter.next() {
+        if c == '@' && prev.is_none_or(|p| !(p.is_alphanumeric() || p == '.')) {
+            let start = at + 1;
+            let mut end = start;
+            while let Some(&(ix, next)) = iter.peek() {
+                if next.is_alphanumeric() || next == '-' || next == '_' {
+                    end = ix + next.len_utf8();
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            let word = &text[start..end];
+            let named = ["you", "channel", GOD].iter().any(|w| word.eq_ignore_ascii_case(w))
+                || known.iter().any(|k| k.eq_ignore_ascii_case(word));
+            if !word.is_empty() && named {
+                ranges.push(at..end);
+            }
+            prev = text[..end].chars().next_back();
+            continue;
+        }
+        prev = Some(c);
+    }
+    ranges
+}
+
+/// Your notes' key: no channel can be called this (names are letters, digits and dashes).
+const NOTES: &str = ":notes";
+
+fn stamp(channel: &Channel) -> Option<(u64, SystemTime)> {
+    let meta = std::fs::metadata(channel.messages_file()).ok()?;
+    Some((meta.len(), meta.modified().ok()?))
+}
+
+/// "09:40" in local time.
+fn clock(secs: u64) -> String {
+    let local = (secs as i64 + crate::shell::organisms::home_work::local_offset(secs)).max(0) as u64;
+    let (_, time) = loomfox_core::time::civil(local);
+    time.get(..5).unwrap_or_default().to_string()
+}
+
+impl Shell {
+    /// The channel `name`'s page.
+    pub(in crate::shell) fn open_channel(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.ch.data.as_ref().is_none_or(|data| data.name != name) {
+            self.ch.data = None;
+            self.ch.thread = None;
+            self.ch.notice = None;
+        }
+        self.go(Page::Channel(name.to_string()), cx);
+        self.load_channel(cx);
+    }
+
+    /// Your notes' page.
+    pub(in crate::shell) fn open_notes(&mut self, cx: &mut Context<Self>) {
+        if self.ch.data.as_ref().is_none_or(|data| data.name != NOTES) {
+            self.ch.data = None;
+            self.ch.thread = None;
+            self.ch.notice = None;
+        }
+        if let Some(company) = self.current_company() {
+            self.ch.skills = loomfox_core::notes_skill::yours(&company.globe)
+                .into_iter()
+                .map(|skill| (skill.name, skill.description.unwrap_or_default()))
+                .collect();
+        }
+        self.go(Page::Notes, cx);
+        self.load_channel(cx);
+    }
+
+    /// What `ChannelData` is kept under for the page shown: a channel's name, or [`NOTES`].
+    fn shown_key(&self) -> Option<String> {
+        match &self.co.page {
+            Page::Channel(name) => Some(name.clone()),
+            Page::Notes => Some(NOTES.to_string()),
+            _ => None,
+        }
+    }
+
+    /// Reads the shown channel's posts off the UI thread, if they changed since last time.
+    pub(in crate::shell) fn load_channel(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.shown_key() else { return };
+        let Some(company) = self.current_company() else { return };
+        let channel = if key == NOTES {
+            channel::notes(&company.path)
+        } else {
+            let Some(channel) = company.channels.iter().find(|channel| channel.name == key).cloned() else { return };
+            channel
+        };
+        let company_path = company.path.clone();
+        let now = stamp(&channel);
+        let reading: Vec<Reading> = self.ch.reading.iter().filter(|item| item.channel == key).cloned().collect();
+        let same = self.ch.data.as_ref().is_some_and(|data| data.name == key && data.stamp == now);
+        if (same && reading.is_empty()) || self.ch.loading {
+            return;
+        }
+        self.ch.loading = true;
+        let job = cx.background_executor().spawn(async move {
+            let posts = channel::posts(&channel);
+            // A woken worker stops "reading" once it posts in the thread after the mention, or
+            // its run ends.
+            let company = loomfox_core::Company::open(&company_path);
+            let done: Vec<u32> = reading
+                .iter()
+                .filter(|item| {
+                    let answered = posts
+                        .iter()
+                        .skip_while(|post| post.id != item.post)
+                        .skip(1)
+                        .any(|post| post.by == item.worker && (post.thread.as_deref() == Some(item.thread.as_str()) || post.id == item.thread));
+                    let ended = company
+                        .as_ref()
+                        .and_then(|company| loomfox_core::dispatch::get(company, item.n))
+                        .is_none_or(|run| run.ended.is_some());
+                    answered || ended
+                })
+                .map(|item| item.n)
+                .collect();
+            (ChannelData { name: key, posts, stamp: now }, done)
+        });
+        cx.spawn(async move |this, cx| {
+            let (data, done) = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.ch.loading = false;
+                this.ch.reading.retain(|item| !done.contains(&item.n));
+                if this.shown_key().as_deref() == Some(data.name.as_str()) {
+                    this.ch.data = Some(data);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Posts what is in the composer (or the thread's reply box) as you.
+    fn send_channel_post(&mut self, in_thread: bool, cx: &mut Context<Self>) {
+        let input = if in_thread { self.ch.reply.clone() } else { self.ch.composer.clone() };
+        let text = input.read(cx).text().trim().to_string();
+        let Some(key) = self.shown_key() else { return };
+        let thread = if in_thread { self.ch.thread.clone() } else { None };
+        self.post_text(key, text, thread, Some(input), cx);
+    }
+
+    /// Posts `text` as you to the channel `key` (or your notes), in `thread` if given. Mentions
+    /// go out, and a worker with no run going is woken, all off the UI thread. `clear` is the
+    /// box it came from, emptied once it is posted; posting from your notes opens the channel.
+    fn post_text(&mut self, key: String, text: String, thread: Option<String>, clear: Option<Entity<TextInput>>, cx: &mut Context<Self>) {
+        if text.trim().is_empty() || self.ch.sending {
+            return;
+        }
+        // A note naming one of your skills runs it; one run at a time.
+        let skill = (key == NOTES)
+            .then(|| loomfox_core::notes_skill::parse(&text).map(|(name, _)| name.to_string()))
+            .flatten();
+        let known = skill.as_ref().is_some_and(|name| self.ch.skills.iter().any(|(skill, _)| skill == name));
+        if known && self.ch.skill_runs.values().any(|run| *run == SkillRun::Running) {
+            self.ch.notice = Some("One skill runs at a time. Save this when the one running finishes.".into());
+            cx.notify();
+            return;
+        }
+        let Some(company) = self.current_company() else { return };
+        let (company_path, globe) = (company.path.clone(), company.globe.clone());
+        self.ch.sending = true;
+        self.ch.notice = None;
+        let job = cx.background_executor().spawn(async move {
+            let company = loomfox_core::Company::open(&company_path).ok_or("The company's folder is gone.")?;
+            let live = crate::shell::live_session_files();
+            if key == NOTES {
+                let posted = channel::note_to_self(&company, &text, &live)?;
+                let failed = posted
+                    .calls
+                    .into_iter()
+                    .filter_map(|call| match call.outcome {
+                        Outcome::Failed(error) => Some(error),
+                        _ => None,
+                    })
+                    .collect();
+                return Ok::<_, String>((key, posted.post, Vec::new(), failed));
+            }
+            let item = channel::get(&company_path, &key).ok_or_else(|| format!("#{key} is gone."))?;
+            let posted = channel::post(&company, &item, &Sender::You, &text, thread.as_deref(), &live)?;
+            let mut woke = Vec::new();
+            let mut failed = Vec::new();
+            for call in posted.calls {
+                match call.outcome {
+                    Outcome::Wake(worker) => {
+                        let host = || crate::host::shared().ok_or_else(|| "The session host isn't running".to_string());
+                        // Waiting: the mention went as mail, and a note in the thread says why;
+                        // it is shown under the composer too.
+                        match summon::answer(host, &globe, &company, &item, &posted.post, &worker) {
+                            Woken::Started(n) => woke.push((worker, n)),
+                            Woken::Waiting(why) => failed.push(summon::waiting_line(&why)),
+                        }
+                    },
+                    Outcome::Failed(error) => failed.push(error),
+                    Outcome::Sent(_) => {},
+                }
+            }
+            Ok((key, posted.post, woke, failed))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.ch.sending = false;
+                match result {
+                    Ok((key, post, woke, failed)) => {
+                        if let Some(input) = &clear {
+                            input.update(cx, |input, cx| input.prefill("", cx));
+                        }
+                        let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
+                        for (worker, n) in woke {
+                            this.ch.reading.push(Reading { channel: key.clone(), post: post.id.clone(), thread: thread.clone(), worker, n });
+                        }
+                        let mut notice = (!failed.is_empty()).then(|| failed.join(" "));
+                        match (&skill, known) {
+                            (Some(_), true) => {
+                                this.run_note_skill(post.clone(), cx);
+                                notice = this.ch.notice.take().or(notice);
+                            },
+                            (Some(name), false) => notice = Some(format!("No skill named /{name}")),
+                            _ => {},
+                        }
+                        // Sent on from your notes: you see it where it went.
+                        if clear.is_none() && key != NOTES && this.shown_key().as_deref() == Some(NOTES) {
+                            this.open_channel(&key, cx);
+                        }
+                        this.ch.notice = notice;
+                    },
+                    Err(error) => this.ch.notice = Some(error),
+                }
+                this.load_channel(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Links the shown channel to `project`, or unlinks it.
+    fn link_channel(&mut self, project: Option<String>, cx: &mut Context<Self>) {
+        let Page::Channel(name) = &self.co.page else { return };
+        let Some(company) = self.current_company() else { return };
+        let result = loomfox_core::Company::open(&company.path)
+            .ok_or_else(|| "The company's folder is gone.".to_string())
+            .and_then(|view| {
+                let item = channel::get(&company.path, name).ok_or_else(|| format!("#{name} is gone."))?;
+                channel::set_project(&view, &item, project.as_deref())
+            });
+        self.ch.link_menu = false;
+        self.ch.notice = result.err();
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// The sidebar's channel rows.
+    pub(in crate::shell) fn channel_rows(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let page = self.co.page.clone();
+        company
+            .channels
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| {
+                let selected = matches!(&page, Page::Channel(name) if *name == item.name);
+                let name = item.name.clone();
+                probed(
+                    format!("co-channel-{}", item.name),
+                    div()
+                        .id(("co-channel", ix))
+                        .w_full()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .truncate()
+                        .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
+                        .when(!selected, |this| this.text_color(theme.muted_foreground))
+                        .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
+                        .child(format!("# {}", item.name))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_channel(&name, cx))),
+                )
+            })
+            .collect()
+    }
+
+    /// New channel's "+" by the Channels heading.
+    pub(in crate::shell) fn new_channel_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        probed(
+            "co-channel-new",
+            div()
+                .id("co-channel-new")
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
+                .child("+")
+                .on_click(cx.listener(|this, _, _, cx| this.open_new_channel(cx))),
+        )
+    }
+
+    fn open_new_channel(&mut self, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let members = company.profiles.iter().filter(|fox| !fox.pending).map(|fox| fox.id.clone()).collect();
+        let goal = company.home.goals.iter().map(|goal| goal.n).min();
+        self.ch.new = Some(NewChannelForm {
+            name: cx.new(|cx| TextInput::new(cx).placeholder("gift-cards")),
+            purpose: cx.new(|cx| TextInput::new(cx).placeholder("What it's for (optional)")),
+            goal,
+            project: None,
+            members,
+            goal_menu: false,
+            project_menu: false,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    fn create_channel(&mut self, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let path = company.path.clone();
+        let Some(form) = &self.ch.new else { return };
+        let new = NewChannel {
+            name: form.name.read(cx).text().to_string(),
+            purpose: form.purpose.read(cx).text().to_string(),
+            goal: form.goal,
+            project: form.project.clone(),
+            members: form.members.iter().cloned().collect(),
+        };
+        match channel::create(&path, &new) {
+            Ok(made) => {
+                self.ch.new = None;
+                self.reload(cx);
+                self.open_channel(&made.name, cx);
+            },
+            Err(error) => {
+                if let Some(form) = &mut self.ch.new {
+                    form.error = Some(error);
+                }
+                cx.notify();
+            },
+        }
+    }
+
+    pub(in crate::shell) fn new_channel_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(company) = self.current_company() else { return div().into_any_element() };
+        let open = self.ch.new.is_some();
+        let Some(form) = &self.ch.new else {
+            return Dialog::new("new-channel", false).into_any_element();
+        };
+        let label = |text: &'static str| div().text_sm().font_weight(FontWeight::MEDIUM).child(text);
+        let hint = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let typed = clean_preview(&form.name.read(cx).text());
+        let goal_name = form
+            .goal
+            .and_then(|n| company.home.goals.iter().find(|goal| goal.n == n))
+            .map(|goal| format!("Goal: {}", goal.title))
+            .unwrap_or_else(|| "No goal".into());
+        let project_name = form
+            .project
+            .as_deref()
+            .and_then(|id| company.projects.iter().find(|project| project.id == id))
+            .map(|project| format!("Project: {}", project.name))
+            .unwrap_or_else(|| "No project".into());
+        let chip = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px_3()
+                .py(px(5.0))
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text_sm()
+                .cursor_pointer()
+                .hover(|this| this.border_color(theme.ring))
+                .child(text)
+                .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground))
+        };
+        let mut goals = DropdownMenu::new("nc-goal-menu", form.goal_menu)
+            .width(px(260.0))
+            .trigger(probed("nch-goal", chip("nch-goal", goal_name)))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if let Some(form) = &mut this.ch.new {
+                    form.goal_menu = *open;
+                }
+                cx.notify();
+            }))
+            .item(MenuItem::new("No goal").checked(form.goal.is_none()).on_select(cx.listener(|this, _, _, cx| {
+                if let Some(form) = &mut this.ch.new {
+                    form.goal = None;
+                    form.goal_menu = false;
+                }
+                cx.notify();
+            })));
+        for goal in &company.home.goals {
+            let n = goal.n;
+            goals = goals.item(MenuItem::new(goal.title.clone()).checked(form.goal == Some(n)).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(form) = &mut this.ch.new {
+                        form.goal = Some(n);
+                        form.goal_menu = false;
+                    }
+                    cx.notify();
+                },
+            )));
+        }
+        let mut projects = DropdownMenu::new("nc-project-menu", form.project_menu)
+            .width(px(260.0))
+            .trigger(probed("nch-project", chip("nch-project", project_name)))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if let Some(form) = &mut this.ch.new {
+                    form.project_menu = *open;
+                }
+                cx.notify();
+            }))
+            .item(MenuItem::new("No project").checked(form.project.is_none()).on_select(cx.listener(|this, _, _, cx| {
+                if let Some(form) = &mut this.ch.new {
+                    form.project = None;
+                    form.project_menu = false;
+                }
+                cx.notify();
+            })));
+        for project in company.projects.iter().filter(|project| !project.hidden) {
+            let id = project.id.clone();
+            projects = projects.item(
+                MenuItem::new(project.name.clone()).checked(form.project.as_deref() == Some(project.id.as_str())).on_select(
+                    cx.listener(move |this, _, _, cx| {
+                        if let Some(form) = &mut this.ch.new {
+                            form.project = Some(id.clone());
+                            form.project_menu = false;
+                        }
+                        cx.notify();
+                    }),
+                ),
+            );
+        }
+        let members = company.profiles.iter().filter(|fox| !fox.pending).enumerate().map(|(ix, fox)| {
+            let id = fox.id.clone();
+            let on = form.members.contains(&fox.id);
+            let mut row = Checkbox::new(("nch-member", ix), on).label(fox.name.clone());
+            if let Some(role) = &fox.role {
+                row = row.description(role.clone());
+            }
+            probed(
+                format!("nch-member-{ix}"),
+                row.on_toggle({
+                    let this = cx.entity().downgrade();
+                    move |on, _, cx| {
+                        let on = *on;
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(form) = &mut this.ch.new {
+                                if on {
+                                    form.members.insert(id.clone());
+                                } else {
+                                    form.members.remove(&id);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                }),
+            )
+        });
+        let footer = div()
+            .flex()
+            .gap_2()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nch-footer-", &bounds))
+            .child(Button::new("nch-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(|this, _, _, cx| {
+                this.ch.new = None;
+                cx.notify();
+            })))
+            .child(Button::new("nch-create", "Create channel").on_click(cx.listener(|this, _, _, cx| this.create_channel(cx))));
+        Dialog::new("new-channel", open)
+            .width(px(520.0))
+            .title("New channel")
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.ch.new = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(label("Name"))
+                            .child(probed("nch-name", form.name.clone()))
+                            .child(hint(if typed.is_empty() {
+                                "Lowercase letters, digits and dashes.".into()
+                            } else {
+                                format!("Workers see it as #{typed}.")
+                            })),
+                    )
+                    .child(div().flex().flex_col().gap_1().child(label("What it's for")).child(probed("nch-purpose", form.purpose.clone())))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(label("Linked to"))
+                            .child(div().flex().gap_2().child(goals).child(projects))
+                            .child(hint("Workers you call here work in this project, on this goal.".into())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(label("Members"))
+                            .children(members)
+                            .child(hint("Members get every @channel; anyone can still be @-mentioned.".into())),
+                    )
+                    .children(form.error.clone().map(|error| div().text_sm().text_color(brand::fox_orange()).child(error))),
+            )
+            .footer(footer)
+            .into_any_element()
+    }
+
+    /// A channel's page: its header, posts by day, the composer, and the open thread.
+    pub(in crate::shell) fn channel_page(&self, company: &CompanyView, name: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(item) = company.channels.iter().find(|item| item.name == name) else {
+            return quiet("This channel is gone.", theme);
+        };
+        let mono = self.mono.clone();
+        let now = loomfox_core::time::now_secs();
+        let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == name).map(|data| data.posts.as_slice()).unwrap_or(&[]);
+        let known: Vec<String> =
+            company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
+        let replies = |id: &str| posts.iter().filter(|post| post.thread.as_deref() == Some(id)).collect::<Vec<_>>();
+
+        // Header: name, what it's for, its goal and project, and Link project….
+        let goal = item.goal.and_then(|n| company.home.goals.iter().find(|goal| goal.n == n));
+        let project = item.project.as_deref().and_then(|id| company.projects.iter().find(|project| project.id == id));
+        let mut line: Vec<String> = Vec::new();
+        if !item.purpose.is_empty() {
+            line.push(item.purpose.clone());
+        }
+        if let Some(goal) = goal {
+            line.push(format!("goal: {}", goal.title));
+        }
+        let link_label = match project {
+            Some(project) => format!("project: {}", project.name),
+            None => "Link project…".to_string(),
+        };
+        let mut link = DropdownMenu::new("ch-link-menu", self.ch.link_menu)
+            .width(px(240.0))
+            .trigger(probed(
+                "ch-link",
+                div()
+                    .id("ch-link")
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_xs()
+                    .font_family(mono.clone())
+                    .cursor_pointer()
+                    .text_color(if project.is_some() { theme.muted_foreground } else { brand::fox_orange() })
+                    .hover(|this| this.text_color(theme.foreground))
+                    .child(link_label)
+                    .child(icon(CHEVRON_DOWN).size(px(11.0))),
+            ))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.ch.link_menu = *open;
+                cx.notify();
+            }));
+        for choice in company.projects.iter().filter(|project| !project.hidden) {
+            let id = choice.id.clone();
+            link = link.item(
+                MenuItem::new(choice.name.clone())
+                    .checked(item.project.as_deref() == Some(choice.id.as_str()))
+                    .on_select(cx.listener(move |this, _, _, cx| this.link_channel(Some(id.clone()), cx))),
+            );
+        }
+        if item.project.is_some() {
+            link = link.item(MenuItem::new("Unlink").on_select(cx.listener(|this, _, _, cx| this.link_channel(None, cx))));
+        }
+        let members = item.members.len();
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(format!("# {}", item.name)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .children((!line.is_empty()).then(|| div().truncate().child(line.join(" · "))))
+                            .child(link),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if members == 1 { "1 member".to_string() } else { format!("{members} members") }),
+            );
+
+        // Posts: those not in a thread, grouped by day, each with its replies' count.
+        let mut body: Vec<AnyElement> = Vec::new();
+        let mut last_day = String::new();
+        for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.thread.is_none()) {
+            let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
+            let day = crate::shell::organisms::home_work::day_word(when, now);
+            if day != last_day {
+                body.push(
+                    div()
+                        .pt_2()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(capitalize(&day))
+                        .into_any_element(),
+                );
+                last_day = day;
+            }
+            let thread = replies(&post.id);
+            let open = self.ch.thread.as_deref() == Some(post.id.as_str());
+            let footer = (!thread.is_empty()).then(|| {
+                let last = thread.last().and_then(|reply| loomfox_core::time::parse_rfc3339(&reply.ts)).unwrap_or(when);
+                let id = post.id.clone();
+                probed(
+                    format!("ch-replies-{ix}"),
+                    div()
+                        .id(("ch-replies", ix))
+                        .flex()
+                        .gap_2()
+                        .mt_1()
+                        .text_xs()
+                        .cursor_pointer()
+                        .child(div().text_color(brand::fox_orange()).child(if thread.len() == 1 {
+                            "1 reply".to_string()
+                        } else {
+                            format!("{} replies", thread.len())
+                        }))
+                        .child(div().text_color(theme.muted_foreground).child(format!("last {} ago", ago(last, now))))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ch.thread = Some(id.clone());
+                            cx.notify();
+                        })),
+                )
+            });
+            body.push(self.post_row(company, post, ix, open, &known, footer, theme, cx));
+        }
+        if body.is_empty() {
+            body.push(quiet("No messages yet. @-mention a worker to hand them work.", theme));
+        }
+        let reading = self.reading_line(company, name, None, theme);
+        let main = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(
+                ScrollArea::new("ch-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex().flex_col().gap_3().px_6().py_4().children(body)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_6()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(reading)
+                    .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
+                    .child(self.channel_composer(company, false, &format!("Message #{}", item.name), theme, cx)),
+            );
+        let panel = self.ch.thread.clone().and_then(|root| {
+            let first = posts.iter().find(|post| post.id == root)?;
+            Some(self.thread_panel(company, item, first, &replies(&root), &known, theme, cx))
+        });
+        div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
+    }
+
+    /// Runs the skill `note` names with Claude Code, off the UI thread. Its answer lands in your
+    /// notes; a failure is shown under the note with Try again. With only Codex the note stays a
+    /// plain note and says why (Codex can't yet be held to the company folder).
+    fn run_note_skill(&mut self, note: Post, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let (company_path, globe) = (company.path.clone(), company.globe.clone());
+        let installed = self.installed_agents();
+        let agent = installed.iter().find(|spec| spec.id == "claude").cloned();
+        let id = note.id.clone();
+        let Some(agent) = agent else {
+            if installed.iter().any(|spec| spec.id == "codex") {
+                self.ch.notice = Some(format!("{}.", loomfox_core::notes_skill::CODEX_LATER));
+            } else {
+                self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code; install it in Settings › Agents".into()));
+            }
+            cx.notify();
+            return;
+        };
+        let scratch = loomfox_core::hire::scratch_dir(&crate::ui_state::state_dir().unwrap_or_else(std::env::temp_dir));
+        self.ch.skill_runs.insert(id.clone(), SkillRun::Running);
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let (program, path) = crate::shell::pages::hire_page::agent_program(&agent.command)?;
+            let runner = loomfox_core::notes_skill::Agent { id: &agent.id, program: &program, path: &path };
+            loomfox_core::notes_skill::run(&company_path, &globe, &note, &runner, &scratch, crate::shell::pages::hire_page::DRAFT_TIMEOUT)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(_) => {
+                        this.ch.skill_runs.remove(&id);
+                    },
+                    Err(error) => {
+                        let short: String = error.lines().next().unwrap_or_default().chars().take(160).collect();
+                        this.ch.skill_runs.insert(id.clone(), SkillRun::Failed(short.trim_end_matches('.').to_string()));
+                    },
+                }
+                this.load_channel(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The Direct section's row for your notes.
+    pub(in crate::shell) fn notes_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let selected = self.co.page == Page::Notes;
+        probed(
+            "co-notes",
+            div()
+                .id("co-notes")
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
+                .hover(|this| this.bg(theme.accent))
+                .child(self.user_avatar(18.0, theme))
+                .child(div().truncate().child("You"))
+                .child(div().text_xs().text_color(theme.muted_foreground).child("notes"))
+                .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
+        )
+    }
+
+    /// Your notes: what you wrote, by day, each with who it went to and Send to #….
+    pub(in crate::shell) fn notes_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let now = loomfox_core::time::now_secs();
+        let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == NOTES).map(|data| data.posts.as_slice()).unwrap_or(&[]);
+        let known: Vec<String> = company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
+        let header = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap_2()
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("You"))
+                    .child(div().text_color(theme.muted_foreground).child("· notes")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("Only you see this. A worker you @-mention gets the note as a message; no one else is called."),
+            );
+        let mut body: Vec<AnyElement> = Vec::new();
+        let mut last_day = String::new();
+        for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.thread.is_none()) {
+            let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
+            let day = crate::shell::organisms::home_work::day_word(when, now);
+            if day != last_day {
+                body.push(
+                    div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(capitalize(&day)).into_any_element(),
+                );
+                last_day = day;
+            }
+            let sent_to: Vec<String> = post
+                .mentions
+                .iter()
+                .map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone()))
+                .collect();
+            let mut menu = DropdownMenu::new(("nt-send-menu", ix), self.ch.send_menu == Some(ix))
+                .width(px(220.0))
+                .trigger(probed(
+                    format!("nt-send-{ix}"),
+                    div()
+                        .id(("nt-send", ix))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .hover(|this| this.text_color(theme.foreground))
+                        .child("Send to a channel")
+                        .child(icon(CHEVRON_DOWN).size(px(11.0))),
+                ))
+                .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
+                    this.ch.send_menu = open.then_some(ix);
+                    cx.notify();
+                }));
+            for item in &company.channels {
+                let (name, text) = (item.name.clone(), post.text.clone());
+                menu = menu.item(MenuItem::new(format!("# {}", item.name)).on_select(cx.listener(move |this, _, _, cx| {
+                    this.ch.send_menu = None;
+                    this.post_text(name.clone(), text.clone(), None, None, cx);
+                })));
+            }
+            let skill_name = loomfox_core::notes_skill::parse(&post.text).map(|(name, _)| name.to_string());
+            let answers: Vec<AnyElement> = posts
+                .iter()
+                .filter(|answer| answer.thread.as_deref() == Some(post.id.as_str()) && answer.by.starts_with(loomfox_core::notes_skill::BY))
+                .map(|answer| {
+                    let mut line = format!("{} · your skill · ran on this machine", answer.by_name);
+                    if let Some(micros) = answer.usd_micros {
+                        line.push_str(&format!(" · {}", crate::shell::templates::companies::dollars(micros as f64 / 1_000_000.0)));
+                    }
+                    div()
+                        .mt_2()
+                        .pl_3()
+                        .border_l_2()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(line))
+                        .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
+                        .into_any_element()
+                })
+                .collect();
+            let state = self.ch.skill_runs.get(&post.id).cloned().zip(skill_name.clone()).map(|(run, name)| match run {
+                SkillRun::Running => probed(
+                    format!("nt-running-{ix}"),
+                    div().mt_1().text_xs().text_color(theme.muted_foreground).child(format!("running /{name}…")),
+                ),
+                SkillRun::Failed(why) => {
+                    let note = post.clone();
+                    div()
+                        .mt_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(probed(
+                            format!("nt-failed-{ix}"),
+                            div().text_xs().text_color(brand::fox_orange()).child(format!("/{name} didn't finish: {why}")),
+                        ))
+                        .child(probed(
+                            format!("nt-retry-{ix}"),
+                            Button::new(("nt-retry", ix), "Try again").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if !this.ch.skill_runs.values().any(|run| *run == SkillRun::Running) {
+                                        this.run_note_skill(note.clone(), cx);
+                                    }
+                                }),
+                            ),
+                        ))
+                        .into_any_element()
+                },
+            });
+            let footer = div()
+                .flex()
+                .flex_col()
+                .children(answers)
+                .children(state)
+                .child(
+                    div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .mt_1()
+                .children((!sent_to.is_empty()).then(|| {
+                    div().text_xs().text_color(theme.muted_foreground).child(format!("{} got this as a message", sent_to.join(", ")))
+                }))
+                .when(!company.channels.is_empty(), |this| this.child(menu)),
+                )
+                .into_any_element();
+            body.push(self.post_row(company, post, ix, false, &known, Some(footer), theme, cx));
+        }
+        if body.is_empty() {
+            body.push(quiet("Nothing here yet. Write a note for later, or @ a worker to send it on.", theme));
+        }
+        div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child(div().flex().flex_col().gap_3().px_6().py_4().children(body)))
+            .child(
+                div()
+                    .flex_none()
+                    .px_6()
+                    .pb_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
+                    .child(self.channel_composer(company, false, "Write a note · / for your skills · @ to send to a worker", theme, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// "Fern is reading the thread…" for workers woken in `channel` (in `thread`, when given).
+    fn reading_line(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme) -> Option<AnyElement> {
+        let names: Vec<String> = self
+            .ch
+            .reading
+            .iter()
+            .filter(|item| item.channel == channel && thread.is_none_or(|thread| item.thread == thread))
+            .map(|item| company.profile(&item.worker).map(|fox| fox.name.clone()).unwrap_or_else(|| item.worker.clone()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let who = match names.as_slice() {
+            [one] => format!("{one} is"),
+            many => format!("{} are", many.join(", ")),
+        };
+        Some(probed(
+            "ch-reading",
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(div().size(px(6.0)).rounded_full().bg(brand::fox_orange()))
+                .child(format!("{who} reading the thread…")),
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn post_row(
+        &self,
+        company: &CompanyView,
+        post: &Post,
+        ix: usize,
+        open: bool,
+        known: &[String],
+        footer: Option<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
+        if post.by == channel::LOOMFOX {
+            return div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pl(px(40.0))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(div().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
+                .child(format!("{} · {}", post.text, clock(when)))
+                .into_any_element();
+        }
+        let you = post.by == GOD;
+        let fox = company.profile(&post.by);
+        let name = if you {
+            self.user_label()
+        } else {
+            fox.map(|fox| fox.name.clone()).unwrap_or_else(|| if post.by_name.is_empty() { post.by.clone() } else { post.by_name.clone() })
+        };
+        let face = if you { self.user_avatar(28.0, theme) } else { crate::shell::molecules::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 28.0) };
+        let text: SharedString = post.text.clone().into();
+        let highlights = mention_ranges(&post.text, known)
+            .into_iter()
+            .map(|range| (range, HighlightStyle { color: Some(brand::fox_orange()), ..Default::default() }));
+        let id = post.id.clone();
+        div()
+            .id(("ch-post", ix))
+            .flex()
+            .items_start()
+            .gap_3()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .when(open, |this| this.bg(brand::panel_raised()))
+            .child(face)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
+                            .when(!you, |this| {
+                                this.child(div().text_xs().px_1().rounded_sm().border_1().border_color(theme.border).text_color(theme.muted_foreground).child("AI"))
+                            })
+                            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(when))),
+                    )
+                    .child(div().text_sm().line_height(px(21.0)).child(StyledText::new(text).with_highlights(highlights)))
+                    .children(footer),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.ch.thread = Some(id.clone());
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn thread_panel(
+        &self,
+        company: &CompanyView,
+        item: &Channel,
+        first: &Post,
+        replies: &[&Post],
+        known: &[String],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows = vec![self.post_row(company, first, 10_000, false, known, None, theme, cx)];
+        if !replies.is_empty() {
+            rows.push(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if replies.len() == 1 { "1 reply".to_string() } else { format!("{} replies", replies.len()) })
+                    .into_any_element(),
+            );
+        }
+        for (n, reply) in replies.iter().enumerate() {
+            rows.push(self.post_row(company, reply, 10_001 + n, false, known, None, theme, cx));
+        }
+        div()
+            .flex_none()
+            .w(px(360.0))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(theme.border)
+            .bg(brand::panel())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child("Thread"))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("# {}", item.name))),
+                    )
+                    .child(probed(
+                        "ch-thread-close",
+                        Button::new("ch-thread-close", "Close").variant(ButtonVariant::Ghost).size(ButtonSize::Xs).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.ch.thread = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            )
+            .child(ScrollArea::new("ch-thread-scroll").flex_1().min_h_0().child(div().flex().flex_col().gap_3().px_3().py_3().children(rows)))
+            .child(
+                div()
+                    .flex_none()
+                    .px_3()
+                    .pb_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .children(self.reading_line(company, &item.name, Some(&first.id), theme))
+                    .child(self.channel_composer(company, true, "Reply in the thread", theme, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The box you write in, with the @ picker above it while an @word is being typed.
+    fn channel_composer(&self, company: &CompanyView, in_thread: bool, placeholder: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let notes = self.shown_key().as_deref() == Some(NOTES);
+        let input = if in_thread { self.ch.reply.clone() } else { self.ch.composer.clone() };
+        input.update(cx, |input, cx| input.set_placeholder(placeholder.to_string(), cx));
+        let text = input.read(cx).text().to_string();
+        let place = if in_thread { "ch-thread" } else { "ch" };
+        let picker = trailing_mention(&text).map(|(at, word)| {
+            let word = word.to_lowercase();
+            let mut choices: Vec<(String, String, String)> = company
+                .profiles
+                .iter()
+                .filter(|fox| !fox.pending)
+                .filter(|fox| fox.id.to_lowercase().starts_with(&word) || fox.name.to_lowercase().starts_with(&word))
+                .map(|fox| (fox.id.clone(), fox.name.clone(), fox.role.clone().unwrap_or_default()))
+                .collect();
+            if !notes && "channel".starts_with(&word) {
+                choices.push(("channel".into(), "@channel".into(), "every member".into()));
+            }
+            let rows = choices.into_iter().take(6).enumerate().map(|(ix, (id, label, role))| {
+                let input = input.clone();
+                let head = text[..at].to_string();
+                probed(
+                    format!("{place}-pick-{ix}"),
+                    div()
+                        .id((if in_thread { "ch-thread-pick" } else { "ch-pick" }, ix))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.accent))
+                        .child(div().text_sm().child(label))
+                        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(role))
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            // The id: always what a mention resolves to, even for a two-word name.
+                            let text = format!("{head}@{id} ");
+                            input.update(cx, |input, cx| input.set_text(text, window, cx));
+                            let handle = input.focus_handle(cx);
+                            window.focus(&handle, cx);
+                        })),
+                )
+            });
+            div()
+                .flex()
+                .flex_col()
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(brand::panel_raised())
+                .children(rows)
+                .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(if notes { "They get your note as a message" } else { "A worker you @-mention starts on it" }))
+        });
+        let slash = (notes && picker.is_none())
+            .then(|| text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace)))
+            .flatten()
+            .map(|word| {
+                let rows = self.ch.skills.iter().filter(|(name, _)| name.starts_with(word)).take(8).enumerate().map(|(ix, (name, description))| {
+                    let input = input.clone();
+                    let name = name.clone();
+                    probed(
+                        format!("nt-skill-{ix}"),
+                        div()
+                            .id(("nt-skill", ix))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.accent))
+                            .child(div().text_sm().font_family(self.mono.clone()).child(format!("/{name}")))
+                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(description.clone()))
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                input.update(cx, |input, cx| input.set_text(format!("/{name} "), window, cx));
+                                let handle = input.focus_handle(cx);
+                                window.focus(&handle, cx);
+                            })),
+                    )
+                });
+                let rows: Vec<AnyElement> = rows.collect();
+                let folder = company.globe.join("skills");
+                let shown = match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+                    Some(home) if folder.starts_with(&home) => format!("~/{}", folder.strip_prefix(&home).unwrap_or(&folder).display()),
+                    _ => folder.display().to_string(),
+                };
+                probed(
+                    "nt-skills",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .p_1()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(brand::panel_raised())
+                        .child(div().px_2().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Your skills"))
+                        .when(rows.is_empty(), |this| {
+                            this.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("No skill by that name"))
+                        })
+                        .children(rows)
+                        .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your agent"))),
+                )
+            });
+        let id: &'static str = if in_thread { "ch-thread-send" } else { "ch-send" };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .children(picker)
+            .children(slash)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py_2()
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel_raised())
+                    .child(probed(format!("{place}-text"), input))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes { "@ a worker to send them this note" } else { "@ a worker to hand them work" }))
+                            .child(div().flex_1())
+                            .child(probed(
+                                id,
+                                crate::shell::pages::onboarding::pill_button(
+                                    id,
+                                    match (self.ch.sending, notes) {
+                                        (true, _) => "Sending…".into(),
+                                        (false, true) => "Save".into(),
+                                        (false, false) => "Send".into(),
+                                    },
+                                    false,
+                                    cx.listener(move |this, _, _, cx| this.send_channel_post(in_thread, cx)),
+                                ),
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+/// What New channel will name the channel, as typed so far.
+pub(in crate::shell) fn clean_preview(text: &str) -> String {
+    channel::clean_name(text)
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_follows_the_word_being_typed() {
+        assert_eq!(trailing_mention("hey @fe"), Some((4, "fe")));
+        assert_eq!(trailing_mention("@"), Some((0, "")));
+        assert_eq!(trailing_mention("mail me@home"), None, "an address isn't a mention");
+        assert_eq!(trailing_mention("@fern done"), None, "the word was finished");
+        assert_eq!(trailing_mention("no at"), None);
+    }
+
+    #[test]
+    fn only_mentions_of_someone_known_are_highlighted() {
+        let known = vec!["fern".to_string(), "Kit Tanaka".to_string(), "kit".to_string()];
+        let text = "@Fern and @kit, ask @nobody or mail a@b; @channel @you";
+        let found: Vec<&str> = mention_ranges(text, &known).into_iter().map(|range| &text[range]).collect();
+        assert_eq!(found, ["@Fern", "@kit", "@channel", "@you"]);
+        // What the picker inserts is a worker's id, which the core resolver calls.
+        let ids: Vec<&str> = mention_ranges("@kit ", &known).into_iter().map(|range| &"@kit "[range]).collect();
+        assert_eq!(ids, ["@kit"]);
+    }
+}
