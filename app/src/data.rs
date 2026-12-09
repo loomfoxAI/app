@@ -292,6 +292,8 @@ pub struct TaskRow {
     pub updated: String,
     /// Its pull request on GitHub, by number.
     pub pr: Option<u32>,
+    /// Archived: off the board (shown with the project's "Show archived"), its folder gone.
+    pub archived: bool,
 }
 
 impl CompanyView {
@@ -440,6 +442,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                         legacy: item.legacy,
                         updated: item.updated,
                         pr: item.pr,
+                        archived: item.archived,
                     }),
                 });
             }

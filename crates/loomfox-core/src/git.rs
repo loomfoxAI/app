@@ -1159,6 +1159,11 @@ pub fn delete_branch(repo: &Path, branch: &str) -> Result<(), String> {
     git(repo, &["branch", "-q", "-D", branch]).map(|_| ())
 }
 
+/// Deletes the local branch `branch` only if git sees it merged (`git branch -d`).
+pub fn delete_merged_branch(repo: &Path, branch: &str) -> Result<(), String> {
+    git(repo, &["branch", "-q", "-d", branch]).map(|_| ())
+}
+
 /// One file's changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDiff {

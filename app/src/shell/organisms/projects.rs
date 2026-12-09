@@ -14,7 +14,7 @@ use crate::shell::organisms::tasks::{SourceChoice, error_box, icon_button};
 use crate::tokens::brand;
 use crate::data::{self, ProjectView};
 use crate::tokens::icons::{
-    CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GALLERY_VERTICAL_END, GLOBE, LAYERS, PALETTE, PLUS,
+    ARCHIVE, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GALLERY_VERTICAL_END, GLOBE, LAYERS, PALETTE, PLUS,
     SLIDERS_HORIZONTAL, TRASH_2, icon,
 };
 use crate::tokens::theme::Theme;
@@ -488,6 +488,8 @@ impl Shell {
         let ui = self.company_ui();
         let hiding_outside = ui.hide_outside.contains(&id);
         let has_outside = self.has_outside_worktrees(ix);
+        let showing_archived = ui.show_archived.contains(&id);
+        let archived = self.archived_count(ix);
         let groups: Vec<String> = ui.groups.iter().map(|group| group.name.clone()).collect();
         let in_group = ui.group_of(&id);
         let close = |this: &mut Shell| this.projects.menu = None;
@@ -528,6 +530,27 @@ impl Shell {
                                 move |ui| {
                                     if !ui.hide_outside.remove(&id) {
                                         ui.hide_outside.insert(id);
+                                    }
+                                },
+                                cx,
+                            );
+                        }
+                    })),
+            )
+            .item(
+                MenuItem::new(if archived > 0 { format!("Show archived ({archived})") } else { "Show archived".into() })
+                    .icon_svg(ARCHIVE)
+                    .checked(showing_archived)
+                    .disabled(archived == 0 && !showing_archived)
+                    .on_select(cx.listener({
+                        let id = id.clone();
+                        move |this, _, _, cx| {
+                            close(this);
+                            let id = id.clone();
+                            this.update_company_ui(
+                                move |ui| {
+                                    if !ui.show_archived.remove(&id) {
+                                        ui.show_archived.insert(id);
                                     }
                                 },
                                 cx,
@@ -1029,6 +1052,7 @@ mod tests {
                 legacy: false,
                 updated: updated.into(),
                 pr: None,
+                archived: false,
             }),
         }
     }

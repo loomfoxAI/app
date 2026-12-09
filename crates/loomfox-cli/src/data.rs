@@ -537,6 +537,7 @@ pub fn task_json(here: &Here, task: &Task) -> Value {
         "merged_commit": task.merged_commit,
         "pr": task.pr,
         "legacy": task.legacy,
+        "archived": task.archived,
         "blocked": task.blocked.as_ref().map(|blocked| json!({ "by": blocked.by, "reason": blocked.reason })),
         "body": task.body,
     })
@@ -549,7 +550,8 @@ fn task_table(here: &Here, tasks: &[Task]) -> String {
     let mut text = String::new();
     for task in tasks {
         let who = task.fox.as_deref().map(|fox| here.fox_name(fox)).unwrap_or_else(|| "you".into());
-        text.push_str(&format!("{:>4}  {:<8} {:<44} {who}\n", task.key, task.status.label(), clip(&task.title, 44)));
+        let archived = if task.archived { "  (archived)" } else { "" };
+        text.push_str(&format!("{:>4}  {:<8} {:<44} {who}{archived}\n", task.key, task.status.label(), clip(&task.title, 44)));
     }
     text
 }
@@ -602,7 +604,7 @@ pub fn find_task(here: &Here, project: Option<&str>, key: &str) -> Result<(Proje
 fn task_error(task: &Task, error: TaskError) -> Fail {
     match error {
         TaskError::Dirty(files) => format!(
-            "Task {} has uncommitted changes: {}. Commit them, or run again with --commit-all (merge) or --force (discard).",
+            "Task {} has uncommitted changes: {}. Commit them, or run again with --commit-all (merge) or --force (discard, archive).",
             task.key,
             files.join(", ")
         )
@@ -614,6 +616,15 @@ fn task_error(task: &Task, error: TaskError) -> Fail {
             task.dir.display()
         )
         .into(),
+        TaskError::Unmerged { branch, commits, dirty } => {
+            let dirty = if dirty.is_empty() { String::new() } else { format!(", and uncommitted changes in {}", dirty.join(", ")) };
+            let s = if commits == 1 { "" } else { "s" };
+            format!(
+                "Task {}'s branch {branch} has {commits} commit{s} its base doesn't{dirty}. Run again with --force to throw them away (git branch -D), or archive it to keep the branch.",
+                task.key
+            )
+            .into()
+        },
         TaskError::Message(message) => message.into(),
     }
 }
@@ -670,7 +681,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
     let here = context::company(global)?;
     let ids = here.fox_ids();
     match command {
-        TaskCommand::List { project, status, fox } => {
+        TaskCommand::List { project, status, fox, archived } => {
             let projects = match project {
                 Some(project) => vec![here.project(&project)?],
                 None => here.company.projects(),
@@ -688,6 +699,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
                         None => task.status != TaskStatus::Discarded,
                     })
                     .filter(|task| fox.is_none() || task.fox == fox)
+                    .filter(|task| archived || !task.archived)
                     .collect();
                 if tasks.is_empty() {
                     continue;
@@ -898,6 +910,20 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             value["pull_request"] = pr_json(&pr);
             let done = if was != item.status { format!("\nIt merged on GitHub: task {} is Done.", item.key) } else { String::new() };
             Ok(Out::new(format!("Task {}: {}\n{}{done}", item.key, pr.summary(), pr.url), value))
+        },
+        TaskCommand::Archive { task, force, project } => {
+            let (project, item) = find_task(&here, project.as_deref(), &task)?;
+            let dir = item.dir.real_path().unwrap_or_else(|_| item.dir.clone());
+            let put = task::archive(&project, &item, force).map_err(|error| task_error(&item, error))?;
+            let ended = crate::agent::end_sessions_in(&dir);
+            let kept = put.branch.as_deref().map(|branch| format!(" Its branch {branch} is kept.")).unwrap_or_default();
+            Ok(Out::new(format!("Archived task {}: {}.{kept}{}", put.key, put.title, ended_note(ended)), task_json(&here, &put)))
+        },
+        TaskCommand::Unarchive { task, project } => {
+            let (project, item) = find_task(&here, project.as_deref(), &task)?;
+            let back = task::unarchive(&project, &item)?;
+            let folder = if back.started() { format!(", in {}", back.dir.display()) } else { String::new() };
+            Ok(Out::new(format!("Unarchived task {}: {}{folder}.", back.key, back.title), task_json(&here, &back)))
         },
         TaskCommand::Discard { task, force, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;

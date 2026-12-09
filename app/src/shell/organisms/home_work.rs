@@ -90,7 +90,7 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
         .iter()
         .filter_map(|row| {
             let task = row.task.as_ref()?;
-            if task.status == TaskStatus::Discarded {
+            if task.status == TaskStatus::Discarded || task.archived {
                 return None;
             }
             let project = company.projects.get(row.project).map(|project| project.id.as_str()).unwrap_or_default();

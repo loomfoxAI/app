@@ -111,6 +111,9 @@ pub(in crate::shell) struct DiscardForm {
     pub path: PathBuf,
     /// Uncommitted files, once a discard was refused for them; the next confirm forces.
     pub dirty: Vec<String>,
+    /// The branch and how many of its commits its base doesn't have, once a discard was refused
+    /// for them; the next confirm deletes it anyway (`git branch -D`).
+    pub unmerged: Option<(String, usize)>,
     pub busy: bool,
     pub error: Option<String>,
 }
@@ -207,7 +210,7 @@ impl TaskUi {
                 busy: false,
                 error: None,
             },
-            discard: DiscardForm { open: false, path: PathBuf::new(), dirty: Vec::new(), busy: false, error: None },
+            discard: DiscardForm { open: false, path: PathBuf::new(), dirty: Vec::new(), unmerged: None, busy: false, error: None },
             status_open: false,
             more_open: false,
             done_open: HashSet::new(),
@@ -288,6 +291,9 @@ pub(in crate::shell) fn group_label(label: String, theme: &Theme) -> Div {
 /// "↑2 · 3 changed", "clean", or why there is no git line.
 pub(in crate::shell) fn git_line(shell: &Shell, row: &WorktreeRow) -> String {
     let task = row.task.as_ref();
+    if task.is_some_and(|task| task.archived) {
+        return "archived · branch kept".into();
+    }
     if !row.exists {
         return match task.map(|task| task.status) {
             Some(TaskStatus::Done) => "merged".into(),
@@ -466,6 +472,7 @@ impl Shell {
             return Vec::new();
         }
         let hide_outside = ui.hide_outside.contains(&project_view.id);
+        let show_archived = ui.show_archived.contains(&project_view.id);
         let view = self.view_options();
         // The view's filters: only one fox's tasks, and without the work from before tasks.
         let rows: Vec<(usize, &WorktreeRow)> = company
@@ -477,6 +484,9 @@ impl Shell {
             .filter(|(_, row)| !row.task.as_ref().is_some_and(|task| view.hide_legacy && task.legacy))
             .filter(|(_, row)| !(hide_outside && made_outside(row)))
             .collect();
+        // Archived tasks only in their own group at the end, and only when asked for.
+        let (archived, rows): (Vec<_>, Vec<_>) =
+            rows.into_iter().partition(|(_, row)| row.task.as_ref().is_some_and(|task| task.archived));
         // Keyed, so a task whose status changes slides to its new group (see `list_motion`).
         let mut out: Vec<(String, AnyElement)> = Vec::new();
         out.extend(self.project_main_row(project, theme, cx).into_iter().map(|row| ("main".to_string(), row)));
@@ -577,9 +587,22 @@ impl Shell {
                 }
             }
         }
+        if show_archived && !archived.is_empty() {
+            out.push(("group-archived".to_string(), group_label(format!("Archived · {}", archived.len()), theme).into_any_element()));
+            for (ix, row) in &archived {
+                out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
+            }
+        }
         // The sidebar's own gap, between these rows too.
         let list = format!("project-rows-{}-{}", company.path.display(), project_view.id);
         vec![crate::shell::atoms::list_motion::motion_list_gap(&list, out, 4.0, cx)]
+    }
+
+    /// How many of project `project`'s tasks are archived (for its menu's Show archived).
+    pub(in crate::shell) fn archived_count(&self, project: usize) -> usize {
+        self.company_view().map_or(0, |company| {
+            company.rows.iter().filter(|row| row.project == project && row.task.as_ref().is_some_and(|task| task.archived)).count()
+        })
     }
 
     /// Whether project `project` has worktrees made outside Loomfox (for its menu's toggle).
@@ -1208,6 +1231,63 @@ impl Shell {
         .detach();
     }
 
+    /// Archive: the task's folder goes (refused while it has uncommitted changes) and its tabs
+    /// close; the branch stays, and the task leaves the board.
+    fn archive_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, row, foxes)) = self.task_parts(&path) else { return };
+        let Some(key) = row.task.map(|task| task.key) else { return };
+        let root = self.root.clone();
+        self.tasks.error = None;
+        self.tasks.more_open = false;
+        cx.notify();
+        let job = cx.background_executor().spawn(async move {
+            let item = task::get(&project, &foxes, &key).map_err(TaskError::Message)?;
+            task::archive(&project, &item, false)?;
+            let companies = data::load(root);
+            let git = data::statuses(&companies);
+            Ok::<_, TaskError>((companies, git))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok((companies, git)) => {
+                        if let Some(set) = this.tab_sets.remove(&path) {
+                            for tab in set.panes.into_values().flat_map(|pane| pane.tabs) {
+                                if let Some(view) = tab.terminal() {
+                                    view.update(cx, |view, _| view.close());
+                                }
+                            }
+                        }
+                        this.apply(companies, git, cx);
+                        let first = this.rows().first().map(|row| row.path.clone());
+                        this.select_worktree(first, window, cx);
+                    },
+                    Err(TaskError::Dirty(files)) => {
+                        this.tasks.error = Some(format!(
+                            "Commit or discard its uncommitted changes before archiving: {}.",
+                            files.join(", ")
+                        ))
+                    },
+                    Err(error) => this.tasks.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Unarchive: back on the board, its folder made again from its branch (with the
+    /// project's setup, as for a new one).
+    fn unarchive_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, _, _)) = self.task_parts(&path) else { return };
+        self.task_action_then(path, window, cx, task::unarchive, move |this, done, cx| {
+            if done.started() {
+                this.tasks.error = this.run_worktree_setup(&project, done, cx);
+            }
+        });
+    }
+
     fn start_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Only a worktree made now gets the project's setup, not one already there.
         let Some((project, row, _)) = self.task_parts(&path) else { return };
@@ -1272,7 +1352,7 @@ impl Shell {
 
     pub(in crate::shell) fn open_discard(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.tasks.more_open = false;
-        self.tasks.discard = DiscardForm { open: true, path, dirty: Vec::new(), busy: false, error: None };
+        self.tasks.discard = DiscardForm { open: true, path, dirty: Vec::new(), unmerged: None, busy: false, error: None };
         cx.notify();
     }
 
@@ -1280,7 +1360,7 @@ impl Shell {
     /// again with those files shown.
     fn confirm_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.tasks.discard.path.clone();
-        let force = !self.tasks.discard.dirty.is_empty();
+        let force = !self.tasks.discard.dirty.is_empty() || self.tasks.discard.unmerged.is_some();
         let Some((project, row, foxes)) = self.task_parts(&path) else { return };
         let Some(key) = row.task.map(|task| task.key) else { return };
         let root = self.root.clone();
@@ -1314,6 +1394,10 @@ impl Shell {
                         this.select_worktree(first, window, cx);
                     },
                     Err(TaskError::Dirty(files)) => this.tasks.discard.dirty = files,
+                    Err(TaskError::Unmerged { branch, commits, dirty }) => {
+                        this.tasks.discard.unmerged = Some((branch, commits));
+                        this.tasks.discard.dirty = dirty;
+                    },
                     Err(error) => this.tasks.discard.error = Some(error.to_string()),
                 }
                 cx.notify();
@@ -1752,13 +1836,14 @@ impl Shell {
             .side(Side::Bottom)
             .align(Align::End)
             .width(px(180.0))
-            .trigger(
+            .trigger(crate::shell::pages::onboarding::probed(
+                "task-more",
                 Button::new("task-more-trigger", "")
                     .variant(ButtonVariant::Ghost)
                     .size(ButtonSize::Sm)
                     .icon_only()
                     .leading(icon(ELLIPSIS).size(px(14.0)).text_color(theme.foreground)),
-            )
+            ))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.tasks.more_open = *open;
                 cx.notify();
@@ -1773,6 +1858,13 @@ impl Shell {
                 }),
             ));
         }
+        if started && !task.legacy {
+            let path = path.clone();
+            more = more.item(
+                MenuItem::new("Archive")
+                    .on_select(cx.listener(move |this, _, window, cx| this.archive_task(path.clone(), window, cx))),
+            );
+        }
         {
             let path = path.clone();
             more = more.item(
@@ -1780,7 +1872,7 @@ impl Shell {
                     .on_select(cx.listener(move |this, _, _, cx| this.open_discard(path.clone(), cx))),
             );
         }
-        let active = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded);
+        let active = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded) && !task.archived;
         let buttons = div()
             .flex()
             .items_center()
@@ -1796,6 +1888,15 @@ impl Shell {
                             this.move_task(path.clone(), TaskStatus::Review, window, cx)
                         })),
                 )
+            })
+            .when(task.archived, |this| {
+                let path = path.clone();
+                this.child(crate::shell::pages::onboarding::probed(
+                    "task-unarchive",
+                    Button::new("task-unarchive", "Unarchive")
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(move |this, _, window, cx| this.unarchive_task(path.clone(), window, cx))),
+                ))
             })
             .when(active && !started, |this| {
                 let path = path.clone();
@@ -2209,16 +2310,24 @@ impl Shell {
         let task = row.and_then(|row| row.task.as_ref());
         let title = task.map(|task| task.title.clone()).unwrap_or_default();
         let what = match task.and_then(|task| task.branch.clone()).filter(|_| row.is_some_and(|row| row.exists)) {
-            Some(branch) => format!("Its folder and the branch {branch} are deleted, with any commits not merged."),
+            Some(branch) => format!("Its folder and the branch {branch} are deleted. To keep the branch, archive it instead."),
             None => "It moves out of the list; nothing else changes.".into(),
         };
-        let forcing = !form.dirty.is_empty();
+        let forcing = !form.dirty.is_empty() || form.unmerged.is_some();
         let body = div()
             .flex()
             .flex_col()
             .gap_3()
             .child(div().text_sm().text_color(theme.muted_foreground).child(what))
-            .when(forcing, |this| {
+            .when_some(form.unmerged.clone(), |this, (branch, commits)| {
+                let s = if commits == 1 { "" } else { "s" };
+                // A plain div wraps; a Label keeps to one line.
+                this.child(div().text_sm().font_weight(FontWeight::MEDIUM).child(format!(
+                    "{branch} has {commits} commit{s} its base doesn't. Discard anyway deletes {} too (git branch -D).",
+                    if commits == 1 { "it" } else { "them" }
+                )))
+            })
+            .when(!form.dirty.is_empty(), |this| {
                 this.child(Label::new(format!("{} uncommitted, lost too:", form.dirty.len()))).child(
                     div()
                         .flex()
@@ -2298,6 +2407,7 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
         dir: row.path.clone(),
         file: None,
         legacy: info.legacy,
+        archived: info.archived,
     }
 }
 

@@ -222,6 +222,8 @@ fn agent_context_is_json_covering_every_command() {
         "cleanup run",
         "task ready",
         "task pr",
+        "task archive",
+        "task unarchive",
         "goal list",
         "goal create",
         "goal done",
@@ -237,7 +239,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 66, "a command was added: list it above too");
+    assert_eq!(commands.len(), 68, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -572,6 +574,34 @@ fn tasks_from_creation_to_merge_and_discard() {
     assert_eq!(env.json(&["task", "discard", "2", "--force"])["status"], "discarded");
     assert!(!second.exists());
     assert_eq!(git(&repo, &["branch", "--list", "task/*"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn task_archive_keeps_the_branch_and_discard_asks_before_unmerged_commits_go() {
+    let env = Env::new();
+    env.booking();
+    env.ok(&["task", "create", "--project", "booking", "--title", "Shelf it", "--start"]);
+    let folder = PathBuf::from(env.json(&["task", "show", "1"])["folder"].as_str().unwrap().to_string());
+    std::fs::write(folder.join("shelf.md"), "kept\n").unwrap();
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "Shelf"]);
+    let repo = env.company().join("projects/booking/repo");
+
+    let put = env.ok(&["task", "archive", "1"]);
+    assert!(put.contains("Archived task 1: Shelf it. Its branch task/1-shelf-it is kept."), "{put}");
+    assert!(!folder.exists() && git(&repo, &["branch", "--list"]).contains("task/1-shelf-it"));
+    assert!(!env.ok(&["task", "list"]).contains("Shelf it"));
+    assert!(env.ok(&["task", "list", "--archived"]).contains("(archived)"));
+    assert_eq!(env.json(&["task", "show", "1"])["archived"], true);
+    assert!(env.ok(&["task", "unarchive", "1"]).starts_with("Unarchived task 1: Shelf it, in "));
+    assert!(folder.join("shelf.md").is_file());
+
+    let refused = env.fails(&["task", "discard", "1"], 1);
+    assert!(refused.contains("branch task/1-shelf-it has 1 commit its base doesn't") && refused.contains("--force"), "{refused}");
+    assert!(folder.is_dir());
+    assert_eq!(env.json(&["task", "discard", "1", "--force"])["status"], "discarded");
+    assert!(!git(&repo, &["branch", "--list"]).contains("task/1-shelf-it"));
 }
 
 #[cfg(unix)]

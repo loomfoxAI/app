@@ -245,15 +245,18 @@ impl Shell {
         }
         let options = self.view_options();
         let hide_outside = ui.hide_outside.contains(&view.id);
+        let show_archived = ui.show_archived.contains(&view.id);
+        let archived = |row: &WorktreeRow| row.task.as_ref().is_some_and(|task| task.archived);
         let mut rows: Vec<&WorktreeRow> = company
             .rows
             .iter()
-            .filter(|row| row.project == project && row.exists)
+            // Archived ones (no folder) only when the project's menu shows them, last.
+            .filter(|row| row.project == project && (if archived(row) { show_archived } else { row.exists }))
             .filter(|row| (row.task.is_none() && row.fox.is_none()) || crate::shell::organisms::workers::shown(&options, row))
             .filter(|row| !row.task.as_ref().is_some_and(|task| options.hide_legacy && task.legacy))
             .filter(|row| !(hide_outside && crate::shell::organisms::tasks::made_outside(row)))
             .collect();
-        rows.sort_by_key(|row| rank(row));
+        rows.sort_by_key(|row| (archived(row), rank(row)));
         // The first listed project's main card starts open; every other starts folded.
         let first = self.listed_projects().first() == Some(&project);
         rows.into_iter()

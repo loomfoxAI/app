@@ -2051,6 +2051,7 @@ mod tests {
             dir: PathBuf::new(),
             file: None,
             legacy: false,
+            archived: false,
         }
     }
 }

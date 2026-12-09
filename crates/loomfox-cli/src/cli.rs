@@ -424,6 +424,9 @@ pub enum TaskCommand {
         /// Only this worker's (an id).
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
+        /// Archived tasks too.
+        #[arg(long)]
+        archived: bool,
     },
     /// A task: its status, branch, folder and description.
     Show {
@@ -545,12 +548,27 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Drop the task: its folder and branch are deleted.
+    /// Drop the task: its folder and branch are deleted (`git branch -d`).
     Discard {
         task: String,
-        /// Even with uncommitted changes.
+        /// Even with uncommitted changes, or commits its base doesn't have (`git branch -D`).
         #[arg(long)]
         force: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Put the task away: its folder is removed, its branch kept, and it leaves the board.
+    Archive {
+        task: String,
+        /// Even with uncommitted changes (they are lost).
+        #[arg(long)]
+        force: bool,
+        #[arg(long)]
+        project: Option<String>,
+    },
+    /// Bring an archived task back, its folder made again from its branch.
+    Unarchive {
+        task: String,
         #[arg(long)]
         project: Option<String>,
     },

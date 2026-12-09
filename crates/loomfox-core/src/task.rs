@@ -135,6 +135,9 @@ struct Meta {
     started: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     blocked: Option<Blocked>,
+    /// When it was archived: its folder removed, its branch kept, off the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived: Option<String>,
 }
 
 /// What a task waits on, set by hand ("Mark blocked…") or when its worker asks someone.
@@ -190,6 +193,8 @@ pub struct Task {
     pub file: Option<PathBuf>,
     /// A folder from before tasks (listed, or taken over by a task file).
     pub legacy: bool,
+    /// Archived: its folder is gone, its branch kept, and it is off the board ([`archive`]).
+    pub archived: bool,
 }
 
 impl Task {
@@ -206,6 +211,8 @@ pub enum TaskError {
     Dirty(Vec<String>),
     /// These files changed on both the task's branch and its base.
     Conflicts(Vec<String>),
+    /// Its branch has commits its base doesn't (and the folder these uncommitted files).
+    Unmerged { branch: String, commits: usize, dirty: Vec<String> },
     Message(String),
 }
 
@@ -214,6 +221,9 @@ impl std::fmt::Display for TaskError {
         match self {
             Self::Dirty(files) => write!(f, "The task folder has uncommitted changes: {}", files.join(", ")),
             Self::Conflicts(files) => write!(f, "These files changed on both sides: {}", files.join(", ")),
+            Self::Unmerged { branch, commits, .. } => {
+                write!(f, "{branch} has {commits} commit{} not merged", if *commits == 1 { "" } else { "s" })
+            },
             Self::Message(message) => f.write_str(message),
         }
     }
@@ -318,6 +328,7 @@ fn task_from(project: &Project, n: u32, stem: String, meta: Meta, body: String, 
         updated: meta.updated,
         merged_commit: meta.merged_commit,
         pr: meta.pr,
+        archived: meta.archived.is_some(),
         body,
         dir,
         file: Some(file),
@@ -381,6 +392,7 @@ pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> Stri
             dir: tree.path.clone(),
             file: None,
             legacy: true,
+            archived: false,
         });
     }
     tasks
@@ -870,16 +882,39 @@ pub fn merge(project: &Project, task: &Task, commit_all: bool) -> Result<Task, T
     })?)
 }
 
-/// Throws the task's work away: removes its folder and branch (refusing while the folder has
-/// uncommitted changes, unless `force`) and marks it Discarded.
+/// The commits on the task's branch that its base doesn't have; empty when merged, or when
+/// GitHub merged its pull request.
+fn unmerged(repo: &Path, task: &Task) -> Vec<String> {
+    let Some(branch) = task.branch.as_deref().filter(|branch| git::has_branch(repo, branch)) else { return Vec::new() };
+    if task.pr.is_some() && task.merged_commit.is_some() {
+        return Vec::new();
+    }
+    let base = task.base.clone().or_else(|| git::current_branch(repo)).unwrap_or_else(|| "HEAD".into());
+    // In your local branch, or in what it came from (origin/main) already.
+    let mut missing = git::commits_between(repo, merge_target(&base), branch).unwrap_or_default();
+    if !missing.is_empty() && base != merge_target(&base) {
+        missing = git::commits_between(repo, &base, branch).unwrap_or(missing);
+    }
+    missing
+}
+
+/// Throws the task's work away: removes its folder and branch and marks it Discarded. Without
+/// `force` it refuses while the folder has uncommitted changes or the branch has commits its base
+/// doesn't; the branch goes with `git branch -d`, and with `-D` only when forced.
 pub fn discard(project: &Project, task: &Task, force: bool) -> Result<Task, TaskError> {
     if project.kind == ProjectKind::Code {
         let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
-        if task.started() {
-            let dirty = git::dirty_files(&task.dir).unwrap_or_default();
-            if !dirty.is_empty() && !force {
+        let dirty = if task.started() { git::dirty_files(&task.dir).unwrap_or_default() } else { Vec::new() };
+        let missing = unmerged(&repo, task);
+        if !force {
+            if let (false, Some(branch)) = (missing.is_empty(), task.branch.clone()) {
+                return Err(TaskError::Unmerged { branch, commits: missing.len(), dirty });
+            }
+            if !dirty.is_empty() {
                 return Err(TaskError::Dirty(dirty));
             }
+        }
+        if task.started() {
             if git::top_level(&task.dir).is_some() {
                 git::remove_worktree(&repo, &task.dir, force)?;
             } else if force {
@@ -889,10 +924,67 @@ pub fn discard(project: &Project, task: &Task, force: bool) -> Result<Task, Task
             }
         }
         if let Some(branch) = task.branch.as_deref().filter(|branch| git::has_branch(&repo, branch)) {
-            git::delete_branch(&repo, branch)?;
+            // `-d` asks git, which checks against what's checked out (or the branch's upstream);
+            // merged into its base as far as we can tell, `-D` when git looks elsewhere.
+            if force || git::delete_merged_branch(&repo, branch).is_err() {
+                git::delete_branch(&repo, branch)?;
+            }
         }
     }
     Ok(set_status(project, task, TaskStatus::Discarded)?)
+}
+
+/// Archives the task: removes its folder (refusing while it has uncommitted changes, unless
+/// `force`), keeps its branch and status, and takes it off the board until [`unarchive`].
+pub fn archive(project: &Project, task: &Task, force: bool) -> Result<Task, TaskError> {
+    if project.kind == ProjectKind::Code && task.started() && !task.legacy {
+        let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
+        let dirty = git::dirty_files(&task.dir).unwrap_or_default();
+        if !dirty.is_empty() && !force {
+            return Err(TaskError::Dirty(dirty));
+        }
+        if git::top_level(&task.dir).is_none() {
+            return Err(TaskError::Message("That folder isn't a git worktree, so it can't be archived.".into()));
+        }
+        git::remove_worktree(&repo, &task.dir, force)?;
+    }
+    Ok(update(project, task, |meta| meta.archived = Some(time::now()))?)
+}
+
+/// Brings an archived task back on the board, with its folder made again from its branch when
+/// it had one.
+pub fn unarchive(project: &Project, task: &Task) -> Result<Task, String> {
+    let task = get(project, &[], &task.key)?;
+    if project.kind == ProjectKind::Code && !task.started() && !task.legacy {
+        let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
+        match task.branch.as_deref() {
+            Some(branch) if git::has_branch(&repo, branch) => {
+                let sparse = task
+                    .file
+                    .as_deref()
+                    .and_then(crate::read_regular)
+                    .as_deref()
+                    .and_then(parse_file)
+                    .map(|(meta, _)| meta.sparse)
+                    .unwrap_or_default();
+                std::fs::create_dir_all(project.path.join("work")).map_err(|error| error.to_string())?;
+                git::add_branch_worktree(&repo, &task.dir, branch, branch)?;
+                if !sparse.is_empty() {
+                    git::set_sparse(&task.dir, &sparse)?;
+                }
+                for (entry, copied) in crate::worktree_setup::copy_into(project, &task.dir) {
+                    if matches!(copied, crate::worktree_setup::Copy::Refused(_) | crate::worktree_setup::Copy::NotIgnored) {
+                        eprintln!("loomfox: {entry} wasn't copied into {}: {}", task.title, copied.describe());
+                    }
+                }
+            },
+            Some(branch) if task.started_at.is_some() => {
+                return Err(format!("Its branch {branch} is gone, so its folder can't come back."));
+            },
+            _ => {},
+        }
+    }
+    update(project, &task, |meta| meta.archived = None)
 }
 
 #[cfg(test)]
@@ -1177,6 +1269,69 @@ pub(crate) mod tests {
         // A task never started discards too.
         let idle = create(&project, &NewTask { title: "Later".into(), ..NewTask::default() }).unwrap();
         assert_eq!(discard(&project, &idle, false).unwrap().status, TaskStatus::Discarded);
+    }
+
+    #[test]
+    fn discarding_an_unmerged_branch_asks_first_and_a_merged_one_goes_with_dash_d() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let commit = |dir: &Path, file: &str| {
+            write(dir, file, "x\n");
+            git::tests::run(dir, &["add", file]);
+            git::tests::run(dir, &["commit", "-qm", file]);
+        };
+        let task = start(&project, &create(&project, &NewTask { title: "Spike".into(), ..NewTask::default() }).unwrap()).unwrap();
+        commit(&task.dir, "spike.md");
+        write(&task.dir, "scratch.txt", "try this\n");
+        let refused = discard(&project, &task, false);
+        assert_eq!(
+            refused,
+            Err(TaskError::Unmerged { branch: "task/1-spike".into(), commits: 1, dirty: vec!["scratch.txt".into()] })
+        );
+        assert_eq!(refused.unwrap_err().to_string(), "task/1-spike has 1 commit not merged");
+        assert!(task.dir.is_dir() && git::has_branch(&repo, "task/1-spike"), "nothing went");
+        assert_eq!(discard(&project, &task, true).unwrap().status, TaskStatus::Discarded);
+        assert!(!git::has_branch(&repo, "task/1-spike"));
+
+        // Its commits already in main: no question, and the branch goes.
+        let done = start(&project, &create(&project, &NewTask { title: "Done".into(), ..NewTask::default() }).unwrap()).unwrap();
+        commit(&done.dir, "done.md");
+        git::tests::run(&repo, &["merge", "-q", "--no-edit", "task/2-done"]);
+        assert_eq!(discard(&project, &done, false).unwrap().status, TaskStatus::Discarded);
+        assert!(!git::has_branch(&repo, "task/2-done"));
+    }
+
+    #[test]
+    fn archiving_removes_the_folder_keeps_the_branch_and_unarchiving_brings_it_back() {
+        let (_dir, project) = setup();
+        let repo = project.path.join("repo");
+        let task = start(&project, &create(&project, &NewTask { title: "Shelf".into(), ..NewTask::default() }).unwrap()).unwrap();
+        write(&task.dir, "shelf.md", "kept\n");
+        git::tests::run(&task.dir, &["add", "shelf.md"]);
+        git::tests::run(&task.dir, &["commit", "-qm", "Shelf"]);
+        write(&task.dir, "scratch.txt", "x\n");
+        assert_eq!(archive(&project, &task, false), Err(TaskError::Dirty(vec!["scratch.txt".into()])));
+        std::fs::remove_file(task.dir.join("scratch.txt")).unwrap();
+
+        let put = archive(&project, &task, false).unwrap();
+        assert!(put.archived && put.status == TaskStatus::Doing);
+        assert!(!task.dir.exists() && git::has_branch(&repo, "task/1-shelf"));
+        assert!(get(&project, &[], "1").unwrap().archived);
+
+        // Back, from a task as a board row builds it: the same file, the folder from its branch.
+        let back = unarchive(&project, &Task { file: None, ..put.clone() }).unwrap();
+        assert!(!back.archived && back.dir.join("shelf.md").is_file());
+        assert_eq!(git::current_branch(&back.dir).as_deref(), Some("task/1-shelf"));
+        assert_eq!(tasks(&project).len(), 1);
+
+        // Its branch gone: it says so and stays archived.
+        let put = archive(&project, &back, false).unwrap();
+        git::tests::run(&repo, &["branch", "-q", "-D", "task/1-shelf"]);
+        assert_eq!(unarchive(&project, &put).unwrap_err(), "Its branch task/1-shelf is gone, so its folder can't come back.");
+        assert!(get(&project, &[], "1").unwrap().archived);
+        // A task never started archives and comes back without a folder.
+        let idle = create(&project, &NewTask { title: "Later".into(), ..NewTask::default() }).unwrap();
+        assert!(!unarchive(&project, &archive(&project, &idle, false).unwrap()).unwrap().archived);
     }
 
     #[test]
