@@ -6,6 +6,17 @@ use std::time::UNIX_EPOCH;
 /// Windows can't stop a console program from outside the way SIGSTOP does.
 pub fn pause_group(_pid: u32, _paused: bool) {}
 
+pub fn terminate(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/PID", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 pub fn entry_id(path: &Path) -> Option<(u64, u64)> {
     loomfox_core::platform::file_id(path).map(|id| (0, id as u64))
 }

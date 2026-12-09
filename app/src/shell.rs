@@ -1361,6 +1361,7 @@ impl Shell {
 impl Shell {
     /// Focuses the Shell when nothing in the window is, so an action dispatched from outside
     /// the window (the menu bar's fox) reaches the Shell's handlers.
+    #[cfg(target_os = "macos")]
     pub fn focus_if_unfocused(shell: &gpui::Entity<Self>, window: &mut Window, cx: &mut App) {
         if window.focused(cx).is_none() {
             let root = shell.read(cx).root_focus.clone();

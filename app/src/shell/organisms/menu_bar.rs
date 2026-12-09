@@ -65,8 +65,8 @@ fn stop_host(host: &crate::host::client::Host) {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     if host.host_pid > 1 {
-        // SAFETY: kill only sends a signal, to the host this connection said it is.
-        unsafe { libc::kill(host.host_pid as i32, libc::SIGTERM) };
+        // The host this connection said it is.
+        crate::platform::terminate(host.host_pid);
     }
 }
 
