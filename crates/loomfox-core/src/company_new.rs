@@ -436,7 +436,6 @@ mod tests {
         assert!(crate::subdirs(&globe.join("companies")).is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn copying_brings_settings_but_never_work() {
         let (dir, globe) = globe();
@@ -446,7 +445,7 @@ mod tests {
         let library = dir.path().join("library/tone");
         std::fs::create_dir_all(&library).unwrap();
         std::fs::write(library.join("SKILL.md"), "tone").unwrap();
-        std::os::unix::fs::symlink(&library, from.join("skills/tone")).unwrap();
+        crate::platform::symlink(&library, &from.join("skills/tone")).unwrap();
         crate::usage::set_company_budget(&from, 250.0, 70).unwrap();
         crate::worker::add_connector(&from, crate::worker::Connector::from_entry(crate::worker::entry("slack").unwrap(), false))
             .unwrap();

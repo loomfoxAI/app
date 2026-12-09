@@ -181,7 +181,6 @@ mod tests {
         assert!(!scratch.join("skills-kit-s3").exists() && scratch.join("keep").exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn broken_or_unfinished_skills_are_left_out() {
         let tmp = tempfile::tempdir().unwrap();
@@ -189,7 +188,7 @@ mod tests {
         let empty = tmp.path().join("empty");
         std::fs::create_dir_all(&empty).unwrap();
         let broken = tmp.path().join("gone.md");
-        std::os::unix::fs::symlink(tmp.path().join("nowhere.md"), &broken).unwrap();
+        crate::platform::symlink(&tmp.path().join("nowhere.md"), &broken).unwrap();
         let entry = |name: &str, path: PathBuf| SkillEntry { name: name.into(), level: Level::Globe, path };
         let ours = skill(tmp.path(), "loomfox-orchestration", "bundled");
         let kept = usable(vec![good.clone(), entry("empty", empty), entry("gone", broken), ours]);

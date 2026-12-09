@@ -982,7 +982,6 @@ mod tests {
         assert!(!co.join("foxes/fern/SOUL.md").exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_soul_that_is_a_link_is_refused() {
         let (dir, co) = company();

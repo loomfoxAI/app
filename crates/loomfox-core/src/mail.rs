@@ -525,7 +525,6 @@ mod tests {
         assert_eq!(waiting(dir.path(), &Mailbox::Dispatch(4))[0].body, "later");
     }
 
-    #[cfg(unix)]
     /// An old delivered message written by hand, with `id`, in `mailbox`'s cur/.
     fn old_mail(company: &Path, mailbox: &str, id: &str) -> PathBuf {
         let cur = company.join("mail").join(mailbox).join("cur");
@@ -544,7 +543,6 @@ mod tests {
         assert!(find(Path::new("/nonexistent"), "../x").is_none());
     }
 
-    #[cfg(unix)]
     #[test]
     fn trimming_never_follows_an_id_or_a_link_out_of_the_box() {
         let dir = tempfile::tempdir().unwrap();
@@ -565,7 +563,7 @@ mod tests {
         std::fs::write(elsewhere.join("mabc123.md"), "keep me too").unwrap();
         let linked = company.join("mail/worker-y");
         std::fs::create_dir_all(&linked).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, linked.join("bodies")).unwrap();
+        crate::platform::symlink(&elsewhere, &linked.join("bodies")).unwrap();
         old_mail(&company, "worker-y", "mabc123");
         assert_eq!(trim_delivered(&company, 30), 1);
         assert!(elsewhere.join("mabc123.md").is_file());
