@@ -20,7 +20,7 @@
   Используйте своих агентов: Claude Code, Codex, Gemini CLI и ещё десяток других, прямо на своём компьютере.
 </p>
 
-<h3 align="center"><a href="#install"><ins>Установка</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>Сайт</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Разработка</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>Установка</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>Сайт</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Разработка</ins></a></h3>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/home.png" alt="Главная страница компании в Loomfox: цель, предупреждение о бюджете, поле для новой задачи, список задач и то, что ждёт вашего решения" width="960" />

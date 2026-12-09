@@ -20,7 +20,7 @@
   Kendi ajanlarını getir: Claude Code, Codex, Gemini CLI ve bir düzineden fazlası, kendi bilgisayarında.
 </p>
 
-<h3 align="center"><a href="#install"><ins>Kurulum</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>Web sitesi</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Geliştirme</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>Kurulum</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>Web sitesi</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Geliştirme</ins></a></h3>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/home.png" alt="Loomfox'ta bir şirketin ana sayfası: hedef, bütçe uyarısı, birine görev verme kutusu, görev listesi ve seni bekleyenler" width="960" />

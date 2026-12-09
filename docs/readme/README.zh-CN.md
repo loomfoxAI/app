@@ -20,7 +20,7 @@
   自带你的智能体：Claude Code、Codex、Gemini CLI 等十几种，全部跑在你自己的电脑上。
 </p>
 
-<h3 align="center"><a href="#install"><ins>安装</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>官网</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>开发</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>安装</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>官网</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>开发</ins></a></h3>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/home.png" alt="Loomfox 中一家公司的主页：目标、预算提醒、给人分派任务的输入框、任务列表，以及需要你处理的事项" width="960" />

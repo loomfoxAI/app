@@ -20,7 +20,7 @@
   Usa tus propios agentes: Claude Code, Codex, Gemini CLI y una docena más, en tu propia máquina.
 </p>
 
-<h3 align="center"><a href="#install"><ins>Instalación</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>Sitio web</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Desarrollo</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>Instalación</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>Sitio web</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Desarrollo</ins></a></h3>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/home.png" alt="La página de inicio de una empresa en Loomfox: el objetivo, un aviso de presupuesto, un cuadro para asignar una tarea, la lista de tareas y lo que necesita tu atención" width="960" />

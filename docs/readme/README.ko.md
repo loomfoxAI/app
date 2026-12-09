@@ -20,7 +20,7 @@
   Claude Code, Codex, Gemini CLI 등 십여 가지 에이전트를 그대로 가져와 내 컴퓨터에서 실행합니다.
 </p>
 
-<h3 align="center"><a href="#install"><ins>설치</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>웹사이트</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>개발 가이드</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>설치</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>웹사이트</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>개발 가이드</ins></a></h3>
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/home.png" alt="Loomfox의 회사 홈 화면: 목표, 예산 경고, 작업을 맡기는 입력창, 작업 목록, 내 확인이 필요한 항목" width="960" />
