@@ -275,8 +275,12 @@ pub fn answer(
                 kind: loomfox_core::mail::Kind::Message,
                 subject: format!("#{}", channel.name),
                 body: format!(
-                    "{} in #{}:\n\n{}\n\nAnswer in the channel: loomfox channel post {} --thread {thread} --body \"…\"",
-                    post.by_name, channel.name, post.text, channel.name
+                    "{} in #{}:\n\n{}\n\n{}Answer in the channel: loomfox channel post {} --thread {thread} --body \"…\"",
+                    post.by_name,
+                    channel.name,
+                    post.text,
+                    if post.lead.is_some() { channel::LEAD_NOTE } else { "" },
+                    channel.name
                 ),
                 reply_to: None,
                 task: None,

@@ -1179,6 +1179,14 @@ impl Shell {
                             .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(when))),
                     )
                     .child(div().text_sm().line_height(px(21.0)).child(StyledText::new(text).with_highlights(highlights)))
+                    // Named nobody: it went to the lead (see `channel::lead`).
+                    .when_some(post.lead.as_ref(), |this, lead| {
+                        let lead = company.profile(lead).map(|fox| fox.name.clone()).unwrap_or_else(|| lead.clone());
+                        this.child(probed(
+                            format!("ch-lead-{ix}"),
+                            div().text_xs().text_color(theme.muted_foreground).child(format!("→ {lead} will hand this out")),
+                        ))
+                    })
                     .children(footer),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
