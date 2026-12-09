@@ -111,6 +111,19 @@ impl Env {
         loomfox_core::platform::set_mode(&path, 0o755).unwrap();
     }
 
+    /// `agent read` once the session's screen shows `text`, waiting up to 15 seconds for it.
+    #[cfg(unix)]
+    fn screen_with(&self, session: &str, text: &str) -> String {
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let screen = self.ok(&["agent", "read", session]);
+            if screen.contains(text) || std::time::Instant::now() > deadline {
+                return screen;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn booking(&self) {
         self.ok(&["project", "create", "--name", "Booking"]);
     }
@@ -721,7 +734,8 @@ fn an_agent_works_a_task_from_launch_to_merge() {
 
     let idle = env.json(&["agent", "wait", &session, "--until", "idle", "--timeout", "30"]);
     assert_eq!(idle["reached"], "idle");
-    let screen = env.ok(&["agent", "read", &session]);
+    // The stub's "ready" can reach the host before its last lines reach the screen.
+    let screen = env.screen_with(&session, "Added reminders.js.");
     assert!(screen.contains("> Add SMS reminders"), "{screen}");
     // The task's prompt says how its report gets back.
     let file = env.json(&["agent", "list"]).as_array().unwrap().iter().find_map(|s| s["session_file"].as_str().map(str::to_string));
