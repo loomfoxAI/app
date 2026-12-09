@@ -25,13 +25,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: More swap (the app's link step ran the runner out of memory)
+      - name: Free disk space and add swap (the app's link step ran the runner out of memory)
         if: runner.os == 'Linux'
         run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
           sudo swapoff -a || true
-          sudo fallocate -l 12G /swapfile2 && sudo chmod 600 /swapfile2
-          sudo mkswap /swapfile2 && sudo swapon /swapfile2
-          free -h
+          sudo fallocate -l 6G /mnt/swapfile2 || sudo fallocate -l 6G /swapfile2
+          f=$(ls /mnt/swapfile2 2>/dev/null || echo /swapfile2)
+          sudo chmod 600 "$f" && sudo mkswap "$f" && sudo swapon "$f"
+          free -h; df -h /
 
       - name: Linux libraries GPUI needs
         if: runner.os == 'Linux'
