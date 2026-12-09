@@ -36,6 +36,8 @@ loomfox task start KTS-11 --project website --agent claude
 loomfox task start KTS-12 --project website --agent claude
 ```
 
+- `--agent` is the agent the worker runs: `loomfox worker show ren` says which (`Runs:`).
+  Start a Codex worker's task with `--agent codex`.
 - `--deps` takes task numbers or ids, comma separated. A task is ready when every task it
   waits for is Done, whatever its report says: read the report before you start the next one.
 - `loomfox dispatch list` shows running dispatches and the mail waiting for them; their

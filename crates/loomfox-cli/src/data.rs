@@ -268,6 +268,11 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 // Foxes.
 
 /// A fox's `reports_to`, from its `fox.toml`.
+/// The agent a worker's sessions start with when a launch names none: its own, else claude.
+fn runs(fox: &loomfox_core::Fox) -> String {
+    Some(fox.agent.trim()).filter(|agent| !agent.is_empty()).unwrap_or("claude").to_string()
+}
+
 pub fn fox_json(here: &Here, fox: &loomfox_core::Fox) -> Value {
     let boss = fox.reports_to.trim().to_string();
     let foxes = here.foxes();
@@ -298,6 +303,8 @@ pub fn fox_json(here: &Here, fox: &loomfox_core::Fox) -> Value {
         },
         "portrait": fox.portrait,
         "path": fox.path,
+        // The agent its sessions start with when a launch names none.
+        "runs": runs(fox),
     })
 }
 
@@ -396,6 +403,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 text.push_str(&format!("Role: {role}\n"));
             }
             text.push_str(&format!("Reports to: {}\n", value["reports_to_name"].as_str().unwrap_or_default()));
+            text.push_str(&format!("Runs: {} (start its tasks with --agent {})\n", runs(&fox), runs(&fox)));
             if let Some(why) = loomfox_core::org::blocked(&here.foxes(), &fox.id) {
                 text.push_str(&format!("Can't take tasks: {why}\n"));
             }

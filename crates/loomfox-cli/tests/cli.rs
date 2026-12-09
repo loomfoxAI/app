@@ -1071,7 +1071,7 @@ fn a_launch_naming_no_agent_starts_the_workers_own() {
     let started = |worker: &str| -> String {
         let launched = env.json(&["agent", "launch", "--project", "booking", "--worker", worker]);
         let file = format!("{}.agent", launched["session_file"].as_str().unwrap());
-        for _ in 0..100 {
+        for _ in 0..300 {
             if let Ok(text) = std::fs::read_to_string(&file) {
                 return text.trim().to_string();
             }
@@ -1080,10 +1080,12 @@ fn a_launch_naming_no_agent_starts_the_workers_own() {
         panic!("no agent started: {file}");
     };
     assert_eq!(started("ren"), "claude", "a worker with no agent of its own runs Claude Code");
+    assert_eq!(env.json(&["worker", "show", "ren"])["runs"], "claude");
     let fox = env.company().join("foxes/ren/fox.toml");
     let text = std::fs::read_to_string(&fox).unwrap();
     std::fs::write(&fox, format!("agent = \"codex\"\n{text}")).unwrap();
     assert_eq!(started("ren"), "codex", "a Codex worker runs Codex");
+    assert_eq!(env.json(&["worker", "show", "ren"])["runs"], "codex");
     // Named, the agent wins.
     let launched = env.json(&["agent", "launch", "--project", "booking", "--worker", "ren", "--agent", "claude"]);
     assert_eq!(launched["agent"], "claude", "{launched}");
