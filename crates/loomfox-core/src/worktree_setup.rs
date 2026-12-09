@@ -85,8 +85,11 @@ pub fn configured(project: &Project) -> Setup {
     }
 }
 
+/// The largest file copied: a setup file, not a build output.
+const MAX_COPY: u64 = 16 * 1024 * 1024;
+
 /// Checks one copy entry: a relative path inside the repository, with no `..`. Returns it
-/// trimmed.
+/// trimmed. On Windows also no name Windows would read as something else ([`windows_name_problem`]).
 pub fn check_entry(entry: &str) -> Result<String, String> {
     let entry = entry.trim();
     if entry.is_empty() {
@@ -96,7 +99,53 @@ pub fn check_entry(entry: &str) -> Result<String, String> {
     if path.is_absolute() || !path.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir)) {
         return Err(format!("{entry}: give a path inside the repository, such as .env."));
     }
+    if cfg!(windows) {
+        for part in path.components() {
+            if let Component::Normal(name) = part
+                && let Some(why) = windows_name_problem(&name.to_string_lossy())
+            {
+                return Err(format!("{entry}: {why}."));
+            }
+        }
+    }
     Ok(entry.to_string())
+}
+
+/// Why Windows can't take `name` as the plain file or folder name it looks like: a device
+/// (`NUL`, `COM1.txt`), a trailing dot or space (dropped), a character it reserves (`:` would
+/// name a stream). None when it can.
+fn windows_name_problem(name: &str) -> Option<&'static str> {
+    if name.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | ':' | '\\' | '/')) {
+        return Some("a name with a character Windows reserves");
+    }
+    if name.ends_with(['.', ' ']) {
+        return Some("a name ending in a dot or space, which Windows drops");
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit() && n != "0")
+    };
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") || numbered("COM") || numbered("LPT")
+    {
+        return Some("a device name on Windows");
+    }
+    None
+}
+
+/// Reads all of `file`, refusing one over [`MAX_COPY`] (its length is checked first, and the
+/// read stops just past the limit in case it grows meanwhile).
+fn read_capped(file: &std::fs::File, len: u64, entry: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let too_large = || format!("{entry}: too large to copy (over {} MiB).", MAX_COPY / 1024 / 1024);
+    if len > MAX_COPY {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_COPY + 1).read_to_end(&mut bytes).map_err(|error| format!("{entry}: {error}"))?;
+    if bytes.len() as u64 > MAX_COPY {
+        return Err(too_large());
+    }
+    Ok(bytes)
 }
 
 /// Saves project `id`'s setup from Settings: into its `project.toml`, and as what the user
@@ -193,7 +242,7 @@ fn copy_one(repo: &Path, dir: &Path, entry: &str) -> Copy {
 #[cfg(unix)]
 mod held {
     use std::ffi::CString;
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::path::{Component, Path};
@@ -254,8 +303,7 @@ mod held {
         if !meta.file_type().is_file() {
             return Err(format!("{entry}: not a regular file."));
         }
-        let mut bytes = Vec::new();
-        (&file).read_to_end(&mut bytes).map_err(|error| format!("{entry}: {error}"))?;
+        let bytes = super::read_capped(&file, meta.len(), entry)?;
         use std::os::unix::fs::PermissionsExt;
         Ok(Some((bytes, meta.permissions().mode() & 0o777)))
     }
@@ -295,12 +343,14 @@ mod held {
 
 /// The same on Windows: each folder is opened relative to the handle of the one before it
 /// (`NtCreateFile` with a root directory handle, so no path is resolved again) and as itself
-/// when it is a link or junction (`FILE_OPEN_REPARSE_POINT`); every handle opened is then
-/// checked, and one on a reparse point is refused. A name never holds a separator or a
-/// stream (`:`), so it can only be a child of the folder held.
+/// when it is a link or junction (`FILE_OPEN_REPARSE_POINT`). Every handle opened is then
+/// checked: one on a reparse point is refused, and so is one whose own name isn't the name
+/// asked for (an 8.3 alias such as `CONFIG~1`), so git's ignore check is on the path written.
+/// Folders are held without delete sharing, so none can be renamed away mid-walk. A name never
+/// holds a separator, a stream (`:`), a device or anything else Windows reads differently.
 #[cfg(windows)]
 mod held {
-    use std::io::{Read, Write};
+    use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::{Component, Path};
@@ -310,19 +360,29 @@ mod held {
         FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
         FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
     };
-    use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError, UNICODE_STRING};
+    use windows_sys::Win32::Foundation::{HANDLE, LocalFree, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError, UNICODE_STRING};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::PSECURITY_DESCRIPTOR;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
-        FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, GetFileInformationByHandleEx, SYNCHRONIZE,
+        FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileNameInfo,
+        GetFileInformationByHandleEx, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
     const LINK: &str = "a symbolic link is on the way";
-    const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    /// Files may be renamed or deleted by others meanwhile; held folders may not.
+    const SHARE_FILE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const SHARE_FOLDER: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
     const WALK: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
     const MAKE: u32 = WALK | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+    /// A copied file is its owner's (and the system's) alone, whatever the folder would give
+    /// it: a `.env` kept private stays private.
+    const OWNER_ONLY: &str = "D:P(A;;FA;;;OW)(A;;FA;;;SY)";
 
     // NTSTATUS values (ntstatus.h).
     const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
@@ -336,43 +396,80 @@ mod held {
         Failed(i32),
     }
 
-    /// Opens `name` inside the folder `dir` holds, never following a reparse point at `name`.
-    fn open_in(dir: &OwnedHandle, name: &[u16], access: u32, disposition: u32, options: u32) -> Opened {
-        let bytes = (name.len() * 2) as u16;
-        let object_name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
-        let attributes = OBJECT_ATTRIBUTES {
-            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
-            RootDirectory: dir.as_raw_handle() as HANDLE,
-            ObjectName: &object_name,
-            Attributes: 0,
-            SecurityDescriptor: std::ptr::null(),
-            SecurityQualityOfService: std::ptr::null(),
-        };
-        let mut handle: HANDLE = std::ptr::null_mut();
-        // SAFETY: IO_STATUS_BLOCK is plain data, valid zeroed.
-        let mut status_block: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
-        // SAFETY: every pointer is to a live local; `name` outlives the call; the handle is
-        // only wrapped when the call succeeded.
-        let status = unsafe {
-            NtCreateFile(
-                &mut handle,
-                access,
-                &attributes,
-                &mut status_block,
-                std::ptr::null(),
-                FILE_ATTRIBUTE_NORMAL,
-                SHARE_ALL,
-                disposition,
-                options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
-                std::ptr::null(),
-                0,
-            )
-        };
-        if status < 0 {
-            return Opened::Failed(status);
+    /// One open inside the folder `dir` holds, never following a reparse point at `name`.
+    struct Open<'a> {
+        access: u32,
+        share: u32,
+        disposition: u32,
+        options: u32,
+        security: Option<&'a OwnerOnly>,
+    }
+
+    impl Open<'_> {
+        fn at(&self, dir: &OwnedHandle, name: &[u16]) -> Opened {
+            let bytes = (name.len() * 2) as u16;
+            let object_name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
+            let attributes = OBJECT_ATTRIBUTES {
+                Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+                RootDirectory: dir.as_raw_handle() as HANDLE,
+                ObjectName: &object_name,
+                Attributes: OBJ_CASE_INSENSITIVE,
+                SecurityDescriptor: self.security.map_or(std::ptr::null(), |owner_only| owner_only.0.cast_const().cast()),
+                SecurityQualityOfService: std::ptr::null(),
+            };
+            let mut handle: HANDLE = std::ptr::null_mut();
+            // SAFETY: IO_STATUS_BLOCK is plain data, valid zeroed.
+            let mut status_block: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+            // SAFETY: every pointer is to a live local or to a descriptor `self` borrows; `name`
+            // outlives the call; the handle is only wrapped when the call succeeded.
+            let status = unsafe {
+                NtCreateFile(
+                    &mut handle,
+                    self.access,
+                    &attributes,
+                    &mut status_block,
+                    std::ptr::null(),
+                    FILE_ATTRIBUTE_NORMAL,
+                    self.share,
+                    self.disposition,
+                    self.options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            if status < 0 {
+                return Opened::Failed(status);
+            }
+            // SAFETY: a fresh handle nothing else owns.
+            Opened::Handle(unsafe { OwnedHandle::from_raw_handle(handle as _) })
         }
-        // SAFETY: a fresh handle nothing else owns.
-        Opened::Handle(unsafe { OwnedHandle::from_raw_handle(handle as _) })
+    }
+
+    /// The owner-only security descriptor, freed on drop.
+    struct OwnerOnly(PSECURITY_DESCRIPTOR);
+
+    impl OwnerOnly {
+        fn new() -> Result<Self, String> {
+            let sddl: Vec<u16> = OWNER_ONLY.encode_utf16().chain([0]).collect();
+            let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+            // SAFETY: a NUL-terminated string and a pointer to receive a LocalAlloc'd descriptor.
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    sddl.as_ptr(),
+                    SDDL_REVISION_1,
+                    &mut descriptor,
+                    std::ptr::null_mut(),
+                )
+            };
+            if ok == 0 { Err(std::io::Error::last_os_error().to_string()) } else { Ok(Self(descriptor)) }
+        }
+    }
+
+    impl Drop for OwnerOnly {
+        fn drop(&mut self) {
+            // SAFETY: LocalAlloc'd by the conversion above, freed once.
+            unsafe { LocalFree(self.0) };
+        }
     }
 
     fn os_error(status: i32) -> std::io::Error {
@@ -380,28 +477,57 @@ mod held {
         std::io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
     }
 
-    /// The attributes of what `handle` holds.
-    fn attributes(handle: &OwnedHandle) -> std::io::Result<u32> {
-        // SAFETY: plain data, valid zeroed.
-        let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
-        // SAFETY: `info` is a writable FILE_ATTRIBUTE_TAG_INFO of the size given.
+    /// Fills `buffer` with `class` information about what `handle` holds.
+    fn info(handle: &OwnedHandle, class: FILE_INFO_BY_HANDLE_CLASS, buffer: &mut [u64]) -> std::io::Result<()> {
+        // SAFETY: `buffer` is writable, 8-byte aligned and as long as the size given.
         let ok = unsafe {
             GetFileInformationByHandleEx(
                 handle.as_raw_handle() as HANDLE,
-                FileAttributeTagInfo,
-                (&raw mut info).cast(),
-                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+                class,
+                buffer.as_mut_ptr().cast(),
+                size_of_val(buffer) as u32,
             )
         };
-        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(info.FileAttributes) }
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
     }
 
-    /// Refuses a handle on a link or junction: it was opened as itself, so it leads nowhere,
-    /// but nothing may be read or made through it.
-    fn checked(handle: OwnedHandle, entry: &str) -> Result<OwnedHandle, String> {
+    /// The attributes of what `handle` holds.
+    fn attributes(handle: &OwnedHandle) -> std::io::Result<u32> {
+        let mut buffer = [0u64; size_of::<FILE_ATTRIBUTE_TAG_INFO>().div_ceil(8)];
+        info(handle, FileAttributeTagInfo, &mut buffer)?;
+        // SAFETY: filled as a FILE_ATTRIBUTE_TAG_INFO, which fits and needs no more alignment.
+        Ok(unsafe { (*buffer.as_ptr().cast::<FILE_ATTRIBUTE_TAG_INFO>()).FileAttributes })
+    }
+
+    /// The last part of the name the file system has for what `handle` holds.
+    fn own_name(handle: &OwnedHandle) -> std::io::Result<Vec<u16>> {
+        // FILE_NAME_INFO: a u32 length in bytes, then the path from the volume's root.
+        let mut buffer = vec![0u64; (4 + 2 * 32_768) / 8 + 1];
+        info(handle, FileNameInfo, &mut buffer)?;
+        // SAFETY: the buffer is at least 4 bytes and 8-byte aligned.
+        let length = unsafe { *buffer.as_ptr().cast::<u32>() } as usize / 2;
+        // SAFETY: the name follows the length, `length` UTF-16 units long, inside the buffer.
+        let path = unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u16>().add(2), length) };
+        let start = path.iter().rposition(|&unit| unit == u16::from(b'\\')).map_or(0, |at| at + 1);
+        Ok(path[start..].to_vec())
+    }
+
+    fn same_name(a: &[u16], b: &[u16]) -> bool {
+        let upper = |name: &[u16]| String::from_utf16_lossy(name).to_uppercase();
+        upper(a) == upper(b)
+    }
+
+    /// Refuses a handle on a link or junction (opened as itself, so it led nowhere, but nothing
+    /// may be read or made through it), and one reached by a name that isn't its own.
+    fn checked(handle: OwnedHandle, name: &[u16], entry: &str) -> Result<OwnedHandle, String> {
         match attributes(&handle) {
-            Ok(found) if found & FILE_ATTRIBUTE_REPARSE_POINT != 0 => Err(format!("{entry}: {LINK}.")),
-            Ok(_) => Ok(handle),
+            Ok(found) if found & FILE_ATTRIBUTE_REPARSE_POINT != 0 => return Err(format!("{entry}: {LINK}.")),
+            Ok(_) => {},
+            Err(error) => return Err(format!("{entry}: {error}")),
+        }
+        match own_name(&handle) {
+            Ok(own) if same_name(&own, name) => Ok(handle),
+            Ok(own) => Err(format!("{entry}: names {} by another name.", String::from_utf16_lossy(&own))),
             Err(error) => Err(format!("{entry}: {error}")),
         }
     }
@@ -409,7 +535,7 @@ mod held {
     fn open_root(root: &Path, access: u32) -> Result<OwnedHandle, String> {
         std::fs::OpenOptions::new()
             .access_mode(access)
-            .share_mode(SHARE_ALL)
+            .share_mode(SHARE_FOLDER)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
             .open(root)
             .map(OwnedHandle::from)
@@ -424,8 +550,11 @@ mod held {
                 Component::CurDir => {},
                 Component::Normal(name) => {
                     let name = name.to_str().ok_or_else(|| format!("{entry}: a bad name."))?;
-                    if name.contains([':', '\\', '/']) || name.len() > 255 {
+                    if name.len() > 255 {
                         return Err(format!("{entry}: a bad name."));
+                    }
+                    if let Some(why) = super::windows_name_problem(name) {
+                        return Err(format!("{entry}: {why}."));
                     }
                     names.push(name.encode_utf16().collect());
                 },
@@ -435,59 +564,90 @@ mod held {
         Ok(names)
     }
 
+    fn folder(access: u32, disposition: u32) -> Open<'static> {
+        Open { access, share: SHARE_FOLDER, disposition, options: FILE_DIRECTORY_FILE, security: None }
+    }
+
     /// The file `entry` under `root` and its permission bits (0o444 when read-only, else
     /// 0o644): None when it isn't there.
     pub fn read(root: &Path, entry: &str) -> Result<Option<(Vec<u8>, u32)>, String> {
         let parts = parts(entry)?;
         let Some((name, folders)) = parts.split_last() else { return Err(format!("{entry}: not a file.")) };
         let mut dir = open_root(root, WALK)?;
-        for folder in folders {
-            dir = match open_in(&dir, folder, WALK, FILE_OPEN, FILE_DIRECTORY_FILE) {
-                Opened::Handle(next) => checked(next, entry)?,
+        for part in folders {
+            dir = match folder(WALK, FILE_OPEN).at(&dir, part) {
+                Opened::Handle(next) => checked(next, part, entry)?,
                 Opened::Failed(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => return Ok(None),
                 Opened::Failed(STATUS_NOT_A_DIRECTORY) => return Err(format!("{entry}: {LINK}.")),
                 Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
             };
         }
-        let file = match open_in(&dir, name, FILE_GENERIC_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE) {
-            Opened::Handle(file) => checked(file, entry)?,
+        let open = Open {
+            access: FILE_GENERIC_READ,
+            share: SHARE_FILE,
+            disposition: FILE_OPEN,
+            options: FILE_NON_DIRECTORY_FILE,
+            security: None,
+        };
+        let file = match open.at(&dir, name) {
+            Opened::Handle(file) => checked(file, name, entry)?,
             Opened::Failed(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => return Ok(None),
             Opened::Failed(STATUS_FILE_IS_A_DIRECTORY) => return Err(format!("{entry}: not a regular file.")),
             Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
         };
         let found = attributes(&file).map_err(|error| format!("{entry}: {error}"))?;
         let file = std::fs::File::from(file);
-        if !file.metadata().map_err(|error| error.to_string())?.file_type().is_file() {
+        let meta = file.metadata().map_err(|error| error.to_string())?;
+        if !meta.file_type().is_file() {
             return Err(format!("{entry}: not a regular file."));
         }
-        let mut bytes = Vec::new();
-        (&file).read_to_end(&mut bytes).map_err(|error| format!("{entry}: {error}"))?;
+        let bytes = super::read_capped(&file, meta.len(), entry)?;
         Ok(Some((bytes, if found & FILE_ATTRIBUTE_READONLY != 0 { 0o444 } else { 0o644 })))
     }
 
-    /// Makes `entry` under `root` with `bytes`, its folders too. False when it was already
-    /// there (never overwritten). `mode` has no meaning here.
+    /// Makes `entry` under `root` with `bytes`, owner-only, its folders too. False when it was
+    /// already there (never overwritten). `mode` has no meaning here.
     pub fn create(root: &Path, entry: &str, _mode: u32, bytes: &[u8]) -> Result<bool, String> {
         let parts = parts(entry)?;
         let Some((name, folders)) = parts.split_last() else { return Err(format!("{entry}: not a file.")) };
+        let owner_only = OwnerOnly::new().map_err(|error| format!("{entry}: {error}"))?;
         let mut dir = open_root(root, MAKE)?;
-        for folder in folders {
-            dir = match open_in(&dir, folder, MAKE, FILE_OPEN_IF, FILE_DIRECTORY_FILE) {
-                Opened::Handle(next) => checked(next, entry)?,
+        for part in folders {
+            dir = match folder(MAKE, FILE_OPEN_IF).at(&dir, part) {
+                Opened::Handle(next) => checked(next, part, entry)?,
                 Opened::Failed(STATUS_NOT_A_DIRECTORY) => return Err(format!("{entry}: {LINK}.")),
                 Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
             };
         }
         // FILE_CREATE fails on any name already there, a link included, so nothing is followed.
-        // FILE_READ_ATTRIBUTES: the handle is checked, and a write-only one can't be asked.
-        let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES;
-        let file = match open_in(&dir, name, access, FILE_CREATE, FILE_NON_DIRECTORY_FILE) {
-            Opened::Handle(file) => std::fs::File::from(checked(file, entry)?),
+        // FILE_READ_ATTRIBUTES: the new handle is checked too.
+        let open = Open {
+            access: FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES,
+            share: SHARE_FILE,
+            disposition: FILE_CREATE,
+            options: FILE_NON_DIRECTORY_FILE,
+            security: Some(&owner_only),
+        };
+        let file = match open.at(&dir, name) {
+            Opened::Handle(file) => std::fs::File::from(checked(file, name, entry)?),
             Opened::Failed(STATUS_OBJECT_NAME_COLLISION) => return Ok(false),
             Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
         };
         (&file).write_all(bytes).map_err(|error| format!("{entry}: {error}"))?;
         Ok(true)
+    }
+
+    #[cfg(test)]
+    pub fn short_name(path: &Path) -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let long: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut short = vec![0u16; 32_768];
+        // SAFETY: a NUL-terminated path and a writable buffer of the length given.
+        let length = unsafe { GetShortPathNameW(long.as_ptr(), short.as_mut_ptr(), short.len() as u32) } as usize;
+        (length > 0 && length < short.len())
+            .then(|| std::ffi::OsString::from_wide(&short[..length]).into())
+            .filter(|short: &std::path::PathBuf| short != path)
     }
 }
 
@@ -731,6 +891,85 @@ mod tests {
             assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
             assert!(held::read(&root, "pipe").unwrap_err().contains("not a regular file"));
         }
+    }
+
+    #[test]
+    fn a_file_too_large_is_not_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("big.env"), vec![b'x'; (MAX_COPY + 1) as usize]).unwrap();
+        assert!(held::read(root, "big.env").unwrap_err().contains("too large to copy"));
+        std::fs::write(root.join("ok.env"), vec![b'x'; MAX_COPY as usize]).unwrap();
+        assert_eq!(held::read(root, "ok.env").unwrap().unwrap().0.len() as u64, MAX_COPY);
+    }
+
+    #[test]
+    fn names_windows_reads_differently_are_refused_there() {
+        let bad = ["NUL", "con.txt", "Com1.env", "LPT9", "conin$", "aux .env", ".env.", "config ", "a<b", "a|b", "a?", "a*", "a\"b", "a:b", "x\u{1}y"];
+        for name in bad {
+            assert!(windows_name_problem(name).is_some(), "{name}");
+        }
+        for name in [".env", "console.log", "com10", "lpt0", "nul_file", "auxiliary.env", "a.b.c"] {
+            assert_eq!(windows_name_problem(name), None, "{name}");
+        }
+        // Settings refuses them up front on Windows; elsewhere they are ordinary names.
+        for entry in ["NUL", "sub/aux", "a/con.txt/b", ".env.", "config /.env", "a<b"] {
+            assert_eq!(check_entry(entry).is_err(), cfg!(windows), "{entry}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn links_junctions_devices_and_short_names_never_lead_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("root"), dir.path().join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("target"), "secret").unwrap();
+        let junction = |link: &Path, target: &Path| {
+            let made = std::process::Command::new(crate::platform::system_program("cmd.exe"))
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        };
+        // A file link where a folder should be.
+        std::os::windows::fs::symlink_file(outside.join("target"), root.join("conf")).unwrap();
+        assert!(held::create(&root, "conf/.env", 0o600, b"x").is_err());
+        assert!(held::read(&root, "conf/target").is_err());
+        // A junction where the file should be: never written, never read.
+        junction(&root.join(".env"), &outside);
+        assert_eq!(held::create(&root, ".env", 0o600, b"x"), Ok(false));
+        assert!(held::read(&root, ".env").is_err());
+        assert!(!outside.join(".env").exists());
+        // Devices and dropped trailing dots.
+        for name in ["NUL", "con.txt", "sub/AUX", ".env."] {
+            assert!(held::create(&root, name, 0o600, b"x").is_err(), "{name}");
+            assert!(held::read(&root, name).is_err(), "{name}");
+        }
+        // A copied file has its own owner-only ACL.
+        assert_eq!(held::create(&root, "private/.env", 0o600, b"k"), Ok(true));
+        let acl = std::process::Command::new(crate::platform::system_program("icacls.exe"))
+            .arg(root.join("private/.env"))
+            .output()
+            .unwrap();
+        let acl = String::from_utf8_lossy(&acl.stdout);
+        assert!(!acl.contains("(I)"), "nothing inherited: {acl}");
+        // An 8.3 alias names the folder by another name: refused, when the volume makes them.
+        std::fs::create_dir_all(root.join("longfoldername")).unwrap();
+        std::fs::write(root.join("longfoldername/.env"), "k").unwrap();
+        match held::short_name(&root.join("longfoldername")) {
+            Some(short) => {
+                let alias = short.file_name().unwrap().to_str().unwrap().to_string();
+                assert!(held::read(&root, &format!("{alias}/.env")).unwrap_err().contains("another name"), "{alias}");
+                assert!(held::create(&root, &format!("{alias}/.new"), 0o600, b"x").is_err());
+                assert!(!root.join("longfoldername/.new").exists());
+            },
+            None => eprintln!("this volume makes no 8.3 names; the alias case isn't run"),
+        }
+        assert_eq!(std::fs::read_to_string(outside.join("target")).unwrap(), "secret");
     }
 
     #[cfg(windows)]
