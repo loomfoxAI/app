@@ -1063,6 +1063,41 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
 /// project,local --strict-mcp-config`, with your permission mode carried over; with
 /// `use_user_setup = true` none of those.
 #[test]
+fn codex_skips_its_trust_prompt_only_in_folders_loomfox_made() {
+    let env = Env::new();
+    env.booking();
+    env.stub("codex", r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args"; exec sleep 60"#);
+    let args_of = |project: &str, title: &str| -> String {
+        let launched = env.json(&["task", "create", "--project", project, "--title", title, "--worker", "ren", "--start", "--agent", "codex"]);
+        let file = format!("{}.args", launched["session_file"].as_str().unwrap());
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                return text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the stub never started: {file}");
+    };
+    // A task worktree Loomfox made: it and the project's repo are trusted for this session.
+    let made = args_of("booking", "Readme line");
+    let project = env.company().join("projects/booking").canonicalize().unwrap();
+    let trusted: Vec<&str> = made.lines().filter(|line| line.ends_with(".trust_level=\"trusted\"")).collect();
+    assert_eq!(trusted.len(), 2, "{made}");
+    assert!(trusted[0].starts_with(&format!("projects.\"{}/work/", project.display())), "{made}");
+    assert_eq!(trusted[1], format!("projects.\"{}/repo\".trust_level=\"trusted\"", project.display()));
+    // A project added with --path is the user's own folder: Codex asks.
+    let outside = env.home.join("site");
+    std::fs::create_dir_all(&outside).unwrap();
+    git(&outside, &["init", "-q", "-b", "main"]);
+    git(&outside, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]);
+    env.ok(&["project", "create", "--name", "Site", "--path", outside.to_str().unwrap()]);
+    let theirs = args_of("site", "Readme line");
+    assert!(!theirs.contains("trust_level"), "{theirs}");
+    // Nothing went to Codex's own config.
+    assert!(!env.home.join(".codex").exists());
+}
+
+#[test]
 fn a_launch_naming_no_agent_starts_the_workers_own() {
     let env = Env::new();
     env.booking();

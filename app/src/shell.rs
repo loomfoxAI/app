@@ -693,6 +693,12 @@ impl Shell {
                 Err(error) => eprintln!("loomfox: {fox}'s settings weren't applied: {error}"),
             }
         }
+        // Codex starts in a folder Loomfox made without its trust prompt; any other folder asks.
+        if let Launch::Agent(spec) = &mut launch
+            && spec.id == "codex"
+        {
+            spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(&loomfox_core::Project::open(&project.path), path));
+        }
         let mono = self.mono.clone();
         // How a later app (after a quit or an update) puts the tab back: see `restore_tabs`.
         let meta = serde_json::json!({ "worktree": path.to_string_lossy(), "fox": tab_fox, "task": task_key });

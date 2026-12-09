@@ -440,6 +440,9 @@ pub fn launch_agent(
         let extra = loomfox_core::worker::session_args(&here.company.path, fox, &spec.id, &project.sessions_dir(), session)?;
         spec.args.splice(0..0, extra);
     }
+    if spec.id == "codex" {
+        spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(&project, &folder));
+    }
     let prompt = prompt.or_else(|| {
         task.as_ref().map(|item| {
             let ask = if item.body.trim().is_empty() {

@@ -141,6 +141,7 @@ loomfox hook --session <file> --status needs_you [--detail <text>]
 - **Codex** starts as `codex -c 'notify=["<loomfox>","hook","--session","<file>","--codex"]'`.
   Codex runs that program with one JSON argument. Its only event, `agent-turn-complete`, maps to
   ready. Otherwise a running Codex tab shows working.
+- **Trust prompts**: Codex gets `-c projects."<dir>".trust_level="trusted"` only for a folder Loomfox made: a project's own `repo/` or a task worktree directly under `work/`, compared as canonical paths (`worker::codex_trust_args`; nothing is written to `~/.codex`). Any other folder, a `--path` project included, shows Claude Code's or Codex's trust prompt as Needs you, and Loomfox never answers it.
 
 **What a tab shows**: `SessionStatus::effective`.
 1. The process exit wins: exit 0 is ready, and any other exit needs you.

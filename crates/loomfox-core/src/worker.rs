@@ -532,6 +532,39 @@ pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_
         .join("\n\n")
 }
 
+/// Codex's `-c projects."<dir>".trust_level="trusted"` for a session in `folder`, so it starts
+/// without its trust prompt, only when Loomfox made the folder: the project's own `repo/` (made
+/// by init or clone) or a task worktree directly under its `work/`. Both are compared as
+/// canonical paths, so a symlink out of the project never counts. A worktree also trusts the
+/// repo it came from, which Codex looks up for a worktree. A project added with `--path` (an
+/// external repo) and every other folder get nothing: Codex asks, and the session is Needs
+/// you. Nothing is written to ~/.codex.
+pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> {
+    if project.external.is_some() {
+        return Vec::new();
+    }
+    let (Ok(root), Ok(folder)) = (project.path.canonicalize(), folder.canonicalize()) else {
+        return Vec::new();
+    };
+    let repo = root.join("repo");
+    let own_repo = repo.canonicalize().ok().filter(|real| *real == repo && real.is_dir());
+    let worktree = folder.parent() == Some(root.join("work").as_path()) && folder.is_dir();
+    let mut trusted = Vec::new();
+    if own_repo.as_ref() == Some(&folder) {
+        trusted.push(folder);
+    } else if worktree {
+        trusted.push(folder);
+        trusted.extend(own_repo);
+    }
+    trusted
+        .iter()
+        .flat_map(|dir| {
+            let key = toml::Value::String(dir.to_string_lossy().into_owned()).to_string();
+            ["-c".to_string(), format!("projects.{key}.trust_level=\"trusted\"")]
+        })
+        .collect()
+}
+
 /// Settings › Agents' "Default model for Codex workers", from the company's globe agents.toml.
 pub fn codex_default_model(company: &Path) -> Option<String> {
     let globe = company.parent()?.parent()?;
@@ -1018,5 +1051,50 @@ mod tests {
         assert_eq!(names(bundled_skills(Some(&home), "codex", &out, &[own]).unwrap()), [SKILLS[1].name]);
         assert!(bundled_skills(None, "claude", &out, &[]).unwrap().is_empty());
         assert!(bundled_skills(Some(&home), "gemini", &out, &[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn codex_trusts_only_folders_loomfox_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let made = dir.path().join("made");
+        std::fs::create_dir_all(made.join("repo")).unwrap();
+        std::fs::create_dir_all(made.join("work/kts-1-readme")).unwrap();
+        std::os::unix::fs::symlink(&outside, made.join("work/escape")).unwrap();
+        let project = crate::Project::open(&made);
+        let trusted = |folder: &Path| -> Vec<String> {
+            codex_trust_args(&project, folder)
+                .chunks(2)
+                .map(|pair| pair[1].trim_start_matches("projects.").trim_end_matches(".trust_level=\"trusted\"").trim_matches('"').to_string())
+                .collect()
+        };
+        let real = |path: PathBuf| path.canonicalize().unwrap().to_string_lossy().into_owned();
+        // Its own repo, and a task worktree (with the repo Codex looks up for it).
+        assert_eq!(trusted(&made.join("repo")), [real(made.join("repo"))]);
+        assert_eq!(trusted(&made.join("work/kts-1-readme")), [real(made.join("work/kts-1-readme")), real(made.join("repo"))]);
+        let args = codex_trust_args(&project, &made.join("repo"));
+        assert_eq!(args[0], "-c");
+        assert!(args[1].starts_with("projects.\"") && args[1].ends_with("\".trust_level=\"trusted\""), "{args:?}");
+        // A symlink out of the project, the project folder itself, and anywhere else: nothing.
+        assert!(trusted(&made.join("work/escape")).is_empty());
+        assert!(trusted(&made).is_empty());
+        assert!(trusted(&outside).is_empty());
+        assert!(trusted(&made.join("work/missing")).is_empty());
+        // A repo/ that is a symlink out of the project isn't Loomfox's either.
+        let linked = dir.path().join("linked");
+        std::fs::create_dir_all(linked.join("work/kts-2")).unwrap();
+        std::os::unix::fs::symlink(&outside, linked.join("repo")).unwrap();
+        let project = crate::Project::open(&linked);
+        assert!(codex_trust_args(&project, &linked.join("repo")).is_empty());
+        assert_eq!(codex_trust_args(&project, &linked.join("work/kts-2")).len(), 2, "the worktree only, not the linked repo");
+        // A project added with --path: its repo is the user's, so Codex asks.
+        let external = dir.path().join("external");
+        std::fs::create_dir_all(external.join("work/kts-3")).unwrap();
+        std::fs::write(external.join("project.toml"), format!("repo = {:?}\n", outside.to_string_lossy())).unwrap();
+        let project = crate::Project::open(&external);
+        assert!(project.external.is_some());
+        assert!(codex_trust_args(&project, &outside).is_empty());
+        assert!(codex_trust_args(&project, &external.join("work/kts-3")).is_empty());
     }
 }

@@ -115,6 +115,9 @@ pub fn start(host: &Arc<Host>, company: &Company, spec: AgentSpec, start: Start)
     let session = skills.as_deref().map(|scratch| (scratch, file.id.as_str()));
     let extra = loomfox_core::worker::session_args(&company.path, worker, &spec.id, &project.sessions_dir(), session)?;
     spec.args.splice(0..0, extra);
+    if spec.id == "codex" {
+        spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(project, &folder));
+    }
     // Claude and Codex take the first prompt as an argument; others get it typed in.
     let typed = if matches!(spec.id.as_str(), "claude" | "codex") {
         spec.args.push(prompt);
