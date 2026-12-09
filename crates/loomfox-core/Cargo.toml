@@ -3,6 +3,8 @@ name = "loomfox-core"
 description = "The ~/loomfox folder as data: globes, companies, foxes, projects, worktrees, skills and memories. No UI."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

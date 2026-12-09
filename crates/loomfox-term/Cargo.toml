@@ -3,6 +3,8 @@ name = "loomfox-term"
 description = "Terminals for session tabs: alacritty_terminal state and PTY, plus key and color helpers. No UI, and no code from Zed's GPL terminal crates."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

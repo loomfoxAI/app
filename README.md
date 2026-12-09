@@ -1,706 +1,163 @@
-# Loomfox (desktop app)
+<h1 align="center">
+  <img src="docs/assets/readme/icon.png" alt="" width="64" valign="middle" /> loomfox
+</h1>
 
-One desktop app with three modes: **Companies** (Slack-like AI companies of workers), **Code** (an
-agent development environment, Orca-style) and **Market**. This repository is the skeleton, with
-the Code mode shell first. It is written in Rust with [GPUI](https://www.gpui.rs) and
-[hyuskui](https://ui.hyuskui.com) components.
+<p align="center">
+  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-E8772E?style=flat" alt="License: MIT OR Apache-2.0" />
+  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-E8772E?style=flat" alt="Built with Rust and GPUI" />
+  <img src="https://img.shields.io/badge/macOS-ready-2E2E2E?style=flat" alt="macOS: ready" />
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-in%20progress-555?style=flat" alt="Windows and Linux: in progress" />
+</p>
 
-## Layout
+<h2 align="center">Your idea, in good paws.</h2>
 
-A Cargo workspace: one app, one command-line tool, and the crates both are built from.
+<p align="center">
+  One desktop app to run teams of AI agents. Hire workers, hand them tasks, and watch who's doing what.<br/>
+  Bring your own agents: Claude Code, Codex, Gemini CLI and a dozen more, on your own machine.
+</p>
 
-```
-Cargo.toml              workspace; pins GPUI to the Zed commit hyuskui is tested against
-rust-toolchain.toml     Rust 1.100.0, the version that Zed commit builds with
-app/                    package `loomfox`, binary `loomfox-app`: the GPUI window
-  src/main.rs           opens the window (1440x900, transparent titlebar)
-  src/shell.rs          Shell state, actions and the render dispatch (see "The window" below)
-  src/shell/            the UI by atomic design, one folder per layer:
-    templates/          each mode's frame: companies.rs (Companies' sidebar and pages),
-                        code_mode.rs (top bar, rail, sidebar, main column, right panel)
-    pages/              whole screens: company home, task page, channels, hire, settings,
-                        new company, onboarding
-    organisms/          parts with their own state: projects, agent cards, task rows (tasks.rs),
-                        menus (menu.rs: the + menu and Agent settings), the terminal
-                        (terminal_view.rs), diffs, files, viewers
-    molecules/          small shared pieces: a worker's badge and folders (foxes.rs), project
-                        tiles, portraits
-    atoms/              Loomfox's own smallest pieces: status lights, illustrations, agent logos
-    live.rs             changes made outside the app (the CLI, agents) show up live
-  src/data.rs           what the shell shows: companies, code projects, foxes and their
-                        folders, from loomfox-core and git
-  src/tokens/           design tokens: brand.rs (brandbook colors the theme has no slot for),
-                        fonts.rs (bundled Inter and JetBrains Mono; IBM Plex Mono if installed),
-                        theme.rs (hyuskui theme, edited toward the brandbook), icons.rs
-                        (hyuskui's Lucide icons)
-  src/ui/               hyuskui components (button, badge, avatar, tabs, tooltip, kbd,
-                        scroll_area, progress, separator, popover, dropdown_menu, dialog,
-                        input, label, switch, checkbox, textarea), copied in
-                        and yours to edit
-  assets/fonts/         TTFs and their licenses (SIL OFL 1.1)
-crates/loomfox-core     no UI: the ~/loomfox folder as data
-crates/loomfox-agents   session types, the sessions/*.jsonl format, and `loomfox hook`
-crates/loomfox-term     terminals: a PTY and screen state (alacritty_terminal), key and color helpers
-crates/loomfox-host     the session host (`session-host`), its client, and how agents are launched
-crates/loomfox-cli      binary `loomfox`: the command line (see "The `loomfox` command")
-skills/loomfox-cli/     the agent skill `loomfox skills install` writes
-scripts/                bundle-macos.sh builds and installs the app and the command
-```
+<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>Website</ins></a> &nbsp;·&nbsp; <a href="docs/DEVELOPING.md"><ins>Developing</ins></a></h3>
 
-The app and the command share everything below them: data goes through loomfox-core, sessions
-through loomfox-host, so a task made with one is a task in the other.
+<p align="center">
+  <img src="docs/assets/readme/home.png" alt="A company's home in Loomfox: the goal, a budget warning, a box to give someone a task, the task list and what needs you" width="960" />
+</p>
 
-### loomfox-core
+## What it is
 
-Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
+Loomfox is one app with three modes:
 
-- `Loomfox::open(root)` then `globes()` then `companies()` then `projects()` and `foxes()`, then
-  `Project::worktrees(&fox_names)`, plus `sessions()`, `channels()` and `repo()`.
-- Every listing tolerates missing pieces: a missing folder is an empty list, and a missing or
-  broken `*.toml` falls back to the folder name. Hidden entries (`.DS_Store`, `.git`) are skipped.
-- **Fox folders.** In the app a fox simply works on a project; the folder and branch are hidden.
-  Each fox gets one folder per code project, `worktrees/{fox}/`, a git worktree on the branch
-  `{fox}`:
-  - `Project::fox_folder(fox, &foxes)` returns `worktrees/{fox}/`. Failing that, it returns the
-    first older `worktrees/{fox}-{branch}/` folder, by name. That older shape is split against
-    the company's fox names, longest first, so names with `-` work. It is still read but no
-    longer created.
-  - `Project::ensure_fox_folder(fox, &foxes)` returns the folder, creating it on first use with
-    `git::add_fox_worktree`. That runs `git worktree prune`, then
-    `git worktree add -b {fox} worktrees/{fox} {current branch}`. If the branch `{fox}` already
-    exists, it checks that branch out without `-b`. Git's message is returned on failure. One
-    case where git refuses is a branch `{fox}/…`, which blocks a branch named `{fox}`.
-- `fox::create_fox(company, &NewFox)` writes `foxes/{name}/`:
-  - `fox.toml`, with the same fields and order Loomfox uses: name, role, reports_to (`GOD` or a
-    fox), model, connectors, and `[portrait] file`;
-  - `skills/`, with the chosen skills copied in (a skill folder whole, a loose `.md` as a file);
-  - `memories/MEMORY.md`, starting `# Memory`, followed by the first memory if one was given.
+| Mode | For | What you do |
+| --- | --- | --- |
+| **Companies** | founders and teams | Form an AI company: workers in an org chart, channels, tasks, approvals and budgets. |
+| **Code** | developers | Code with agents: projects, a worktree per task, terminals, diffs and merges. |
+| **Market** | _soon_ | Sell what your company's workers do. |
 
-  `fox::validate_name` allows lowercase letters, digits, `-` and `_`. The name must start with a
-  letter or a digit and must not already be used in the company.
-- `Scope::new(globe, company, fox)` resolves:
-  - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
-  - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
-    shadow each other.
+Each worker is a coding agent you already use, with a name, a role, a soul, skills and a monthly budget.
+Loomfox starts their sessions, hands work between them and shows you only what needs you.
 
-  Both list files only. Reading them is the agent runtime's job.
-- `list_dir(path)` lists a folder with directories first. The Files panel uses it.
-- `git` runs the `git` command (no libgit2):
-  - `list_worktrees` parses `git worktree list --porcelain`.
-  - `status` parses `git status --porcelain=v1 -b` into ahead, behind and a changed-file count.
-  - `check_branch_name` runs `git check-ref-format --branch`.
-  - `add_fox_worktree`, as above. (`add_worktree`, for a named branch, is kept for scripts.)
-- `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
-  git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
-  `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
+## Features
 
-### Session records (loomfox-agents)
+<table>
+<tr>
+<td width="50%" valign="middle">
 
-Every tab Loomfox opens in a project (your shell or a fox's folder) writes
-`projects/{project}/sessions/{YYYY-MM-DD-HHMMSS}-{6 hex}.jsonl`. This includes plain shell tabs,
-whose `agent` is `"shell"`. Each file holds one JSON object per line, is append-only, and uses
-UTC times:
+### Channels and a lead
 
-```
-{"ts":"2026-12-03T14:05:09Z","event":"start","session":"2026-12-03-140509-3fa2c1","agent":"claude","fox":"ren","company":"Kitsune Studio","project":"booking","worktree":"/…/worktrees/ren-fix-auth","task":null,"cmd":"claude --settings '…'"}
-{"ts":"2026-12-03T14:05:12Z","event":"status","status":"working","detail":"UserPromptSubmit"}
-{"ts":"2026-12-03T14:06:40Z","event":"status","status":"needs_you","detail":"Claude needs your permission to use Bash"}
-{"ts":"2026-12-03T14:09:02Z","event":"exit","code":0}
-```
+Post to a channel like you would in Slack. @-mention a worker to hand them the work. Post to no one and
+your lead worker hands it out. Replies, unread counts and direct chats with every worker are built in.
 
-- `status` is one of `working`, `needs_you`, `ready` or `idle`, and `detail` is optional.
-- `code` is `null` when a signal ended the process, or when the tab was closed while the process
-  ran.
-- The app writes `start` and `exit`. Agents append `status` lines through hook mode.
-- Each line is a single append write.
+</td>
+<td width="50%"><img src="docs/assets/readme/channel.png" alt="A #launch channel where a post to no one shows 'Morgan will hand this out'" width="100%" /></td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
 
-The tab's shell gets `LOOMFOX_SESSION` (the file), `LOOMFOX_COMPANY`, `LOOMFOX_PROJECT` and
-`LOOMFOX_FOX`.
+### A worktree per task
 
-**Hook mode.** The app binary doubles as the hook command:
+Every task gets its own branch and folder. Open terminals, files, a browser or a phone simulator in tabs,
+review the changes, then merge or discard. Agent sessions keep running when you quit or update the app.
 
-```
-loomfox hook --session <file> --claude <HookEvent>    # Claude Code's hook JSON on stdin
-loomfox hook --session <file> --codex <payload-json>  # Codex's notify argument
-loomfox hook --session <file> --status needs_you [--detail <text>]
-```
+</td>
+<td width="50%"><img src="docs/assets/readme/code.png" alt="Code mode: workers and projects on the left, a task's terminal in the middle, files on the right" width="100%" /></td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
 
-- **Claude Code** starts as `claude --settings '<json>'`. The JSON is inline and per session, and
-  registers one command hook per event. The user's `~/.claude` settings are not touched; Claude
-  Code merges these hooks with theirs. The events map to statuses like this:
+### Workers with a soul
 
-  | Claude Code event | Status |
-  |---|---|
-  | `SessionStart` | idle |
-  | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
-  | `Notification` | needs_you (Claude's `message` becomes the detail) |
-  | `Stop` | ready |
+A worker is an agent plus who it is: a role, a manager, instructions, a `SOUL.md`, skills, connectors and a
+budget. Describe the worker you want and Loomfox drafts one for you. Workers start clean by default, without
+your personal plugins and hooks, but they keep your permission rules.
 
-  `PostToolUse` is not in the original mapping. It moves a tab off "needs you" once you answer a
-  permission prompt and the tool runs.
-- **Codex** starts as `codex -c 'notify=["<loomfox>","hook","--session","<file>","--codex"]'`.
-  Codex runs that program with one JSON argument. Its only event, `agent-turn-complete`, maps to
-  ready. Otherwise a running Codex tab shows working.
+</td>
+<td width="50%"><img src="docs/assets/readme/worker.png" alt="A worker's page with its role, tasks, soul, skills and connectors" width="100%" /></td>
+</tr>
+</table>
 
-**What a tab shows**: `SessionStatus::effective`.
-1. The process exit wins: exit 0 is ready, and any other exit needs you.
-2. While the process runs, the agent's latest reported status counts.
-3. Without a report, a shell is idle (dashed ring) and an agent is working.
+- **Agents hand work to each other.** A lead creates a task, starts a worker on it and ends its turn. The
+  worker finishes with `loomfox done`, and the report wakes the lead. No polling.
+- **Needs you.** Approvals, questions, blocked tasks and agents waiting at a prompt collect in one list.
+  Loomfox never answers an agent's permission or trust prompt for you.
+- **Workflows.** Chat with your lead to draft a repeatable workflow, dry-run it, then run it on a schedule.
+- **Budgets.** Each worker has a monthly limit. Loomfox warns at 90% and pauses at 100%.
+- **The `loomfox` command.** Everything the app does, people and agents can do from a shell. Two bundled
+  skills teach agents to use it.
 
-A row's dot and the footer's "Needs a look" use the row's most urgent tab. Tabs read
-their session file every 400ms, reading only complete new lines.
+## Supported agents
 
-Unit tests build a tempdir fixture of a small `~/loomfox`.
+Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
 
-### loomfox-term
+Any other command-line agent can be added in Settings › Agents. Loomfox runs the agents you have
+installed and signed in to, with their own sign-in.
 
-`Terminal::spawn(SpawnSpec { program, args, cwd, env, title }, GridSize)` starts a program in a
-PTY. It uses `alacritty_terminal` (Apache-2.0) for the PTY, the parser and the screen. None of
-its code comes from Zed's GPL `terminal` or `terminal_view` crates. The handle offers:
+## Light enough for an 8 GB laptop
 
-- `write`, and `paste`, which uses bracketed paste when the program asks for it.
-- `resize(GridSize)` and `scroll(lines)` through the scrollback (10,000 lines).
-- `snapshot()`: the visible cells (char, fg, bg, bold, italic, underline, strikeout,
-  wide-character halves), the cursor's position and shape, and app-cursor mode.
-- `events()`, an async channel of `Wakeup`, `Title` (OSC 0/2), `Bell` and `Exited(code)`.
-  `apply` records titles and exits from it.
-- `title()`, which picks the spawn title, else the program's title, else the program name.
-  `exit()` returns the exit code; `kill()` stops the program.
+Loomfox draws its own interface on the GPU instead of running a browser.
 
-Pure helpers, with unit tests:
+| | Loomfox 0.1.0 | Orca 1.4.286 |
+| --- | --- | --- |
+| Memory after launch | **101 MB** | 763 MB |
+| Time to first window | **0.57 s** | 1.76 s |
+| CPU to start | **0.62 s** | 8.36 s |
+| CPU while idle | **0.55 %** | 2.90 % |
 
-- `key_to_bytes`: xterm sequences for printable keys, Enter, Backspace, Tab, Shift+Tab, Esc, the
-  arrows (and their application-cursor form), Home and End, PgUp and PgDn, Insert and Delete,
-  F1 to F12, Ctrl+letter and Ctrl+symbol, Alt as an ESC prefix, and modifier parameters.
-  Command keys map to nothing and stay with the app.
-- `Palette`: resolves the 16 ANSI colors, the 256-color table and truecolor. The Loomfox palette
-  uses brand colors: fox orange is yellow, apricot is bright yellow, the brand green is green,
-  and the default text is chalk on night.
+<sub>Measured December 4, 2026 on a MacBook Pro (M3 Max, macOS 26.2). Median of 5 launches after a warm-up, each app
+with a fresh profile. Memory is the physical footprint of all the app's processes 60 seconds after launch.
+Shells and coding agents cost the same in both apps and aren't counted. Your numbers will vary.</sub>
 
-Integration tests run `/bin/sh` and check:
+## Install
 
-- output reaches the grid;
-- exit codes 0 and 3 are observed;
-- OSC titles are read;
-- typed input reaches the program;
-- SGR colors are parsed;
-- resizing changes the grid size;
-- a missing program doesn't panic.
+Loomfox runs on macOS today. Windows and Linux builds are in progress.
 
-## The window
-
-- **Top bar**: a centered hyuskui `Tabs` switcher for Companies | Code | Market. Companies and
-  Market show a placeholder page.
-- **Rail** (64px): one avatar per company read from the core, with a tooltip and a `+` button.
-  With no companies, the window says where it looked. At launch it selects the first company
-  that has a code project.
-- **Sidebar** (260px): the company name and a "N code projects · N workers" line, then two
-  sections.
-  - **Workers ⌄** (foldable; sliders for Show idle workers, Sort by status or name, Show budget;
-    + for New worker): You first, then every worker, each with its portrait, name and role, what it is
-    doing now ("Claude Code · working · Fix the booking calendar…", or "idle" / "no tasks"),
-    "Doing N · Review N", the needs-you outline, and a warning at its soft alert (80% by default) of
-    its monthly budget (`[budget] monthly_usd` in `fox.toml`, spend from `usage/{yyyy-mm}.jsonl`).
-    You own the tasks with no worker and the
-    project shells. Clicking a worker shows only its tasks under Projects ("Showing ren's
-    tasks ×") and opens its latest task; clicking again or × clears it. Its menu (⋯ or
-    right-click): New task for it, Edit profile, Skills & memory (its folder in Files), Pause or
-    Resume all its agent sessions, Copy id; for You, New task for me and Open a shell. Dropping
-    a task row on a worker assigns the task to it. A new task is yours; hand it over from the
-    task's **Assign to** menu (⋯ on hover, right-click, or its "You" / worker chip): You, then
-    each worker, with a pending hire or a worker without a manager shown disabled and why. A
-    started task with a running agent asks first; its session keeps running until you stop it.
-  - **Projects ⌄**: each code project (a project with `repo/`) has a section:
-  - **The header**: the project's name and, muted after it, the main checkout's git summary
-    ("↑1 · 2 changed"; nothing when clean). Clicking the name opens or focuses your shell in
-    `repo/` (there is no separate "You" row; Workers › You covers your own shells).
-    Its ⋯ menu: Rename, Reveal in Finder, Open in an editor, Copy path, Move up / down, Allow
-    repository hooks… (only for a repository not trusted yet, after a confirm), Hide from
-    Sidebar, Remove Project…. Git runs in every project; a repository's own hooks and filters
-    run only when it is trusted: Loomfox made it, the user ticked "Run this repository's own git
-    hooks and filters" when cloning or adding it, or allowed them from this menu. Background
-    status never runs them. In a repository not trusted yet, no `.gitattributes` applies (so no eol,
-    `text` or LFS conversion either) and every driver its config or `info/attributes` names is
-    switched off. Any git there needs git 2.41 or later (with older git, or one whose version
-    can't be read, the sidebar and Files show "Update git to 2.41 or later to see git status
-    here"). Starting, committing or merging there is refused while its settings include other
-    files (`include`, `includeIf`) until its hooks are allowed; reading status and diffs still
-    works.
-  - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
-    portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
-    line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row
-    shows that fox's tabs, which run in its folder.
-  - **+ Add fox to project** lists the company's foxes that have no folder there. Picking one
-    creates its folder (see loomfox-core) and opens a shell in it. If git refuses, its message
-    shows under the project.
-
-  Below the projects is **+ New worker**, then PROJECTS. A company without code projects says "No
-  code projects yet". Rows are read again:
-  - off the UI thread every 5 seconds,
-  - when the window comes to the front,
-  - when a tab's process exits,
-  - after a fox gets a folder.
-- **New fox** opens a dialog with these fields:
-  - name (checked as in loomfox-core), role, reports to (GOD or a fox), and model (optional);
-  - skills: a checklist of the company's and globe's skills, each marked with its level. The
-    company's skill wins when both levels have the same name. With none, it says "No skills yet
-    in your globe or company";
-  - first memory (optional, multi-line);
-  - "Add to {project}" (on by default, for the selected project).
-
-  Create makes the project folder first, so a git failure leaves no fox behind. It then writes
-  the fox, reloads, and selects the fox in the project with a shell open. The footer's "All N
-  foxes" follows. Errors show in the dialog.
-- **Main**: the fox header, then the tab bar. The header shows:
-  - the fox's avatar and name (tooltip: "Fox profile — soon"), its role, `· project`, the hidden
-    branch in mono (hover for the folder), and the git line;
-  - a "N skills · M memories" chip, whose tooltip lists which come from the fox, the company or
-    the globe;
-  - the agent's message when a tab needs you, and `IDE ▾`.
-
-  For You it shows a placeholder avatar, "You · your shell", the project and `main`. No budget
-  meter is drawn for you; workers' budgets are in Companies mode.
-  Each tab is a **live terminal**:
-  - **Tab contents**: a status icon, a shell or agent mark, the fox's avatar (when the tab runs
-    as a fox), the title and ×. The title is the program's OSC title, else the program name.
-  - **Status** comes from the session record and the process (see "Session records"). Working
-    is a green ring, idle a dashed grey ring, ready a blue check and needs you an orange dot. On
-    needs you, the header shows the agent's message.
-  - **× kills the process** and closes the tab.
-  - **`+`** opens the new-tab menu (see "The + menu" below). Agents start through `$SHELL -lc`,
-    so they are found on the user's PATH even when the app was opened from Finder. If one is
-    missing, the tab prints a one-line message and exits with code 127.
-  - **Every row has its own tabs.** A row gets a shell tab the first time you open it. Tab sets
-    are keyed by folder, so they survive reloads. Switching rows switches the tab set; the
-    processes keep running.
-  - **Terminal behavior**: clicking focuses it and keys go to the process. Cmd+V pastes, and
-    Cmd+C copies a selection (selection itself is not wired yet); other Cmd shortcuts stay with
-    the app. The wheel scrolls the scrollback, the PTY resizes with the panel, and redraws are
-    throttled to about 120 a second.
-  - **Mouse in programs**: when a program turns on xterm mouse tracking (DECSET 1000, 1002 or
-    1003, as Claude Code does), clicks, releases, drags and the wheel are sent to it as SGR
-    (1006) or legacy reports instead. That is what makes Claude Code's choices clickable.
-    Shift-click and shift-wheel stay with Loomfox. The encoder is
-    `loomfox-term/src/mouse.rs`.
-  - **Drawing**: cell backgrounds are quads. Text is painted in shaped runs per style, and each
-    run starts at its own column. Characters outside ASCII (wide CJK, emoji, box drawing) are
-    painted one at a time, so they can't push a row out of line. Cursors are a block, beam or
-    underline, with a hollow block when the tab is unfocused and no cursor after the process
-    exits.
-- **Right panel** (300px): icon tabs for Files, Agents, Source control and Checks. Files shows the
-  real company folder tree; folders open and close on click, and clicking a file opens it in a
-  tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
-  are placeholders.
-
-## First-run setup
-
-On first launch the window shows setup, one step at a time: **Welcome** (the company, or a name
-for a new one), **Agents** (the agent CLIs on the login shell's PATH with their versions; missing
-ones get "How to install", which only opens the vendor's docs), **Command line** ("Install
-command" links `~/.local/bin/loomfox` to the bundle's CLI; the login shell, `$SHELL -lic`, is
-asked for its PATH with a 10 s timeout; if `~/.local/bin` is missing, "Add to ~/.zshrc" (or
-`~/.bash_profile`, fish's `config.fish`) appends one `# Added by Loomfox` block after a confirm,
-and "Copy line" copies it; then `loomfox status` runs in a new login shell), **Skills** (the
-Loomfox skill for each agent found: `~/.claude/skills/loomfox-cli/SKILL.md` for Claude Code,
-`~/.agents/skills/loomfox-cli/SKILL.md` for Codex and the agents that share it, and Cursor's,
-Droid's, Grok's and Kiro's own folders when they exist) and **Done** (a summary, Open Loomfox,
-and Try it: Claude Code asked to use the CLI).
-
-- **Keys**: ⌘↵ continues; Escape asks "Skip setup?" (Skip / No, keep going). "Set up later"
-  finishes setup as it is. Each step shows Done, Needs action or Skipped and why.
-- **The skill's version**: the installed copy has a `<!-- loomfox-skill version=… sha=… -->` line.
-  A copy from another build is updated as is; a copy you edited is only replaced from its
-  Replace… confirm, which says how many lines differ. A skill folder that is a link is left alone.
-- **Afterwards**: while the command or the skill is missing, a Finish setup card (bottom left,
-  closable) and a "Setup incomplete · Finish" footer chip open setup at the missing step; when a
-  new build brings a new skill, they say "Update Loomfox skill". Setup opens again from Settings ›
-  Setup and from the + menu's search ("setup"). Someone who used Loomfox before setup existed
-  sees the card, not the full flow.
-- The same code runs `loomfox setup` and `loomfox skills`. Setup state is in `ui.json`
-  (`setup`). Agents are never installed, and `/usr/local/bin` isn't offered (Orca installs
-  there with an admin prompt; Loomfox keeps to `~/.local/bin`).
-
-## Tab kinds
-
-Each row's tab bar can hold five kinds of tab. Only terminals run a process, show a status and
-write session records.
-
-- **Terminal**: a shell or an agent (see loomfox-term).
-- **Markdown**: opened from Files (`.md`, `.markdown`, `.mdx`) or with the quick row's Markdown
-  button, which creates `untitled.md` (or `untitled-2.md`, ...; never overwrites) in the selected
-  fox's folder (`repo/` for You) and opens it in Source. Preview draws headings, paragraphs,
-  bold/italic/strikethrough, inline code, links, lists (with task boxes), quotes, code blocks,
-  rules and tables with GPUI elements (pulldown-cmark). Source is an editable text area; ⌘S or
-  the Save button writes the file, and the tab title shows `•` while unsaved.
-  Links: http, https and mailto open in the default browser or mail app. A relative link opens
-  in a Loomfox tab only if it resolves to a file inside the company folder (`..` and symlinks
-  that leave it are refused). Every other scheme (`file:`, `javascript:`, `vscode:`, ...) does
-  nothing. Hovering shows the destination, or "Link type not allowed".
-- **File viewer**: any other file from Files, read-only. Text in mono with line numbers (the
-  first 2 MB), images drawn, other binary files described (NUL byte in the first 8 KB).
-- **Browser**: a WKWebView (wry) placed as a native child view over the tab's area. URL bar with
-  back, forward and reload; Enter navigates. A bare port (`3000`) becomes
-  `http://localhost:3000`, `localhost:…` and `127.0.0.1…` get `http://`, something with a dot
-  gets `https://`, anything else is a Google search. A new tab shows the URLs opened this run
-  (memory only). The page is hidden when its tab isn't showing, in other modes, and while the
-  + menu, Agent settings, New fox or Add fox is open (GPUI can't draw over a native view). The
-  web view only loads http, https, about, data and blob URLs, so pages can't hand links to
-  other apps.
-- **Mobile**: the iOS Simulator through `xcrun simctl`. The tab lists the available devices
-  (booted first, then newest runtime). Picking one that is off boots it (`simctl bootstatus -b`)
-  and shuts it down again when the tab closes; a device that was already booted is left
-  running. The screen is a live picture: `simctl io <udid> screenshot` into a temp file about
-  4 times a second, drawn in a rounded frame. Buttons: Open in Simulator, Light, Dark,
-  Screenshot (to the Desktop) and Devices.
-- **Footer** (32px): plan meters (Claude, Codex), weekly token use, "Needs a look" and an
-  `All N foxes ▾` button.
-
-## The + menu
-
-A popover under the tab bar's `+` (300px):
-
-1. **Search**, focused on open. Typing filters one result list grouped as Open tabs (jumps to
-   the tab), Agents (starts it) and Files (the company folder, without `repo/`, `worktrees/`,
-   `sessions/` and hidden entries, at most 2000). The last row is "Run `<text>` in a new
-   terminal". Ranking: exact, then prefix, then word start, then substring, then letters in
-   order (labels only; a tab's fox/branch or a file's folder counts only as a substring, at a
-   quarter). ↑/↓ move,
-   Enter runs, Esc closes. Picking a file marks it in the Files panel and opens it in a tab.
-2. **Quick row**: Terminal (⌘T), Browser, Markdown file and Mobile (see Tab kinds), and a gear
-   for Agent settings.
-3. **Agents**: one row per agent that is switched on and found on the login shell's PATH, with
-   its mark and name. The default agent shows ⌘⌥T. Clicking the row starts it right away as the
-   selected row (that fox in its folder, or you in `repo/`). `›` (or →) opens **Run as**: None
-   (your shell, `repo/`) or any fox of the company. The selected fox is highlighted, and foxes
-   with no folder in this project are marked "new folder". Picking one starts the agent there,
-   creating the folder first if needed.
-4. **Not installed**: agents that are switched on but not on the PATH, dimmed and marked "Not
-   installed". Hovering shows the install command from the agent's docs; clicking copies it. Agents switched off in Agent settings are hidden.
-5. **Agent settings…**.
-
-Built-in agents:
-
-| Agent | Command | Status from |
-|---|---|---|
-| Claude Code | `claude` | Loomfox's hooks |
-| Claude Agent Teams | `claude` with `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` | Loomfox's hooks |
-| Codex | `codex` | `notify` |
-| Gemini CLI, Cursor Agent, Grok, OpenCode, Amp, Aider | `gemini`, `cursor-agent`, `grok`, `opencode`, `amp`, `aider` | the process (running or exited) |
-| Factory Droid, Qwen Code, Goose, GitHub Copilot CLI, Crush, Kiro CLI | `droid`, `qwen`, `goose`, `copilot`, `crush`, `kiro-cli` | the process (running or exited) |
-
-Commands and install lines come from each agent's README or docs (checked 2026-12-03). Cursor's
-installer now links `agent` and keeps `cursor-agent` as the older name; Loomfox looks for
-`cursor-agent`.
-
-The agent-teams variable is from Claude Code's docs
-(https://code.claude.com/docs/en/agent-teams).
-
-Agent marks are each tool's own logo, used only to show which tool it is (files and sources in
-`app/assets/agents/SOURCES.md`; each logo is a trademark of its owner). One-colour marks from
-Simple Icons are tinted with the brand colour on a neutral tile (black brand colours are drawn
-light); full-colour app icons from the vendor are drawn as they are. Claude Agent Teams is the
-Claude mark with a small team badge. Crush (no official mark found) and custom agents get a
-letter tile. The + menu, Agent settings, tabs and the sidebar line all use the same mark.
-
-The login shell's PATH is read once in the background (`$SHELL -lc`, between markers, so startup
-output such as conda's `(base)` doesn't matter). Each agent's command is looked up on it. The
-lookup runs again when Agent settings opens or changes.
-
-### Agent settings and `agents.toml`
-
-The dialog lists every agent with its mark, command, "Found at /path" or "Not installed", and an
-on/off switch. Agents that are off are left out of the menu. Custom agents can be edited or
-removed. "Add agent" takes a name, a command and optional args (split on spaces).
-
-Changes are saved to `{LOOMFOX_ROOT or ~/loomfox}/globes/{account}/agents.toml`, the globe of the
-selected company. The file is written only by these actions. A missing file means "built-ins,
-all on". If the file can't be parsed, the dialog shows the error and the built-ins are used.
-
-```toml
-[[agent]]
-id = "gemini"        # a built-in's id: only switches it
-enabled = false
-
-[[agent]]
-id = "my-agent"      # anything else: a custom agent
-name = "My agent"
-command = "my-agent"
-args = ["--fast"]
-enabled = true       # optional, defaults to true
-```
-
-The format is defined in `crates/loomfox-core/src/agents.rs`.
-
-### Keyboard
-
-- ⌘T: a new terminal for the selected row (you or a fox).
-- ⌘⌥T: start the default agent, which is the last one started from the menu (this run only), else
-  Claude Code.
-- ⌘W: close the current tab.
-- ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
-
-These work with a terminal focused: the terminal passes ⌘-keys it doesn't use on to the app.
-
-## Run
+**Build from source** (needs Rust; the toolchain version is pinned in `rust-toolchain.toml`):
 
 ```sh
-cargo run -p loomfox          # opens the window (macOS)
-cargo test                    # core, agents and term unit tests
-cargo clippy --workspace --all-targets
+git clone https://github.com/loomfoxSI/app.git loomfox
+cd loomfox
+scripts/bundle-macos.sh --install   # builds Loomfox.app into /Applications and links the loomfox command
 ```
 
-The app reads `~/loomfox`. Set `LOOMFOX_ROOT=/some/folder` to point it elsewhere.
+Signed downloads and `cargo install loomfox` are coming with the first release.
 
-You can check the layout without Screen Recording permission. This renders the window offscreen
-through GPUI's test-support, saves a PNG and quits:
-
-```sh
-LOOMFOX_SCREENSHOT=/tmp/loomfox.png cargo run -p loomfox --features screenshot
-# Also type into the active tab first; each \n is Enter:
-LOOMFOX_SCREENSHOT=/tmp/loomfox.png LOOMFOX_SCREENSHOT_TYPE='ls\necho loomfox\n' \
-  cargo run -p loomfox --features screenshot
-```
-
-The screenshot run also understands these variables:
-
-- `LOOMFOX_SCREENSHOT_OPEN_ALL=1` opens a shell in every row.
-- `LOOMFOX_SCREENSHOT_NEEDS=<fox or branch text>` runs the real `loomfox hook --status needs_you` against
-  that row's first tab.
-- `LOOMFOX_SCREENSHOT_SELECT=<fox or branch text>` selects a row.
-- `LOOMFOX_SCREENSHOT_ADD_FOX=<fox>` adds that fox to the selected project.
-- `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens New fox, and `LOOMFOX_SCREENSHOT_REPORTS=1` also opens its
-  Reports to menu. Any other value creates a fox of that name through the dialog, with role
-  "tester", the first skill ticked and "Add to {project}" on.
-- `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
-  prints the tab list.
-- `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
-  `LOOMFOX_SCREENSHOT_SUBMENU=<agent id>` also opens that agent's submenu.
-- `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
-- `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
-- `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
-- `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
-- `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
-  Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
-- `LOOMFOX_SCREENSHOT_CLICKS=<steps>` clicks with real mouse events, run through the window's
-  normal event dispatch (hit testing, occlusion, click-outside), after the other variables.
-  Steps are separated by `;`:
-  - an element name, clicked at its center (`name>` clicks its right end, `name+x:y` an offset
-    from its top left);
-  - `@x:y` for a window position;
-  - `wait:ms`;
-  - `list:prefix` prints the element names;
-  - `state` prints what is open;
-  - `expect:text` fails the run (exit code 2) unless the state contains `text`.
-
-  Names come from `src/probe.rs`. They include `plus`, `menu-row-N`, `menu-quick-N`,
-  `submenu-row-N`, `settings-{agent}-N`, `dropdown-item-N`, `row-{fox|you}`, `tab-N-M`,
-  `action-{label}`, and `nf-section-N`, `nf-pair2-N`, `nf-skill-N` and `nf-footer-N` in New fox.
-
-`LOOMFOX_AGENT_PATH=<dirs>`, for tests and screenshots, replaces the login shell's PATH for agent
-detection. Agent tabs also put it at the front of their PATH, so stub agents start instead of the
-real ones.
-
-Point `LOOMFOX_ROOT` at a scratch folder for these checks: opening tabs writes session files.
-
-The screenshot build has no real window, so a Browser tab there shows "Couldn't embed a web
-view". To check pages, run the normal build with `LOOMFOX_OPEN_URL=<url>` (opens a Browser tab
-on start) and `LOOMFOX_LOG_PAGES=1` (prints where the web view was placed and each page's
-address and title).
-
-### Build notes
-
-- `gpui_platform` is built with two features:
-  - `font-kit`: without it, gpui_macos falls back to a no-op text system and draws no text at all.
-  - `runtime_shaders`: compiles the Metal shaders when the app starts. Building then doesn't need
-    Xcode's Metal Toolchain, a separate download (`xcodebuild -downloadComponent MetalToolchain`).
-    Once that toolchain is installed, you can drop the feature to precompile the shaders.
-- The workspace mirrors Zed's `[patch.crates-io]` entries (async-task, async-process, calloop) so
-  the GPUI git dependencies resolve.
-- The hyuskui components came from the hyuskui repo's CLI (`crates/hyuskui`, 0.0.7). The installed
-  `cargo-hyuskui` (0.1.0) ships an older registry without `scroll-area`. `theme.rs` is the registry
-  version with the dark palette edited.
-
-## Stubbed and known gaps
-
-- **Agent state**:
-  - Claude Code doesn't report the moment you answer a permission prompt; the next
-    `PreToolUse`/`PostToolUse` does.
-  - Codex reports only turn completion, so "needs you" (approvals) is not visible for Codex.
-  - Other agents show working or exited.
-  - Sessions are not resumed or listed after a restart.
-  - Quitting the app does not write `exit` lines; closing a tab does.
-- **Foxes on projects**:
-  - There is no file watcher. Reloads run on the timer, on focus, on exit and when a folder is
-    made.
-  - Taking a fox off a project is not in the UI. Tabs of a folder that disappears keep running
-    but are hidden.
-  - Git worktrees outside the fox folders (made by hand, or older ones of foxes that already
-    have a folder) are not shown.
-  - A fox with a `{fox}/…` branch can't get a `{fox}` branch. Git's message is shown, and no
-    other name is picked automatically.
-  - **Portraits**: New fox starts with a Portrait row: a large preview, seven sample foxes
-    (bundled from `app/assets/portraits/`, the brand's own art), **Upload…** (PNG, JPEG or
-    WebP, checked by content and decoded, up to 5 MB) and Shuffle. A random sample is
-    preselected, preferring one no other fox in the company wears. The image is saved as
-    `foxes/{fox}/portrait.{ext}` and `fox.toml` gets `[portrait] file = "portrait.{ext}"`
-    (relative to the fox folder; the rest of the file is kept). Clicking a fox's avatar in the
-    header opens the same picker as "Portrait for {fox}". Portraits show in sidebar rows, the
-    header, tab badges (circular), the Run as submenu and the footer's "All N foxes".
-  - The fox profile and token budgets per fox are not built yet.
-- **Terminal**:
-  - No mouse selection, so Cmd+C has nothing to copy.
-  - Programs that don't track the mouse (vim and less by default) get no wheel; the wheel
-    scrolls the scrollback there.
-  - No IME composition.
-  - No cursor blink.
-  - Bold is not drawn as a bright color.
-  - The programs' own OSC 4 color changes are ignored.
-- **Tabs**:
-  - Browser: ⌘W, ⌘T and other app keys may not fire while the web page has keyboard focus
-    (click the tab bar first). No downloads, no find, no zoom. Recent URLs aren't saved.
-  - Mobile: the screen is a picture, so taps and typing need the Simulator app (Open in
-    Simulator). simctl has no tap command; adding one would need another tool (such as idb).
-    Frames are about 4 a second, not video.
-    No Home or rotate buttons: simctl has no command for either (they would need the Simulator
-    app's menu through AppleScript/Accessibility, or idb). Light and Dark are there instead.
-  - Markdown: no syntax colors in code blocks; images show their alt text. The Source editor is
-    the plain text area (no line numbers).
-  - File viewer: read-only, no syntax colors.
-  - Tabs aren't restored after a restart.
-- **+ menu**: Custom agents get no status hooks. The last-used agent is not saved across
-  restarts. The submenu has no keyboard navigation of its own (→ opens it, ← and Esc close it,
-  then use the mouse).
-- **Static UI**: the footer's plan and token numbers, and the "IDE" and "All foxes" buttons,
-  don't do anything yet. Files has no git letters.
-- **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
-  the bundled JetBrains Mono.
-- **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
+Open Loomfox and the first-run setup asks whether you're here to start a company or to code, finds your
+agents, and offers to install the `loomfox` command and its skills. Your data lives in `~/loomfox` as plain
+files (TOML and Markdown), so you can read it, back it up or put it under git.
 
 ## The `loomfox` command
 
-`crates/loomfox-cli` builds `loomfox`, for people and agents to drive Loomfox from a shell. The
-bundle ships it at `Loomfox.app/Contents/Resources/bin/loomfox`; first-run setup in the app (or
-`loomfox setup cli`, which `scripts/bundle-macos.sh --install` runs) links it as
-`~/.local/bin/loomfox` (`LOOMFOX_BIN_DIR`). A stale link is repaired; a file there that isn't a
-link is never replaced. In this repo: `cargo run -p loomfox-cli -- <command>`.
-
 ```sh
-loomfox status                                   # folder, company, session host
-loomfox open                                     # opens the app
-loomfox agent-context                            # every command and option, and the workers, as JSON
-loomfox company list | show [ID]
-loomfox project list | show ID
-loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | --path DIR] [--trust-hooks]
-loomfox project trust ID                         # let its repository's own hooks and filters run
-loomfox project rename ID --name NAME            # display name; the id and folder stay
-loomfox project hide ID | unhide ID              # out of the sidebar, and back
-loomfox project remove ID [--trash]              # files stay; --trash only for projects Loomfox made
-loomfox worker list | show ID                    # list: status, Doing / Review counts, current task
-loomfox worker create --name NAME [--role R] [--reports-to ID] [--portrait sample:N|PATH]
-       [--skill NAME]... [--connector NAME]... [--budget-usd N] [--why TEXT]
-                                                 # from an agent: files a hire approval instead
-loomfox worker rename ID --name NAME
-loomfox worker set ID [--reports-to ID|GOD] [--monthly-usd N]   # you only
-loomfox task list [--project P] [--status S] [--worker W]
-loomfox task show N | start N | diff N
-loomfox task create --project P --title T [--body B | --body-file F] [--worker W] [--agent A] [--start]
-                                                 # without --worker the task is yours
-loomfox task move N --status todo|doing|review
-loomfox task assign N --worker ID | --you      # hand it to a worker, or take it back
-loomfox task merge N [--commit-all]
-loomfox task discard N [--force]
-loomfox agent installed
-loomfox agent launch (--task N --project P | --project P) [--agent claude] [--worker W] [--prompt TEXT]
-loomfox agent list
-loomfox agent read SESSION [--lines N] [--follow]
-loomfox agent send SESSION TEXT [--enter]
-loomfox agent keys SESSION ctrl-c|esc|enter|...
-loomfox agent wait SESSION --until idle|needs-you|exit [--timeout S]
-loomfox agent kill SESSION
-loomfox skills install [--agent claude|codex|cursor|droid|grok|kiro|all] [--force]
-loomfox skills status                            # where the skill is, and whether it is this version
-loomfox setup cli [--target PATH]                # link ~/.local/bin/loomfox
-loomfox setup status                             # the link, the login shell's PATH, the skills
-loomfox approval request --kind publish|budget|decision --title T [--summary S] [--on-approval S]
-       [--risks S] [--file PATH]... [--decide-by TIME] [--channel C] [--project P] [--task N] [--from W]
-loomfox approval list [--all] | show N
-loomfox approval approve N [--note S] | request-changes N --note S | decline N [--note S]
-loomfox approval snooze N [--until TIME]          # deciding is refused inside an agent's session
-loomfox usage [--month 2026-12]                   # API-equivalent dollars per worker, from transcripts
+loomfox status                                        # folder, company, session host
+loomfox task create --project web --title "Fix the signup form" --worker ren --start --agent claude
+loomfox agent read <session> --follow                 # what the agent's screen shows
+loomfox approval list                                 # what needs you
+loomfox agent-context                                 # every command, as JSON, for agents
 ```
 
-- **Words.** In the app and the CLI the AI agent is a **worker**; foxes are the art (portraits,
-  the brand mark). `loomfox fox …` and `--fox` still work as hidden aliases of `loomfox worker …`
-  and `--worker`. For one version, `--json` output carries `fox` / `fox_name` / `foxes` keys next
-  to the new `worker` / `worker_name` / `workers` ones; scripts should move to the new keys. On
-  disk nothing changed: `foxes/{id}/fox.toml`, `fox = …` in task files and session records.
+Add `--json` to any command. The full reference is in [docs/DEVELOPING.md](docs/DEVELOPING.md#the-loomfox-command).
 
-- **Output.** Text by default; `--json` on any command prints one JSON document. Failures exit 1
-  with a sentence on stderr (and `{"error": ...}` on stdout with `--json`); `agent wait` exits 2
-  when it times out.
-- **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
-  needed.
-- **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through
-  loomfox-core, as the app does. **Session commands** talk to the session host
-  (`LOOMFOX_HOST_DIR`), starting it if needed: `agent launch` runs the agent in the task's folder
-  as its fox, records its session file, and the app shows it as a tab in that task.
-- **Reading a session.** `agent read` renders the program's screen through a terminal emulator,
-  so it reads like what a person sees. `agent wait --until idle` uses the agent's hook statuses
-  (Claude Code, Codex) and, for agents without hooks, three quiet seconds.
-- **Safety.** Ids and paths are checked before use (no `..`, no paths into other projects).
-  `send` and `keys` refuse a session that has ended or that the user closed. `task merge` stops
-  on uncommitted changes unless `--commit-all`, and names the files on a conflict; `task discard`
-  refuses uncommitted work without `--force`. Merging or discarding a task ends its sessions.
-- **Live in the app.** The app watches the Loomfox folder (task files, `project.toml`, foxes,
-  companies; not the code) and asks the host for new sessions every 1.5 s, so CLI changes show up
-  without a restart.
-
-The tests (`cargo test -p loomfox-cli`) run the binary in a temporary HOME, Loomfox folder and
-session host, with stub agents.
-
-## Build the macOS app
+## Developing
 
 ```sh
-scripts/bundle-macos.sh            # builds target/release/Loomfox.app
-scripts/bundle-macos.sh --install  # also copies it to /Applications
+cargo run -p loomfox                         # the app
+cargo run -p loomfox-cli -- status           # the command
+cargo test --workspace
+cargo clippy --workspace --all-targets
 ```
 
-The bundle holds the app (`Contents/MacOS/loomfox-app`), the command (`Contents/Resources/bin/loomfox`), `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; sharing it with others needs a Developer ID signature and notarization. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
+The workspace is one GPUI app (`app/`) and five crates: `loomfox-core` (companies, workers, tasks, on disk),
+`loomfox-agents` (the agent catalog and session records), `loomfox-term` (terminals), `loomfox-host` (the
+session host that keeps agents running) and `loomfox-cli`. Architecture, build notes and test tooling are in
+[docs/DEVELOPING.md](docs/DEVELOPING.md).
 
-### Updating a running app
+## Contributing
 
-While Loomfox runs from `/Applications`, run `scripts/bundle-macos.sh --install` to update it:
+Issues and pull requests are welcome. For anything larger than a fix, open an issue first so we can agree on
+the shape. Please run the tests and clippy before sending a change.
 
-- **Progress.** The script writes its progress to `~/Library/Application Support/Loomfox/update.json`
-  (0600, replaced atomically), and the build log to `update.log` next to it. The app reads the
-  file and shows a card at the bottom left: *Building update* with a bar, then *Packaging*, then
-  *Installing*. The bar runs 0–90 % for compiling (counted against the last build's number of
-  crates; the first build shows a sliding bar), 90–95 % for packaging and 95–100 % for installing.
-  If the build fails, the card shows the first error line and **Show log**.
-- **Ready.** Every build has an id, `version+commit[.dirty]`, compiled into the binary and written to
-  `Info.plist` as `CFBundleVersion`. When the bundle on disk holds a different build than the one
-  running, the card says *Update Available*, with **Release notes** (the commits between the two
-  builds, or `RELEASE_NOTES.md` in the bundle) and **Update**.
-- **Update** shows *Restarting*, quits, and a small helper waits for the old process to exit and
-  opens the bundle again. Tabs keep
-  running through it (see *Sessions survive quitting and updates*). If Loomfox can't quit (a
-  dialog is open), the card says so.
-- **×** hides the card for that build. While it is still building, a small *Updating 57%* chip in
-  the footer opens it again.
+## License
 
-### Sessions survive quitting and updates
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.
+Third-party code is credited in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Tabs' programs run in a background process, `loomfox session-host`, which the app starts the
-first time it opens a tab: one per user, listening on
-`~/Library/Application Support/Loomfox/host.sock` (folder 0700, socket 0600; clients running as
-another user are refused). It keeps the last 2 MB of each tab's output. When Loomfox starts, it
-asks the host for its sessions and opens each again in its worktree, as its fox, replays the
-saved output and tells the program to redraw. Closing a tab ends its program; quitting Loomfox
-doesn't. The host writes the exit line of each session file when the program ends, and leaves
-once nothing runs and no app has been connected for 10 minutes (`LOOMFOX_HOST_IDLE_SECS`).
-`LOOMFOX_HOST_DIR` moves its folder; `LOOMFOX_NO_HOST=1` runs tabs inside the app as before.
-To stop it: `kill $(cat ~/Library/Application\ Support/Loomfox/host.pid)` (this ends every tab).
-
-For testing, `LOOMFOX_BUNDLE_OUT`, `LOOMFOX_INSTALL_DIR` and `LOOMFOX_UPDATE_STATUS` move the bundle,
-the install folder and the progress file; `LOOMFOX_UPDATE_POLL_SECS` sets how often the app looks
-at its bundle (30 s by default).
+The Loomfox name, logo and fox illustrations are trademarks and are not covered by the code license.
