@@ -167,6 +167,9 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
             Ok(Out::new(text, value))
         },
         ProjectCommand::Create { name, kind, init: _, clone, path, trust_hooks } => {
+            if trust_hooks {
+                crate::approval::refuse_agents(TRUST_IS_YOURS)?;
+            }
             if trust_hooks && clone.is_none() && path.is_none() {
                 return Err("--trust-hooks is for a repository you clone (--clone) or add (--path); a new one is \
                             Loomfox's own and always runs its hooks."
@@ -212,6 +215,7 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
             Ok(Out::new(format!("{} shows in the sidebar again.", made.name), project_json(&made)))
         },
         ProjectCommand::Trust { project } => {
+            crate::approval::refuse_agents(TRUST_IS_YOURS)?;
             let project = here.project(&project)?;
             let repo = project.repo().ok_or_else(|| format!("{} has no git repository.", project.name))?;
             let text = if loomfox_core::git::trusted(&repo) {
@@ -268,6 +272,10 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 // Foxes.
 
 /// A fox's `reports_to`, from its `fox.toml`.
+/// Trusting a repository lets its own hooks, filters and Codex project settings run: the
+/// user's decision, never an agent's.
+const TRUST_IS_YOURS: &str = "Only you can trust a project's repository: run `loomfox project trust` in your own terminal, or use Loomfox.";
+
 /// The agent a worker's sessions start with when a launch names none: its own, else claude.
 fn runs(fox: &loomfox_core::Fox) -> String {
     Some(fox.agent.trim()).filter(|agent| !agent.is_empty()).unwrap_or("claude").to_string()

@@ -532,29 +532,37 @@ pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_
         .join("\n\n")
 }
 
-/// Codex's `-c projects={ "<dir>" = { trust_level = "trusted" } }` for a session in `folder`, so it starts
-/// without its trust prompt, only when Loomfox made the folder: the project's own `repo/` (made
-/// by init or clone) or a task worktree directly under its `work/`. Both are compared as
-/// canonical paths, so a symlink out of the project never counts. A worktree also trusts the
-/// repo it came from, which Codex looks up for a worktree. A project added with `--path` (an
-/// external repo) and every other folder get nothing: Codex asks, and the session is Needs
-/// you. Nothing is written to ~/.codex.
+/// Codex's `-c projects={ "<dir>" = { trust_level = "trusted" } }` for a session in `folder`, so it
+/// starts without its trust prompt, only when the project's own trust already says yes
+/// ([`crate::git::trusted`]: a repository Loomfox made with init, or one the user trusted with
+/// `project trust` or `--trust-hooks`; never a clone or an added folder on their own) and the
+/// folder is the project's repository or a task worktree directly under its `work/`, which
+/// shares the repository's answer. Folders are compared as canonical paths, so a symlink out of
+/// the project never counts. A worktree also trusts its repository, which Codex looks up for a
+/// worktree. Anything else gets nothing: Codex asks, and the session is Needs you. Nothing is
+/// written to ~/.codex.
 pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> {
-    if project.external.is_some() {
-        return Vec::new();
-    }
     let (Ok(root), Ok(folder)) = (project.path.canonicalize(), folder.canonicalize()) else {
         return Vec::new();
     };
-    let repo = root.join("repo");
-    let own_repo = repo.canonicalize().ok().filter(|real| *real == repo && real.is_dir());
+    // The repository: Loomfox's own `repo/` must really be there (not a link out of the
+    // project); an added one is wherever the user keeps it.
+    let repo = match &project.external {
+        Some(external) => external.canonicalize().ok(),
+        None => root.join("repo").canonicalize().ok().filter(|real| *real == root.join("repo")),
+    }
+    .filter(|repo| repo.is_dir());
     let worktree = folder.parent() == Some(root.join("work").as_path()) && folder.is_dir();
     let mut trusted = Vec::new();
-    if own_repo.as_ref() == Some(&folder) {
+    if repo.as_ref() == Some(&folder) {
         trusted.push(folder);
     } else if worktree {
         trusted.push(folder);
-        trusted.extend(own_repo);
+        trusted.extend(repo);
+    }
+    // The project's own answer, read for the folder itself (a worktree's is its repository's).
+    if trusted.first().is_none_or(|folder| !crate::git::trusted(folder)) {
+        return Vec::new();
     }
     if trusted.is_empty() {
         return Vec::new();
@@ -1058,56 +1066,79 @@ mod tests {
     }
 
     #[test]
-    fn codex_trusts_only_folders_loomfox_made() {
+    fn codex_trusts_a_folder_only_when_its_project_is_trusted() {
+        let git = |dir: &Path, args: &[&str]| {
+            let status = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+            assert!(status.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&status.stderr));
+        };
         let dir = tempfile::tempdir().unwrap();
-        let outside = dir.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
-        let made = dir.path().join("made");
-        std::fs::create_dir_all(made.join("repo")).unwrap();
-        std::fs::create_dir_all(made.join("work/kts-1-readme")).unwrap();
-        std::os::unix::fs::symlink(&outside, made.join("work/escape")).unwrap();
-        let project = crate::Project::open(&made);
-        // The folders the one `-c projects={…}` trusts, read back as Codex would.
+        let real = |path: PathBuf| path.canonicalize().unwrap().to_string_lossy().into_owned();
+        // The folders the one `-c projects={…}` trusts, in the order written.
         let read = |args: Vec<String>| -> Vec<String> {
             if args.is_empty() {
                 return Vec::new();
             }
-            assert_eq!(args.len(), 2);
-            assert_eq!(args[0], "-c");
+            assert_eq!((args.len(), args[0].as_str()), (2, "-c"));
             let value = args[1].strip_prefix("projects=").unwrap();
             let table: toml::Table = toml::from_str(&format!("p = {value}")).unwrap();
             let projects = table["p"].as_table().unwrap();
             assert!(projects.values().all(|entry| entry["trust_level"].as_str() == Some("trusted")));
-            let order: Vec<String> = projects.keys().cloned().collect();
-            // Keys come back sorted; the args keep the folder first.
-            let mut written: Vec<(usize, String)> = order.iter().map(|key| (args[1].find(key.as_str()).unwrap(), key.clone())).collect();
+            let mut written: Vec<(usize, String)> =
+                projects.keys().map(|key| (args[1].find(key.as_str()).unwrap(), key.clone())).collect();
             written.sort();
             written.into_iter().map(|(_, key)| key).collect()
         };
-        let trusted = |folder: &Path| -> Vec<String> { read(codex_trust_args(&project, folder)) };
-        let real = |path: PathBuf| path.canonicalize().unwrap().to_string_lossy().into_owned();
-        // Its own repo, and a task worktree (with the repo Codex looks up for it).
-        assert_eq!(trusted(&made.join("repo")), [real(made.join("repo"))]);
-        assert_eq!(trusted(&made.join("work/kts-1-readme")), [real(made.join("work/kts-1-readme")), real(made.join("repo"))]);
-        // A symlink out of the project, the project folder itself, and anywhere else: nothing.
-        assert!(trusted(&made.join("work/escape")).is_empty());
-        assert!(trusted(&made).is_empty());
-        assert!(trusted(&outside).is_empty());
-        assert!(trusted(&made.join("work/missing")).is_empty());
-        // A repo/ that is a symlink out of the project isn't Loomfox's either.
+        let worktree = |project: &Path, name: &str| -> PathBuf {
+            let at = project.join("work").join(name);
+            std::fs::create_dir_all(project.join("work")).unwrap();
+            git(&project.join("repo"), &["worktree", "add", "-q", "-b", name, at.to_str().unwrap()]);
+            at
+        };
+
+        // Made with init: Loomfox's own, trusted. Its worktree follows it.
+        let made = dir.path().join("made");
+        std::fs::create_dir_all(&made).unwrap();
+        crate::git::init_repo(&made.join("repo"), "Made").unwrap();
+        let project = crate::Project::open(&made);
+        let task = worktree(&made, "kts-1");
+        assert_eq!(read(codex_trust_args(&project, &made.join("repo"))), [real(made.join("repo"))]);
+        assert_eq!(read(codex_trust_args(&project, &task)), [real(task.clone()), real(made.join("repo"))]);
+        // A symlink out of the project, even to a trusted repository, and other folders: nothing.
+        let elsewhere = dir.path().join("elsewhere");
+        crate::git::init_repo(&elsewhere, "Elsewhere").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, made.join("work/escape")).unwrap();
+        assert!(codex_trust_args(&project, &made.join("work/escape")).is_empty());
+        assert!(codex_trust_args(&project, &made).is_empty());
+        assert!(codex_trust_args(&project, &elsewhere).is_empty());
+
+        // Cloned: a stranger's content, not trusted until the user says so; its worktree follows.
+        let cloned = dir.path().join("cloned");
+        std::fs::create_dir_all(&cloned).unwrap();
+        git(dir.path(), &["clone", "-q", made.join("repo").to_str().unwrap(), cloned.join("repo").to_str().unwrap()]);
+        let project = crate::Project::open(&cloned);
+        let task = worktree(&cloned, "kts-2");
+        assert!(codex_trust_args(&project, &cloned.join("repo")).is_empty());
+        assert!(codex_trust_args(&project, &task).is_empty());
+        crate::git::trust(&cloned.join("repo")).unwrap();
+        assert_eq!(read(codex_trust_args(&project, &cloned.join("repo"))), [real(cloned.join("repo"))]);
+        assert_eq!(read(codex_trust_args(&project, &task)), [real(task.clone()), real(cloned.join("repo"))]);
+
+        // A repo/ that links out of the project isn't the project's, trusted or not.
         let linked = dir.path().join("linked");
-        std::fs::create_dir_all(linked.join("work/kts-2")).unwrap();
-        std::os::unix::fs::symlink(&outside, linked.join("repo")).unwrap();
-        let project = crate::Project::open(&linked);
-        assert!(codex_trust_args(&project, &linked.join("repo")).is_empty());
-        assert_eq!(read(codex_trust_args(&project, &linked.join("work/kts-2"))), [real(linked.join("work/kts-2"))], "not the linked repo");
-        // A project added with --path: its repo is the user's, so Codex asks.
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, linked.join("repo")).unwrap();
+        assert!(codex_trust_args(&crate::Project::open(&linked), &linked.join("repo")).is_empty());
+
+        // Added with --path: the user's folder, trusted only when they said so.
+        let theirs = dir.path().join("theirs");
+        git(dir.path(), &["clone", "-q", made.join("repo").to_str().unwrap(), theirs.to_str().unwrap()]);
         let external = dir.path().join("external");
-        std::fs::create_dir_all(external.join("work/kts-3")).unwrap();
-        std::fs::write(external.join("project.toml"), format!("repo = {:?}\n", outside.to_string_lossy())).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        std::fs::write(external.join("project.toml"), format!("kind = \"code\"\nrepo = {:?}\n", theirs.to_string_lossy())).unwrap();
         let project = crate::Project::open(&external);
         assert!(project.external.is_some());
-        assert!(codex_trust_args(&project, &outside).is_empty());
-        assert!(codex_trust_args(&project, &external.join("work/kts-3")).is_empty());
+        assert!(codex_trust_args(&project, &theirs).is_empty());
+        crate::git::trust(&theirs).unwrap();
+        assert_eq!(read(codex_trust_args(&project, &theirs)), [real(theirs.clone())]);
     }
 }

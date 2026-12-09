@@ -1063,7 +1063,7 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
 /// project,local --strict-mcp-config`, with your permission mode carried over; with
 /// `use_user_setup = true` none of those.
 #[test]
-fn codex_skips_its_trust_prompt_only_in_folders_loomfox_made() {
+fn codex_skips_its_trust_prompt_only_in_projects_you_trust() {
     let env = Env::new();
     env.booking();
     env.stub("codex", r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args"; exec sleep 60"#);
@@ -1078,24 +1078,40 @@ fn codex_skips_its_trust_prompt_only_in_folders_loomfox_made() {
         }
         panic!("the stub never started: {file}");
     };
-    // A task worktree Loomfox made: it and the project's repo are trusted for this session.
-    let made = args_of("booking", "Readme line");
-    let project = env.company().join("projects/booking").canonicalize().unwrap();
-    let trusted: Vec<&str> = made.lines().filter(|line| line.starts_with("projects=")).collect();
-    assert_eq!(trusted.len(), 1, "{made}");
-    let table: toml::Table = toml::from_str(&format!("p = {}", trusted[0].strip_prefix("projects=").unwrap())).unwrap();
-    let dirs: Vec<&String> = table["p"].as_table().unwrap().keys().collect();
-    assert_eq!(dirs.len(), 2, "{made}");
-    assert!(dirs.iter().any(|dir| **dir == format!("{}/repo", project.display())), "{made}");
-    assert!(dirs.iter().any(|dir| dir.starts_with(&format!("{}/work/", project.display()))), "{made}");
-    // A project added with --path is the user's own folder: Codex asks.
+    let trusted = |args: &str| -> Vec<String> {
+        let Some(line) = args.lines().find(|line| line.starts_with("projects=")) else { return Vec::new() };
+        let table: toml::Table = toml::from_str(&format!("p = {}", line.strip_prefix("projects=").unwrap())).unwrap();
+        table["p"].as_table().unwrap().keys().cloned().collect()
+    };
+    // Made with --init (the default): Loomfox's own. A task worktree follows its project.
+    let booking = env.company().join("projects/booking").canonicalize().unwrap();
+    let made = trusted(&args_of("booking", "Readme line"));
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert!(made.contains(&format!("{}/repo", booking.display())), "{made:?}");
+    assert!(made.iter().any(|dir| dir.starts_with(&format!("{}/work/", booking.display()))), "{made:?}");
+    // Cloned: a stranger's content. Codex asks until you trust the project, and then doesn't.
+    let origin = env.home.join("origin");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(&origin, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]);
+    env.ok(&["project", "create", "--name", "Cloned", "--clone", origin.to_str().unwrap()]);
+    let before = args_of("cloned", "Readme line");
+    assert!(trusted(&before).is_empty() && !before.contains("trust_level"), "{before}");
+    env.ok(&["project", "trust", "cloned"]);
+    assert_eq!(trusted(&args_of("cloned", "Another line")).len(), 2);
+    // Added with --path and not trusted: Codex asks.
     let outside = env.home.join("site");
     std::fs::create_dir_all(&outside).unwrap();
     git(&outside, &["init", "-q", "-b", "main"]);
     git(&outside, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]);
     env.ok(&["project", "create", "--name", "Site", "--path", outside.to_str().unwrap()]);
-    let theirs = args_of("site", "Readme line");
-    assert!(!theirs.contains("trust_level") && !theirs.contains("projects="), "{theirs}");
+    assert!(trusted(&args_of("site", "Readme line")).is_empty());
+    // An agent can't trust a project for you.
+    let session = env.home.join("agent-session.jsonl");
+    std::fs::write(&session, "{\"ts\":\"2026-01-01T00:00:00Z\",\"event\":\"start\",\"agent\":\"codex\"}\n").unwrap();
+    let refused = env.cmd(&["project", "trust", "site"]).env("LOOMFOX_SESSION", &session).output().unwrap();
+    assert_eq!(refused.status.code(), Some(3), "{}", String::from_utf8_lossy(&refused.stdout));
+    assert!(trusted(&args_of("site", "Another line")).is_empty());
     // Nothing went to Codex's own config.
     assert!(!env.home.join(".codex").exists());
 }
