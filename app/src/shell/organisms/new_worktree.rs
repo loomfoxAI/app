@@ -170,7 +170,10 @@ impl Shell {
             .side(Side::Bottom)
             .align(Align::Start)
             .width(px(240.0))
-            .trigger(select_trigger("nt-base-trigger", None, base_label, true))
+            .trigger(crate::shell::pages::onboarding::probed(
+                "nt-base-trigger",
+                select_trigger("nt-base-trigger", None, base_label, true),
+            ))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.tasks.new_task.base_open = *open;
                 cx.notify();
@@ -466,8 +469,16 @@ impl Shell {
         let form = &mut self.tasks.new_task;
         form.project = ix;
         form.current = repo.as_deref().and_then(loomfox_core::git::current_branch);
-        form.branches = repo.as_deref().map(loomfox_core::git::local_branches).unwrap_or_default();
-        form.base = form.current.clone().or_else(|| form.branches.first().cloned());
+        // Yours first, then origin's (fetched again when the worktree is made).
+        form.branches = repo
+            .as_deref()
+            .map(|repo| [loomfox_core::git::local_branches(repo), loomfox_core::git::remote_branches(repo)].concat())
+            .unwrap_or_default();
+        form.base = repo
+            .as_deref()
+            .and_then(loomfox_core::git::default_base)
+            .or_else(|| form.current.clone())
+            .or_else(|| form.branches.first().cloned());
         cx.notify();
     }
 }

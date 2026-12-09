@@ -1121,17 +1121,17 @@ impl Shell {
         let setup_project = project.clone();
         let job = cx.background_executor().spawn(async move {
             let made = task::create(&project, &new)?;
-            let made = task::start(&project, &made)?;
+            let (made, note) = task::start_noting(&project, &made)?;
             let companies = data::load(root);
             let git = data::statuses(&companies);
-            Ok::<_, String>((made, companies, git))
+            Ok::<_, String>((made, note, companies, git))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.tasks.new_task.busy = false;
                 match result {
-                    Ok((made, companies, git)) => {
+                    Ok((made, note, companies, git)) => {
                         this.tasks.new_task.open = more;
                         this.apply(companies, git, cx);
                         let path = this.row_path(&made.dir).unwrap_or(made.dir.clone());
@@ -1139,7 +1139,8 @@ impl Shell {
                             Some(spec) => Launch::Agent(with_prompt(spec, &made.title, &made.body)),
                             None => Launch::Shell,
                         };
-                        this.tasks.error = this.run_worktree_setup(&setup_project, &made, cx);
+                        // Started from an older copy of origin: one line saying so.
+                        this.tasks.error = this.run_worktree_setup(&setup_project, &made, cx).or(note);
                         this.open_tab(&path, launch, made.fox.clone(), cx);
                         if more {
                             // Create more: the same project, worker and agent, a new name.
@@ -2117,8 +2118,11 @@ impl Shell {
         let form = &self.tasks.merge;
         let row = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == form.path));
         let title = row.and_then(|row| row.task.as_ref()).map(|task| task.title.clone()).unwrap_or_default();
-        let base =
-            row.and_then(|row| row.task.as_ref()).and_then(|task| task.base.clone()).unwrap_or_else(|| "main".into());
+        let base = row
+            .and_then(|row| row.task.as_ref())
+            .and_then(|task| task.base.as_deref())
+            .map(|base| task::merge_target(base).to_string())
+            .unwrap_or_else(|| "main".into());
         let mono = self.mono.clone();
         let list = |items: &[String], empty: &'static str| {
             div()

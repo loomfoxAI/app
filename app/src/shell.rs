@@ -1330,6 +1330,8 @@ impl Shell {
                 &self.tasks.new_task.agent,
                 self.tasks.new_task.more,
                 self.tasks.new_task.open.then(|| self.new_worktree_branch(cx)),
+                // Create from, and the branches it offers.
+                self.tasks.new_task.open.then_some((&self.tasks.new_task.base, &self.tasks.new_task.branches)),
             ),
             match (&self.co.page, &self.tp.data) {
                 (templates::companies::Page::Task, Some(data)) => data.task.id.clone().unwrap_or_else(|| data.task.key.clone()),

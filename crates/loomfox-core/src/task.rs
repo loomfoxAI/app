@@ -429,7 +429,7 @@ pub fn create(project: &Project, new: &NewTask) -> Result<Task, String> {
             .base
             .clone()
             .filter(|base| !base.trim().is_empty())
-            .or_else(|| project.repo().as_deref().and_then(git::current_branch)),
+            .or_else(|| project.repo().as_deref().and_then(git::default_base)),
         branch: new.branch.clone().map(|branch| branch.trim().to_string()).filter(|branch| !branch.is_empty()),
         sparse: new.sparse.iter().map(|folder| folder.trim().trim_matches('/').to_string()).filter(|f| !f.is_empty()).collect(),
         created: now.clone(),
@@ -727,10 +727,45 @@ pub fn set_agent(project: &Project, task: &Task, agent: Option<&str>) -> Result<
     update(project, task, |meta| meta.agent = agent.map(str::to_string).filter(|agent| !agent.is_empty()))
 }
 
+/// How long starting a task waits for `origin` before it starts from what it fetched last.
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The local branch a task's base names, where merging lands: `main` for `origin/main`.
+pub fn merge_target(base: &str) -> &str {
+    base.strip_prefix("origin/").unwrap_or(base)
+}
+
 /// Starts a task: in a code project its folder `work/{n}-{slug}/` on branch `task/{n}-{slug}`
-/// from its base (the repo's current branch when it has none), then status Doing. Starting a
-/// started task only moves it to Doing.
+/// from its base (by default [`git::default_base`]), then status Doing. Starting a started task
+/// only moves it to Doing.
 pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
+    let (task, note) = start_noting(project, task)?;
+    if let Some(note) = note {
+        eprintln!("loomfox: {note}");
+    }
+    Ok(task)
+}
+
+/// Where a base on `origin` starts from: `origin/<branch>` fetched just now; when origin can't
+/// be reached, the copy fetched last (or the local branch), with a line saying so.
+fn fetched_start(repo: &Path, base: &str) -> (String, Option<String>) {
+    let Some(branch) = base.strip_prefix("origin/") else { return (base.to_string(), None) };
+    // Why (git's own words, with paths or URLs) stays out of the one line; the log has it.
+    let Err(why) = git::fetch_branch(repo, branch, FETCH_TIMEOUT) else { return (base.to_string(), None) };
+    eprintln!("loomfox: git fetch origin {branch}: {why}");
+    if git::has_ref(repo, base) {
+        (base.to_string(), Some(format!("Couldn't reach origin, so it starts from {base} as last fetched.")))
+    } else if git::has_branch(repo, branch) {
+        (branch.to_string(), Some(format!("Couldn't reach origin, so it starts from your local {branch}.")))
+    } else {
+        (base.to_string(), None)
+    }
+}
+
+/// [`start`], and a line to show when it started from an older copy because origin couldn't be
+/// reached.
+pub fn start_noting(project: &Project, task: &Task) -> Result<(Task, Option<String>), String> {
+    let mut note = None;
     let mut base = task.base.clone();
     let mut branch = task.branch.clone();
     let sparse = match &task.file {
@@ -743,10 +778,12 @@ pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
             return Err(format!("{}'s folder is gone.", task.title));
         }
         let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
-        let from = base.clone().or_else(|| git::current_branch(&repo)).unwrap_or_else(|| "HEAD".into());
+        let from = base.clone().or_else(|| git::default_base(&repo)).unwrap_or_else(|| "HEAD".into());
         let name = branch.clone().unwrap_or_else(|| format!("task/{}", task.stem));
         std::fs::create_dir_all(project.path.join("work")).map_err(|error| error.to_string())?;
-        git::add_branch_worktree(&repo, &task.dir, &name, &from)?;
+        let (start_at, fetched) = fetched_start(&repo, &from);
+        note = fetched;
+        git::add_branch_worktree(&repo, &task.dir, &name, &start_at)?;
         if !sparse.is_empty() {
             git::set_sparse(&task.dir, &sparse)?;
         }
@@ -758,14 +795,15 @@ pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
         base = Some(from);
         branch = Some(name);
     }
-    update(project, task, |meta| {
+    let task = update(project, task, |meta| {
         meta.status = TaskStatus::Doing;
         meta.base = base;
         meta.branch = branch;
         if meta.started.is_none() {
             meta.started = Some(time::now());
         }
-    })
+    })?;
+    Ok((task, note))
 }
 
 /// What merging would bring in: commit summaries and changed files.
@@ -815,7 +853,8 @@ pub fn merge(project: &Project, task: &Task, commit_all: bool) -> Result<Task, T
         }
     }
     let label = task.n.map(|n| format!("task {n}")).unwrap_or_else(|| "task".into());
-    let commit = git::merge_branch(&repo, &base, &branch, &format!("Merge {label}: {}", task.title)).map_err(
+    // A task from origin/main lands on your main.
+    let commit = git::merge_branch(&repo, merge_target(&base), &branch, &format!("Merge {label}: {}", task.title)).map_err(
         |error| match error {
             git::MergeError::Conflicts(files) => TaskError::Conflicts(files),
             git::MergeError::Git(message) => TaskError::Message(message),
@@ -978,6 +1017,45 @@ pub(crate) mod tests {
         assert_eq!(get(&project, &[], "2").unwrap().status, TaskStatus::Review);
         assert_eq!(assign(&project, &moved, Some("kit")).unwrap().fox.as_deref(), Some("kit"));
         assert!(get(&project, &[], "../1").is_err());
+    }
+
+    #[test]
+    fn tasks_start_from_origin_fetched_just_now_and_land_on_the_local_branch() {
+        let (dir, project) = setup();
+        let repo = project.path.join("repo");
+        // An origin with main, then a commit on it that this repository hasn't fetched yet.
+        let origin = dir.path().join("origin.git");
+        git::tests::run(dir.path(), &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()]);
+        git::tests::run(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        git::tests::run(&repo, &["push", "-q", "-u", "origin", "main"]);
+        let other = dir.path().join("other");
+        git::tests::run(dir.path(), &["clone", "-q", origin.to_str().unwrap(), other.to_str().unwrap()]);
+        write(&other, "news.md", "from origin\n");
+        git::tests::run(&other, &["add", "news.md"]);
+        git::tests::run(&other, &["commit", "-qm", "News"]);
+        git::tests::run(&other, &["push", "-q", "origin", "main"]);
+
+        let task = create(&project, &NewTask { title: "Fresh".into(), ..NewTask::default() }).unwrap();
+        assert_eq!(task.base.as_deref(), Some("origin/main"));
+        let (task, note) = start_noting(&project, &task).unwrap();
+        assert_eq!(note, None);
+        assert!(task.dir.join("news.md").is_file(), "it started from origin as fetched just now");
+        assert!(!repo.join("news.md").exists());
+
+        // Offline: from origin/main as fetched last, and a line saying so.
+        git::tests::run(&repo, &["remote", "set-url", "origin", dir.path().join("gone.git").to_str().unwrap()]);
+        let offline = create(&project, &NewTask { title: "Offline".into(), ..NewTask::default() }).unwrap();
+        let (offline, note) = start_noting(&project, &offline).unwrap();
+        assert!(note.unwrap().contains("so it starts from origin/main as last fetched"));
+        assert!(offline.dir.join("news.md").is_file());
+
+        // Merged, it lands on the local main (bringing origin's commit along).
+        write(&task.dir, "fresh.md", "x\n");
+        let done = merge(&project, &task, true).unwrap();
+        assert_eq!(done.status, TaskStatus::Done);
+        assert!(repo.join("fresh.md").is_file() && repo.join("news.md").is_file());
+        assert_eq!(merge_target("origin/main"), "main");
+        assert_eq!(merge_target("develop"), "develop");
     }
 
     #[test]

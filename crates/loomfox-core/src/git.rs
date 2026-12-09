@@ -869,6 +869,83 @@ pub fn local_branches(repo: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The branches of `origin` git knows of (`origin/main`, …), newest first; not `origin/HEAD`.
+pub fn remote_branches(repo: &Path) -> Vec<String> {
+    git(repo, &["for-each-ref", "--sort=-committerdate", "--format=%(refname:short)", "refs/remotes/origin"])
+        .map(|text| {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("origin/") && *line != "origin/HEAD")
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// What a new worktree starts from by default: the branch `origin/HEAD` points at, else the first
+/// of origin/main, origin/master, main and master that exists (after Orca's default base ref),
+/// else the branch checked out.
+pub fn default_base(repo: &Path) -> Option<String> {
+    let probes = ["refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master"];
+    // A character class matches the exact name only (not origin/main/topic).
+    let patterns: Vec<String> = probes.iter().map(|probe| format!("{}[{}]", &probe[..probe.len() - 1], &probe[probe.len() - 1..])).collect();
+    let mut args = vec!["for-each-ref", "--format=%(refname)%00%(symref)"];
+    args.extend(patterns.iter().map(String::as_str));
+    let found = git(repo, &args).unwrap_or_default();
+    let mut present = Vec::new();
+    for line in found.lines() {
+        let Some((name, target)) = line.split_once('\0') else { continue };
+        if name == probes[0] {
+            if let Some(branch) = target.strip_prefix("refs/remotes/").filter(|branch| !branch.is_empty()) {
+                return Some(branch.to_string());
+            }
+            continue;
+        }
+        present.push(name.to_string());
+    }
+    probes[1..]
+        .iter()
+        .find(|probe| present.iter().any(|name| name == *probe))
+        .map(|probe| probe.trim_start_matches("refs/remotes/").trim_start_matches("refs/heads/").to_string())
+        .or_else(|| current_branch(repo))
+}
+
+/// Brings `origin/<branch>` up to date (`git fetch origin <branch>`), giving up after `timeout`.
+pub fn fetch_branch(repo: &Path, branch: &str, timeout: std::time::Duration) -> Result<(), String> {
+    use std::process::Stdio;
+    let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+    let mut command = command(Some(repo), &["fetch", "--quiet", "--no-tags", "origin", &refspec], Hooks::Off)?;
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    crate::platform::own_group(&mut command);
+    let mut child = command.spawn().map_err(|error| format!("could not run git: {error}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => {
+                let mut why = String::new();
+                if let Some(err) = child.stderr.as_mut() {
+                    use std::io::Read;
+                    let _ = err.take(4_096).read_to_string(&mut why);
+                }
+                return Err(why.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("git fetch failed").to_string());
+            },
+            Ok(None) if start.elapsed() > timeout => {
+                crate::platform::kill_group(child.id());
+                let _ = child.wait();
+                return Err(format!("origin didn't answer within {}s", timeout.as_secs()));
+            },
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+/// Whether `name` (a branch, `origin/…` or any revision) names a commit in `repo`.
+pub fn has_ref(repo: &Path, name: &str) -> bool {
+    git(repo, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")]).is_ok()
+}
+
 /// Checks out only `folders` (and the files at the top) in the worktree at `dir`: git's
 /// cone-mode sparse checkout.
 pub fn set_sparse(dir: &Path, folders: &[String]) -> Result<(), String> {

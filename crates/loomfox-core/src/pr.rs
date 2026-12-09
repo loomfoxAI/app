@@ -214,7 +214,9 @@ pub fn open(project: &Project, task: &Task) -> Result<(Task, Pr), String> {
     let gh = ready(&dir)?;
     git::push_branch(&dir, &branch)?;
     let body = if task.body.trim().is_empty() { task.id.clone().map(|id| format!("Task {id}")).unwrap_or_default() } else { task.body.clone() };
-    let made = run_gh(&gh, &dir, &["pr", "create", "--head", &branch, "--base", &base, "--title", &task.title, "--body", &body])?;
+    // A task from origin/main asks to land on main.
+    let base = task::merge_target(&base);
+    let made = run_gh(&gh, &dir, &["pr", "create", "--head", &branch, "--base", base, "--title", &task.title, "--body", &body])?;
     let number = number_in(&made).ok_or_else(|| format!("gh made a pull request but didn't say which: {}", made.trim()))?;
     let task = task::set_pr(project, task, number)?;
     let pr = view_number(&gh, &dir, number)?;
