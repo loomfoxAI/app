@@ -31,7 +31,8 @@ impl Shell {
         let folded: usize =
             workers.iter().skip(Self::DIRECT_SHOWN).map(|fox| self.unread(company, &loomfox_core::unread::direct_key(&fox.id))).sum();
         let shown = if self.direct.more { total } else { total.min(Self::DIRECT_SHOWN) };
-        let mut rows: Vec<AnyElement> = workers
+        // Keyed by worker, so one just hired comes in (8px down, fading) and the rest stay.
+        let mut rows: Vec<(String, AnyElement)> = workers
             .into_iter()
             .take(shown)
             .enumerate()
@@ -41,7 +42,7 @@ impl Shell {
                 let id = fox.id.clone();
                 let probe = if is_lead { "co-direct-lead".to_string() } else { format!("co-direct-{ix}") };
                 let unread = self.unread(company, &loomfox_core::unread::direct_key(&fox.id));
-                probed(
+                let row = probed(
                     probe.clone(),
                     div()
                         .id(SharedString::from(probe))
@@ -61,12 +62,13 @@ impl Shell {
                         .child(div().flex_1())
                         .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-dm-{}", fox.id), cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_direct(id.clone(), cx))),
-                )
+                );
+                (fox.id.clone(), row)
             })
             .collect();
         if total > Self::DIRECT_SHOWN {
             let label = if self.direct.more { "Fewer".to_string() } else { format!("More ({})", total - Self::DIRECT_SHOWN) };
-            rows.push(probed(
+            rows.push(("more".to_string(), probed(
                 "co-direct-more",
                 div()
                     .id("co-direct-more")
@@ -85,9 +87,9 @@ impl Shell {
                         this.direct.more = !this.direct.more;
                         cx.notify();
                     })),
-            ));
+            )));
         }
-        rows
+        vec![crate::shell::atoms::list_motion::motion_list(&format!("direct-{}", company.path.display()), rows, cx)]
     }
 
     /// The conversation's page: the chat, and the draft at the right.

@@ -301,6 +301,7 @@ impl Shell {
         let path = view.path.clone();
         let Some(company) = loomfox_core::Company::open(&path) else { return };
         let saved = if draft.id.is_empty() { workflow::create(&company, &draft) } else { workflow::save(&company, &draft) };
+        crate::shell::atoms::changes::mark("dm-created");
         self.direct.created = Some(match saved {
             Ok(saved) => {
                 let _ = workflow_chat::save_draft(&path, &self.direct.fox, &saved);
@@ -548,7 +549,7 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .text_sm()
-                    .child(div().text_color(theme.muted_foreground).child("Saved to Workflows."))
+                    .child(crate::shell::atoms::changes::fade_in_after("dm-created", div().text_color(theme.muted_foreground).child("Saved to Workflows."), cx))
                     .child(probed(
                         "dm-open",
                         div()

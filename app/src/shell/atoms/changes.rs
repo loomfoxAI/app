@@ -10,6 +10,7 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{AnimationExt, AnyElement, App, IntoElement, ParentElement, SpringAnimation, Styled, div, px};
 
 use crate::ui::motion;
@@ -94,6 +95,169 @@ pub(crate) fn recent<T: 'static>(key: &str, within: std::time::Duration) -> bool
             .and_then(|entry| entry.downcast_ref::<Entry<T>>())
             .is_some_and(|entry| entry.change.generation > 0 && entry.at.elapsed() < within)
     })
+}
+
+/// Scopes seen, and when each item came (None: there when its scope was first seen).
+type Arrivals = (std::collections::HashSet<String>, HashMap<String, Option<std::time::Instant>>);
+
+thread_local! {
+    /// Scopes seen (a channel's posts), and for each item that came after its scope was first
+    /// seen, when it came.
+    static ARRIVALS: RefCell<Arrivals> = RefCell::default();
+}
+
+/// Notes the items (`ids`) a scope shows: those already there the first time the scope is seen
+/// are not arrivals; any that show up later are, from the moment they do.
+pub(crate) fn note_items<'a>(scope: &str, ids: impl IntoIterator<Item = &'a str>) {
+    ARRIVALS.with(|arrivals| {
+        let (scopes, came) = &mut *arrivals.borrow_mut();
+        let first = scopes.insert(scope.to_string());
+        for id in ids {
+            let key = format!("{scope}\u{1f}{id}");
+            // Seen with its scope: there from the start, so it never arrived.
+            came.entry(key).or_insert_with(|| (!first).then(std::time::Instant::now));
+        }
+    })
+}
+
+/// How long ago `id` came into `scope` (see [`note_items`]), if it came within `within`.
+pub(crate) fn arrived(scope: &str, id: &str, within: std::time::Duration) -> Option<std::time::Duration> {
+    ARRIVALS.with(|arrivals| {
+        let (_, came) = &*arrivals.borrow();
+        came.get(&format!("{scope}\u{1f}{id}")).copied().flatten().map(|at| at.elapsed()).filter(|ago| *ago < within)
+    })
+}
+
+/// How long a confirmation ("Copied", "Saved …") stays before it goes: the lead's spec.
+pub(crate) const HOLD: std::time::Duration = std::time::Duration::from_millis(1200);
+
+thread_local! {
+    /// When each action was last done, and whether a redraw is set for when its confirmation ends.
+    static MARKS: RefCell<HashMap<String, (std::time::Instant, bool)>> = RefCell::default();
+}
+
+/// Notes that the action `key` was just done (a copy, a save), for [`confirm_label`] and
+/// [`confirmation`].
+pub(crate) fn mark(key: &str) {
+    MARKS.with(|marks| marks.borrow_mut().insert(key.to_string(), (std::time::Instant::now(), false)));
+}
+
+/// How long ago `key` was [`mark`]ed, while that is under `within`; and if it is, a redraw is
+/// set (once per mark) for when `within` runs out, so what showed it goes on its own.
+fn since<V: 'static>(key: &str, within: std::time::Duration, cx: &mut gpui::Context<V>) -> Option<std::time::Duration> {
+    let (ago, schedule) = MARKS.with(|marks| {
+        let mut marks = marks.borrow_mut();
+        let (at, scheduled) = marks.get_mut(key)?;
+        let ago = at.elapsed();
+        if ago >= within {
+            return None;
+        }
+        let schedule = !*scheduled;
+        *scheduled = true;
+        Some((ago, schedule))
+    })?;
+    if schedule {
+        let wait = within - ago;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+    Some(ago)
+}
+
+/// A button's label: `done` for [`HOLD`] after `key` was [`mark`]ed, then `normal` again.
+pub(crate) fn confirm_label<V: 'static>(key: &str, normal: &'static str, done: &'static str, cx: &mut gpui::Context<V>) -> &'static str {
+    if since(key, paced(HOLD), cx).is_some() { done } else { normal }
+}
+
+/// A confirmation shown after `key` was [`mark`]ed: it fades in, holds for [`HOLD`], fades out,
+/// and is gone. Under Reduce Motion its fades are the short reduced ones.
+pub(crate) fn confirmation<V: 'static>(key: &str, element: impl IntoElement, cx: &mut gpui::Context<V>) -> Option<AnyElement> {
+    let (fade_in, fade_out) =
+        if motion::reduced(cx) { (motion::REDUCED, motion::REDUCED) } else { (motion::ENTER, motion::EXIT) };
+    let (fade_in, hold, fade_out) = (paced(fade_in), paced(HOLD), paced(fade_out));
+    let total = fade_in + hold + fade_out;
+    let ago = since(key, total, cx)?;
+    let generation = MARKS.with(|marks| marks.borrow().get(key).map(|(at, _)| *at))?;
+    Some(
+        div()
+            .child(element)
+            .with_animation(
+                gpui::ElementId::Name(format!("confirm-{key}-{generation:?}").into()),
+                gpui::Animation::new(total - ago),
+                move |this, t| {
+                    let at = ago + (total - ago).mul_f32(t);
+                    this.opacity(confirm_opacity(at, fade_in, hold, fade_out))
+                },
+            )
+            .into_any_element(),
+    )
+}
+
+/// `element`, fading in if `key` was [`mark`]ed just now: a result that stays (it has an action
+/// beside it) comes in like a confirmation but doesn't go.
+pub(crate) fn fade_in_after<V: 'static>(key: &str, element: impl IntoElement, cx: &mut gpui::Context<V>) -> AnyElement {
+    let length = paced(if motion::reduced(cx) { motion::REDUCED } else { motion::ENTER });
+    let Some(ago) = since(key, length, cx) else { return element.into_any_element() };
+    let generation = MARKS.with(|marks| marks.borrow().get(key).map(|(at, _)| *at));
+    div()
+        .child(element)
+        .with_animation(
+            gpui::ElementId::Name(format!("fade-in-{key}-{generation:?}").into()),
+            gpui::Animation::new(length - ago),
+            move |this, t| this.opacity(motion::ease_out((ago + (length - ago).mul_f32(t)).as_secs_f32() / length.as_secs_f32())),
+        )
+        .into_any_element()
+}
+
+/// A budget bar's fill (`share` of the track, 0..1, in `color`): a new value springs to its
+/// place, and crossing 90% tints the fill amber once. Drawn first it stands still.
+pub(crate) fn meter_fill(key: &str, share: f32, radius: f32, color: gpui::Hsla, cx: &App) -> AnyElement {
+    let over = share >= 0.9;
+    let crossed = watch(&format!("meter-90-{key}"), &over);
+    let flash = over
+        && crossed.changed()
+        && !motion::reduced(cx)
+        && recent::<bool>(&format!("meter-90-{key}"), paced(motion::ENTER * 2));
+    let playback = if motion::reduced(cx) { gpui::SpringPlayback::Completed } else { gpui::SpringPlayback::default() };
+    let fill = div()
+        .h_full()
+        .rounded(px(radius))
+        .bg(color)
+        .relative()
+        .overflow_hidden()
+        .when(flash, |this| {
+            this.child(
+                div().absolute().inset_0().bg(crate::tokens::brand::working()).with_animation(
+                    gpui::ElementId::Name(format!("meter-tint-{key}-{}", crossed.generation).into()),
+                    gpui::Animation::new(paced(motion::ENTER * 2)),
+                    |this, t| this.opacity(1.0 - motion::ease_out(t)),
+                ),
+            )
+        });
+    div()
+        .h_full()
+        .w_full()
+        .child(fill.with_spring(
+            gpui::ElementId::Name(format!("meter-{key}").into()),
+            SpringAnimation::new(spring()).to(share.clamp(0.0, 1.0)).playback(playback),
+            |this, share| this.w(gpui::relative(share.clamp(0.0, 1.0))),
+        ))
+        .into_any_element()
+}
+
+/// A confirmation's opacity `at` into its showing: up over `fade_in`, 1 through `hold`, down
+/// over `fade_out`.
+fn confirm_opacity(at: std::time::Duration, fade_in: std::time::Duration, hold: std::time::Duration, fade_out: std::time::Duration) -> f32 {
+    if at < fade_in {
+        motion::ease_out(at.as_secs_f32() / fade_in.as_secs_f32())
+    } else if at < fade_in + hold {
+        1.0
+    } else {
+        1.0 - ((at - fade_in - hold).as_secs_f32() / fade_out.as_secs_f32()).min(1.0)
+    }
 }
 
 /// How far a spring toward `generation` still has to go, 1 → 0, as an animator sees it.
@@ -210,6 +374,29 @@ mod tests {
         assert_eq!(watch("test-status", &"ready"), Change { previous: Some("working"), generation: 2 });
         // Keys don't share.
         assert_eq!(watch("test-other", &"ready").generation, 0);
+    }
+
+    #[test]
+    fn only_items_that_come_after_their_scope_is_seen_arrive() {
+        note_items("ch-a", ["p1", "p2"]);
+        assert!(arrived("ch-a", "p1", std::time::Duration::from_secs(1)).is_none());
+        note_items("ch-a", ["p1", "p2", "p3"]);
+        assert!(arrived("ch-a", "p3", std::time::Duration::from_secs(1)).is_some());
+        assert!(arrived("ch-a", "p2", std::time::Duration::from_secs(1)).is_none());
+        // Past its window it no longer counts.
+        assert!(arrived("ch-a", "p3", std::time::Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn a_confirmation_fades_in_holds_and_fades_out() {
+        let ms = std::time::Duration::from_millis;
+        let o = |at| confirm_opacity(ms(at), ms(220), ms(1200), ms(154));
+        assert_eq!(o(0), 0.0);
+        assert!(o(110) > 0.5 && o(110) < 1.0);
+        assert_eq!(o(220), 1.0);
+        assert_eq!(o(1400), 1.0);
+        assert!(o(1497) > 0.0 && o(1497) < 1.0);
+        assert_eq!(o(1574), 0.0);
     }
 
     #[test]

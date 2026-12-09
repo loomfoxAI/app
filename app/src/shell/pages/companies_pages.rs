@@ -403,7 +403,7 @@ impl Shell {
     }
 
     pub(in crate::shell) fn workers_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<AnyElement> = company
+        let rows: Vec<(String, AnyElement)> = company
             .profiles
             .iter()
             .enumerate()
@@ -420,7 +420,7 @@ impl Shell {
                     manager_name(company, fox)
                 );
                 let id = fox.id.clone();
-                probed_wide(
+                let row = probed_wide(
                     format!("workers-row-{ix}"),
                     div()
                         .id(("workers-row", ix))
@@ -434,7 +434,8 @@ impl Shell {
                             this.co.worker_tab = 0;
                             this.go(Page::Worker(id.clone()), cx)
                         })),
-                )
+                );
+                (fox.id.clone(), row)
             })
             .collect();
         page_scroll(
@@ -442,7 +443,8 @@ impl Shell {
             div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Workers")).child(if rows.is_empty() {
                 self.hire_line("workers", "No workers yet", "Hire a worker to take tasks with the agent you choose. It reports to you.", theme, cx)
             } else {
-                card(rows, theme)
+                // A worker just hired comes in; the rest stay.
+                crate::shell::templates::companies::motion_card(&format!("workers-{}", company.path.display()), rows, theme, cx)
             }),
         )
     }

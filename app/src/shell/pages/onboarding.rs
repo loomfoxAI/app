@@ -488,7 +488,6 @@ pub(in crate::shell) struct OnboardingUi {
     pub settings_page: bool,
     /// What the last action did: (worked, text).
     pub message: Option<(bool, String)>,
-    pub copied: bool,
     /// The first check decides whether the flow or the card shows.
     pub first_check: bool,
     /// The flow takes keyboard focus at the next draw (after it opens or a dialog closes).
@@ -614,7 +613,6 @@ impl OnboardingUi {
             card_closed: false,
             settings_page: false,
             message: None,
-            copied: false,
             first_check: true,
             needs_focus: false,
             company_name: cx.new(|cx| TextInput::new(cx).font_size(px(20.0)).bare().placeholder("Name")),
@@ -1449,7 +1447,7 @@ impl Shell {
     fn copy_path_line(&mut self, cx: &mut Context<Self>) {
         let Some(status) = &self.onboarding.status else { return };
         cx.write_to_clipboard(ClipboardItem::new_string(status.line.clone()));
-        self.onboarding.copied = true;
+        crate::shell::atoms::changes::mark("setup-copy-line");
         cx.notify();
     }
 
@@ -2621,7 +2619,7 @@ impl Shell {
                                     "setup-copy-line",
                                     Button::new(
                                         "setup-copy-line",
-                                        if self.onboarding.copied { "Copied" } else { "Copy line" },
+                                        crate::shell::atoms::changes::confirm_label("setup-copy-line", "Copy line", "Copied ✓", cx),
                                     )
                                     .variant(ButtonVariant::Outline)
                                     .size(ButtonSize::Sm)

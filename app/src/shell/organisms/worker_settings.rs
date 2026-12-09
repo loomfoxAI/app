@@ -185,6 +185,7 @@ impl Shell {
             Ok(()) => {
                 self.ws.error = None;
                 self.ws.notice = Some(format!("Saved {what}."));
+                crate::shell::atoms::changes::mark("ws-saved");
                 self.ws.settings = worker::settings(&company, &id).unwrap_or_default();
                 if let Some(path) = self.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.path.clone()) {
                     self.ws.own = skills::level_skills(&path);
@@ -495,8 +496,13 @@ impl Shell {
             }));
         let status = match (&ws.error, &ws.notice) {
             (Some(error), _) => div().text_xs().text_color(theme.destructive).child(error.clone()),
-            (None, Some(notice)) => div().text_xs().text_color(theme.muted_foreground).child(notice.clone()),
-            (None, None) => div().text_xs().text_color(theme.muted_foreground).child("Changes save as you make them."),
+            // "Saved …" shows for a moment, then the hint is back.
+            (None, notice) => match notice.clone().and_then(|notice| {
+                crate::shell::atoms::changes::confirmation("ws-saved", div().text_xs().text_color(theme.muted_foreground).child(notice), cx)
+            }) {
+                Some(saved) => div().child(saved),
+                None => div().text_xs().text_color(theme.muted_foreground).child("Changes save as you make them."),
+            },
         };
         let tops = self.ws.tops.clone();
         let sections = div()

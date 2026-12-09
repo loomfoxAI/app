@@ -10,13 +10,15 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::SystemTime;
 
-use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, prelude::*, px};
 use loomfox_core::channel::{self, Channel, NewChannel, Outcome, Post};
 use loomfox_core::fox::GOD;
 use loomfox_core::orchestrate::Sender;
 use loomfox_host::summon::{self, Woken};
 
 use crate::shell::Shell;
+use crate::shell::atoms::changes;
+use crate::ui::motion;
 use crate::shell::templates::companies::{Page, quiet};
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
@@ -667,6 +669,7 @@ impl Shell {
         let mono = self.mono.clone();
         let now = loomfox_core::time::now_secs();
         let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == name).map(|data| data.posts.as_slice()).unwrap_or(&[]);
+        changes::note_items(&self.post_scope(company), posts.iter().map(|post| post.id.as_str()));
         let known: Vec<String> =
             company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
         let replies = |id: &str| posts.iter().filter(|post| post.thread.as_deref() == Some(id)).collect::<Vec<_>>();
@@ -927,6 +930,7 @@ impl Shell {
     /// Your notes: what you wrote, by day, each with who it went to and Send to #….
     pub(in crate::shell) fn notes_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let now = loomfox_core::time::now_secs();
+        // Notes come in through their keyed list (below), not as arrivals of their own.
         let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == NOTES).map(|data| data.posts.as_slice()).unwrap_or(&[]);
         let known: Vec<String> = company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
         let header = div()
@@ -952,15 +956,16 @@ impl Shell {
                     .text_color(theme.muted_foreground)
                     .child("Only you see this. A worker you @-mention gets the note as a message; no one else is called."),
             );
-        let mut body: Vec<AnyElement> = Vec::new();
+        // Keyed, so a pin slides up from its note into Pinned and a new note comes in.
+        let mut body: Vec<(String, Option<String>, AnyElement)> = Vec::new();
         let pinned = self.company_ui().pinned;
         // Pinned skill answers first, newest pin on top; one gone from the notes is skipped.
-        let pins: Vec<AnyElement> = pinned
+        let pins: Vec<(String, Option<String>, AnyElement)> = pinned
             .iter()
             .filter_map(|id| posts.iter().find(|post| &post.id == id))
             .enumerate()
             .map(|(n, answer)| {
-                probed(
+                let card = probed(
                     format!("nt-pinned-{n}"),
                     div()
                         .p_3()
@@ -973,11 +978,18 @@ impl Shell {
                         .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(answer.by_name.clone()))
                         .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
                         .child(self.answer_actions(answer, &format!("top-{n}"), &pinned, theme, cx)),
-                )
+                );
+                // It slides from the note it answers (the answer shows inside that note's row).
+                let from = answer.thread.clone().unwrap_or_else(|| answer.id.clone());
+                (format!("pin-{}", answer.id), Some(format!("post-{from}")), card)
             })
             .collect();
         if !pins.is_empty() {
-            body.push(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Pinned").into_any_element());
+            body.push((
+                "pinned".into(),
+                None,
+                div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Pinned").into_any_element(),
+            ));
             body.extend(pins);
         }
         let mut last_day = String::new();
@@ -985,9 +997,11 @@ impl Shell {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
             let day = crate::shell::organisms::home_work::day_word(when, now);
             if day != last_day {
-                body.push(
+                body.push((
+                    format!("day-{day}"),
+                    None,
                     div().pt_2().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(capitalize(&day)).into_any_element(),
-                );
+                ));
                 last_day = day;
             }
             let sent_to: Vec<String> = post
@@ -1092,11 +1106,12 @@ impl Shell {
                 .when(!company.channels.is_empty(), |this| this.child(menu)),
                 )
                 .into_any_element();
-            body.push(self.post_row(company, post, ix, false, &known, Some(footer), theme, cx));
+            body.push((format!("post-{}", post.id), None, self.post_row(company, post, ix, false, &known, Some(footer), theme, cx)));
         }
         if body.is_empty() {
-            body.push(quiet("Nothing here yet. Write a note for later, or @ a worker to send it on.", theme));
+            body.push(("empty".into(), None, quiet("Nothing here yet. Write a note for later, or @ a worker to send it on.", theme)));
         }
+        let list = format!("notes-{}", company.path.display());
         div()
             .flex_1()
             .min_w_0()
@@ -1104,7 +1119,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child(div().flex().flex_col().gap_3().px_6().py_4().children(body)))
+            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child(div().px_6().py_4().child(crate::shell::atoms::list_motion::motion_list_from(&list, body, 12.0, cx))))
             .child(
                 div()
                     .flex_none()
@@ -1244,8 +1259,9 @@ impl Shell {
         let highlights = mention_ranges(&post.text, known)
             .into_iter()
             .map(|range| (range, HighlightStyle { color: Some(brand::fox_orange()), ..Default::default() }));
+        let arrived = changes::arrived(&self.post_scope(company), &post.id, changes::paced(motion::ENTER * 2)).is_some();
         let id = post.id.clone();
-        div()
+        let row = div()
             .id(("ch-post", ix))
             .flex()
             .items_start()
@@ -1274,18 +1290,33 @@ impl Shell {
                     // Named nobody: it went to the lead (see `channel::lead`).
                     .when_some(post.lead.as_ref(), |this, lead| {
                         let lead = company.profile(lead).map(|fox| fox.name.clone()).unwrap_or_else(|| lead.clone());
-                        this.child(probed(
-                            format!("ch-lead-{ix}"),
-                            div().text_xs().text_color(theme.muted_foreground).child(format!("→ {lead} will hand this out")),
-                        ))
+                        this.child(probed(format!("ch-lead-{ix}"), relay_line(&post.id, lead, arrived, theme, cx)))
                     })
                     .children(footer),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.ch.thread = Some(id.clone());
                 cx.notify();
-            }))
+            }));
+        if !arrived {
+            return row.into_any_element();
+        }
+        // A post that just came (one you sent, or one in from a worker) rises 6px into the
+        // thread as it fades in; under Reduce Motion it only fades.
+        let reduced = motion::reduced(cx);
+        let length = changes::paced(if reduced { motion::REDUCED } else { motion::ENTER });
+        row.relative()
+            .with_animation(SharedString::from(format!("post-in-{}", post.id)), Animation::new(length), move |this, t| {
+                let t = motion::ease_out(t);
+                let this = this.opacity(t);
+                if reduced { this } else { this.top(px(6.0 * (1.0 - t))) }
+            })
             .into_any_element()
+    }
+
+    /// What the open channel's posts are noted under, for which of them just came.
+    fn post_scope(&self, company: &CompanyView) -> String {
+        format!("posts-{}-{}", company.path.display(), self.ch.data.as_ref().map(|data| data.name.as_str()).unwrap_or(""))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1550,4 +1581,48 @@ mod tests {
         let ids: Vec<&str> = mention_ranges("@kit ", &known).into_iter().map(|range| &"@kit "[range]).collect();
         assert_eq!(ids, ["@kit"]);
     }
+}
+
+/// "→ <lead> will hand this out" under a post that named nobody. On a post that just came it
+/// types in and its arrow nudges 2px once; under Reduce Motion it only fades in.
+fn relay_line(id: &str, lead: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
+    let words = format!("{lead} will hand this out");
+    let line = |arrow_nudge: f32, words: String| {
+        div()
+            .flex()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(div().ml(px(arrow_nudge)).mr(px(4.0 - arrow_nudge)).child("→"))
+            .child(words)
+    };
+    if !arrived {
+        return line(0.0, words).into_any_element();
+    }
+    if motion::reduced(cx) {
+        return line(0.0, words)
+            .with_animation(SharedString::from(format!("relay-{id}")), Animation::new(changes::paced(motion::REDUCED)), |this, t| this.opacity(t))
+            .into_any_element();
+    }
+    let chars: Vec<char> = words.chars().collect();
+    let theme = theme.clone();
+    div()
+        .with_animation(
+            SharedString::from(format!("relay-{id}")),
+            Animation::new(changes::paced(motion::ENTER * 2)),
+            move |this, t| {
+                // Typed in over the first part; the arrow nudges once as the line completes.
+                let typed = (motion::ease_out((t / 0.7).min(1.0)) * chars.len() as f32).ceil() as usize;
+                let nudge = if t > 0.7 { 2.0 * (std::f32::consts::PI * (t - 0.7) / 0.3).sin() } else { 0.0 };
+                let words: String = chars.iter().take(typed).collect();
+                this.child(
+                    div()
+                        .flex()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(div().ml(px(nudge)).mr(px(4.0 - nudge)).child("→"))
+                        .child(words),
+                )
+            },
+        )
+        .into_any_element()
 }

@@ -59,7 +59,17 @@ pub(crate) fn motion_list(list: &str, rows: Vec<(String, AnyElement)>, cx: &App)
 
 /// [`motion_list`] with `gap` px between rows.
 pub(crate) fn motion_list_gap(list: &str, rows: Vec<(String, AnyElement)>, gap: f32, cx: &App) -> AnyElement {
+    motion_list_from(list, rows.into_iter().map(|(key, row)| (key, None, row)).collect(), gap, cx)
+}
+
+/// [`motion_list_gap`] where a row may name another row it comes from (a pinned copy of a
+/// post, say): a new row whose origin was drawn last time slides from the origin's place
+/// instead of coming in 8px down. Under Reduce Motion it fades in where it is.
+pub(crate) fn motion_list_from(list: &str, rows: Vec<(String, Option<String>, AnyElement)>, gap: f32, cx: &App) -> AnyElement {
     let reduced = motion::reduced(cx);
+    let origins: HashMap<String, String> =
+        rows.iter().filter_map(|(key, origin, _)| origin.clone().map(|origin| (key.clone(), origin))).collect();
+    let rows: Vec<(String, AnyElement)> = rows.into_iter().map(|(key, _, row)| (key, row)).collect();
     let now = Instant::now();
     let keys: Vec<String> = rows.iter().map(|(key, _)| key.clone()).collect();
     let (arrived, leaving) = LISTS.with(|lists| {
@@ -74,7 +84,10 @@ pub(crate) fn motion_list_gap(list: &str, rows: Vec<(String, AnyElement)>, gap: 
                 memory.reordered = true;
             }
             for key in keys.iter().filter(|key| !before.contains(key)) {
-                memory.arrived.insert(key.clone(), now);
+                // One from a row that was there moves from it (see `Flip`) instead.
+                if reduced || !origins.get(key).is_some_and(|origin| before.contains(origin)) {
+                    memory.arrived.insert(key.clone(), now);
+                }
             }
             for (ix, key) in before.iter().enumerate().filter(|(_, key)| !keys.contains(key)) {
                 memory.arrived.remove(key);
@@ -122,7 +135,8 @@ pub(crate) fn motion_list_gap(list: &str, rows: Vec<(String, AnyElement)>, gap: 
             },
             None => row.into_any_element(),
         };
-        out.push(Flip { list: list.to_string(), key, child: Some(row) }.into_any_element());
+        let origin = origins.get(&key).cloned();
+        out.push(Flip { list: list.to_string(), key, origin, child: Some(row) }.into_any_element());
     }
     for (key, ix, height, at) in leaving {
         let space = div().flex_none().with_animation(ElementId::Name(format!("leave-{list}-{key}").into()), gpui::Animation::new(paced(motion::EXIT)), move |this, _| {
@@ -182,6 +196,8 @@ impl Element for Scope {
 struct Flip {
     list: String,
     key: String,
+    /// The row it comes from, when new: it slides from there.
+    origin: Option<String>,
     child: Option<AnyElement>,
 }
 
@@ -219,7 +235,10 @@ impl Element for Flip {
         let offset = LISTS.with(|lists| {
             let mut lists = lists.borrow_mut();
             let memory = lists.entry(self.list.clone()).or_default();
-            let entry = memory.places.get(&self.key).copied();
+            // A new row with an origin starts from where the origin was drawn.
+            let entry = memory.places.get(&self.key).copied().or_else(|| {
+                self.origin.as_ref().and_then(|origin| memory.places.get(origin)).map(|(drawn, seen, _)| (*drawn, *seen, None))
+            });
             let playing = entry.and_then(|(_, _, play)| play).filter(|(from, at)| flip_offset(*from, now.duration_since(*at)) != 0.0);
             let mut play = playing;
             if let Some((drawn, seen, _)) = entry

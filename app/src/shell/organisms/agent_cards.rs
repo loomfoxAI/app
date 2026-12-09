@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, AnyElement, App, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, App, Context, FontWeight, SharedString, div, prelude::*, px, relative};
 use loomfox_agents::jobs::{self, Job, Scan};
 use loomfox_agents::SessionStatus;
 use loomfox_agents::session::{Tail, TurnClock};
@@ -346,6 +346,28 @@ impl Shell {
                 .child(count)
                 .child(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(12.0)).text_color(theme.muted_foreground))
         };
+        // Work handed to it just started: one 1px glint runs along the card's top edge.
+        let glint_key = format!("card-status-{}", path.display());
+        let started = changes::watch(&glint_key, &status);
+        let glint = !motion::reduced(cx)
+            && status == SessionStatus::Working
+            && started.previous.is_some_and(|old| old != SessionStatus::Working)
+            && changes::recent::<SessionStatus>(&glint_key, changes::paced(motion::ENTER * 2));
+        let glint = glint.then(|| {
+            let generation = started.generation;
+            div()
+                .absolute()
+                .top_0()
+                .h(px(1.0))
+                .w(relative(0.3))
+                .bg(brand::working().opacity(0.9))
+                .with_animation(
+                    SharedString::from(format!("glint-{}-{generation}", path.display())),
+                    Animation::new(changes::paced(motion::ENTER * 2)).with_easing(motion::ease_out),
+                    // From just off the left edge to just off the right.
+                    |this, t| this.left(relative(-0.3 + 1.3 * t)).opacity(1.0 - t * t),
+                )
+        });
         let mut body: Vec<AnyElement> = Vec::new();
         if open {
             for (i, agent) in agents.iter().enumerate() {
@@ -366,12 +388,24 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(3.0))
+            .relative()
+            .children(glint)
             // A task's card answers to its task row's name too.
             .child(match &row.task {
                 Some(task) => wide(format!("task-{}", task.key), wide(format!("card-{project}-{k}"), header)),
                 None => wide(format!("card-{project}-{k}"), header),
             })
-            .child(div().w_full().pl(px(19.0)).truncate().font_family(self.mono.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(sub))
+            // Its branch and changes: a new count (main's after a merge) crossfades in.
+            .child({
+                let mono = self.mono.clone();
+                let line = |text: String| {
+                    div().w_full().pl(px(19.0)).truncate().font_family(mono.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(text).into_any_element()
+                };
+                let key = format!("card-sub-{}", path.display());
+                let change = changes::watch(&key, &sub);
+                let old = change.previous.clone().filter(|_| change.changed()).map(line);
+                changes::crossfade(&key, change.generation, old, line(sub))
+            })
             // Named for its state too ("card-open-…", "card-shut-…"), for the checks.
             .child(wide(format!("card-fold-{project}-{k}"), wide(format!("card-{}-{project}-{k}", if open { "open" } else { "shut" }), fold)))
             .children(body)

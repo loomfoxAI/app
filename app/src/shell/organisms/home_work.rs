@@ -3,7 +3,7 @@
 //! one thing to do), and on the right four tiles, Needs you and Recent activity. The ideas come
 //! from Paperclip's dashboard; none of its code is used.
 
-use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::activity::{Event, verb};
 use loomfox_core::approval::{Kind, Status};
 use loomfox_core::fox::GOD;
@@ -640,7 +640,7 @@ impl Shell {
             .h(px(5.0))
             .rounded(px(5.0))
             .bg(gpui::rgb(0x232326))
-            .child(div().h_full().w(relative(share as f32)).rounded(px(5.0)).bg(brand::cream()));
+            .child(crate::shell::atoms::changes::meter_fill(&format!("spend-{}", company.path.display()), share as f32, 5.0, brand::cream(), cx));
         let waiting = needs.len();
         let tiles = [
             tile(

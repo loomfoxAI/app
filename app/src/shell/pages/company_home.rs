@@ -740,7 +740,7 @@ impl Shell {
                             .h(px(6.0))
                             .rounded(px(6.0))
                             .bg(gpui::rgb(0x232326))
-                            .child(div().h_full().w(relative(share as f32)).rounded(px(6.0)).bg(brand::fox_orange())),
+                            .child(crate::shell::atoms::changes::meter_fill(&format!("month-{}", company.path.display()), share as f32, 6.0, brand::fox_orange(), cx)),
                     ),
             )
             .into_any_element()

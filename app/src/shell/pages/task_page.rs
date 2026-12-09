@@ -865,6 +865,7 @@ impl Shell {
                     .child(header)
                     .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
                     .when_some(self.tp.notice.clone(), |this, notice| this.child(quiet(&notice, theme)))
+                    .children(crate::shell::atoms::changes::confirmation("task-copied", probed("tp-copied", quiet("Copied the task as markdown.", theme)), cx))
                     .children(banner)
                     .children(held)
                     .children(block_form)
@@ -942,7 +943,7 @@ impl Shell {
             .item(MenuItem::new("Copy as markdown").on_select(cx.listener(move |this, _, _, cx| {
                 this.tp.menu = false;
                 cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()));
-                this.tp.notice = Some("Copied the task as markdown.".into());
+                crate::shell::atoms::changes::mark("task-copied");
                 cx.notify();
             })));
         menu.into_any_element()
