@@ -47,6 +47,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
+    // Only a plain, writable file is worth waiting for: a read-only one, a folder or a link
+    // (junction) at the path is refused at once.
+    let held_only = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type().is_file() && !meta.permissions().readonly(),
+        Err(_) => true,
+    };
     let mut tries = 0;
     loop {
         match file.persist(path) {
@@ -54,7 +60,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             // Windows refuses the rename while another program has the file open without
             // sharing deletes, as a virus scanner or the indexer does for a moment right
             // after a file is written: try again for up to a second.
-            Err(error) if cfg!(windows) && error.error.kind() == std::io::ErrorKind::PermissionDenied && tries < 20 => {
+            Err(error)
+                if cfg!(windows) && held_only && error.error.kind() == std::io::ErrorKind::PermissionDenied && tries < 20 =>
+            {
                 tries += 1;
                 file = error.file;
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -211,6 +219,16 @@ mod tests {
         write_atomic(&path, b"new").unwrap();
         release.join().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        // A read-only file or a folder fails at once: nothing to wait for.
+        let mut readonly = std::fs::metadata(&path).unwrap().permissions();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+        let started = std::time::Instant::now();
+        assert!(write_atomic(&path, b"newer").is_err());
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(write_atomic(&folder, b"x").is_err());
+        assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
     }
 
     #[cfg(unix)]
