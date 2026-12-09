@@ -183,17 +183,25 @@ mod sys {
 }
 
 /// Windows: no login shell. An agent is found on PATH (PATHEXT names, `LOOMFOX_AGENT_PATH`
-/// first) and started directly; a plain tab runs PowerShell.
+/// first) and started directly by its absolute path; a plain tab runs PowerShell.
+///
+/// A `.cmd`/`.bat` program would run through cmd.exe, which re-reads its arguments: a prompt
+/// such as `& calc` would run a command ("BatBadBut"). Such a program is never started with
+/// arguments. An npm launcher (`claude.cmd`) is read for the script it runs, and node runs that
+/// script instead; any other is refused unless every argument is plain.
 #[cfg(windows)]
 mod sys {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use loomfox_agents::catalog::{AgentSpec, find_on_path};
 
     use super::{agent_argv, agent_command};
 
+    /// Windows PowerShell by its full path, so a `powershell.exe` planted in the working folder
+    /// or on PATH is never the one run.
     pub fn shell() -> String {
-        "powershell.exe".into()
+        let root = std::env::var_os("SystemRoot").filter(|root| !root.is_empty()).unwrap_or_else(|| r"C:\Windows".into());
+        PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe").to_string_lossy().into_owned()
     }
 
     pub fn script_command(script: String) -> (String, Vec<String>) {
@@ -204,16 +212,79 @@ mod sys {
         let Some(agent) = agent else {
             return (shell(), vec!["-NoLogo".into()], "PowerShell".into(), format!("{} -NoLogo", shell()));
         };
-        let mut argv = agent_argv(agent, session);
-        let first = argv.remove(0);
         let path = std::env::var("PATH").unwrap_or_default();
         // Tests and screenshots point detection at stub agents; start those, not the real ones.
         let path = match std::env::var("LOOMFOX_AGENT_PATH") {
             Ok(stubs) if !stubs.is_empty() => format!("{stubs};{path}"),
             _ => path,
         };
-        let program = find_on_path(&first, &path).map_or(first, |found| found.to_string_lossy().into_owned());
-        (program, argv, agent.name.clone(), agent_command(agent, session))
+        let (program, args) = command_on(agent, session, &path);
+        (program, args, agent.name.clone(), agent_command(agent, session))
+    }
+
+    /// The program (always an absolute path) and arguments that start `agent`, with `path` as
+    /// the PATH it is looked up on. A program that can't be started safely is replaced by
+    /// PowerShell saying why.
+    pub(super) fn command_on(agent: &AgentSpec, session: Option<&Path>, path: &str) -> (String, Vec<String>) {
+        let mut args = agent_argv(agent, session);
+        let first = args.remove(0);
+        let shown = plain_text(&first);
+        let Some(program) = find_on_path(&first, path).filter(|program| program.is_absolute()) else {
+            return explain(&format!("`{shown}` is not on your PATH. Install it, then open a new tab."));
+        };
+        let extension = program.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        match extension.as_str() {
+            "exe" | "com" => (program.to_string_lossy().into_owned(), args),
+            "cmd" | "bat" => match npm_script(&program, path) {
+                Some((node, script)) => {
+                    args.insert(0, script.to_string_lossy().into_owned());
+                    (node.to_string_lossy().into_owned(), args)
+                },
+                None if args.iter().all(|arg| plain(arg)) => (program.to_string_lossy().into_owned(), args),
+                None => explain(&format!(
+                    "`{shown}` is a .{extension} launcher that Loomfox can't start safely with a prompt or settings."
+                )),
+            },
+            _ => explain(&format!("`{shown}` is a .{extension} file, which Loomfox doesn't start.")),
+        }
+    }
+
+    /// For an npm launcher (`.cmd` made by cmd-shim), node and the script it runs: the
+    /// `"%dp0%\…"` (older: `"%~dp0\…"`) path on its `%*` line that isn't node itself, with the
+    /// node.exe beside the launcher if there is one, else node from `path`.
+    pub(super) fn npm_script(launcher: &Path, path: &str) -> Option<(PathBuf, PathBuf)> {
+        let dir = launcher.parent()?;
+        let text = std::fs::read(launcher).ok()?;
+        let text = String::from_utf8_lossy(&text);
+        let line = text.lines().rev().find(|line| line.contains("%*"))?;
+        let script = line.split('"').skip(1).step_by(2).find_map(|quoted| {
+            let rest = quoted.strip_prefix(r"%dp0%\").or_else(|| quoted.strip_prefix(r"%~dp0\"))?;
+            (!rest.to_ascii_lowercase().ends_with("node.exe") && !rest.contains('%')).then(|| dir.join(rest))
+        })?;
+        if !script.is_file() {
+            return None;
+        }
+        let beside = dir.join("node.exe");
+        let node = if beside.is_file() { beside } else { find_on_path("node", path).filter(|node| node.is_absolute())? };
+        let node_ext = node.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+        matches!(node_ext.as_deref(), Some("exe" | "com")).then_some((node, script))
+    }
+
+    /// An argument cmd.exe passes on as it is.
+    fn plain(arg: &str) -> bool {
+        !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || "-_./\\:=,+@".contains(c))
+    }
+
+    /// `text` with only letters, digits and a few marks kept, for a message.
+    fn plain_text(text: &str) -> String {
+        text.chars().filter(|c| c.is_ascii_alphanumeric() || "-_. ".contains(*c)).collect()
+    }
+
+    /// PowerShell printing `message` and ending with 127, as a missing command does in a shell.
+    fn explain(message: &str) -> (String, Vec<String>) {
+        let message = message.replace('\'', "''");
+        let script = format!("Write-Host -ForegroundColor Yellow 'loomfox: {message}'; exit 127");
+        (shell(), vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), script])
     }
 }
 
@@ -302,15 +373,85 @@ mod tests {
             hooks: Hooks::None,
             ..loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "claude").unwrap()
         };
-        let started = plan(Some(&agent), std::env::temp_dir(), HashMap::new(), None);
-        assert_eq!(started.spec.program, "loomfox-no-such-agent");
-        assert_eq!(started.spec.args, ["Fix the calendar", "it's \"late\""]);
-        assert_eq!(started.cmd, agent_command(&agent, None));
         let shell = plan(None, std::env::temp_dir(), HashMap::new(), None);
-        assert_eq!((shell.spec.program.as_str(), shell.name.as_str()), ("powershell.exe", "PowerShell"));
-        // cmd.exe is found through PATH and PATHEXT.
-        let cmd = AgentSpec { command: "cmd".into(), args: vec![], ..agent };
-        assert!(plan(Some(&cmd), std::env::temp_dir(), HashMap::new(), None).spec.program.to_lowercase().ends_with("cmd.exe"));
+        assert_eq!(shell.name, "PowerShell");
+        assert!(Path::new(&shell.spec.program).is_absolute(), "{}", shell.spec.program);
+        assert!(shell.spec.program.to_lowercase().ends_with(r"\windowspowershell\v1.0\powershell.exe"));
+        // Missing: PowerShell says so; the bare name never reaches the spawner.
+        let missing = plan(Some(&agent), std::env::temp_dir(), HashMap::new(), None);
+        assert_eq!(missing.spec.program, shell.spec.program);
+        assert!(missing.spec.args.last().unwrap().contains("not on your PATH"), "{:?}", missing.spec.args);
+        assert_eq!(missing.cmd, agent_command(&agent, None));
+        // cmd.exe is found through PATH and PATHEXT, by its full path, with its arguments as given.
+        let cmd = AgentSpec { command: "cmd".into(), ..agent };
+        let found = plan(Some(&cmd), std::env::temp_dir(), HashMap::new(), None);
+        assert!(Path::new(&found.spec.program).is_absolute() && found.spec.program.to_lowercase().ends_with("cmd.exe"));
+        assert_eq!(found.spec.args, ["Fix the calendar", "it's \"late\""]);
+    }
+
+    /// An npm launcher with a hostile prompt: node runs the launcher's script with the prompt as
+    /// one argument, and cmd.exe never reads it.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_an_npm_launcher_runs_its_script_with_node_and_a_hostile_prompt_stays_one_argument() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path();
+        // What cmd-shim writes for `npm install -g @anthropic-ai/claude-code`.
+        let shim = "@ECHO off\r\nGOTO start\r\n:find_dp0\r\nSET dp0=%~dp0\r\nEXIT /b\r\n:start\r\nSETLOCAL\r\nCALL :find_dp0\r\n\r\n\
+                    IF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n) ELSE (\r\n  SET \"_prog=node\"\r\n  \
+                    SET PATHEXT=%PATHEXT:;.JS;=;%\r\n)\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \
+                    \"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n";
+        std::fs::write(bin.join("claude.cmd"), shim).unwrap();
+        std::fs::create_dir_all(bin.join(r"node_modules\@anthropic-ai\claude-code")).unwrap();
+        std::fs::write(bin.join(r"node_modules\@anthropic-ai\claude-code\cli.js"), "").unwrap();
+        std::fs::copy(std::env::var("ComSpec").unwrap(), bin.join("node.exe")).unwrap();
+        let hostile = ["& calc", "%PATH%", "\"", "a\" & calc & \"b"].map(String::from);
+        let agent = AgentSpec {
+            command: "claude".into(),
+            args: hostile.to_vec(),
+            hooks: Hooks::None,
+            ..loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "claude").unwrap()
+        };
+        let (program, args) = sys::command_on(&agent, None, &bin.to_string_lossy());
+        assert_eq!(PathBuf::from(&program), bin.join("node.exe"));
+        assert_eq!(PathBuf::from(&args[0]), bin.join(r"node_modules\@anthropic-ai\claude-code\cli.js"));
+        assert_eq!(args[1..], hostile);
+
+        // A .cmd that isn't an npm launcher never gets those arguments: PowerShell says why.
+        std::fs::write(bin.join("claude.cmd"), "@echo off\r\nsomething-else %*\r\n").unwrap();
+        let (program, args) = sys::command_on(&agent, None, &bin.to_string_lossy());
+        assert!(program.to_lowercase().ends_with("powershell.exe") && Path::new(&program).is_absolute());
+        assert!(args.iter().all(|arg| !arg.contains("calc")), "{args:?}");
+        assert!(args.last().unwrap().contains("can't start safely"), "{args:?}");
+        // Plain arguments are safe through cmd.exe and go as they are.
+        let plain = AgentSpec { args: vec!["--version".into()], ..agent };
+        let (program, args) = sys::command_on(&plain, None, &bin.to_string_lossy());
+        assert_eq!((PathBuf::from(program), args), (bin.join("claude.cmd"), vec!["--version".to_string()]));
+    }
+
+    /// A relative or empty PATH entry is never searched: a program planted in the working
+    /// folder isn't found.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_relative_path_entries_are_skipped() {
+        use loomfox_core::platform::RealPath;
+        // A folder under the current one, named relatively: found if relative entries counted.
+        let dir = tempfile::Builder::new().prefix("lfplant").tempdir_in(".").unwrap();
+        std::fs::copy(std::env::var("ComSpec").unwrap(), dir.path().join("loomfox-planted.exe")).unwrap();
+        let relative = dir.path().file_name().unwrap().to_string_lossy().into_owned();
+        assert!(Path::new(&relative).join("loomfox-planted.exe").is_file());
+        let agent = AgentSpec {
+            command: "loomfox-planted".into(),
+            args: vec![],
+            hooks: Hooks::None,
+            ..loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "claude").unwrap()
+        };
+        for path in [relative.as_str(), "", &format!(";{relative};")] {
+            let program = sys::command_on(&agent, None, path).0;
+            assert!(program.to_lowercase().ends_with("powershell.exe"), "{path:?}: {program}");
+        }
+        let absolute = sys::command_on(&agent, None, &dir.path().real_path().unwrap().to_string_lossy()).0;
+        assert_eq!(PathBuf::from(absolute).file_name().unwrap(), "loomfox-planted.exe");
     }
 
     #[cfg(unix)]

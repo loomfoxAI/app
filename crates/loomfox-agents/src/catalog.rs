@@ -259,7 +259,10 @@ pub fn find_on_path(command: &str, path: &str) -> Option<PathBuf> {
         return platform::is_executable(&candidate).then_some(candidate);
     }
     let names = platform::executable_names(command);
+    // On Windows a relative or empty PATH entry means the current folder, where anyone could
+    // have put a `claude.exe`: never searched there.
     std::env::split_paths(path)
+        .filter(|dir| !cfg!(windows) || dir.is_absolute())
         .find_map(|dir| names.iter().map(|name| dir.join(name)).find(|candidate| platform::is_executable(candidate)))
 }
 
