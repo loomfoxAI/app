@@ -15,6 +15,9 @@ pub mod session;
 pub enum SessionStatus {
     /// Waiting on a person: a question, a permission prompt, a review.
     NeedsYou,
+    /// The program ended with an error or a signal. Only ever worked out from its exit, never
+    /// written to a session file by an agent.
+    Failed,
     /// The agent is running.
     Working,
     /// Finished and ready to look at.
@@ -25,17 +28,17 @@ pub enum SessionStatus {
 
 impl SessionStatus {
     /// From the process alone: running is working, a clean exit is ready, anything else
-    /// (a failure, a signal) needs you. `exit` is `None` while running and `Some(code)` after,
+    /// (a failure, a signal) failed. `exit` is `None` while running and `Some(code)` after,
     /// with `code` `None` when a signal ended it.
     pub fn from_exit(exit: Option<Option<i32>>) -> Self {
         match exit {
             None => SessionStatus::Working,
             Some(Some(0)) => SessionStatus::Ready,
-            Some(_) => SessionStatus::NeedsYou,
+            Some(_) => SessionStatus::Failed,
         }
     }
 
-    /// What a tab shows. The process exit wins (0 is ready, anything else needs you). While it
+    /// What a tab shows. The process exit wins (0 is ready, anything else failed). While it
     /// runs, the agent's latest reported status counts; without one, a shell sitting at a
     /// prompt is idle and an agent is working.
     pub fn effective(is_shell: bool, reported: Option<SessionStatus>, exit: Option<Option<i32>>) -> Self {
@@ -54,9 +57,15 @@ impl SessionStatus {
         statuses.into_iter().min().unwrap_or(SessionStatus::Idle)
     }
 
+    /// Wants a person to look: needs you, or failed.
+    pub fn needs_attention(self) -> bool {
+        matches!(self, SessionStatus::NeedsYou | SessionStatus::Failed)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SessionStatus::NeedsYou => "needs you",
+            SessionStatus::Failed => "failed",
             SessionStatus::Working => "working",
             SessionStatus::Ready => "ready",
             SessionStatus::Idle => "idle",
@@ -70,20 +79,20 @@ mod tests {
 
     #[test]
     fn statuses_sort_needs_you_first() {
-        let mut statuses = [SessionStatus::Idle, SessionStatus::Ready, SessionStatus::NeedsYou, SessionStatus::Working];
+        use SessionStatus::*;
+        let mut statuses = [Idle, Ready, Failed, NeedsYou, Working];
         statuses.sort();
-        assert_eq!(
-            statuses,
-            [SessionStatus::NeedsYou, SessionStatus::Working, SessionStatus::Ready, SessionStatus::Idle]
-        );
+        assert_eq!(statuses, [NeedsYou, Failed, Working, Ready, Idle]);
+        assert!(NeedsYou.needs_attention() && Failed.needs_attention());
+        assert!(!Working.needs_attention() && !Ready.needs_attention() && !Idle.needs_attention());
     }
 
     #[test]
     fn status_from_process_exit() {
         assert_eq!(SessionStatus::from_exit(None), SessionStatus::Working);
         assert_eq!(SessionStatus::from_exit(Some(Some(0))), SessionStatus::Ready);
-        assert_eq!(SessionStatus::from_exit(Some(Some(127))), SessionStatus::NeedsYou);
-        assert_eq!(SessionStatus::from_exit(Some(None)), SessionStatus::NeedsYou);
+        assert_eq!(SessionStatus::from_exit(Some(Some(127))), SessionStatus::Failed);
+        assert_eq!(SessionStatus::from_exit(Some(None)), SessionStatus::Failed);
     }
 
     #[test]
@@ -95,13 +104,14 @@ mod tests {
         assert_eq!(SessionStatus::effective(false, Some(Ready), None), Ready);
         // The process exit beats whatever the agent said last.
         assert_eq!(SessionStatus::effective(false, Some(Working), Some(Some(0))), Ready);
-        assert_eq!(SessionStatus::effective(false, Some(Ready), Some(Some(1))), NeedsYou);
-        assert_eq!(SessionStatus::effective(true, None, Some(None)), NeedsYou);
+        assert_eq!(SessionStatus::effective(false, Some(Ready), Some(Some(1))), Failed);
+        assert_eq!(SessionStatus::effective(true, None, Some(None)), Failed);
     }
 
     #[test]
     fn statuses_serialize_snake_case() {
         assert_eq!(serde_json::to_string(&SessionStatus::NeedsYou).unwrap(), "\"needs_you\"");
+        assert_eq!(serde_json::to_string(&SessionStatus::Failed).unwrap(), "\"failed\"");
     }
 
     #[test]

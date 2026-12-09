@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
-use loomfox_agents::SessionStatus;
 use loomfox_core::WorktreeKind;
 
 use crate::data::WorktreeRow;
@@ -550,7 +549,7 @@ impl Shell {
         let needs: Vec<String> = company
             .rows
             .iter()
-            .filter(|row| self.worktree_status(&row.path, cx) == SessionStatus::NeedsYou)
+            .filter(|row| self.worktree_status(&row.path, cx).needs_attention())
             .map(|row| {
                 let project = company.projects.get(row.project).map(|project| project.name.as_str()).unwrap_or("");
                 format!(

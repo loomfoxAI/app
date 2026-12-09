@@ -146,11 +146,13 @@ loomfox hook --session <file> --status needs_you [--detail <text>]
 - **Trust prompts**: Codex gets `-c projects={ "<dir>" = { trust_level = "trusted" } }` (one inline table: Codex splits `-c` keys on every dot, so a quoted path key fails) only when the project's own repository is trusted (`git::trusted` on that repository: made with `--init`, or trusted by the user with `project trust` / `--trust-hooks`, which agents can't run) and the folder is that repository or one of its own worktrees directly under `work/` (its `--git-common-dir` is the repository's `.git` and the repository lists it), compared as canonical paths (`worker::codex_trust_args`; nothing is written to `~/.codex`). Clones and added folders not trusted, and every other folder, show the trust prompt as Needs you; Loomfox never answers it. Claude Code gets no such flag: its prompt is always Needs you.
 
 **What a tab shows**: `SessionStatus::effective`.
-1. The process exit wins: exit 0 is ready, and any other exit needs you.
+1. The process exit wins: exit 0 is ready, and any other exit (or a signal) is failed. Failed is
+   only worked out from the exit, never written to a session file.
 2. While the process runs, the agent's latest reported status counts.
-3. Without a report, a shell is idle (dashed ring) and an agent is working.
+3. Without a report, a shell is idle (a dim dot) and an agent is working.
 
-A row's dot and the footer's "Needs a look" use the row's most urgent tab. Tabs read
+A row's dot and the footer's "Needs a look" use the row's most urgent tab; failed counts there
+as needing a look. Tabs read
 their session file every 400ms, reading only complete new lines.
 
 Unit tests build a tempdir fixture of a small `~/loomfox`.
@@ -267,8 +269,9 @@ Integration tests run `/bin/sh` and check:
   - **Tab contents**: a status icon, a shell or agent mark, the fox's avatar (when the tab runs
     as a fox), the title and ×. The title is the program's OSC title, else the program name.
   - **Status** comes from the session record and the process (see "Session records"). Working
-    is a green ring, idle a dashed grey ring, ready a blue check and needs you an orange dot. On
-    needs you, the header shows the agent's message.
+    is a spinning amber ring, ready an emerald check circle, needs you an orange question, failed
+    a red dot and idle a dim dot; the sidebar's agent rows draw the same (`status_icon`). Green
+    only ever means done. On needs you, the header shows the agent's message.
   - **× kills the process** and closes the tab.
   - **`+`** opens the new-tab menu (see "The + menu" below). Agents start through `$SHELL -lc`,
     so they are found on the user's PATH even when the app was opened from Finder. If one is

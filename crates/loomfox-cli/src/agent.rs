@@ -54,6 +54,7 @@ fn hook_status(info: &Info) -> Option<SessionStatus> {
 fn status_word(status: SessionStatus) -> &'static str {
     match status {
         SessionStatus::NeedsYou => "needs-you",
+        SessionStatus::Failed => "failed",
         SessionStatus::Working => "working",
         SessionStatus::Ready => "ready",
         SessionStatus::Idle => "idle",

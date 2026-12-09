@@ -741,7 +741,7 @@ impl Shell {
         let git = git_line(self, row);
         let path = row.path.clone();
         let probe = format!("task-{}", task.key);
-        let needs = status == SessionStatus::NeedsYou;
+        let needs = status.needs_attention();
         let (mark, mail, origin) = self.task_extras(&row.path, cx);
         let key = task.key.clone();
         let mark = mark.map(|(id, name)| crate::shell::pages::onboarding::probed(format!("task-mark-{key}"), crate::shell::atoms::logos::agent_mark(&id, &name, 15.0).flex_none()));
@@ -1528,7 +1528,7 @@ impl Shell {
         let turn_over = matches!(self.worktree_status(&row.path, cx), SessionStatus::Ready | SessionStatus::Idle)
             && self.worktree_agent(&row.path, cx).is_some();
         let pill_color = match task.status {
-            TaskStatus::Doing => brand::success(),
+            TaskStatus::Doing => brand::working(),
             TaskStatus::Review => brand::apricot(),
             TaskStatus::Todo | TaskStatus::Done | TaskStatus::Discarded => theme.muted_foreground,
         };

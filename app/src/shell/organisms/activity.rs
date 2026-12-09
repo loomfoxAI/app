@@ -109,8 +109,8 @@ impl Shell {
             }
             let who = agent.clone().unwrap_or_else(|| "The shell".into());
             match (status, exit) {
-                // Exit 0 reads as Ready, any other end as NeedsYou (even one already waiting).
-                (SessionStatus::NeedsYou, Some(code)) if !exited => {
+                // Exit 0 reads as Ready, any other end as Failed.
+                (SessionStatus::Failed, Some(code)) if !exited => {
                     let how = code.map(|code| format!("code {code}")).unwrap_or_else(|| "a signal".into());
                     events.push((path, Kind::Failed, format!("{who} ended with {how}."), agent));
                 },

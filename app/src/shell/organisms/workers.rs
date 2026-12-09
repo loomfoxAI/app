@@ -99,9 +99,10 @@ pub(in crate::shell) fn shown(view: &ViewOptions, row: &WorktreeRow) -> bool {
 fn rank(status: SessionStatus) -> u8 {
     match status {
         SessionStatus::NeedsYou => 0,
-        SessionStatus::Working => 1,
-        SessionStatus::Ready => 2,
-        SessionStatus::Idle => 3,
+        SessionStatus::Failed => 1,
+        SessionStatus::Working => 2,
+        SessionStatus::Ready => 3,
+        SessionStatus::Idle => 4,
     }
 }
 
@@ -358,7 +359,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let you = worker.id == GOD;
-        let needs = worker.status == SessionStatus::NeedsYou;
+        let needs = worker.status.needs_attention();
         let avatar =
             if you { self.user_avatar(24.0, theme) } else { fox_avatar(&worker.name, worker.portrait.as_ref(), 24.0) };
         let budget = worker.budget.filter(|budget| show_budget || budget.warns()).map(|budget| {
@@ -376,7 +377,7 @@ impl Shell {
         });
         // One line under the name: what's wrong when it needs you, else how busy it is.
         let summary = if needs {
-            Some(SessionStatus::NeedsYou.label().to_string())
+            Some(worker.status.label().to_string())
         } else {
             worker_summary(you, worker.worktrees, worker.running, worker.review)
         };

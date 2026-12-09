@@ -53,7 +53,7 @@ impl WorkerState {
     pub(in crate::shell) fn color(self, theme: &Theme) -> Hsla {
         match self {
             Self::NeedsYou | Self::OverBudget | Self::NoManager => brand::fox_orange(),
-            Self::Working => brand::success(),
+            Self::Working => brand::working(),
             Self::Paused | Self::Pending => brand::apricot(),
             Self::Idle => theme.muted_foreground,
         }

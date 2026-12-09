@@ -38,7 +38,7 @@ use crate::tabs::{Mark, OpenTab, Tab};
 use crate::tokens::brand;
 use crate::tokens::fonts;
 use crate::tokens::icons::{
-    CHECK, CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
+    CIRCLE_CHECK, CIRCLE_HELP, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, LOADER_CIRCLE, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
 };
 use crate::tokens::theme::{ActiveTheme, Theme};
 use crate::ui::input::{InputEvent, TextInput};
@@ -1461,25 +1461,41 @@ fn profile_target(
         .into_any_element()
 }
 
+/// A session's color: amber working, emerald done, orange needs you, red failed, dim idle.
 fn status_color(status: SessionStatus) -> Hsla {
     match status {
         SessionStatus::NeedsYou => brand::fox_orange(),
-        SessionStatus::Working => brand::success(),
+        SessionStatus::Failed => brand::failed(),
+        SessionStatus::Working => brand::working(),
         SessionStatus::Ready => brand::ready(),
         SessionStatus::Idle => brand::idle(),
     }
 }
 
-fn status_icon(status: SessionStatus) -> AnyElement {
+/// A session's status as the tabs and the sidebar draw it: a spinning ring while working, a
+/// check circle when done, a question when it needs you, a red dot when it failed, a dim dot
+/// when idle. `id` names the spinner's animation, so give each one its own.
+fn status_icon(status: SessionStatus, id: impl Into<SharedString>) -> AnyElement {
+    const SIZE: f32 = 12.0;
     let color = status_color(status);
-    let ring = || div().flex_none().size(px(10.0)).rounded_full().border_color(color);
-    match status {
-        SessionStatus::Ready => icon(CHECK).size(px(13.0)).text_color(color).into_any_element(),
-        SessionStatus::Working => ring().border_2().into_any_element(),
-        // A shell at its prompt, or an agent waiting for its first prompt.
-        SessionStatus::Idle => ring().border_1().border_dashed().into_any_element(),
-        SessionStatus::NeedsYou => div().flex_none().size(px(8.0)).rounded_full().bg(color).into_any_element(),
-    }
+    let glyph = |name| icon(name).size(px(SIZE)).text_color(color);
+    let dot = |size: f32| {
+        div().flex_none().size(px(SIZE)).flex().items_center().justify_center().child(div().size(px(size)).rounded_full().bg(color))
+    };
+    let shape = match status {
+        SessionStatus::Working => gpui::AnimationExt::with_animation(
+                glyph(LOADER_CIRCLE),
+                gpui::ElementId::Name(format!("status-spin-{}", id.into()).into()),
+                gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+                |glyph, delta| glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
+            )
+            .into_any_element(),
+        SessionStatus::Ready => glyph(CIRCLE_CHECK).into_any_element(),
+        SessionStatus::NeedsYou => glyph(CIRCLE_HELP).into_any_element(),
+        SessionStatus::Failed => dot(7.0).into_any_element(),
+        SessionStatus::Idle => dot(6.0).opacity(0.7).into_any_element(),
+    };
+    div().flex_none().size(px(SIZE)).flex().items_center().justify_center().child(shape).into_any_element()
 }
 
 /// The tab's mark: an icon for its kind, the agent's letter tile for agents.

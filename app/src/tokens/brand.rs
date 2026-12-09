@@ -38,9 +38,19 @@ pub fn success() -> Hsla {
     hex(0x7ad9a0)
 }
 
-/// Ready sessions: done, waiting to be looked at.
+/// Working sessions and workers: amber, so green only ever means done.
+pub fn working() -> Hsla {
+    hex(0xf5b83d)
+}
+
+/// Ready sessions: done, waiting to be looked at. Emerald.
 pub fn ready() -> Hsla {
-    hex(0x7aa7ff)
+    hex(0x34d399)
+}
+
+/// A session whose program ended with an error.
+pub fn failed() -> Hsla {
+    hex(0xf26d6d)
 }
 
 pub fn idle() -> Hsla {
