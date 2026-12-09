@@ -369,6 +369,53 @@ mod tests {
         out
     }
 
+    /// What a strict YAML reader (the skills.sh CLI) would refuse in a SKILL.md's frontmatter:
+    /// each line `key: value`, the value either quoted whole or plain without ": ", " #" or a
+    /// leading indicator, as YAML reads a plain ": " as a nested mapping.
+    fn strict_yaml_problem(text: &str) -> Option<String> {
+        let mut parts = text.splitn(3, "---\n");
+        if parts.next() != Some("") {
+            return Some("doesn't start with ---".into());
+        }
+        let Some(front) = parts.next() else { return Some("no closing ---".into()) };
+        let mut keys = Vec::new();
+        for line in front.lines().filter(|line| !line.trim().is_empty()) {
+            let Some((key, value)) = line.split_once(": ") else { return Some(format!("not `key: value`: {line}")) };
+            if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Some(format!("a bad key: {line}"));
+            }
+            keys.push(key);
+            let quoted = |q: char| {
+                value.len() >= 2 && value.starts_with(q) && value.ends_with(q) && !value[1..value.len() - 1].contains(q)
+            };
+            if value.starts_with(['"', '\'']) {
+                if !(quoted('"') || quoted('\'')) {
+                    return Some(format!("{key}: an unclosed or broken quote"));
+                }
+                continue;
+            }
+            if value.contains(": ") || value.contains(" #") || value.ends_with(':') {
+                return Some(format!("{key}: a plain value with \": \" or \" #\"; quote it"));
+            }
+            if value.starts_with(['[', ']', '{', '}', '&', '*', '!', '|', '>', '%', '@', '`', ',', '#', '-', '?', ':']) {
+                return Some(format!("{key}: starts with a YAML indicator; quote it"));
+            }
+        }
+        ["name", "description"].iter().find(|want| !keys.contains(want)).map(|missing| format!("no {missing}"))
+    }
+
+    #[test]
+    fn the_shipped_skills_frontmatter_is_strict_yaml() {
+        for skill in SKILLS {
+            assert_eq!(strict_yaml_problem(skill.source), None, "{}/SKILL.md", skill.name);
+        }
+        // What the skills CLI skipped: an unquoted description holding ": ".
+        assert!(strict_yaml_problem("---\nname: x\ndescription: Manage it: all of it\n---\n").is_some());
+        assert!(strict_yaml_problem("---\nname: x\ndescription: \"Manage it: all\n---\n").is_some());
+        assert_eq!(strict_yaml_problem("---\nname: x\ndescription: \"Manage it: all of it\"\n---\n"), None);
+        assert_eq!(strict_yaml_problem("---\nname: x\ndescription: plain words\n---\n"), None);
+    }
+
     /// The repo's `skills/` is the source; this crate ships a copy so it builds from crates.io.
     /// After editing a skill, copy it again: `cp -R skills/. crates/loomfox-core/skills/`.
     #[test]
