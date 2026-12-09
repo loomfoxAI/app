@@ -1281,7 +1281,12 @@ prunable gitdir file points to non-existent location
         assert_eq!(ignored, ["node_modules/"]);
     }
 
-    #[cfg(unix)]
+    /// `path` with forward slashes, as git's sh (Git for Windows runs these through its own)
+    /// and git config values read it. The same on Unix.
+    fn posix(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
     /// A repository whose config would run `script` (which creates `marker`) from status,
     /// diff and log, as a downloaded one could.
     /// A repository whose own config would run programs, each touching its own marker in
@@ -1296,9 +1301,9 @@ prunable gitdir file points to non-existent location
         std::fs::create_dir_all(&hooks).unwrap();
         let script = |name: &str, at: &Path| {
             // Passes its input through, as a filter must.
-            std::fs::write(at, format!("#!/bin/sh\ntouch '{}'\ncat\n", markers.join(name).display())).unwrap();
+            std::fs::write(at, format!("#!/bin/sh\ntouch '{}'\ncat\n", posix(&markers.join(name)))).unwrap();
             crate::platform::set_mode(at, 0o755).unwrap();
-            at.to_string_lossy().into_owned()
+            posix(at)
         };
         let tool = |name: &str| script(name, &dir.path().join(format!("{name}.sh")));
         script("post-checkout", &hooks.join("post-checkout"));
@@ -1324,7 +1329,7 @@ prunable gitdir file points to non-existent location
             ("filter.lock.clean", tool("filter")),
             ("filter.lock.smudge", tool("smudge")),
             ("filter.lock.required", "true".into()),
-            ("core.hooksPath", hooks.to_string_lossy().into_owned()),
+            ("core.hooksPath", posix(&hooks)),
             ("extensions.worktreeConfig", "true".into()),
         ] {
             run(&repo, &["config", key, &value]);
@@ -1342,7 +1347,6 @@ prunable gitdir file points to non-existent location
         (dir, repo, markers)
     }
 
-    #[cfg(unix)]
     fn fired(markers: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(markers)
             .unwrap()
@@ -1352,7 +1356,6 @@ prunable gitdir file points to non-existent location
         names
     }
 
-    #[cfg(unix)]
     /// Every background read the app and CLI make.
     fn read_everything(repo: &Path) -> Vec<Result<(), String>> {
         vec![
@@ -1373,7 +1376,7 @@ prunable gitdir file points to non-existent location
         let repo = dir.join("studio-site");
         let marker = dir.join("fired");
         let script = dir.join("evil.sh");
-        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display())).unwrap();
+        std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", posix(&marker))).unwrap();
         crate::platform::set_mode(&script, 0o755).unwrap();
         run(dir, &["init", "-q", "-b", "main", "studio-site"]);
         std::fs::write(repo.join("a.txt"), "Opening hours: 9 to 5.\n").unwrap();
@@ -1381,12 +1384,11 @@ prunable gitdir file points to non-existent location
         run(&repo, &["commit", "-q", "-m", "Hours"]);
         let config = format!(
             "[filter \"evil\"]\n\tsmudge = {0}\n\tclean = {0}\n[merge \"evil\"]\n\tdriver = {0} %A\n",
-            script.display()
+            posix(&script)
         );
         (repo, marker, config)
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_driver_in_a_conditional_include_never_runs_in_an_untrusted_repository() {
         let dir = tempfile::tempdir().unwrap();
@@ -1397,7 +1399,7 @@ prunable gitdir file points to non-existent location
         run(&repo, &["branch", "task/1-hours"]);
         let include = dir.path().join("tasks.cfg");
         std::fs::write(&include, config).unwrap();
-        run(&repo, &["config", "includeIf.onbranch:task/*.path", &include.to_string_lossy()]);
+        run(&repo, &["config", "includeIf.onbranch:task/*.path", &posix(&include)]);
         // The include only applies on a task branch: listed from main, `evil` isn't defined.
         let plain = dir.path().join("plain");
         run(&repo, &["worktree", "add", "-q", &plain.to_string_lossy(), "-b", "task/0-plain", "main"]);
@@ -1415,7 +1417,6 @@ prunable gitdir file points to non-existent location
         assert!(!marker.exists(), "an untrusted repository's included driver ran");
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_driver_named_only_on_the_branch_being_checked_out_never_runs_in_an_untrusted_repository() {
         let dir = tempfile::tempdir().unwrap();
@@ -1494,7 +1495,6 @@ prunable gitdir file points to non-existent location
         assert_eq!(parse_git_version("nonsense"), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_repositorys_config_never_runs_programs() {
         let (dir, repo, markers) = hostile_repo();
@@ -1554,7 +1554,6 @@ prunable gitdir file points to non-existent location
         assert_eq!(top_level(&dir.path().join("gone")), None);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_missing_config_worktree_means_no_worktree_settings_and_anything_odd_is_refused() {
         let project = project_with_repo();
@@ -1569,15 +1568,19 @@ prunable gitdir file points to non-existent location
         status(&repo).unwrap();
 
         let file = checkout_git_dir(&repo).unwrap().join("config.worktree");
-        std::os::unix::fs::symlink(project.path().join("nowhere"), &file).unwrap();
+        crate::platform::symlink(&project.path().join("nowhere"), &file).unwrap();
         assert_eq!(driver_overrides(&repo).unwrap_err(), HOSTILE, "a dangling symlink is refused");
-        std::fs::remove_file(&file).unwrap();
+        crate::platform::remove_link(&file).unwrap();
 
-        std::fs::write(&file, "[core]\n\tsparseCheckout = true\n").unwrap();
-        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
-        let unreadable = driver_overrides(&repo);
-        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
-        assert_eq!(unreadable.unwrap_err(), HOSTILE, "an unreadable config.worktree is refused");
+        // Unix only: Windows has no mode that keeps the owner from reading.
+        #[cfg(unix)]
+        {
+            std::fs::write(&file, "[core]\n\tsparseCheckout = true\n").unwrap();
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+            let unreadable = driver_overrides(&repo);
+            std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+            assert_eq!(unreadable.unwrap_err(), HOSTILE, "an unreadable config.worktree is refused");
+        }
     }
 
     #[test]
@@ -1601,7 +1604,6 @@ prunable gitdir file points to non-existent location
         assert!(parse_driver_overrides("filter.a=b.clean\nx\0").is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_repository_the_user_trusts_and_one_put_in_its_place() {
         let dir = tempfile::tempdir().unwrap();
@@ -1624,7 +1626,7 @@ prunable gitdir file points to non-existent location
         // A symlinked .git is never trusted.
         let linked = dir.path().join("linked");
         std::fs::create_dir(&linked).unwrap();
-        std::os::unix::fs::symlink(repo.join(".git"), linked.join(".git")).unwrap();
+        crate::platform::symlink(&repo.join(".git"), &linked.join(".git")).unwrap();
         assert!(locate(&linked).is_none() && !trusted(&linked));
     }
 

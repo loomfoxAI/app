@@ -685,10 +685,9 @@ mod tests {
     use crate::fixture;
     use crate::{Loomfox, Scope};
 
-    #[cfg(unix)]
     #[test]
     fn planted_symlinks_are_replaced_not_followed() {
-        use std::os::unix::fs::symlink;
+        let symlink = |target: &Path, link: PathBuf| crate::platform::symlink(target, &link);
         let dir = tempfile::tempdir().unwrap();
         let outside = dir.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
@@ -727,10 +726,9 @@ mod tests {
         assert!(!outside.join("skills").exists());
     }
 
-    #[cfg(unix)]
     #[test]
     fn skill_copies_skip_symlinks() {
-        use std::os::unix::fs::symlink;
+        let symlink = |target: &Path, link: PathBuf| crate::platform::symlink(target, &link);
         let dir = tempfile::tempdir().unwrap();
         let secret = dir.path().join("secret.txt");
         std::fs::write(&secret, "private").unwrap();

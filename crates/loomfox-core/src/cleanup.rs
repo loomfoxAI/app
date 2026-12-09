@@ -1076,7 +1076,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_worktree_cannot_send_a_delete_outside_the_project() {
         let (dir, loomfox, project) = setup();
@@ -1085,13 +1084,13 @@ mod tests {
         std::fs::write(outside.join("keep.txt"), "mine").unwrap();
         std::fs::write(outside.join(".git"), "gitdir: /nowhere\n").unwrap();
         std::fs::create_dir_all(project.path.join("worktrees")).unwrap();
-        std::os::unix::fs::symlink(&outside, project.path.join("worktrees/linked")).unwrap();
+        crate::platform::symlink(&outside, &project.path.join("worktrees/linked")).unwrap();
         let task = started(&project, "Add a cart");
         crate::task::set_status(&project, &task, TaskStatus::Done).unwrap();
         // The task's own folder swapped for a link to somewhere else.
         let real = task.dir.with_file_name("moved-away");
         std::fs::rename(&task.dir, &real).unwrap();
-        std::os::unix::fs::symlink(&outside, &task.dir).unwrap();
+        crate::platform::symlink(&outside, &task.dir).unwrap();
         let rules = Rules { inactive: true, inactive_days: 0, ..all_on() };
         for found in scan(&loomfox, &rules, Some(&[])) {
             assert!(found.keep.is_some() || found.rule.is_none(), "{found:?}");
@@ -1101,7 +1100,6 @@ mod tests {
         assert!(inside_project(&project.path, &project.path.join("worktrees/linked"), &project.repo().unwrap()).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn history_is_deleted_only_for_the_exact_folder() {
         let dir = tempfile::tempdir().unwrap();
@@ -1118,7 +1116,7 @@ mod tests {
         let other = dir.path().join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
         let linked = dir.path().join("p/work/2-link").real_path().unwrap_or(dir.path().join("p/work/2-link"));
-        std::os::unix::fs::symlink(&other, projects.join(claude_project_name(&linked))).unwrap();
+        crate::platform::symlink(&other, &projects.join(claude_project_name(&linked))).unwrap();
         assert!(delete_claude_history(&home, &linked).is_err(), "a link is refused");
         assert!(other.is_dir());
         assert!(delete_claude_history(&home, Path::new("relative")).is_err());

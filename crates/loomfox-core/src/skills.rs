@@ -419,13 +419,12 @@ mod tests {
         assert!(level_skills(&fox).is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn broken_links_are_listed_and_removable() {
         let dir = tempfile::tempdir().unwrap();
         let fox = dir.path().join("fox");
         std::fs::create_dir_all(fox.join("skills")).unwrap();
-        std::os::unix::fs::symlink(dir.path().join("gone"), fox.join("skills/gone")).unwrap();
+        crate::platform::symlink(&dir.path().join("gone"), &fox.join("skills/gone")).unwrap();
         let skills = level_skills(&fox);
         assert_eq!(skills.len(), 1);
         assert!(skills[0].broken);
@@ -433,7 +432,6 @@ mod tests {
         assert!(level_skills(&fox).is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_linked_skills_folder_is_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -441,7 +439,7 @@ mod tests {
         std::fs::create_dir(&outside).unwrap();
         let fox = dir.path().join("fox");
         std::fs::create_dir(&fox).unwrap();
-        std::os::unix::fs::symlink(&outside, fox.join("skills")).unwrap();
+        crate::platform::symlink(&outside, &fox.join("skills")).unwrap();
         assert!(write_skill(&fox, "new", "", "").is_err());
         assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
     }

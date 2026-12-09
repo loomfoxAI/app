@@ -430,7 +430,6 @@ mod tests {
         assert_eq!(state(home, CLAUDE), State::Outdated("unversioned".into()));
     }
 
-    #[cfg(unix)]
     #[test]
     fn links_are_never_written_through() {
         let home = tempfile::tempdir().unwrap();
@@ -439,7 +438,7 @@ mod tests {
         std::fs::create_dir_all(&canonical).unwrap();
         std::fs::write(canonical.join("SKILL.md"), "the user's own").unwrap();
         std::fs::create_dir_all(home.join(".claude/skills")).unwrap();
-        std::os::unix::fs::symlink(&canonical, home.join(".claude/skills/loomfox-cli")).unwrap();
+        crate::platform::symlink(&canonical, &home.join(".claude/skills/loomfox-cli")).unwrap();
         assert_eq!(state(home, CLAUDE), State::Linked);
         assert!(install(home, CLAUDE, true).is_err());
         assert_eq!(std::fs::read_to_string(canonical.join("SKILL.md")).unwrap(), "the user's own");

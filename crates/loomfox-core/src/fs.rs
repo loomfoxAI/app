@@ -156,7 +156,6 @@ mod append_tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn refuses_symlinks_dangling_or_not_and_leaves_the_target_alone() {
         let dir = tempfile::tempdir().unwrap();
@@ -164,13 +163,13 @@ mod append_tests {
         let target = outside.path().join("secret");
         std::fs::write(&target, "keep\n").unwrap();
         let link = dir.path().join("chat.jsonl");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        crate::platform::symlink(&target, &link).unwrap();
         assert!(append_line(&link, b"evil\n").is_err());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep\n");
 
         let dangling = dir.path().join("dangling.jsonl");
         let nowhere = outside.path().join("nowhere");
-        std::os::unix::fs::symlink(&nowhere, &dangling).unwrap();
+        crate::platform::symlink(&nowhere, &dangling).unwrap();
         assert!(append_line(&dangling, b"evil\n").is_err());
         assert!(!nowhere.exists(), "a dangling link must not create its target");
 
@@ -231,7 +230,6 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_millis(500), "{:?}", started.elapsed());
     }
 
-    #[cfg(unix)]
     #[test]
     fn write_atomic_replaces_a_symlink_instead_of_following_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -240,7 +238,7 @@ mod tests {
         let inside = dir.path().join("in");
         std::fs::create_dir(&inside).unwrap();
         let link = inside.join("file.txt");
-        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        crate::platform::symlink(&outside, &link).unwrap();
         assert_eq!(read_regular(&link), None);
         write_atomic(&link, b"new").unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");

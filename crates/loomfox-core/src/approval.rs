@@ -645,7 +645,6 @@ mod tests {
         assert!(create(dir.path(), &NewApproval { kind: Kind::Hire, ..new("x") }).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_symlinked_file_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
@@ -653,7 +652,7 @@ mod tests {
         let outside = dir.path().join("outside.md");
         std::fs::write(&outside, std::fs::read_to_string(&made.file).unwrap()).unwrap();
         std::fs::remove_file(&made.file).unwrap();
-        std::os::unix::fs::symlink(&outside, &made.file).unwrap();
+        crate::platform::symlink(&outside, &made.file).unwrap();
         // A symlink is not listed, so it can't be decided through.
         assert!(list(dir.path()).is_empty());
         assert!(decide(dir.path(), &made, Status::Approved, None, None).is_err());
