@@ -526,7 +526,13 @@ address and title).
 - **Agent state**:
   - Claude Code doesn't report the moment you answer a permission prompt; the next
     `PreToolUse`/`PostToolUse` does.
-  - Codex reports only turn completion, so "needs you" (approvals) is not visible for Codex.
+  - Codex reports only turn completion. The host watches every session's screen instead (once
+    its output settles, and on each status update): a choice on screen (a Codex command
+    approval, a Claude Code dialog) is Needs you, and goes back to the earlier status once
+    answered. Loomfox never answers it.
+  - Codex hand-offs wait for your approval: Codex's sandbox asks before a `loomfox` command
+    writes outside the repository (a task, a report), and that shows as "Codex asks to run a
+    command. Open the session to answer." Routing those writes through the host is planned.
   - Other agents show working or exited.
   - Sessions are not resumed or listed after a restart.
   - Quitting the app does not write `exit` lines; closing a tab does.
@@ -576,6 +582,12 @@ address and title).
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
+
+## Later
+
+- **Host-mediated writes for Codex**: `loomfox` in a Codex session would ask the session host
+  to write tasks, mail and reports, so Codex's sandbox never has to allow writes outside the
+  repository and its hand-offs run unattended without widening that sandbox.
 
 ## The `loomfox` command
 

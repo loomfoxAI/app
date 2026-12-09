@@ -29,6 +29,18 @@ pub const RETRY_QUIET: Duration = Duration::from_secs(30);
 /// The Needs you line while an agent shows a choice: its mail waits until the screen is back at
 /// the prompt.
 pub const ASKING: &str = "Claude Code is asking something";
+/// The same for Codex: a command approval (Codex reports nothing when it asks).
+pub const CODEX_ASKING: &str = "Codex asks to run a command. Open the session to answer.";
+
+/// What a session at a choice says it needs, by agent.
+pub fn asking_detail(agent: &str) -> &'static str {
+    if agent == "codex" { CODEX_ASKING } else { ASKING }
+}
+
+/// Whether `detail` is one [`asking_detail`] wrote.
+pub fn is_asking(detail: &str) -> bool {
+    detail == ASKING || detail == CODEX_ASKING
+}
 
 /// Whether `screen` (a terminal's text) shows a choice the agent is waiting on: numbered options
 /// under a selection marker, "Enter to confirm", or "Do you want…" over numbered options. Only the
@@ -152,14 +164,14 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
     let records = session::read(session_file).unwrap_or_default();
     let mut turn = Turn::of(&records);
     // Held for a choice on screen (see below): back at the prompt, it's Ready again.
-    let held = turn.status == Some(SessionStatus::NeedsYou) && latest_detail(&records).as_deref() == Some(ASKING);
+    let held = turn.status == Some(SessionStatus::NeedsYou) && latest_detail(&records).as_deref().is_some_and(is_asking);
     let mut seen: Option<(loomfox_term::Terminal, String)> = None;
     if held {
         let Ok(mut terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host") };
         let screen = settled_text(&mut terminal);
         if shows_choice(&screen) {
             host.close();
-            return Delivery::Waiting(waiting, ASKING);
+            return Delivery::Waiting(waiting, asking_detail(agent_of(&records)));
         }
         let _ = session::append(session_file, session::SessionEvent::Status { status: SessionStatus::Ready, detail: None });
         turn = Turn::of(&session::read(session_file).unwrap_or_default());
@@ -180,12 +192,13 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
         },
     };
     if shows_choice(&screen) {
+        let asking = asking_detail(agent_of(&records));
         let _ = session::append(session_file, session::SessionEvent::Status {
             status: SessionStatus::NeedsYou,
-            detail: Some(ASKING.into()),
+            detail: Some(asking.into()),
         });
         host.close();
-        return Delivery::Waiting(waiting, ASKING);
+        return Delivery::Waiting(waiting, asking);
     }
     if interrupt {
         if host.inject(info.id, b"\x1b").is_err() {
@@ -215,6 +228,17 @@ fn settled_text(terminal: &mut loomfox_term::Terminal) -> String {
         std::thread::sleep(Duration::from_millis(20));
     }
     terminal.snapshot().text()
+}
+
+/// The agent a session runs, from its start record.
+fn agent_of(records: &[session::Record]) -> &str {
+    records
+        .iter()
+        .find_map(|record| match &record.event {
+            session::SessionEvent::Start { agent, .. } => Some(agent.as_str()),
+            _ => None,
+        })
+        .unwrap_or_default()
 }
 
 /// The detail of the session's latest status, if it has one.
