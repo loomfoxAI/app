@@ -686,10 +686,60 @@ pub fn origin_url(repo: &Path) -> Option<String> {
     git(repo, &["remote", "get-url", "origin"]).ok().map(|url| url.trim().to_string()).filter(|url| !url.is_empty())
 }
 
-/// Pushes `branch` from `dir` to `origin`, tracking it there. The user's own credentials and,
-/// in a trusted repository, its pre-push hook.
+/// Checks that `name` is a plain branch name, safe to put in a refspec on a command line: what
+/// `git check-ref-format --branch` takes, and none of a leading `-` (an option), `:` or `+`
+/// (another ref, or a forced update), whitespace or `..`. A task file (which an agent can write)
+/// names its branch and base, so neither is trusted as given.
+pub fn check_plain_branch(repo: &Path, name: &str) -> Result<(), String> {
+    let odd = name.starts_with('-') || name.contains([':', '+']) || name.contains("..") || name.chars().any(char::is_whitespace);
+    if odd {
+        return Err(format!("\"{name}\" isn't a plain branch name, so Loomfox won't pass it to git."));
+    }
+    check_branch_name(repo, name)
+}
+
+/// Pushes `branch` from the worktree `dir` to `origin` as the same branch there, tracking it:
+/// `git push -u --end-of-options origin refs/heads/B:refs/heads/B`, never forced. Refuses a
+/// name that isn't [`check_plain_branch`], and a worktree that has another branch checked out.
+/// The user's own credentials; in a trusted repository its pre-push hook too (in one that
+/// isn't, no hooks and the hardened config, as for every call).
 pub fn push_branch(dir: &Path, branch: &str) -> Result<(), String> {
-    git_user(dir, &["push", "-u", "origin", branch]).map(|_| ())
+    check_plain_branch(dir, branch)?;
+    let here = current_branch(dir);
+    if here.as_deref() != Some(branch) {
+        return Err(format!(
+            "The task's folder has {} checked out, not its branch {branch}, so nothing was pushed.",
+            here.unwrap_or_else(|| "no branch".into())
+        ));
+    }
+    let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
+    git_user(dir, &["push", "-u", "--end-of-options", "origin", &refspec]).map(|_| ())
+}
+
+/// Git's config overrides as environment for a program that runs git itself (`gh`): no system
+/// config, every hardened override as `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`
+/// (no hooks, no signing or credential programs), and for `repo`, when it isn't trusted, the
+/// overrides [`command`] adds there, with `GIT_ATTR_SOURCE` at the empty tree.
+pub fn hardened_env(repo: Option<&Path>) -> Vec<(String, String)> {
+    let mut args: Vec<String> = HARDENED.iter().chain(NOT_CLONE.iter()).chain(BACKGROUND.iter()).map(|arg| arg.to_string()).collect();
+    let mut env = vec![("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string())];
+    if let Some(repo) = repo.filter(|repo| locate(repo).is_some() && !trusted(repo))
+        && let Ok((overrides, tree)) = untrusted_overrides(repo, true, git_version())
+    {
+        args.extend(overrides.into_iter().filter(|arg| !arg.starts_with("--attr-source")));
+        env.push(("GIT_ATTR_SOURCE".into(), tree.into()));
+    }
+    let pairs: Vec<(&str, &str)> = args
+        .chunks(2)
+        .filter(|pair| pair.len() == 2 && pair[0] == "-c")
+        .filter_map(|pair| pair[1].split_once('='))
+        .collect();
+    env.push(("GIT_CONFIG_COUNT".into(), pairs.len().to_string()));
+    for (ix, (key, value)) in pairs.into_iter().enumerate() {
+        env.push((format!("GIT_CONFIG_KEY_{ix}"), key.to_string()));
+        env.push((format!("GIT_CONFIG_VALUE_{ix}"), value.to_string()));
+    }
+    env
 }
 
 /// The worktrees of the repository at `repo`, the main checkout first.
@@ -913,8 +963,11 @@ pub fn default_base(repo: &Path) -> Option<String> {
 /// Brings `origin/<branch>` up to date (`git fetch origin <branch>`), giving up after `timeout`.
 pub fn fetch_branch(repo: &Path, branch: &str, timeout: std::time::Duration) -> Result<(), String> {
     use std::process::Stdio;
+    // The name comes from a task's base: a plain branch only, then the refspec is ours alone.
+    check_plain_branch(repo, branch)?;
     let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-    let mut command = command(Some(repo), &["fetch", "--quiet", "--no-tags", "origin", &refspec], Hooks::Off)?;
+    let mut command =
+        command(Some(repo), &["fetch", "--quiet", "--no-tags", "--end-of-options", "origin", &refspec], Hooks::Off)?;
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     crate::platform::own_group(&mut command);
     let mut child = command.spawn().map_err(|error| format!("could not run git: {error}"))?;
@@ -1198,6 +1251,23 @@ pub(crate) mod tests {
     thread_local! {
         /// Each test thread's own trust file, never the user's.
         pub(crate) static TRUST_FILE: PathBuf = tempfile::tempdir().unwrap().keep().join("trusted-repos.toml");
+    }
+
+    #[test]
+    fn only_plain_branch_names_reach_a_push_or_fetch_refspec() {
+        let dir = tempfile::tempdir().unwrap();
+        run(dir.path(), &["init", "-q", "-b", "main"]);
+        for bad in ["--upload-pack=x", "a:b", "+main", "-x", "a..b", "a b", "x:refs/heads/main", ""] {
+            assert!(check_plain_branch(dir.path(), bad).is_err(), "{bad:?} was let through");
+            assert!(push_branch(dir.path(), bad).is_err(), "{bad:?} was pushed");
+            assert!(fetch_branch(dir.path(), bad, std::time::Duration::from_secs(1)).is_err(), "{bad:?} was fetched");
+        }
+        for good in ["main", "task/1-add-terms-page", "me/fix.v2"] {
+            assert_eq!(check_plain_branch(dir.path(), good), Ok(()), "{good}");
+        }
+        // A folder with another branch checked out pushes nothing.
+        let err = push_branch(dir.path(), "task/1-x").unwrap_err();
+        assert!(err.contains("not its branch task/1-x"), "{err}");
     }
 
     #[test]

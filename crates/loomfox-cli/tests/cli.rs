@@ -617,10 +617,19 @@ fn task_pr_opens_a_pull_request_through_gh_and_follows_it_to_done() {
     let origin = env.home.join("origin.git");
     git(&env.home, &["init", "-q", "--bare", origin.to_str().unwrap()]);
     let repo = env.company().join("projects/booking/repo");
-    git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", "https://github.com/kitsune/booking.git"]);
+    git(&repo, &["config", "remote.origin.pushurl", origin.to_str().unwrap()]);
 
     // No gh: how to set it up, and nothing pushed.
     assert!(env.fails(&["task", "pr", "1"], 1).contains("gh auth login"));
+    // git as Loomfox runs it, through a stand-in that logs its arguments and runs the real one.
+    let real_git = String::from_utf8(Process::new("sh").args(["-c", "command -v git"]).output().unwrap().stdout).unwrap();
+    let wrap = env.home.join("wrap");
+    std::fs::create_dir_all(&wrap).unwrap();
+    let log = env.home.join("git-argv");
+    std::fs::write(wrap.join("git"), format!("#!/bin/sh\necho \"$@\" >> {}\nexec {} \"$@\"\n", log.display(), real_git.trim())).unwrap();
+    loomfox_core::platform::set_mode(&wrap.join("git"), 0o755).unwrap();
+    let path = format!("{}:{}", wrap.display(), std::env::var("PATH").unwrap_or_default());
     assert!(git(&origin, &["branch", "--list"]).is_empty());
 
     let state = env.home.join("pr-state");
@@ -636,7 +645,17 @@ esac"#,
             state = state.display()
         ),
     );
-    let opened = env.json(&["task", "pr", "1"]);
+    let output = env.cmd(&["--json", "task", "pr", "1"]).env("PATH", &path).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let opened: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // One explicit refspec, the same branch on both sides, never forced, after --end-of-options.
+    let pushes: Vec<String> =
+        std::fs::read_to_string(&log).unwrap().lines().filter(|line| line.contains(" push ")).map(str::to_string).collect();
+    assert_eq!(pushes.len(), 1, "{pushes:?}");
+    assert!(
+        pushes[0].ends_with(" push -u --end-of-options origin refs/heads/task/1-add-terms-page:refs/heads/task/1-add-terms-page"),
+        "{pushes:?}"
+    );
     assert_eq!((opened["pr"].as_u64(), opened["pull_request"]["state"].as_str()), (Some(7), Some("open")));
     assert!(git(&origin, &["branch", "--list"]).contains("task/1-add-terms-page"));
     assert!(env.ok(&["task", "pr", "1"]).contains("PR #7 · open · checks 1/1 passed"));
