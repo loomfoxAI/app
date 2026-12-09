@@ -123,12 +123,12 @@ jobs:
           RUSTFLAGS: ${{ matrix.app_rustflags }}
         run: cargo build --release --locked -p loomfox-app
 
-      # Blocking on Windows. On Linux still informational: the small runner ran out of memory,
-      # so tests build one crate at a time and run two at once there; the app's own test
-      # binary is left out on both (macOS runs it).
-      - name: Tests (blocking on Windows)
-        if: always()
-        continue-on-error: ${{ runner.os != 'Windows' }}
+      # Windows only, and blocking. The Linux runner was lost three runs in a row in this step
+      # (out of memory even at one build job and two test threads), which also skipped the
+      # artifact upload: Linux tests are left to a larger runner. The app's own test binary
+      # is left out (macOS CI runs it).
+      - name: Tests (Windows)
+        if: always() && runner.os == 'Windows'
         env:
           CARGO_BUILD_JOBS: ${{ matrix.app_jobs }}
           CARGO_PROFILE_DEV_DEBUG: "0"

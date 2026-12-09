@@ -706,7 +706,17 @@ mod choice_tests {
         let app = Host::connect(&host_dir).unwrap();
         let script = "sleep 1; printf '  Would you like to run the following command?\\n\\342\\200\\272 1. Yes, proceed (y)\\n  2. No, and tell Codex what to do differently (esc)\\n  Press enter to confirm or esc to cancel\\n'; \
                       read answer; printf '\\033[2J\\033[H\\342\\200\\272 Ask Codex to do anything\\n'; sleep 30";
-        let spec = SpawnSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: std::env::temp_dir(), ..Default::default() };
+        // Windows: the same screens from PowerShell (by its full path).
+        let windows_script = "Start-Sleep 1; Write-Host '  Would you like to run the following command?'; \
+                              Write-Host '\u{203a} 1. Yes, proceed (y)'; Write-Host '  2. No, and tell Codex what to do differently (esc)'; \
+                              Write-Host '  Press enter to confirm or esc to cancel'; $null = Read-Host; Clear-Host; \
+                              Write-Host '\u{203a} Ask Codex to do anything'; Start-Sleep 30";
+        let (program, args) = if cfg!(windows) {
+            (crate::launch::shell(), vec!["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), windows_script.into()])
+        } else {
+            ("/bin/sh".into(), vec!["-c".into(), script.into()])
+        };
+        let spec = SpawnSpec { program, args, cwd: std::env::temp_dir(), ..Default::default() };
         let (terminal, _) = app.spawn(&spec, GridSize::default(), json!({ "session": file })).unwrap();
         let shown = Instant::now();
         while latest(&file).0 != Some(SessionStatus::NeedsYou) {
