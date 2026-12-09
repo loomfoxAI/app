@@ -19,8 +19,7 @@ pub fn state_dir() -> Option<PathBuf> {
     if cfg!(feature = "screenshot") {
         return None;
     }
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-    Some(PathBuf::from(home).join("Library/Application Support/Loomfox"))
+    loomfox_core::platform::state_dir()
 }
 
 /// Reads `name` from the state folder, else the default.

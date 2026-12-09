@@ -540,7 +540,7 @@ mod live {
     }
 
     fn home() -> PathBuf {
-        std::env::var_os("HOME").map(Into::into).unwrap_or_default()
+        loomfox_core::platform::home().map(Into::into).unwrap_or_default()
     }
 
     /// CLAUDE_CONFIG_DIR and CODEX_HOME as the person's Terminal sets them: an app opened from

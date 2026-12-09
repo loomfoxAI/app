@@ -291,11 +291,7 @@ fn bring_memory(level: &Path, file: &Path, copy: bool) -> Result<(), String> {
     let result = if copy {
         std::fs::copy(file, &target).map(|_| ())
     } else {
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(file, &target);
-        #[cfg(not(unix))]
-        let linked = std::fs::copy(file, &target).map(|_| ());
-        linked
+        loomfox_core::platform::link_or_copy(file, &target)
     };
     result.map_err(|error| format!("{}: {error}", target.display()))
 }
@@ -324,7 +320,7 @@ pub(in crate::shell) struct SetupStatus {
 
 impl SetupStatus {
     fn compute(specs: Vec<AgentSpec>) -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = loomfox_core::platform::home().map(PathBuf::from).unwrap_or_default();
         let bin = setup::bin_dir(&home);
         let target = cli_target();
         let link = target.as_deref().map(|target| setup::cli_link(&bin, target)).unwrap_or(CliLink::Missing);
@@ -3803,6 +3799,7 @@ mod tests {
         assert_eq!(chosen_company_name("Den Labs", &company_name_for("Alex Kim")), "Den Labs");
     }
 
+    #[cfg(unix)]
     /// A fixture home: two library skills (one also linked from Claude Code's folder), one
     /// Claude-only skill, Loomfox's own skill, and CLAUDE.md.
     fn fixture_home() -> tempfile::TempDir {
@@ -3823,6 +3820,7 @@ mod tests {
         home
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_scan_lists_each_skill_once_and_only_places_with_something() {
         let home = fixture_home();
@@ -3836,6 +3834,7 @@ mod tests {
         assert!(scan_bring(tempfile::tempdir().unwrap().path()).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn bringing_in_links_into_loomfox_and_leaves_the_originals() {
         let home = fixture_home();
@@ -3854,6 +3853,7 @@ mod tests {
         assert_eq!((again, errors.len()), (1, 0));
     }
 
+    #[cfg(unix)]
     #[test]
     fn copies_are_loomfoxs_own() {
         let home = fixture_home();

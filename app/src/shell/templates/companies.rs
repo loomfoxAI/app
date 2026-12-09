@@ -337,18 +337,7 @@ pub(in crate::shell) fn write_budget_stops(
 
 /// SIGSTOPs (or SIGCONTs) a host session's process group, as a paused tab does.
 fn signal_group(pid: u32, paused: bool) {
-    let Ok(pid) = libc::pid_t::try_from(pid) else { return };
-    if pid <= 1 {
-        return;
-    }
-    // SAFETY: plain syscalls on a pid; no memory is shared.
-    unsafe {
-        let group = libc::getpgid(pid);
-        if group != pid || group == libc::getpgrp() {
-            return;
-        }
-        libc::killpg(group, if paused { libc::SIGSTOP } else { libc::SIGCONT });
-    }
+    crate::platform::pause_group(pid, paused);
 }
 
 /// Something waiting on you.
@@ -1556,6 +1545,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_hard_stop_that_cannot_be_written_does_not_loop() {
         use std::os::unix::fs::PermissionsExt;

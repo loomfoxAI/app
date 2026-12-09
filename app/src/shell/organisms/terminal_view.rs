@@ -674,18 +674,7 @@ impl TerminalView {
         if terminal.exit().is_some() {
             return;
         }
-        let Ok(pid) = libc::pid_t::try_from(terminal.pid()) else { return };
-        if pid <= 1 {
-            return;
-        }
-        // SAFETY: plain syscalls on a pid; no memory is shared.
-        unsafe {
-            let group = libc::getpgid(pid);
-            if group != pid || group == libc::getpgrp() {
-                return;
-            }
-            libc::killpg(group, if paused { libc::SIGSTOP } else { libc::SIGCONT });
-        }
+        crate::platform::pause_group(terminal.pid(), paused);
     }
 
     /// The program's pid and the screen's text, for logs.

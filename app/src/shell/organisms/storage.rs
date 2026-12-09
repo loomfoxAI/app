@@ -109,7 +109,7 @@ impl Shell {
             let rules = cleanup::rules(&root);
             let live = live_folders();
             let found = cleanup::scan(&loomfox, &rules, live.as_deref());
-            let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
+            let home = loomfox_core::platform::home().filter(|home| !home.is_empty()).map(PathBuf::from);
             let any_on = cleanup::any_on_anywhere(&loomfox, &rules);
             let workflows = cleanup::workflow_runs(&loomfox, live.as_deref());
             Ok::<_, String>((found, cleanup::measure(&loomfox, home.as_deref()), any_on, workflows))

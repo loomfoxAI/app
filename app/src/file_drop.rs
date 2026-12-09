@@ -3,7 +3,6 @@
 //! THIRD_PARTY_NOTICES.md). Other files are typed as shell-quoted paths; images are pasted, so
 //! agents' TUIs take them as attachments the way they take a pasted screenshot.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// Extensions pasted as images.
@@ -76,7 +75,7 @@ pub fn encode(path: &Path, receiver: Receiver) -> Result<String, String> {
         ));
     }
     let mut out = String::from("$'");
-    for &byte in path.as_os_str().as_bytes() {
+    for &byte in path.as_os_str().as_encoded_bytes() {
         match byte {
             b'\'' | b'\\' => out.push_str(&format!("\\x{byte:02x}")),
             0x20..=0x7e => out.push(byte as char),
@@ -200,8 +199,12 @@ mod tests {
         // A plain quote alone needs no ANSI-C quoting.
         assert_eq!(encode(Path::new("/tmp/ren's plan.txt"), Receiver::Other).unwrap(), r"'/tmp/ren'\''s plan.txt'");
         // A name that isn't UTF-8 goes byte for byte, not with replacement characters.
-        let latin1 = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9.txt"));
-        assert_eq!(encode(latin1, Receiver::AnsiCShell).unwrap(), r"$'/tmp/caf\xe9.txt'");
-        assert!(encode(latin1, Receiver::Other).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let latin1 = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9.txt"));
+            assert_eq!(encode(latin1, Receiver::AnsiCShell).unwrap(), r"$'/tmp/caf\xe9.txt'");
+            assert!(encode(latin1, Receiver::Other).is_err());
+        }
     }
 }

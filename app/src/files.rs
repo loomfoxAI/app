@@ -322,8 +322,7 @@ pub fn rename(path: &Path, name: &str) -> Result<PathBuf, String> {
     // A case-only rename on a case-insensitive volume finds the entry itself at `to`; on a
     // case-sensitive one `to` may be another file, which is never overwritten.
     let same_entry = {
-        use std::os::unix::fs::MetadataExt;
-        let id = |path: &Path| std::fs::symlink_metadata(path).ok().map(|meta| (meta.dev(), meta.ino()));
+        let id = crate::platform::entry_id;
         id(path).is_some() && id(path) == id(&to)
     };
     if to == path {
@@ -357,7 +356,7 @@ pub fn duplicate(path: &Path) -> Result<PathBuf, String> {
 fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
-        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+        loomfox_core::platform::link_or_copy(&std::fs::read_link(from)?, to)
     } else if meta.is_dir() {
         std::fs::create_dir(to)?;
         for entry in std::fs::read_dir(from)? {
@@ -395,12 +394,7 @@ fn trash_into(path: &Path, root: &Path, folder: Option<&Path>) -> Result<(), Str
         return std::fs::rename(path, &to).map_err(|error| format!("Couldn't move it to the Trash: {error}"));
     }
     // The trash crate resolves the parent folder only, so a symlink goes, not its target.
-    let mut context = trash::TrashContext::default();
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        // The file manager API, not Finder through AppleScript: no automation prompt.
-        context.set_delete_method(DeleteMethod::NsFileManager);
-    }
+    let context = crate::platform::trash_context();
     context.delete(path).map_err(|error| format!("Couldn't move it to the Trash: {error}"))
 }
 
@@ -680,6 +674,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "weekStart\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn trash_moves_the_entry_itself() {
         let dir = tempfile::tempdir().unwrap();
@@ -714,6 +709,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn only_project_repositories_and_their_task_checkouts_are_read() {
         let dir = tempfile::tempdir().unwrap();
@@ -764,6 +760,7 @@ mod tests {
         assert_eq!(type_ahead(&names, Some(0), "zz"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_operations_never_replace_or_follow() {
         let dir = tree();

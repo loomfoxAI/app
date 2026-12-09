@@ -816,7 +816,7 @@ impl Shell {
                     .is_some_and(|settings| settings.use_user_setup);
                 // Clean, and your settings can't be read: nothing of yours carries over.
                 let unreadable = !on
-                    && std::env::var_os("HOME").is_some_and(|home| worker::carried(std::path::Path::new(&home)).unreadable);
+                    && loomfox_core::platform::home().is_some_and(|home| worker::carried(std::path::Path::new(&home)).unreadable);
                 this.child(crate::shell::pages::hire_page::user_setup_toggle(
                     "ws-user-setup",
                     on,

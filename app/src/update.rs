@@ -69,9 +69,8 @@ pub struct ExeId(u64, u64, u64, i64, i64);
 
 impl ExeId {
     pub fn of(path: &Path) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(path).ok()?;
-        Some(Self(meta.dev(), meta.ino(), meta.size(), meta.mtime(), meta.mtime_nsec()))
+        let (dev, ino, size, secs, nanos) = crate::platform::exe_id(path)?;
+        Some(Self(dev, ino, size, secs, nanos))
     }
 }
 
@@ -144,7 +143,6 @@ fn git_log(repo: &Path, from: &str, to: &str) -> Option<Vec<String>> {
 /// process is still running after 20 s, nothing is opened (the card says Loomfox couldn't quit).
 /// Keeps the [`KEEP_ENV`] overrides, and tells the new app which build it replaced.
 pub fn relaunch(bundle: &Path) -> std::io::Result<()> {
-    use std::os::unix::process::CommandExt;
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
@@ -171,7 +169,8 @@ exec /usr/bin/open -n "$@" "$app""#,
     }
     // `open` hands its own environment to the app it opens, so drop what must not carry over.
     command.env_remove("LOOMFOX_UPDATE_AUTO").env_remove("LOOMFOX_UPDATED_FROM");
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().map(|_| ())
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    loomfox_core::platform::own_group(&mut command).spawn().map(|_| ())
 }
 
 /// Stages of `scripts/bundle-macos.sh`, from its progress file.

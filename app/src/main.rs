@@ -10,6 +10,7 @@ mod foreground;
 mod pan_zoom;
 mod panes;
 mod plan_usage;
+mod platform;
 mod probe;
 mod search;
 mod shell;

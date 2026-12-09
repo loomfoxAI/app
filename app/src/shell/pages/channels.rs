@@ -1481,7 +1481,7 @@ impl Shell {
                 });
                 let rows: Vec<AnyElement> = rows.collect();
                 let folder = company.globe.join("skills");
-                let shown = match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+                let shown = match loomfox_core::platform::home().map(std::path::PathBuf::from) {
                     Some(home) if folder.starts_with(&home) => format!("~/{}", folder.strip_prefix(&home).unwrap_or(&folder).display()),
                     _ => folder.display().to_string(),
                 };

@@ -201,7 +201,7 @@ impl Shell {
                 return;
             },
         };
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+        let home = loomfox_core::platform::home().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
         let mut env = HashMap::new();
         if cfg!(feature = "screenshot") {
             env.insert("LOOMFOX_INSTALL_COMMAND".to_string(), spec.command.clone());

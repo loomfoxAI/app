@@ -206,6 +206,7 @@ mod tests {
         assert_eq!(shown("a\u{1b}[1mb"), "a\\u{1b}[1mb");
     }
 
+    #[cfg(unix)]
     #[test]
     fn loading_cleans_and_saving_refuses_symlinks() {
         let dir = std::env::temp_dir().join(format!("loomfox-commands-links-{}", std::process::id()));

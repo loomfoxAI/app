@@ -600,7 +600,7 @@ impl Shell {
                 (project.path.clone(), Some("folder missing · running in the project folder"))
             },
             _ => (
-                std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")),
+                loomfox_core::platform::home().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/")),
                 Some("folder missing · running in your home folder"),
             ),
         }
@@ -1617,8 +1617,8 @@ pub(crate) fn display_path(path: &Path) -> String {
         .collect::<PathBuf>()
         .display()
         .to_string();
-    match std::env::var("HOME") {
-        Ok(home) if text.starts_with(&home) => format!("~{}", &text[home.len()..]),
+    match loomfox_core::platform::home().map(std::ffi::OsString::into_string) {
+        Some(Ok(home)) if text.starts_with(&home) => format!("~{}", &text[home.len()..]),
         _ => text,
     }
 }
