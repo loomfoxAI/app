@@ -702,6 +702,9 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             Ok(Out::new(task_line(&here, &task), value))
         },
         TaskCommand::Create { project, title, body, body_file, fox, agent, start, deps, goal, parent } => {
+            if agent.is_some() && !start {
+                return Err("--agent needs --start (or use task start).".into());
+            }
             let project = here.project(&project)?;
             if let Some(fox) = &fox {
                 here.assignable(fox)?;
@@ -737,6 +740,11 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
                 return Err("Give the task a title.".into());
             }
             let made = task::create(&project, &new)?;
+            // --start --agent: the same as `task start --agent`, a session on it now.
+            if let Some(agent) = new.agent.clone() {
+                let launched = crate::agent::launch_agent(&here, Some(made.key.clone()), &project.id, Some(agent), None, None)?;
+                return Ok(Out::new(format!("Created task {} in {}: {}.\n{}", made.key, project.id, made.title, launched.text), launched.json));
+            }
             let made = if start { task::start(&project, &made)? } else { made };
             let mut value = task_json(&here, &made);
             value["project"] = project.id.clone().into();

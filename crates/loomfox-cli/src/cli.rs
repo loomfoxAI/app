@@ -449,7 +449,8 @@ pub enum TaskCommand {
         /// with `task assign`.
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
-        /// The agent to work on it (a catalog id, e.g. claude).
+        /// With --start: also start this agent on it now (a catalog id, e.g. claude), as
+        /// `task start --agent` does.
         #[arg(long)]
         agent: Option<String>,
         /// Make its folder and branch now and move it to Doing.

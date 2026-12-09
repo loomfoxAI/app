@@ -595,7 +595,12 @@ fn an_agent_works_a_task_from_launch_to_merge() {
     let claude = installed.as_array().unwrap().iter().find(|agent| agent["id"] == "claude").unwrap();
     assert_eq!(claude["installed"], true);
 
-    env.ok(&[
+    // --agent starts nothing by itself: it needs --start.
+    let error = env.fails(&["task", "create", "--project", "booking", "--title", "Add SMS reminders", "--agent", "claude"], 1);
+    assert!(error.contains("--agent needs --start"), "{error}");
+    assert!(env.json(&["task", "list"]).to_string().find("Add SMS reminders").is_none(), "nothing was created");
+    // --start --agent creates the task and starts the agent on it, as `task start --agent` does.
+    let launched = env.json(&[
         "task",
         "create",
         "--project",
@@ -606,10 +611,10 @@ fn an_agent_works_a_task_from_launch_to_merge() {
         "An hour before.",
         "--fox",
         "ren",
+        "--start",
         "--agent",
         "claude",
     ]);
-    let launched = env.json(&["agent", "launch", "--project", "booking", "--task", "1"]);
     let session = launched["session"].as_u64().unwrap().to_string();
     assert_eq!(launched["task"], "1");
     assert_eq!(env.json(&["task", "show", "1"])["status"], "doing");
