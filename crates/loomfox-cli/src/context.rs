@@ -323,7 +323,7 @@ pub fn skills(command: SkillsCommand) -> Result<Out> {
 
 pub fn setup(command: SetupCommand) -> Result<Out> {
     use loomfox_core::setup;
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from).ok_or("No HOME.")?;
+    let home = loomfox_core::platform::home().filter(|home| !home.is_empty()).map(PathBuf::from).ok_or("No HOME.")?;
     let bin = setup::bin_dir(&home);
     let this = || std::env::current_exe().map(|exe| exe.canonicalize().unwrap_or(exe)).map_err(|e| e.to_string());
     match command {

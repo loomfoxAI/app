@@ -101,10 +101,9 @@ impl Env {
 
     /// A stub agent named `name`: runs `script` (sh) in the session's folder.
     fn stub(&self, name: &str, script: &str) {
-        use std::os::unix::fs::PermissionsExt;
         let path = self.stubs.join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        loomfox_core::platform::set_mode(&path, 0o755).unwrap();
     }
 
     fn booking(&self) {
@@ -348,7 +347,7 @@ fn hostile_folder(env: &Env) -> (PathBuf, PathBuf) {
     for name in ["filter", "textconv", "fsmonitor", "external"] {
         let script = env.home.join(format!("{name}.sh"));
         std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", markers.join(name).display())).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        loomfox_core::platform::set_mode(&script, 0o755).unwrap();
         let key = match name {
             "filter" => "filter.lock.clean",
             "textconv" => "diff.js.textconv",
@@ -378,7 +377,7 @@ fn a_folder_of_your_own_runs_its_hooks_only_once_trusted_and_background_reads_ne
         format!("#!/bin/sh\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '{}'\nexec '{real}' \"$@\"\n", log.display()),
     )
     .unwrap();
-    std::fs::set_permissions(shim.join("git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    loomfox_core::platform::set_mode(&shim.join("git"), 0o755).unwrap();
     let path = format!("{}:{}", shim.display(), std::env::var("PATH").unwrap());
     let run = |args: &[&str]| {
         let output = env.cmd(args).env("PATH", &path).output().unwrap();
@@ -538,7 +537,7 @@ fn tasks_from_creation_to_merge_and_discard() {
     let marker = env.home.join("pwned");
     let script = env.home.join("hook.sh");
     std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    loomfox_core::platform::set_mode(&script, 0o755).unwrap();
     let script = script.to_str().unwrap();
     for (key, value) in [("core.fsmonitor", script), ("diff.external", script), ("core.pager", script)] {
         git(&folder, &["config", key, value]);
