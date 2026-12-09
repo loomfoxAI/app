@@ -3461,7 +3461,7 @@ mod tests {
 
     #[test]
     fn the_first_company_is_named_for_the_user() {
-        assert_eq!(company_name_for("Hyungsuk Kang"), "Hyungsuk's company");
+        assert_eq!(company_name_for("Mina Park"), "Mina's company");
         assert_eq!(company_name_for("Mary Ann Lee"), "Mary's company");
         assert_eq!(company_name_for("  Alex  "), "Alex's company");
         assert_eq!(company_name_for(""), "My company");

@@ -558,15 +558,15 @@ pub(crate) mod fixture {
         fs::create_dir_all(root.join(rel)).unwrap();
     }
 
-    pub const KS: &str = "globes/hyungsuk/companies/kitsune_studio";
+    pub const KS: &str = "globes/mina/companies/kitsune_studio";
 
     /// A small `~/loomfox`: one globe, two companies (one without `company.toml`), foxes,
     /// projects and worktrees, and skills and memories at all three levels.
     pub fn loomfox() -> TempDir {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let globe = "globes/hyungsuk";
-        write(root, &format!("{globe}/globe.toml"), "account = \"hyungsuk\"\n");
+        let globe = "globes/mina";
+        write(root, &format!("{globe}/globe.toml"), "account = \"mina\"\n");
         write(root, &format!("{globe}/skills/review/SKILL.md"), "globe review");
         write(root, &format!("{globe}/skills/deploy/SKILL.md"), "globe deploy");
         write(root, &format!("{globe}/memories/MEMORY.md"), "globe memory");
@@ -586,7 +586,7 @@ pub(crate) mod fixture {
         write(root, &format!("{KS}/projects/booking/sessions/2026-12-03-0900.jsonl"), "{}\n");
         write(root, &format!("{KS}/projects/booking/.DS_Store"), "");
         // A company with nothing but a folder: no company.toml, no foxes, no projects.
-        mkdir(root, "globes/hyungsuk/companies/bare");
+        mkdir(root, "globes/mina/companies/bare");
         dir
     }
 }
@@ -614,7 +614,7 @@ mod tests {
 
         let globes = loomfox.globes();
         assert_eq!(globes.len(), 1);
-        assert_eq!(globes[0].account, "hyungsuk");
+        assert_eq!(globes[0].account, "mina");
 
         let companies = globes[0].companies();
         let names: Vec<&str> = companies.iter().map(|company| company.name.as_str()).collect();
