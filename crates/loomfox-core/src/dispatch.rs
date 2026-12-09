@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 
 use crate::{Project, time};
 
+/// What a task's first prompt ends with: how its report gets back to whoever handed it out.
+pub const FINISH: &str = "When the task is done, write a short report (what you did, what is left) to a file and run \
+`loomfox done --report <file>`. That hands it back and tells whoever gave you this task; an answer only \
+in this terminal reaches nobody.";
+
 /// Where the next number is claimed: one empty folder per number, made with `create_dir`, so two
 /// launches can never get the same one.
 const CLAIMS: &str = ".dispatches";

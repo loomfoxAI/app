@@ -439,11 +439,13 @@ pub fn launch_agent(
     }
     let prompt = prompt.or_else(|| {
         task.as_ref().map(|item| {
-            if item.body.trim().is_empty() {
+            let ask = if item.body.trim().is_empty() {
                 item.title.clone()
             } else {
                 format!("{}\n\n{}", item.title, item.body.trim())
-            }
+            };
+            // Said with the task itself: a worker that only answers in its terminal wakes nobody.
+            format!("{ask}\n\n{}", loomfox_core::dispatch::FINISH)
         })
     });
     // Claude and Codex take the first prompt as an argument; others get it typed in.

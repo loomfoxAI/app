@@ -145,6 +145,7 @@ for arg; do
   esac
 done
 printf 'Claude Code (stub)\n> %s\n' "$(printf '%s' "$prompt" | head -1)"
+printf '%s' "$prompt" > "$LOOMFOX_SESSION.prompt"
 printf 'export const reminder = "Your booking is in an hour.";\n' > reminders.js
 git add reminders.js && git -c user.name=Claude -c user.email=claude@loomfox.local commit -qm "Add the reminder text"
 echo "Added reminders.js."
@@ -617,6 +618,10 @@ fn an_agent_works_a_task_from_launch_to_merge() {
     assert_eq!(idle["reached"], "idle");
     let screen = env.ok(&["agent", "read", &session]);
     assert!(screen.contains("> Add SMS reminders"), "{screen}");
+    // The task's prompt says how its report gets back.
+    let file = env.json(&["agent", "list"]).as_array().unwrap().iter().find_map(|s| s["session_file"].as_str().map(str::to_string));
+    let prompt = std::fs::read_to_string(format!("{}.prompt", file.unwrap())).unwrap();
+    assert!(prompt.ends_with(loomfox_core::dispatch::FINISH), "{prompt}");
     assert!(screen.contains("Added reminders.js."), "{screen}");
     assert_eq!(env.ok(&["agent", "read", &session, "--lines", "1"]).trim(), "Added reminders.js.");
 
