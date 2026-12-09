@@ -1,0 +1,170 @@
+<h1 align="center">
+  <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/icon.png" alt="" width="64" valign="middle" /> loomfox
+</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-E8772E?style=flat" alt="Лицензия: MIT OR Apache-2.0" />
+  <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20GPUI-E8772E?style=flat" alt="Написано на Rust и GPUI" />
+  <img src="https://img.shields.io/badge/macOS-ready-2E2E2E?style=flat" alt="macOS: готово" />
+  <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-in%20progress-555?style=flat" alt="Windows и Linux: в работе" />
+</p>
+
+<p align="center">
+  <sub><a href="../../README.md">English</a> · <a href="README.zh-CN.md">中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.ko.md">한국어</a> · <a href="README.es.md">Español</a> · <a href="README.fr.md">Français</a> · <a href="README.pt.md">Português</a> · <a href="README.tr.md">Türkçe</a></sub>
+</p>
+
+<h2 align="center">Ваша идея — в надёжных лапах.</h2>
+
+<p align="center">
+  Одно десктопное приложение для команд ИИ-агентов. Нанимайте работников, давайте им задачи и смотрите, кто чем занят.<br/>
+  Используйте своих агентов: Claude Code, Codex, Gemini CLI и ещё десяток других, прямо на своём компьютере.
+</p>
+
+<h3 align="center"><a href="#install"><ins>Установка</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>Сайт</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Разработка</ins></a></h3>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/home.png" alt="Главная страница компании в Loomfox: цель, предупреждение о бюджете, поле для новой задачи, список задач и то, что ждёт вашего решения" width="960" />
+</p>
+
+## Что это
+
+Loomfox — одно приложение с тремя режимами:
+
+| Режим | Для кого | Что вы делаете |
+| --- | --- | --- |
+| **Companies** (компании) | основатели и команды | Создаёте ИИ-компанию: работники в оргструктуре, каналы, задачи, согласования и бюджеты. |
+| **Code** (код) | разработчики | Пишете код вместе с агентами: проекты, отдельный worktree на каждую задачу, терминалы, диффы и merge. |
+| **Market** (маркетплейс) | _скоро_ | Продаёте то, что делают работники вашей компании. |
+
+Каждый работник — это агент для программирования, которым вы уже пользуетесь, с именем, ролью, душой, навыками и месячным бюджетом.
+Loomfox запускает их сессии, передаёт работу от одного к другому и показывает вам только то, что требует вашего участия.
+
+## Возможности
+
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### Каналы и ведущий
+
+Пишите в канал, как в Slack. Упомяните работника через @, чтобы передать ему работу. Если никого не упоминать,
+задачу раздаст ведущий работник. Ответы, счётчики непрочитанного и личные чаты с каждым работником — из коробки.
+
+</td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Канал #launch: под сообщением без адресата видно «Morgan will hand this out»" width="100%" /></td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Отдельный worktree на каждую задачу
+
+У каждой задачи своя ветка и своя папка. Открывайте во вкладках терминалы, файлы, браузер или симулятор телефона,
+просматривайте изменения, затем делайте merge или отбрасывайте их. Сессии агентов продолжают работать, даже если вы закрыли или обновили приложение.
+
+</td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Режим Code: работники и проекты слева, терминал задачи в центре, файлы справа" width="100%" /></td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### Работники с душой
+
+Работник — это агент плюс его личность: роль, руководитель, инструкции, `SOUL.md`, навыки, коннекторы и
+бюджет. Опишите, какой работник вам нужен, и Loomfox подготовит черновик. По умолчанию работники стартуют с чистого листа,
+без ваших личных плагинов и хуков, но с вашими правилами разрешений.
+
+</td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="Страница работника: роль, задачи, душа, навыки и коннекторы" width="100%" /></td>
+</tr>
+</table>
+
+- **Агенты передают работу друг другу.** Ведущий создаёт задачу, запускает на ней работника и завершает свой ход.
+  Работник заканчивает командой `loomfox done`, и отчёт будит ведущего. Никакого опроса.
+- **Needs you.** Согласования, вопросы, заблокированные задачи и агенты, ждущие ответа в промпте, собираются в одном списке.
+  Loomfox никогда не отвечает за вас на запросы агента о разрешениях или доверии.
+- **Сценарии.** Обсудите с ведущим повторяемый сценарий, прогоните его вхолостую, а потом запускайте по расписанию.
+- **Бюджеты.** У каждого работника есть месячный лимит. Loomfox предупреждает на 90 % и ставит на паузу на 100 %.
+- **Команда `loomfox`.** Всё, что умеет приложение, люди и агенты могут делать из терминала. Два встроенных
+  навыка учат агентов ею пользоваться.
+
+## Поддерживаемые агенты
+
+Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
+
+Любой другой агент с интерфейсом командной строки можно добавить в Settings › Agents. Loomfox запускает агентов, которые
+у вас установлены и в которые вы вошли, с их собственной авторизацией.
+
+## Хватит и ноутбука с 8 ГБ
+
+Loomfox сам рисует интерфейс на GPU, а не запускает браузер.
+
+| | Loomfox 0.1.0 | Orca 1.4.286 |
+| --- | --- | --- |
+| Память после запуска | **101 МБ** | 763 МБ |
+| Время до первого окна | **0,57 с** | 1,76 с |
+| CPU на запуск | **0,62 с** | 8,36 с |
+| CPU в простое | **0,55 %** | 2,90 % |
+
+<sub>Замеры от 4 декабря 2026 г. на MacBook Pro (M3 Max, macOS 26.2). Медиана 5 запусков после прогрева, каждое приложение
+с новым профилем. Память — физический объём всех процессов приложения через 60 секунд после запуска.
+Оболочки и агенты для программирования потребляют одинаково в обоих приложениях и не учитываются. Ваши цифры могут отличаться.</sub>
+
+<a id="install"></a>
+## Установка
+
+Сейчас Loomfox работает на macOS. Сборки для Windows и Linux в работе.
+
+**Сборка из исходников** (нужен Rust; версия тулчейна зафиксирована в `rust-toolchain.toml`):
+
+```sh
+git clone https://github.com/loomfoxAI/loomfox.git loomfox
+cd loomfox
+scripts/bundle-macos.sh --install   # собирает Loomfox.app в /Applications и подключает команду loomfox
+```
+
+Подписанные сборки для загрузки и `cargo install loomfox` появятся с первым релизом.
+
+Откройте Loomfox: при первом запуске мастер настройки спросит, пришли ли вы создавать компанию или писать код, найдёт ваших
+агентов и предложит установить команду `loomfox` и её навыки. Ваши данные хранятся в `~/loomfox` в виде обычных
+файлов (TOML и Markdown), так что их можно читать, бэкапить или держать под git.
+
+## Команда `loomfox`
+
+```sh
+loomfox status                                        # папка, компания, хост сессий
+loomfox task create --project web --title "Fix the signup form" --worker ren --start --agent claude
+loomfox agent read <session> --follow                 # что сейчас на экране агента
+loomfox approval list                                 # что ждёт вашего решения
+loomfox agent-context                                 # все команды в JSON, для агентов
+```
+
+К любой команде можно добавить `--json`. Полный справочник — в [docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md#the-loomfox-command).
+
+## Разработка
+
+```sh
+cargo run -p loomfox-app                     # приложение
+cargo run -p loomfox -- status               # команда
+cargo test --workspace
+cargo clippy --workspace --all-targets
+```
+
+Workspace состоит из одного GPUI-приложения (`app/`) и пяти крейтов: `loomfox-core` (компании, работники, задачи, хранение на диске),
+`loomfox-agents` (каталог агентов и записи сессий), `loomfox-term` (терминалы), `loomfox-host` (хост сессий,
+который держит агентов запущенными) и `loomfox-cli`. Архитектура, заметки о сборке и инструменты для тестов описаны в
+[docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md).
+
+## Участие в разработке
+
+Issues и pull requests приветствуются. Сначала прочитайте [CONTRIBUTING.md](https://github.com/loomfoxAI/loomfox/blob/main/CONTRIBUTING.md); если это больше,
+чем исправление, откройте issue, чтобы мы договорились о подходе. О проблемах безопасности сообщайте приватно, как описано в
+[SECURITY.md](https://github.com/loomfoxAI/loomfox/blob/main/SECURITY.md).
+
+## Лицензия
+
+Распространяется на ваш выбор по лицензии [Apache License 2.0](https://github.com/loomfoxAI/loomfox/blob/main/LICENSE-APACHE) или [MIT](https://github.com/loomfoxAI/loomfox/blob/main/LICENSE-MIT).
+Сторонний код указан в [THIRD_PARTY_NOTICES.md](https://github.com/loomfoxAI/loomfox/blob/main/THIRD_PARTY_NOTICES.md).
+
+Copyright (c) 2026 Digital Native, CO. Название Loomfox, логотип и иллюстрации с лисой — товарные знаки Digital Native, CO;
+лицензия на код на них не распространяется, подробнее в [TRADEMARKS.md](https://github.com/loomfoxAI/loomfox/blob/main/TRADEMARKS.md).
