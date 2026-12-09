@@ -6,9 +6,16 @@ use std::collections::HashMap;
 
 use loomfox_agents::catalog::AgentSpec;
 
+/// For each shell pid, the agent in front of it, if one is: nothing found on Windows yet.
+#[cfg(not(unix))]
+pub fn agents_in_front(_shells: &[u32], _specs: &[AgentSpec]) -> HashMap<u32, AgentSpec> {
+    HashMap::new()
+}
+
 /// For each shell pid, the agent in front of it, if one is.
+#[cfg(unix)]
 pub fn agents_in_front(shells: &[u32], specs: &[AgentSpec]) -> HashMap<u32, AgentSpec> {
-    if shells.is_empty() || !cfg!(unix) {
+    if shells.is_empty() {
         return HashMap::new();
     }
     let list = |pids: &[u32]| pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
@@ -40,6 +47,7 @@ pub fn agents_in_front(shells: &[u32], specs: &[AgentSpec]) -> HashMap<u32, Agen
 
 /// The agent a command line runs: its program's name, or the script's after an interpreter
 /// (`node …/claude`, `/bin/sh …/claude`).
+#[cfg_attr(not(unix), allow(dead_code))]
 pub fn agent_of(args: &str, specs: &[AgentSpec]) -> Option<AgentSpec> {
     const INTERPRETERS: [&str; 8] = ["sh", "bash", "zsh", "node", "bun", "deno", "python3", "python"];
     let name = |word: &str| word.rsplit('/').next().unwrap_or(word).trim_start_matches('-').to_string();
@@ -76,6 +84,7 @@ pub fn is_agent_name(title: &str) -> bool {
     names.contains(&title)
 }
 
+#[cfg(unix)]
 fn ps(args: &[&str]) -> Option<String> {
     let output = std::process::Command::new("/bin/ps").args(args).output().ok()?;
     // `ps -p` exits non-zero when some pid is gone; what it printed still holds.
