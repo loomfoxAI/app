@@ -26,7 +26,10 @@ STATUS="${LOOMFOX_UPDATE_STATUS:-$HOME/Library/Application Support/Loomfox/updat
 LOG="$(dirname "$STATUS")/update.log"
 mkdir -p "$(dirname "$STATUS")"
 chmod 700 "$(dirname "$STATUS")"
-BUILT="${CARGO_TARGET_DIR:-target}/release"
+# LOOMFOX_CARGO_TARGET=x86_64-apple-darwin builds for Intel Macs (cross-compiled on Apple Silicon).
+CARGO_TARGET_ARGS=()
+[[ -n "${LOOMFOX_CARGO_TARGET:-}" ]] && CARGO_TARGET_ARGS=(--target "$LOOMFOX_CARGO_TARGET")
+BUILT="${CARGO_TARGET_DIR:-target}/${LOOMFOX_CARGO_TARGET:+$LOOMFOX_CARGO_TARGET/}release"
 OUT="${LOOMFOX_BUNDLE_OUT:-$BUILT}"
 mkdir -p "$OUT"
 APP="$(cd "$OUT" && pwd)/Loomfox.app"
@@ -47,7 +50,7 @@ BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 SOURCE_KEY=$([[ -n "${LOOMFOX_RELEASE:-}" ]] || echo "<key>LoomfoxSourceDir</key><string>$(pwd)</string>")
 : > "$LOG" && chmod 600 "$LOG"
 status building 0 0 ""
-cargo build --release -p loomfox-app -p loomfox --message-format=json-render-diagnostics 2>>"$LOG" \
+cargo build --release ${CARGO_TARGET_ARGS[@]+"${CARGO_TARGET_ARGS[@]}"} -p loomfox-app -p loomfox --message-format=json-render-diagnostics 2>>"$LOG" \
   | python3 scripts/update-status.py cargo "$STATUS" "$LOG" "$LOOMFOX_BUILD_ID" "$TARGET"
 
 status bundling 0 0 ""
@@ -82,10 +85,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature so it runs locally on Apple Silicon. Distribution needs a
-# Developer ID signature and notarization instead.
-codesign --force --sign - "$APP/Contents/Resources/bin/loomfox"
-codesign --force --sign - "$APP"
+# Ad-hoc signature by default, so it runs locally on Apple Silicon. LOOMFOX_SIGN_IDENTITY (a
+# "Developer ID Application" identity, set by scripts/release-macos.sh) signs with the hardened
+# runtime and a timestamp instead, which notarization requires. The CLI first: the app's
+# signature seals the bundle with it inside.
+SIGN="${LOOMFOX_SIGN_IDENTITY:--}"
+SIGN_FLAGS=()
+[[ "$SIGN" != "-" ]] && SIGN_FLAGS=(--options runtime --timestamp)
+codesign --force ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --sign "$SIGN" "$APP/Contents/Resources/bin/loomfox"
+codesign --force ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} --sign "$SIGN" "$APP"
 codesign --verify --deep --strict "$APP"
 echo "Built $APP ($LOOMFOX_BUILD_ID)"
 
