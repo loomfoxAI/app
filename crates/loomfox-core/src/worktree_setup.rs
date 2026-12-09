@@ -479,7 +479,9 @@ mod held {
             };
         }
         // FILE_CREATE fails on any name already there, a link included, so nothing is followed.
-        let file = match open_in(&dir, name, FILE_GENERIC_WRITE, FILE_CREATE, FILE_NON_DIRECTORY_FILE) {
+        // FILE_READ_ATTRIBUTES: the handle is checked, and a write-only one can't be asked.
+        let access = FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES;
+        let file = match open_in(&dir, name, access, FILE_CREATE, FILE_NON_DIRECTORY_FILE) {
             Opened::Handle(file) => std::fs::File::from(checked(file, entry)?),
             Opened::Failed(STATUS_OBJECT_NAME_COLLISION) => return Ok(false),
             Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
