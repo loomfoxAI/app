@@ -1,11 +1,11 @@
 name: cross-build
 
 # Checks that the CLI (`loomfox`) and the app (`loomfox-app`) build on Linux and Windows.
-# Run by hand from the Actions tab, or by pushing to ci/cross-build.
+# Run by hand from the Actions tab, or by pushing to ci/cross-build or port/windows.
 on:
   workflow_dispatch:
   push:
-    branches: [ci/cross-build]
+    branches: [ci/cross-build, port/windows]
 
 jobs:
   build:
@@ -15,11 +15,14 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-          # Windows needs porting first (Unix sockets, PTY, Unix file APIs in core/host/term).
-          # - os: windows-2022
-          #   target: x86_64-pc-windows-msvc
+            app_rustflags: "-C link-arg=-fuse-ld=lld"
+            app_jobs: "1"
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            app_rustflags: ""
+            app_jobs: "2"
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 120
     env:
       DEBIAN_FRONTEND: noninteractive
     steps:
@@ -35,6 +38,15 @@ jobs:
           f=$(ls /mnt/swapfile2 2>/dev/null || echo /swapfile2)
           sudo chmod 600 "$f" && sudo mkswap "$f" && sudo swapon "$f"
           free -h; df -h /
+
+      # The private repo's runners are small: room to page instead of losing the runner.
+      - name: Larger page file
+        if: runner.os == 'Windows'
+        uses: al-cheb/configure-pagefile-action@v1.4
+        with:
+          minimum-size: 8GB
+          maximum-size: 16GB
+          disk-root: "D:"
 
       - name: Linux libraries GPUI needs
         if: runner.os == 'Linux'
@@ -59,16 +71,56 @@ jobs:
       - name: CLI smoke test
         shell: bash
         run: |
-          ./target/release/loomfox --version
-          ./target/release/loomfox --help | head -20
+          set -euxo pipefail
+          L=./target/release/loomfox
+          $L --version
+          $L --help | head -20
+          # A Loomfox folder of its own: one company, then a project made through the CLI.
+          export LOOMFOX_ROOT="$RUNNER_TEMP/lf/root" LOOMFOX_STATE_DIR="$RUNNER_TEMP/lf/state"
+          company="$LOOMFOX_ROOT/globes/demo/companies/acme"
+          mkdir -p "$company/foxes" "$company/projects"
+          echo 'name = "demo"' > "$LOOMFOX_ROOT/globes/demo/globe.toml"
+          echo 'name = "Acme"' > "$company/company.toml"
+          $L status
+          $L company list | grep -q Acme
+          $L project create --name Booking
+          $L project list | grep -q booking
+          $L --json agent-context > /dev/null
+
+      # The session host for real: started detached by the CLI, reached over its socket, running
+      # a stand-in agent in a PTY. Never a real agent: on Windows the stand-in is whoami.exe.
+      - name: Session host smoke test (informational)
+        if: always() && steps.cli.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euxo pipefail
+          L=./target/release/loomfox
+          export LOOMFOX_ROOT="$RUNNER_TEMP/lf/root" LOOMFOX_STATE_DIR="$RUNNER_TEMP/lf/state"
+          export LOOMFOX_HOST_DIR="$RUNNER_TEMP/lfh" LOOMFOX_AGENT_PATH="$RUNNER_TEMP/lf/stubs" LOOMFOX_HOST_IDLE_SECS=20
+          mkdir -p "$LOOMFOX_AGENT_PATH"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$(cygpath -u "$SYSTEMROOT")/System32/whoami.exe" "$LOOMFOX_AGENT_PATH/claude.exe"
+          else
+            printf '#!/bin/sh\necho stub-agent-ran\nsleep 5\n' > "$LOOMFOX_AGENT_PATH/claude"
+            chmod +x "$LOOMFOX_AGENT_PATH/claude"
+          fi
+          $L agent installed || true
+          $L agent launch --project booking --prompt hello
+          sleep 3
+          $L agent list
+          $L agent read 1 | tee "$RUNNER_TEMP/screen.txt"
+          $L status
+          $L agent kill 1 || true
+          cat "$LOOMFOX_HOST_DIR/host.log" || true
 
       - name: Build the app (loomfox-app)
         id: app
         if: always()
         env:
-          CARGO_BUILD_JOBS: "1"
+          CARGO_BUILD_JOBS: ${{ matrix.app_jobs }}
           CARGO_PROFILE_RELEASE_DEBUG: "0"
-          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          RUSTFLAGS: ${{ matrix.app_rustflags }}
         run: cargo build --release --locked -p loomfox
 
       - name: Tests (informational)
