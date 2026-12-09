@@ -136,7 +136,16 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
                 .map_err(|error| format!("{session}: {error}"))?;
             return Ok(output);
         }
-        let detail = payload.get("message").and_then(Value::as_str).map(str::to_string).unwrap_or(event);
+        let message = payload.get("message").and_then(Value::as_str);
+        // A minute after a turn ends Claude Code notifies that it is waiting for input. Nothing
+        // is being asked: the session stays Ready, so mail can still be typed in and wake it.
+        if event == "Notification"
+            && (payload.get("notification_type").and_then(Value::as_str) == Some("idle_prompt")
+                || message.is_some_and(|text| text.contains("waiting for your input")))
+        {
+            return Ok(output);
+        }
+        let detail = message.map(str::to_string).unwrap_or(event);
         SessionEvent::Status { status, detail: Some(detail) }
     } else if let Some(payload) = codex {
         let payload: Value = serde_json::from_str(&payload).map_err(|error| format!("codex payload: {error}"))?;
@@ -182,6 +191,19 @@ mod tests {
         assert_eq!(claude_status("PreToolUse"), Some(SessionStatus::Working));
         assert_eq!(claude_status("SessionStart"), Some(SessionStatus::Idle));
         assert_eq!(claude_status("SessionEnd"), None);
+    }
+
+    #[test]
+    fn claude_waiting_for_input_after_a_turn_is_not_needs_you() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let session = file.to_str().unwrap();
+        run(&args(&["--session", session, "--claude", "Stop"]), "{}".as_bytes()).unwrap();
+        let idle = r#"{"hook_event_name":"Notification","message":"Claude is waiting for your input","notification_type":"idle_prompt"}"#;
+        run(&args(&["--session", session, "--claude", "Notification"]), idle.as_bytes()).unwrap();
+        let older = r#"{"hook_event_name":"Notification","message":"Claude is waiting for your input"}"#;
+        run(&args(&["--session", session, "--claude", "Notification"]), older.as_bytes()).unwrap();
+        assert_eq!(session::latest_status(&read(&file).unwrap()), Some(SessionStatus::Ready));
     }
 
     #[test]
