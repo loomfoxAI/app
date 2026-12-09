@@ -542,7 +542,8 @@ impl Shell {
                         .items_center()
                         .gap(px(7.0))
                         .py(px(2.0))
-                        .child(div().flex_none().size(px(6.0)).rounded_full().bg(brand::fox_orange()))
+                        // Only jobs still running are listed: they spin like a working agent.
+                        .child(crate::shell::status_icon(SessionStatus::Working, format!("job-{place}-{j}")))
                         .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.foreground.opacity(0.8)).child(job.label.clone()))
                         .children(started.map(|started| div().flex_none().text_size(px(11.0)).text_color(theme.muted_foreground).child(started))),
                 ));
