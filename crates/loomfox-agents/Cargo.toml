@@ -3,6 +3,8 @@ name = "loomfox-agents"
 description = "Agent sessions: which fox runs which CLI agent on which worktree. Types only; the PTY lives in loomfox-term."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]

@@ -2,6 +2,8 @@
 name = "loomfox-cli"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 # `loomfox`: Loomfox from the command line, for people and for agents. The app is `loomfox-app`.

@@ -6,6 +6,8 @@ default-members = ["app", "crates/loomfox-core", "crates/loomfox-agents", "crate
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/loomfoxSI/app"
 publish = false
 
 [workspace.dependencies]
