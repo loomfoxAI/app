@@ -213,53 +213,6 @@ impl Shell {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::Progress;
-    use crate::data::{CompanyView, FoxView, TaskRow, WorktreeRow};
-
-    #[test]
-    fn setup_progress_follows_the_company() {
-        let mut company = CompanyView::default();
-        assert_eq!((Progress::of(&company).worker.is_none(), Progress::of(&company).done()), (true, 0));
-        // A hire waiting for approval isn't a worker yet.
-        company.profiles.push(FoxView { id: "morgan".into(), pending: true, ..FoxView::default() });
-        assert_eq!(Progress::of(&company).done(), 0);
-        company.profiles[0].pending = false;
-        assert_eq!(Progress::of(&company).done(), 1);
-        let task = TaskRow {
-            key: "1".into(),
-            n: Some(1),
-            id: None,
-            goal: None,
-            parent: None,
-            deps: Vec::new(),
-            blocked: None,
-            title: "Build the weekly revenue report".into(),
-            body: String::new(),
-            status: Default::default(),
-            agent: None,
-            base: None,
-            branch: None,
-            ahead: None,
-            legacy: false,
-            updated: String::new(),
-        };
-        company.rows.push(WorktreeRow {
-            project: 0,
-            kind: loomfox_core::WorktreeKind::Linked,
-            fox: Some("morgan".into()),
-            label: String::new(),
-            path: Default::default(),
-            exists: true,
-            task: Some(task),
-        });
-        assert!(Progress::of(&company).tasked);
-        assert_eq!(Progress::of(&company).done(), Progress::STEPS);
-    }
-}
-
-// Home with a CEO: its message and your reply, then the team it proposes.
 impl Shell {
     /// The hires the CEO asked for that wait on you, each with its worker.
     pub(in crate::shell) fn ceo_proposal<'a>(
@@ -564,3 +517,51 @@ fn plural_people(count: usize) -> String {
         n => format!("{n} people"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Progress;
+    use crate::data::{CompanyView, FoxView, TaskRow, WorktreeRow};
+
+    #[test]
+    fn setup_progress_follows_the_company() {
+        let mut company = CompanyView::default();
+        assert_eq!((Progress::of(&company).worker.is_none(), Progress::of(&company).done()), (true, 0));
+        // A hire waiting for approval isn't a worker yet.
+        company.profiles.push(FoxView { id: "morgan".into(), pending: true, ..FoxView::default() });
+        assert_eq!(Progress::of(&company).done(), 0);
+        company.profiles[0].pending = false;
+        assert_eq!(Progress::of(&company).done(), 1);
+        let task = TaskRow {
+            key: "1".into(),
+            n: Some(1),
+            id: None,
+            goal: None,
+            parent: None,
+            deps: Vec::new(),
+            blocked: None,
+            title: "Build the weekly revenue report".into(),
+            body: String::new(),
+            status: Default::default(),
+            agent: None,
+            base: None,
+            branch: None,
+            ahead: None,
+            legacy: false,
+            updated: String::new(),
+        };
+        company.rows.push(WorktreeRow {
+            project: 0,
+            kind: loomfox_core::WorktreeKind::Linked,
+            fox: Some("morgan".into()),
+            label: String::new(),
+            path: Default::default(),
+            exists: true,
+            task: Some(task),
+        });
+        assert!(Progress::of(&company).tasked);
+        assert_eq!(Progress::of(&company).done(), Progress::STEPS);
+    }
+}
+
+// Home with a CEO: its message and your reply, then the team it proposes.

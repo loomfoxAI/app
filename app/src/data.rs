@@ -661,7 +661,7 @@ mod tests {
         assert_eq!(handed.line(now), "↳ handed off by Morgan · task ALX-7");
         assert_eq!(super::origin(company, &run(2, "GOD", Some("launch")), name).unwrap().line(now), "↳ woken in #launch · 4m");
         assert_eq!(super::origin(company, &run(3, "GOD", None), name), None, "no mail: no line");
-        let mut sent = |at: &str, from: &str| {
+        let sent = |at: &str, from: &str| {
             let new = NewMail { from: format!("worker:{from}"), from_name: from.into(), to: "dispatch:3".into(), kind: Kind::Message, subject: "s".into(), body: "b".into(), reply_to: None, task: None, interrupt: false };
             let mut mail = mail::post(company, &Mailbox::Dispatch(3), new).unwrap();
             mail.at = at.into();
