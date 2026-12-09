@@ -1228,7 +1228,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} {}",
+             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1341,6 +1341,12 @@ impl Shell {
             self.wf_state(),
             self.mode,
             self.unread_state(),
+            self.current_company()
+                .map(|company| {
+                    let now = loomfox_core::time::now_secs();
+                    self.all_needs(company, now, cx).iter().map(|need| self.need_parts(company, need, now).title).collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
             self.install_summary(),
         )
     }

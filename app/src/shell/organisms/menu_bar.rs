@@ -77,7 +77,7 @@ fn pausable(fox: &crate::data::FoxView) -> bool {
 
 impl Shell {
     /// What the bar shows now.
-    fn menu_state(&self, window: &Window) -> MenuState {
+    fn menu_state(&self, window: &Window, cx: &gpui::App) -> MenuState {
         let view = &self.projects.state.view;
         let recent = view
             .recent
@@ -93,7 +93,7 @@ impl Shell {
             .collect();
         let now = loomfox_core::time::now_secs();
         MenuState {
-            needs: self.current_company().map(|company| crate::shell::templates::companies::needs(company, now).len()).unwrap_or(0),
+            needs: self.current_company().map(|company| self.all_needs(company, now, cx).len()).unwrap_or(0),
             recent,
             companies: self.companies.iter().map(|company| company.name.clone()).collect(),
             company: self.company,
@@ -116,7 +116,7 @@ impl Shell {
     pub(in crate::shell) fn sync_menus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let zoom = self.projects.state.view.zoom.clamp(crate::ui_state::ZOOMS[0], crate::ui_state::ZOOMS[3]);
         window.set_rem_size(px(16.0 * zoom));
-        let state = self.menu_state(window);
+        let state = self.menu_state(window, cx);
         if self.bar.last.as_ref() != Some(&state) {
             #[cfg(target_os = "macos")]
             crate::status_item::sync(state.needs, state.menu_bar_icon);

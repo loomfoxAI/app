@@ -10,6 +10,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use loomfox_agents::SessionStatus;
+
 use gpui::{Animation, AnimationExt, AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::{self, GOD};
@@ -349,6 +351,18 @@ pub(in crate::shell) enum Need<'a> {
     /// A run's memory changes clash with another run's.
     Memory(&'a loomfox_core::dispatch::Run),
     Budget(&'a FoxView),
+    /// A worktree's setup command failed; its Setup tab says why.
+    Setup(SetupFailed),
+}
+
+/// A failed Setup tab: the task it ran for and where the tab is.
+#[derive(Clone)]
+pub(in crate::shell) struct SetupFailed {
+    pub task: String,
+    pub path: PathBuf,
+    pub pane: crate::panes::PaneId,
+    pub ix: usize,
+    pub code: Option<i32>,
 }
 
 impl Need<'_> {
@@ -360,6 +374,7 @@ impl Need<'_> {
             Need::Mail(mail) => format!("mail-{}", mail.id),
             Need::Memory(run) => format!("memory-{}", run.n),
             Need::Budget(fox) => format!("budget-{}", fox.id),
+            Need::Setup(failed) => format!("setup-{}", failed.path.display()),
         }
     }
 }
@@ -381,13 +396,33 @@ impl Need<'_> {
     pub(in crate::shell) fn filter(&self) -> InboxFilter {
         match self {
             Need::Approval(_) => InboxFilter::Approvals,
-            Need::Question(_) | Need::Mail(_) | Need::Memory(_) => InboxFilter::Questions,
+            Need::Question(_) | Need::Mail(_) | Need::Memory(_) | Need::Setup(_) => InboxFilter::Questions,
             Need::Budget(_) => InboxFilter::Budgets,
         }
     }
 }
 
 impl Shell {
+    /// [`needs`], and after them each failed Setup tab of the company's worktrees.
+    pub(in crate::shell) fn all_needs<'a>(&self, company: &'a CompanyView, now: u64, cx: &App) -> Vec<Need<'a>> {
+        let mut out = needs(company, now);
+        for row in &company.rows {
+            let Some(set) = self.tab_sets.get(&row.path) else { continue };
+            for (pane, tabs) in &set.panes {
+                for (ix, tab) in tabs.tabs.iter().enumerate() {
+                    let Some(view) = tab.terminal().filter(|_| tab.name.as_deref() == Some("Setup")) else { continue };
+                    let view = view.read(cx);
+                    if view.is_one_off() && view.status() == SessionStatus::Failed {
+                        let task = row.task.as_ref().map(|task| task.title.clone()).unwrap_or_else(|| row.label.clone());
+                        let code = view.exit().flatten();
+                        out.push(Need::Setup(SetupFailed { task, path: row.path.clone(), pane: *pane, ix, code }));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Companies mode: the rail, the company's sidebar, and its current page.
     pub(in crate::shell) fn companies_mode(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else {
@@ -443,7 +478,7 @@ impl Shell {
         let home = &company.home;
         let now = loomfox_core::time::now_secs();
         let subtitle = companies_subtitle(company);
-        let need_count = needs(company, now).len();
+        let need_count = self.all_needs(company, now, cx).len();
         let page = self.co.page.clone();
         let nav = |id: &'static str, label: String, target: Page, extra: Option<AnyElement>, cx: &mut Context<Self>| {
             let selected = page == target
@@ -718,6 +753,13 @@ impl Shell {
                     "Settle",
                 )
             },
+            Need::Setup(failed) => {
+                let line = match failed.code {
+                    Some(code) => format!("Exited with code {code}; its tab says why"),
+                    None => "Stopped; its tab says why".to_string(),
+                };
+                ("Setup".to_string(), None, format!("Setup failed in {}", failed.task), line, "Open tab")
+            },
             Need::Budget(fox) => {
                 let limit = limit_usd(fox).unwrap_or_default();
                 (
@@ -743,6 +785,7 @@ impl Shell {
                 let worker = run.worker.clone().unwrap_or_default();
                 (Page::Worker(worker.clone()), NeedAction::Settle(worker))
             },
+            Need::Setup(failed) => (Page::Home, NeedAction::OpenTab(failed.path.clone(), failed.pane, failed.ix)),
             Need::Budget(fox) => {
                 (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), limit_usd(fox).unwrap_or_default()))
             },
@@ -781,7 +824,11 @@ impl Shell {
             )
             .on_click(cx.listener(move |this, _, window, cx| match &open_action {
                 // A question's detail is its session; a message's is answering it.
-                NeedAction::Answer(_) | NeedAction::Reply(_) | NeedAction::Read(_) | NeedAction::Settle(_) => {
+                NeedAction::Answer(_)
+                | NeedAction::Reply(_)
+                | NeedAction::Read(_)
+                | NeedAction::Settle(_)
+                | NeedAction::OpenTab(..) => {
                     this.need_action(open_action.clone(), window, cx)
                 },
                 _ => {
@@ -855,6 +902,19 @@ impl Shell {
             NeedAction::Settle(worker) => {
                 self.co.worker_tab = 0;
                 self.go(Page::Worker(worker), cx);
+            },
+            NeedAction::OpenTab(path, pane, ix) => {
+                self.mode = CODE_MODE;
+                self.select_worktree(Some(path.clone()), window, cx);
+                if let Some(set) = self.tab_sets.get_mut(&path)
+                    && let Some(tabs) = set.panes.get_mut(&pane)
+                    && ix < tabs.tabs.len()
+                {
+                    set.focused = pane;
+                    tabs.active = ix;
+                }
+                self.focus_active(window, cx);
+                cx.notify();
             },
         }
     }
@@ -1234,6 +1294,8 @@ pub(in crate::shell) enum NeedAction {
     Read(loomfox_core::mail::Mail),
     /// Open the worker whose memory changes clash.
     Settle(String),
+    /// Show a tab: its worktree, pane and place.
+    OpenTab(PathBuf, crate::panes::PaneId, usize),
 }
 
 use loomfox_core::mail::Kind as MailKind;

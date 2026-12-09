@@ -487,6 +487,11 @@ impl TerminalView {
             .then(|| terminal.pid())
     }
 
+    /// Whether this runs one command (a Setup tab) rather than a shell or an agent.
+    pub fn is_one_off(&self) -> bool {
+        self.one_off
+    }
+
     /// The agent running in front in this shell, if one is.
     pub fn front_agent(&self) -> Option<&AgentSpec> {
         self.front.as_ref()

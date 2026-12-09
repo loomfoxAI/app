@@ -9,7 +9,7 @@ use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString
 use loomfox_core::task::{self, NewTask};
 
 use crate::shell::templates::companies::{
-    Need, Page, WorkerState, dollars, error_line, heading, limit_usd, manager_name, month_name, needs,
+    Need, Page, WorkerState, dollars, error_line, heading, limit_usd, manager_name, month_name,
     page_scroll, quiet, worker_state,
 };
 use crate::shell::pages::onboarding::probed;
@@ -103,7 +103,7 @@ impl Shell {
             .map(|(ix, (fox, _))| self.pause_banner(ix, fox, theme, cx))
             .collect();
 
-        let mut needs = needs(company, now);
+        let mut needs = self.all_needs(company, now, cx);
         needs.retain(|need| !matches!(need, Need::Approval(item) if proposed.iter().any(|(own, _)| own.n == item.n)));
         let working = count(WorkerState::Working) + count(WorkerState::NeedsYou);
         let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();

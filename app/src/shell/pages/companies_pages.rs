@@ -12,7 +12,7 @@ use loomfox_core::task::TaskStatus;
 
 use crate::shell::templates::companies::{
     InboxFilter, Page, WorkerState, card, dollars, error_line, heading, limit_usd, list_row, manager_name, month_name,
-    needs, over_budget, page_scroll, probed_wide, quiet, run_line, status_label, worker_state,
+    over_budget, page_scroll, probed_wide, quiet, run_line, status_label, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
@@ -65,7 +65,7 @@ fn status_chip(status: Status, theme: &Theme) -> AnyElement {
 impl Shell {
     pub(in crate::shell) fn inbox(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let now = loomfox_core::time::now_secs();
-        let all = needs(company, now);
+        let all = self.all_needs(company, now, cx);
         let filter = self.co.inbox;
         let count = |f: InboxFilter| match f {
             InboxFilter::All => all.len(),
