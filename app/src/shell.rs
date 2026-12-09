@@ -721,6 +721,21 @@ impl Shell {
         // Titles and statuses change the tab bar and the sidebar.
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, |this, _, _: &Exited, cx| this.refresh(cx)).detach();
+        // A turn that ends often sends mail first (a done report): count every tab's mail now,
+        // so the lead's mail pops as the worker's check draws, not up to two seconds later.
+        cx.subscribe(&view, |this, changed, _: &crate::shell::organisms::terminal_view::StatusChanged, cx| {
+            let views: Vec<_> = this
+                .tab_sets
+                .values()
+                .flat_map(|set| set.tabs())
+                .filter_map(|tab| tab.terminal().cloned())
+                .filter(|view| *view != changed)
+                .collect();
+            for view in views {
+                view.update(cx, |view, cx| view.check_mail_now(cx));
+            }
+        })
+        .detach();
         if let Some(id) = view.read(cx).host_id() {
             self.seen_sessions.insert(id);
         }

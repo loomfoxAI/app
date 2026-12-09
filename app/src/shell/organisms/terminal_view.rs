@@ -112,6 +112,11 @@ pub struct TerminalView {
 
 impl EventEmitter<Exited> for TerminalView {}
 
+/// What the tab's agent last reported changed (a turn started or ended).
+pub struct StatusChanged;
+
+impl EventEmitter<StatusChanged> for TerminalView {}
+
 impl TerminalView {
     pub fn new(
         launch: Launch,
@@ -422,8 +427,18 @@ impl TerminalView {
             .detach();
         }
         if changed {
+            cx.emit(StatusChanged);
             cx.notify();
         }
+    }
+
+    /// Counts the mail waiting now rather than at the next check: another tab just finished a
+    /// turn, and the mail it sent should show as its check does.
+    pub fn check_mail_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.session {
+            session.mail_checked = None;
+        }
+        self.poll_session(cx);
     }
 
     /// Messages from other agents waiting for this one: typed in when it is between turns and

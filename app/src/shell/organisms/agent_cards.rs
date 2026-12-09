@@ -422,6 +422,9 @@ impl Shell {
             && status == SessionStatus::Ready
             && change.previous != Some(SessionStatus::Ready)
             && changes::recent::<SessionStatus>(&format!("status-{key}"), changes::paced(motion::ENTER));
+        if finished {
+            changes::log_start("done-check", place, change.generation);
+        }
         let new = if finished && !motion::reduced(cx) {
             // The check draws once: revealed from its left edge on the entrance curve.
             let generation = change.generation;
@@ -569,6 +572,9 @@ impl Shell {
         // Every frame, so mail that comes, goes and comes back pops each time it comes.
         let mail_arrived = changes::watch(&format!("mail-seen-{watch_key}"), &(mail > 0)).changed()
             && changes::recent::<bool>(&format!("mail-seen-{watch_key}"), changes::paced(motion::ENTER));
+        if mail_arrived {
+            changes::log_start("mail-pop", &place, changes::watch(&format!("mail-seen-{watch_key}"), &(mail > 0)).generation);
+        }
         let origin = session.as_ref().and_then(|session| company.origins.get(session));
         let mut chevron = (!jobs.is_empty()).then(|| {
             let key = key.clone();

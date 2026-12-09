@@ -38,6 +38,23 @@ pub(crate) fn spring() -> gpui::SpringConfig {
     if pace == 1.0 { motion::SPRING } else { gpui::SpringConfig::new(900.0 / (pace * pace), 60.0 / pace, 1.0) }
 }
 
+/// Screenshot builds with `LOOMFOX_LOG_MOTION`: logs the frame a motion starts, once per
+/// `what`, `key` and `generation`, in milliseconds since 1970, so a check can tell whether
+/// two motions began in the same frame.
+pub(crate) fn log_start(what: &str, key: &str, generation: u32) {
+    if !cfg!(feature = "screenshot") || std::env::var_os("LOOMFOX_LOG_MOTION").is_none() {
+        return;
+    }
+    thread_local! {
+        static LOGGED: RefCell<std::collections::HashSet<String>> = RefCell::default();
+    }
+    let id = format!("{what} {key} {generation}");
+    if LOGGED.with(|logged| logged.borrow_mut().insert(id)) {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|at| at.as_millis()).unwrap_or_default();
+        eprintln!("loomfox: motion {what} {key} at {ms}");
+    }
+}
+
 /// What [`watch`] knows of a value: the one before it, and how many times it changed.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Change<T> {
