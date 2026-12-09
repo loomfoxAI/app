@@ -113,6 +113,10 @@ pub fn run(dir: &Path) -> io::Result<()> {
     if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(());
     }
+    // No session runs yet: what a crashed host left of their skill plugins goes, before the
+    // socket appears, so nothing can connect (and no launch can count on the host) mid-sweep.
+    let skills = loomfox_core::session_skills::scratch(dir);
+    loomfox_core::session_skills::sweep(&skills);
     // The socket is bound under a scratch name, made 0600 and only then moved into place, so
     // nobody ever sees host.sock with the umask's mode, and host.pid is there once it is.
     let fresh = paths.socket.with_extension("sock.new");
@@ -126,9 +130,6 @@ pub fn run(dir: &Path) -> io::Result<()> {
         .and_then(|secs| secs.parse().ok())
         .map(Duration::from_secs)
         .unwrap_or(IDLE);
-    // No session runs yet: what a crashed host left of their skill plugins goes.
-    let skills = loomfox_core::session_skills::scratch(dir);
-    loomfox_core::session_skills::sweep(&skills);
     let state: Shared = Arc::new(Mutex::new(State { alone_since: Some(Instant::now()), skills, ..State::default() }));
     listener.set_nonblocking(true)?;
     {
