@@ -2761,6 +2761,8 @@ impl Shell {
             let root = row.target.root(&status.skills_home);
             let line = div()
                 .id(SharedString::from(format!("setup-skill-{id}")))
+                .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -2806,7 +2808,7 @@ impl Shell {
                                 .text_color(if failed { theme.destructive } else { theme.muted_foreground.opacity(0.8) })
                                 .child(match &phase {
                                     // Why, with the home folder as ~ (the full path is in the tooltip).
-                                    Some(RowPhase::Done(Err(error))) => error.replace(&status.home.display().to_string(), "~"),
+                                    Some(RowPhase::Done(Err(error))) => plain_error(error, &status.home),
                                     _ => format!("{folder} · {skill_names}"),
                                 }),
                         ),
@@ -2816,8 +2818,13 @@ impl Shell {
                         div().flex_none().font_family(self.mono.clone()).text_xs().text_color(theme.muted_foreground).child(version.clone()),
                     )
                 })
-                .children(action);
-            let tip = format!("{}\nBuild {build}. Click to show the folder in Finder.", files.join("\n"));
+                .children(action.map(|action| div().flex_none().child(action)));
+            let tip = match &phase {
+                Some(RowPhase::Done(Err(error))) => {
+                    format!("{}\n\n{}", error.replace(&status.home.display().to_string(), "~"), files.join("\n"))
+                },
+                _ => format!("{}\nBuild {build}. Click to show the folder in Finder.", files.join("\n")),
+            };
             Tooltip::new(SharedString::from(format!("setup-skill-tip-{id}")), tip).trigger(line).into_any_element()
         });
         let label = if status.skill_new() {
@@ -3687,6 +3694,44 @@ fn code_line(text: &str, mono: SharedString, theme: &Theme) -> Div {
         .children(text.lines().map(|line| div().child(line.to_string())))
 }
 
+/// A failed skill write in plain words, with the home folder as `~`: which folder is a file,
+/// where Loomfox can't write, a full disk. Anything else as the system said it.
+fn plain_error(error: &str, home: &Path) -> String {
+    let short = |path: &Path| {
+        let text = path.display().to_string();
+        match text.strip_prefix(&home.display().to_string()) {
+            Some(rest) => format!("~{rest}"),
+            None => text,
+        }
+    };
+    // "Could not make /path: Not a directory (os error 20)": the path is up to the last ": ".
+    let path = error.find('/').and_then(|start| {
+        let rest = &error[start..];
+        rest.rfind(": ").map(|end| PathBuf::from(&rest[..end]))
+    });
+    let has = |code: &str, words: &str| error.contains(&format!("(os error {code})")) || error.contains(words);
+    if has("20", "Not a directory")
+        && let Some(path) = &path
+        && let Some(file) = path.ancestors().skip(1).find(|at| std::fs::symlink_metadata(at).is_ok_and(|meta| meta.is_file()))
+    {
+        return format!("{} is a file, not a folder", short(file));
+    }
+    if has("13", "Permission denied") || has("1", "Operation not permitted") {
+        let folder = path.as_deref().and_then(|path| path.ancestors().find(|at| at.is_dir())).map(short);
+        return match folder {
+            Some(folder) => format!("Loomfox can't write to {folder}"),
+            None => "Loomfox isn't allowed to write there".to_string(),
+        };
+    }
+    if has("28", "No space left") {
+        return "The disk is full".to_string();
+    }
+    if has("30", "Read-only file system") {
+        return "That disk is read-only".to_string();
+    }
+    error.replace(&home.display().to_string(), "~")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3840,5 +3885,19 @@ mod tests {
     fn setup_never_runs_or_writes_in_tests() {
         assert!(!setup_enabled());
         assert!(writes_allowed().is_err());
+    }
+
+    #[test]
+    fn failed_writes_read_in_plain_words() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        std::fs::create_dir_all(home.join(".agents")).unwrap();
+        std::fs::write(home.join(".agents/skills"), "").unwrap();
+        let raw = format!("Could not make {}/.agents/skills/loomfox-cli: Not a directory (os error 20)", home.display());
+        assert_eq!(super::plain_error(&raw, home), "~/.agents/skills is a file, not a folder");
+        let raw = format!("Could not write {}/.agents/x/SKILL.md: Permission denied (os error 13)", home.display());
+        assert_eq!(super::plain_error(&raw, home), "Loomfox can't write to ~/.agents");
+        assert_eq!(super::plain_error("Could not write /v/SKILL.md: No space left on device (os error 28)", home), "The disk is full");
+        assert_eq!(super::plain_error("Something else", home), "Something else");
     }
 }
