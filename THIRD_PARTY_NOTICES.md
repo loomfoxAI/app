@@ -100,3 +100,13 @@ SOFTWARE.
 from https://github.com/loomfoxSI/connectors (commit 7cc19c5), MIT licensed.
 Its logos come from Simple Icons (https://simpleicons.org, CC0 1.0). Brand names
 and logos belong to their owners and are used only to identify the service.
+
+## Windows
+
+No code was copied for the Windows port; two MIT-licensed crates are used as Windows-only
+dependencies:
+
+| Loomfox | Uses |
+|---|---|
+| `crates/loomfox-term/src/host_pty/windows.rs`: the session host's ConPTY | `portable-pty` 0.9 from WezTerm (https://github.com/wezterm/wezterm), MIT |
+| `crates/loomfox-host/src/transport/windows.rs`: the session host's AF_UNIX socket | `uds_windows` 1 (https://github.com/haraldh/rust_uds_windows), MIT |
