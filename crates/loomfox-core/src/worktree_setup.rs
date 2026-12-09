@@ -631,6 +631,8 @@ mod held {
         let file = match open.at(&dir, name) {
             Opened::Handle(file) => std::fs::File::from(checked(file, name, entry)?),
             Opened::Failed(STATUS_OBJECT_NAME_COLLISION) => return Ok(false),
+            // A folder or a folder junction already has the name.
+            Opened::Failed(STATUS_FILE_IS_A_DIRECTORY) => return Err(format!("{entry}: not a regular file.")),
             Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
         };
         (&file).write_all(bytes).map_err(|error| format!("{entry}: {error}"))?;
@@ -941,7 +943,7 @@ mod tests {
         assert!(held::read(&root, "conf/target").is_err());
         // A junction where the file should be: never written, never read.
         junction(&root.join(".env"), &outside);
-        assert_eq!(held::create(&root, ".env", 0o600, b"x"), Ok(false));
+        assert!(held::create(&root, ".env", 0o600, b"x").unwrap_err().contains("not a regular file"));
         assert!(held::read(&root, ".env").is_err());
         assert!(!outside.join(".env").exists());
         // Devices and dropped trailing dots.
@@ -997,8 +999,8 @@ mod tests {
         assert!(held::read(&root, "config").is_err());
         // Streams and drive-relative names are refused before anything is opened.
         std::fs::write(root.join(".env"), "mine").unwrap();
-        assert!(held::read(&root, ".env:hidden").unwrap_err().contains("bad name"));
-        assert!(held::create(&root, ".env:hidden", 0o600, b"x").unwrap_err().contains("bad name"));
+        assert!(held::read(&root, ".env:hidden").unwrap_err().contains("reserves"));
+        assert!(held::create(&root, ".env:hidden", 0o600, b"x").unwrap_err().contains("reserves"));
         assert!(held::read(&root, "C:.env").is_err());
         assert_eq!(std::fs::read_to_string(outside.join(".env")).unwrap(), "secret");
     }
