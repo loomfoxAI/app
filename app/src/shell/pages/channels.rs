@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::SystemTime;
 
-use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, prelude::*, px};
 use loomfox_core::channel::{self, Channel, NewChannel, Outcome, Post};
 use loomfox_core::fox::GOD;
 use loomfox_core::orchestrate::Sender;
@@ -954,6 +954,33 @@ impl Shell {
                     .child("Only you see this. A worker you @-mention gets the note as a message; no one else is called."),
             );
         let mut body: Vec<AnyElement> = Vec::new();
+        let pinned = self.company_ui().pinned;
+        // Pinned skill answers first, newest pin on top; one gone from the notes is skipped.
+        let pins: Vec<AnyElement> = pinned
+            .iter()
+            .filter_map(|id| posts.iter().find(|post| &post.id == id))
+            .enumerate()
+            .map(|(n, answer)| {
+                probed(
+                    format!("nt-pinned-{n}"),
+                    div()
+                        .p_3()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(answer.by_name.clone()))
+                        .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
+                        .child(self.answer_actions(answer, &format!("top-{n}"), &pinned, theme, cx)),
+                )
+            })
+            .collect();
+        if !pins.is_empty() {
+            body.push(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Pinned").into_any_element());
+            body.extend(pins);
+        }
         let mut last_day = String::new();
         for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.thread.is_none()) {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
@@ -1000,7 +1027,8 @@ impl Shell {
             let answers: Vec<AnyElement> = posts
                 .iter()
                 .filter(|answer| answer.thread.as_deref() == Some(post.id.as_str()) && answer.by.starts_with(loomfox_core::notes_skill::BY))
-                .map(|answer| {
+                .enumerate()
+                .map(|(k, answer)| {
                     let mut line = format!("{} · your skill · ran on this machine", answer.by_name);
                     if let Some(micros) = answer.usd_micros {
                         line.push_str(&format!(" · {}", crate::shell::templates::companies::dollars(micros as f64 / 1_000_000.0)));
@@ -1015,6 +1043,7 @@ impl Shell {
                         .gap_1()
                         .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(line))
                         .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
+                        .child(self.answer_actions(answer, &format!("{ix}-{k}"), &pinned, theme, cx))
                         .into_any_element()
                 })
                 .collect();
@@ -1089,6 +1118,63 @@ impl Shell {
                     .child(self.channel_composer(company, false, "Write a note · / for your skills · @ to send to a worker", theme, cx)),
             )
             .into_any_element()
+    }
+
+    /// Under a skill's answer in notes: Pin (or Unpin) and Make a task. Probes `nt-pin-{key}`
+    /// and `nt-task-{key}`.
+    fn answer_actions(&self, answer: &Post, key: &str, pinned: &[String], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let is_pinned = pinned.contains(&answer.id);
+        let (id, text) = (answer.id.clone(), answer.text.clone());
+        let link = |probe: String, label: &'static str| {
+            div()
+                .id(SharedString::from(probe))
+                .text_xs()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground))
+                .child(label)
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(probed(
+                format!("nt-pin-{key}"),
+                link(format!("nt-pin-{key}"), if is_pinned { "Unpin" } else { "Pin" }).on_click(cx.listener(move |this, _, _, cx| {
+                    let id = id.clone();
+                    this.update_company_ui(
+                        |ui| {
+                            if ui.pinned.contains(&id) {
+                                ui.pinned.retain(|pin| *pin != id);
+                            } else {
+                                ui.pinned.insert(0, id);
+                            }
+                        },
+                        cx,
+                    );
+                })),
+            ))
+            .child(probed(
+                format!("nt-task-{key}"),
+                link(format!("nt-task-{key}"), "Make a task")
+                    .on_click(cx.listener(move |this, _, window, cx| this.task_from_answer(&text, window, cx))),
+            ))
+            .into_any_element()
+    }
+
+    /// Make a task: New task, its title the answer's first line and its note the whole answer.
+    fn task_from_answer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.listed_projects().first().copied() else {
+            self.ch.notice = Some("Add a project first: a task is made in one.".to_string());
+            cx.notify();
+            return;
+        };
+        self.open_new_task(project, window, cx);
+        let title: String = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(80).collect();
+        let form = &self.tasks.new_task;
+        form.title.update(cx, |input, cx| input.set_text(title, window, cx));
+        form.body.update(cx, |input, cx| input.set_text(text.trim(), window, cx));
+        cx.notify();
     }
 
     /// "Fern is reading the thread…" for workers woken in `channel` (in `thread`, when given).

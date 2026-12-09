@@ -197,6 +197,8 @@ pub struct CompanyUi {
     pub read: BTreeMap<String, u64>,
     /// When unread counting began for this company: what nothing was opened since counts from.
     pub read_since: u64,
+    /// Skill answers in your notes pinned to the top, by post id, newest pin first.
+    pub pinned: Vec<String>,
 }
 
 /// A named, foldable heading over some projects in the sidebar (how the app shows a company,
