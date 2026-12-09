@@ -774,10 +774,7 @@ mod tests {
 
     #[test]
     fn every_command_the_skills_show_parses() {
-        for (name, skill) in [
-            ("loomfox-cli", include_str!("../../../skills/loomfox-cli/SKILL.md")),
-            ("loomfox-orchestration", include_str!("../../../skills/loomfox-orchestration/SKILL.md")),
-        ] {
+        for loomfox_core::agent_skill::Skill { name, source: skill, .. } in loomfox_core::agent_skill::SKILLS {
             let lines = commands(skill);
             assert!(lines.len() >= 8, "{name}: only {} commands found", lines.len());
             for line in lines {

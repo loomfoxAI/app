@@ -43,7 +43,8 @@ crates/loomfox-agents   session types, the sessions/*.jsonl format, and `loomfox
 crates/loomfox-term     terminals: a PTY and screen state (alacritty_terminal), key and color helpers
 crates/loomfox-host     the session host (`session-host`), its client, and how agents are launched
 crates/loomfox-cli      package and binary `loomfox`: the command line (see "The `loomfox` command")
-skills/loomfox-cli/     the agent skill `loomfox skills install` writes
+skills/                 the agent skills `loomfox skills install` writes; crates/loomfox-core/skills/ is a
+                        copy for crates.io, checked by a test (copy skills/ over it after an edit)
 scripts/                bundle-macos.sh builds and installs the app and the command
 ```
 

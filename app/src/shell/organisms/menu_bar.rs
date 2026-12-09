@@ -23,7 +23,7 @@ use crate::ui::scroll_area::ScrollArea;
 const ZOOM_MIN: f32 = crate::ui_state::ZOOMS[0] + 0.01;
 const ZOOM_MAX: f32 = crate::ui_state::ZOOMS[crate::ui_state::ZOOMS.len() - 1] - 0.01;
 const HELP: &str = include_str!("../../help.md");
-const CLI_SKILL: &str = include_str!("../../../../skills/loomfox-cli/SKILL.md");
+const CLI_SKILL: &str = loomfox_core::agent_skill::SOURCE;
 
 #[derive(Default)]
 pub(in crate::shell) struct MenuBarUi {

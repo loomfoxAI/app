@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 /// The main skill (loomfox-cli) as this build ships it.
-pub const SOURCE: &str = include_str!("../../../skills/loomfox-cli/SKILL.md");
+pub const SOURCE: &str = include_str!("../skills/loomfox-cli/SKILL.md");
 
 /// The main skill's folder name.
 pub const NAME: &str = "loomfox-cli";
@@ -36,7 +36,7 @@ pub const SKILLS: [Skill; 2] = [
     Skill { name: NAME, source: SOURCE, about: "how your agents use the loomfox command" },
     Skill {
         name: "loomfox-orchestration",
-        source: include_str!("../../../skills/loomfox-orchestration/SKILL.md"),
+        source: include_str!("../skills/loomfox-orchestration/SKILL.md"),
         about: "how your workers hand off work and report back",
     },
 ];
@@ -354,6 +354,47 @@ mod tests {
     use super::*;
 
     const CLAUDE: Target = TARGETS[0];
+
+    /// Every file under `dir`, relative to it, sorted.
+    fn files(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(at) = stack.pop() {
+            for entry in std::fs::read_dir(&at).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { stack.push(path) } else { out.push(path.strip_prefix(dir).unwrap().to_path_buf()) }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// The repo's `skills/` is the source; this crate ships a copy so it builds from crates.io.
+    /// After editing a skill, copy it again: `cp -R skills/. crates/loomfox-core/skills/`.
+    #[test]
+    fn the_shipped_skills_match_the_repos() {
+        let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo = crate_dir.join("../../skills");
+        // A packaged crate has no repo around it, so there is nothing to compare against.
+        if !repo.is_dir() {
+            return;
+        }
+        let ours = crate_dir.join("skills");
+        assert_eq!(files(&ours), files(&repo), "crates/loomfox-core/skills/ and skills/ hold different files");
+        for file in files(&repo) {
+            assert!(
+                std::fs::read(ours.join(&file)).unwrap() == std::fs::read(repo.join(&file)).unwrap(),
+                "crates/loomfox-core/skills/{0} differs from skills/{0}; copy skills/ over it",
+                file.display()
+            );
+        }
+        let mut folders: Vec<String> =
+            std::fs::read_dir(&repo).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+        folders.sort();
+        let mut shipped: Vec<&str> = SKILLS.iter().map(|skill| skill.name).collect();
+        shipped.sort();
+        assert_eq!(folders, shipped, "every folder in skills/ is a skill Loomfox ships");
+    }
 
     #[test]
     fn installs_updates_and_keeps_edits() {
