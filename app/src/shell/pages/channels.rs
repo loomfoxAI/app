@@ -1558,31 +1558,6 @@ fn capitalize(word: &str) -> String {
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_picker_follows_the_word_being_typed() {
-        assert_eq!(trailing_mention("hey @fe"), Some((4, "fe")));
-        assert_eq!(trailing_mention("@"), Some((0, "")));
-        assert_eq!(trailing_mention("mail me@home"), None, "an address isn't a mention");
-        assert_eq!(trailing_mention("@fern done"), None, "the word was finished");
-        assert_eq!(trailing_mention("no at"), None);
-    }
-
-    #[test]
-    fn only_mentions_of_someone_known_are_highlighted() {
-        let known = vec!["fern".to_string(), "Kit Tanaka".to_string(), "kit".to_string()];
-        let text = "@Fern and @kit, ask @nobody or mail a@b; @channel @you";
-        let found: Vec<&str> = mention_ranges(text, &known).into_iter().map(|range| &text[range]).collect();
-        assert_eq!(found, ["@Fern", "@kit", "@channel", "@you"]);
-        // What the picker inserts is a worker's id, which the core resolver calls.
-        let ids: Vec<&str> = mention_ranges("@kit ", &known).into_iter().map(|range| &"@kit "[range]).collect();
-        assert_eq!(ids, ["@kit"]);
-    }
-}
-
 /// "→ <lead> will hand this out" under a post that named nobody. On a post that just came it
 /// types in and its arrow nudges 2px once; under Reduce Motion it only fades in.
 fn relay_line(id: &str, lead: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
@@ -1625,4 +1600,29 @@ fn relay_line(id: &str, lead: String, arrived: bool, theme: &Theme, cx: &App) ->
             },
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_follows_the_word_being_typed() {
+        assert_eq!(trailing_mention("hey @fe"), Some((4, "fe")));
+        assert_eq!(trailing_mention("@"), Some((0, "")));
+        assert_eq!(trailing_mention("mail me@home"), None, "an address isn't a mention");
+        assert_eq!(trailing_mention("@fern done"), None, "the word was finished");
+        assert_eq!(trailing_mention("no at"), None);
+    }
+
+    #[test]
+    fn only_mentions_of_someone_known_are_highlighted() {
+        let known = vec!["fern".to_string(), "Kit Tanaka".to_string(), "kit".to_string()];
+        let text = "@Fern and @kit, ask @nobody or mail a@b; @channel @you";
+        let found: Vec<&str> = mention_ranges(text, &known).into_iter().map(|range| &text[range]).collect();
+        assert_eq!(found, ["@Fern", "@kit", "@channel", "@you"]);
+        // What the picker inserts is a worker's id, which the core resolver calls.
+        let ids: Vec<&str> = mention_ranges("@kit ", &known).into_iter().map(|range| &"@kit "[range]).collect();
+        assert_eq!(ids, ["@kit"]);
+    }
 }
