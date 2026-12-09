@@ -119,13 +119,48 @@ pub fn gh() -> Option<PathBuf> {
         .find_map(|dir| names.iter().map(|name| dir.join(name)).find(|candidate| crate::platform::is_executable(candidate)))
 }
 
-/// Runs `gh args…` in `dir`, its output; a plain error otherwise.
-fn run_gh(gh: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
+/// `owner/name` of a github.com URL (`https://github.com/o/n.git`, `git@github.com:o/n`,
+/// `ssh://git@github.com/o/n`), both parts plain names; None for anything else.
+pub fn github_repo(url: &str) -> Option<String> {
+    let url = url.trim();
+    let path = ["https://github.com/", "ssh://git@github.com/", "git@github.com:"]
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, name) = path.split_once('/')?;
+    let plain = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with(['.', '-'])
+            && part.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+    };
+    (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
+}
+
+/// What to tell someone whose origin isn't on GitHub (the URL itself isn't repeated: it can
+/// hold a token).
+pub const NOT_GITHUB: &str = "Pull requests go through GitHub, and this repository's origin isn't a github.com repository.";
+
+/// The task's repository on GitHub, `owner/name`, from its origin.
+fn repo_slug(repo: &Path) -> Result<String, String> {
+    let url = git::origin_url(repo).ok_or("This repository has no origin remote to push to.")?;
+    github_repo(&url).ok_or_else(|| NOT_GITHUB.to_string())
+}
+
+/// Runs `gh args…`, its output; a plain error otherwise. Never inside the repository: gh runs
+/// git, which would read the repository's config (an untrusted one can name programs), so it
+/// runs in an empty folder of its own, is told the repository with `--repo`, and gets the
+/// hardened git config ([`git::hardened_env`], with `repo`'s own overrides when it isn't
+/// trusted) in its environment.
+fn run_gh(gh: &Path, repo: Option<&Path>, args: &[&str]) -> Result<String, String> {
     use std::io::Read;
+    let neutral = tempfile::Builder::new().prefix("loomfox-gh").tempdir().map_err(|error| format!("Couldn't run gh: {error}"))?;
     let mut command = Command::new(gh);
     command
         .args(args)
-        .current_dir(dir)
+        .current_dir(neutral.path())
+        .envs(git::hardened_env(repo))
+        .env("GIT_CEILING_DIRECTORIES", neutral.path().parent().unwrap_or(neutral.path()))
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
         .env("NO_COLOR", "1")
@@ -173,18 +208,10 @@ fn run_gh(gh: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// The `gh` to use, signed in: [`SET_UP`] otherwise.
-pub fn ready(dir: &Path) -> Result<PathBuf, String> {
+pub fn ready() -> Result<PathBuf, String> {
     let gh = gh().ok_or(SET_UP)?;
-    run_gh(&gh, dir, &["auth", "status"]).map_err(|_| SET_UP.to_string())?;
+    run_gh(&gh, None, &["auth", "status"]).map_err(|_| SET_UP.to_string())?;
     Ok(gh)
-}
-
-/// The folder `gh` runs in: the task's, else the repository.
-fn gh_dir(project: &Project, task: &Task) -> Result<PathBuf, String> {
-    if task.started() {
-        return Ok(task.dir.clone());
-    }
-    project.repo().ok_or_else(|| format!("{} has no repository.", project.name))
 }
 
 /// Opens the task's pull request: pushes its branch to `origin`, then `gh pr create` against its
@@ -200,26 +227,38 @@ pub fn open(project: &Project, task: &Task) -> Result<(Task, Pr), String> {
         return Err(format!("Task {} has pull request #{n} already.", task.key));
     }
     let (repo, base, branch) = task::git_parts(project, task)?;
-    if git::origin_url(&repo).is_none() {
-        return Err("This repository has no origin remote to push to.".into());
+    let slug = repo_slug(&repo)?;
+    // Pushed from the task's own folder, with its branch checked out ([`git::push_branch`]).
+    if !task.started() {
+        return Err("Start the task first: a pull request needs its branch's commits.".into());
     }
-    let dir = gh_dir(project, task)?;
-    if task.started() {
-        let dirty = git::dirty_files(&task.dir)?;
-        if !dirty.is_empty() {
-            let files = if dirty.len() == 1 { "1 file".to_string() } else { format!("{} files", dirty.len()) };
-            return Err(format!("Commit the task's changes first ({files} not committed): a pull request has only commits."));
-        }
+    let dir = task.dir.clone();
+    git::check_plain_branch(&repo, &branch)?;
+    git::check_plain_branch(&repo, task::merge_target(&base))?;
+    let dirty = git::dirty_files(&task.dir)?;
+    if !dirty.is_empty() {
+        let files = if dirty.len() == 1 { "1 file".to_string() } else { format!("{} files", dirty.len()) };
+        return Err(format!("Commit the task's changes first ({files} not committed): a pull request has only commits."));
     }
-    let gh = ready(&dir)?;
+    let gh = ready()?;
     git::push_branch(&dir, &branch)?;
     let body = if task.body.trim().is_empty() { task.id.clone().map(|id| format!("Task {id}")).unwrap_or_default() } else { task.body.clone() };
     // A task from origin/main asks to land on main.
     let base = task::merge_target(&base);
-    let made = run_gh(&gh, &dir, &["pr", "create", "--head", &branch, "--base", base, "--title", &task.title, "--body", &body])?;
+    // Each value joined to its flag, so none (a title starting with "-") reads as an option.
+    let args = [
+        format!("--repo={slug}"),
+        format!("--head={branch}"),
+        format!("--base={base}"),
+        format!("--title={}", task.title),
+        format!("--body={body}"),
+    ];
+    let mut create = vec!["pr", "create"];
+    create.extend(args.iter().map(String::as_str));
+    let made = run_gh(&gh, Some(&repo), &create)?;
     let number = number_in(&made).ok_or_else(|| format!("gh made a pull request but didn't say which: {}", made.trim()))?;
     let task = task::set_pr(project, task, number)?;
-    let pr = view_number(&gh, &dir, number)?;
+    let pr = view_number(&gh, &repo, &slug, number)?;
     Ok((task, pr))
 }
 
@@ -282,16 +321,18 @@ fn parse_view(text: &str) -> Result<Pr, String> {
     Ok(Pr { number: view.number, url: view.url, state, checks, merge_commit: view.merge_commit.map(|oid| oid.oid) })
 }
 
-fn view_number(gh: &Path, dir: &Path, number: u32) -> Result<Pr, String> {
-    parse_view(&run_gh(gh, dir, &["pr", "view", &number.to_string(), "--json", FIELDS])?)
+fn view_number(gh: &Path, repo: &Path, slug: &str, number: u32) -> Result<Pr, String> {
+    let repo_arg = format!("--repo={slug}");
+    parse_view(&run_gh(gh, Some(repo), &["pr", "view", &number.to_string(), &repo_arg, "--json", FIELDS])?)
 }
 
 /// The task's pull request as GitHub has it now; None when it has none.
 pub fn view(project: &Project, task: &Task) -> Result<Option<Pr>, String> {
     let Some(number) = task.pr else { return Ok(None) };
-    let dir = gh_dir(project, task)?;
+    let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
+    let slug = repo_slug(&repo)?;
     let gh = gh().ok_or(SET_UP)?;
-    view_number(&gh, &dir, number).map(Some)
+    view_number(&gh, &repo, &slug, number).map(Some)
 }
 
 /// [`view`], and the task marked Done (with GitHub's merge commit) once its pull request merged.
@@ -332,6 +373,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_plain_github_com_origin_names_a_repository() {
+        for (url, slug) in [
+            ("https://github.com/kitsune/booking.git", Some("kitsune/booking")),
+            ("https://github.com/kitsune/booking", Some("kitsune/booking")),
+            ("git@github.com:kitsune/booking.git", Some("kitsune/booking")),
+            ("ssh://git@github.com/kitsune/my.site/", Some("kitsune/my.site")),
+            ("https://gitlab.com/kitsune/booking.git", None),
+            ("https://github.com.evil.com/kitsune/booking", None),
+            ("https://token@github.com/kitsune/booking", None),
+            ("https://github.com/kitsune/booking/extra", None),
+            ("https://github.com/-x/booking", None),
+            ("https://github.com/kitsune/..", None),
+            ("https://github.com/kit sune/booking", None),
+            ("/tmp/origin.git", None),
+        ] {
+            assert_eq!(github_repo(url).as_deref(), slug, "{url}");
+        }
+    }
+
+    #[test]
     fn the_number_is_read_off_the_url_gh_prints() {
         assert_eq!(number_in("Creating pull request…\nhttps://github.com/o/r/pull/42\n"), Some(42));
         assert_eq!(number_in("nothing"), None);
@@ -345,6 +406,7 @@ mod tests {
         let script = format!(
             r#"#!/bin/sh
 echo "$@" >> {d}/calls
+{{ echo "cwd $(pwd -P)"; echo "nosystem $GIT_CONFIG_NOSYSTEM count $GIT_CONFIG_COUNT"; env | grep '^GIT_CONFIG_KEY_' | sed 's/.*=/key /'; }} >> {d}/env
 case "$1 $2" in
   "auth status") [ -e {d}/signed-out ] && {{ echo "You are not logged into any GitHub hosts." >&2; exit 1; }}; exit 0;;
   "pr create") echo "https://github.com/kitsune/booking/pull/7";;
@@ -373,9 +435,21 @@ esac
         let task = task::create(&project, &task::NewTask { title: "Add terms page".into(), ..Default::default() }).unwrap();
         let task = task::start(&project, &task).unwrap();
 
-        // No origin: nothing is pushed or asked of gh.
+        // No origin: nothing is pushed or asked of gh. Not on github.com: the same.
         assert_eq!(open(&project, &task).unwrap_err(), "This repository has no origin remote to push to.");
         git::tests::run(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+        assert_eq!(open(&project, &task).unwrap_err(), NOT_GITHUB);
+        // On GitHub as far as gh knows; pushed to the bare repository here.
+        git::tests::run(&repo, &["remote", "set-url", "origin", "https://github.com/kitsune/booking.git"]);
+        git::tests::run(&repo, &["config", "remote.origin.pushurl", origin.to_str().unwrap()]);
+        // The repository isn't trusted (one Loomfox made is, so take that back): its own
+        // pre-push hook never runs.
+        git::untrust(&repo).unwrap();
+        assert!(!git::trusted(&repo));
+        let ran = stub.path().join("hook-ran");
+        let hook = repo.join(".git/hooks/pre-push");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+        crate::platform::set_mode(&hook, 0o755).unwrap();
         // Uncommitted work isn't in a pull request.
         std::fs::write(task.dir.join("terms.md"), "# Terms\n").unwrap();
         assert!(open(&project, &task).unwrap_err().starts_with("Commit the task's changes first (1 file"));
@@ -397,8 +471,25 @@ esac
         assert_eq!(pr.summary(), "PR #7 · open · checks running, 0/1 passed");
         // The branch is on origin, and gh was asked for exactly this pull request.
         assert!(git::tests::run(&origin, &["branch", "--list"]).contains("task/1-add-terms-page"));
+        assert!(!ran.exists(), "the repository's pre-push hook ran");
         let calls = std::fs::read_to_string(stub.path().join("calls")).unwrap();
-        assert!(calls.contains("pr create --head task/1-add-terms-page --base main --title Add terms page --body"), "{calls}");
+        assert!(
+            calls.contains("pr create --repo=kitsune/booking --head=task/1-add-terms-page --base=main --title=Add terms page --body="),
+            "{calls}"
+        );
+        assert!(calls.contains("pr view 7 --repo=kitsune/booking --json"), "{calls}");
+        // gh ran outside the repository, with git's hardened config in its environment.
+        let env = std::fs::read_to_string(stub.path().join("env")).unwrap();
+        let repo_real = repo.canonicalize().unwrap();
+        for line in env.lines().filter(|line| line.starts_with("cwd ")) {
+            let cwd = std::path::PathBuf::from(&line[4..]);
+            assert!(!cwd.starts_with(&repo_real) && !cwd.starts_with(project.path.canonicalize().unwrap()), "{line}");
+            assert!(cwd.file_name().unwrap().to_string_lossy().starts_with("loomfox-gh"), "{line}");
+        }
+        assert!(env.lines().all(|line| !line.starts_with("nosystem") || line.starts_with("nosystem 1 count ")), "{env}");
+        for key in ["core.hooksPath", "core.fsmonitor", "core.sshCommand", "credential.helper", "core.attributesFile"] {
+            assert!(env.contains(&format!("key {key}")), "{key} not overridden for gh: {env}");
+        }
         // Read back from the task file; a second one is refused.
         let task = task::get(&project, &[], &task.key).unwrap();
         assert_eq!(task.pr, Some(7));
