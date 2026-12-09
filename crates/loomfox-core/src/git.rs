@@ -154,7 +154,9 @@ const HARDENED: [&str; 12] = [
 ];
 /// Overridden on every call but a clone, which has no repository config yet and keeps the
 /// user's own (private repositories over SSH or HTTPS still clone).
-const NOT_CLONE: [&str; 6] = ["-c", "credential.helper=", "-c", "core.sshCommand=ssh", "-c", "core.askPass="];
+const NOT_CLONE: [&str; 4] = ["-c", "core.sshCommand=ssh", "-c", "core.askPass="];
+/// No credential helper ([`Credentials`]).
+const NO_HELPER: [&str; 2] = ["-c", "credential.helper="];
 /// Overridden on background calls: they never sign, so no signing program can be named.
 const BACKGROUND: [&str; 12] = [
     "-c",
@@ -204,7 +206,7 @@ pub fn command(dir: Option<&Path>, args: &[&str], mut hooks: Hooks) -> Result<Co
         },
         None => Vec::new(),
     };
-    let mut command = command_in(dir, args, hooks, &drivers);
+    let mut command = command_in(dir, args, hooks, &drivers, credentials(dir, sub));
     // The same as `--attr-source`, for anything git runs that reads attributes itself.
     if let Some(tree) = attr_tree {
         command.env("GIT_ATTR_SOURCE", tree);
@@ -333,7 +335,69 @@ pub fn effective_hooks(dir: &Path, hooks: Hooks) -> Hooks {
 /// what built the app, so isn't checked for trust; still with every override.
 pub fn command_in_own_source(dir: &Path, args: &[&str]) -> Result<Command, String> {
     let drivers = driver_overrides(dir)?;
-    Ok(command_in(Some(dir), args, Hooks::Off, &drivers))
+    Ok(command_in(Some(dir), args, Hooks::Off, &drivers, Credentials::None))
+}
+
+/// Which credential helpers a call to git may run.
+enum Credentials {
+    /// None (`credential.helper=` empties the list): every call that doesn't reach a remote.
+    None,
+    /// The user's own, from outside any repository (system and global settings), after the
+    /// list is emptied: a remote call in a repository that isn't trusted, whose own settings
+    /// never name a program that runs.
+    User(Vec<String>),
+    /// As the user's own git would: a remote call in a trusted repository, system settings
+    /// included.
+    AsGit,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The global config the user's helpers are read from in this test (each test has its own
+    /// thread), with no system config.
+    static TEST_GLOBAL_CONFIG: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Subcommands that reach a remote, so may need the user's credentials (HTTPS).
+const REMOTE: [&str; 4] = ["push", "fetch", "pull", "ls-remote"];
+
+fn credentials(dir: Option<&Path>, sub: &str) -> Credentials {
+    match dir {
+        Some(dir) if REMOTE.contains(&sub) => {
+            if trusted(dir) {
+                Credentials::AsGit
+            } else {
+                Credentials::User(user_credential_helpers())
+            }
+        },
+        _ => Credentials::None,
+    }
+}
+
+/// The credential helpers the user's git has outside any repository (system, the installer's
+/// own such as Apple's osxkeychain, global), in order: `git config --get-all credential.helper`
+/// in an empty folder of its own, which no repository's settings reach.
+fn user_credential_helpers() -> Vec<String> {
+    let Ok(neutral) = tempfile::Builder::new().prefix("loomfox-git").tempdir() else { return Vec::new() };
+    let mut command = Command::new("git");
+    command
+        .args(["config", "--get-all", "credential.helper"])
+        .current_dir(neutral.path())
+        .env("GIT_CEILING_DIRECTORIES", neutral.path().parent().unwrap_or(neutral.path()))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_NOSYSTEM")
+        .stdin(std::process::Stdio::null());
+    #[cfg(test)]
+    if let Some(global) = TEST_GLOBAL_CONFIG.with(|global| global.borrow().clone()) {
+        command.env("GIT_CONFIG_GLOBAL", global).env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let Ok(output) = command.output() else { return Vec::new() };
+    // Status 1: no helper set.
+    String::from_utf8_lossy(&output.stdout).lines().filter(|line| !line.is_empty()).map(str::to_string).collect()
 }
 
 /// The subcommand's index and name: the first argument not part of a leading `-c key=value`.
@@ -345,7 +409,7 @@ fn subcommand<'a>(args: &[&'a str]) -> (usize, &'a str) {
     (ix, args.get(ix).copied().unwrap_or_default())
 }
 
-fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String]) -> Command {
+fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String], credentials: Credentials) -> Command {
     let mut command = Command::new("git");
     command.arg("--no-pager");
     if let Some(dir) = dir {
@@ -353,8 +417,17 @@ fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String
     }
     let (ix, sub) = subcommand(args);
     command.args(HARDENED);
+    let own = matches!(credentials, Credentials::AsGit);
     if sub != "clone" {
         command.args(NOT_CLONE);
+        if !own {
+            command.args(NO_HELPER);
+        }
+        if let Credentials::User(helpers) = &credentials {
+            for helper in helpers {
+                command.arg("-c").arg(format!("credential.helper={helper}"));
+            }
+        }
     }
     if hooks == Hooks::Off {
         command.args(BACKGROUND);
@@ -377,7 +450,7 @@ fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String
     // Git for Windows keeps the user's line endings (core.autocrlf) in its system config, which
     // only an administrator can change: without it every file its checkouts wrote looks
     // changed. Elsewhere the system config is left out.
-    if cfg!(unix) {
+    if cfg!(unix) && !own {
         command.env("GIT_CONFIG_NOSYSTEM", "1");
     }
     command
@@ -721,7 +794,7 @@ pub fn push_branch(dir: &Path, branch: &str) -> Result<(), String> {
 /// (no hooks, no signing or credential programs), and for `repo`, when it isn't trusted, the
 /// overrides [`command`] adds there, with `GIT_ATTR_SOURCE` at the empty tree.
 pub fn hardened_env(repo: Option<&Path>) -> Vec<(String, String)> {
-    let mut args: Vec<String> = HARDENED.iter().chain(NOT_CLONE.iter()).chain(BACKGROUND.iter()).map(|arg| arg.to_string()).collect();
+    let mut args: Vec<String> = HARDENED.iter().chain(NOT_CLONE.iter()).chain(NO_HELPER.iter()).chain(BACKGROUND.iter()).map(|arg| arg.to_string()).collect();
     let mut env = vec![("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string())];
     if let Some(repo) = repo.filter(|repo| locate(repo).is_some() && !trusted(repo))
         && let Ok((overrides, tree)) = untrusted_overrides(repo, true, git_version())
@@ -1268,6 +1341,63 @@ pub(crate) mod tests {
         // A folder with another branch checked out pushes nothing.
         let err = push_branch(dir.path(), "task/1-x").unwrap_err();
         assert!(err.contains("not its branch task/1-x"), "{err}");
+    }
+
+    /// A server that answers every HTTP request "401, log in", so git asks its credential helpers.
+    #[cfg(unix)]
+    fn asks_for_a_login() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/booking.git", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut stream = stream;
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let _ = stream.read(&mut [0u8; 4096]);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        url
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_push_keeps_the_users_credential_helpers_never_an_untrusted_repositorys() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        run(&repo, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
+        run(&repo, &["remote", "add", "origin", &asks_for_a_login()]);
+        let (repo_marker, user_marker) = (dir.path().join("repo-helper-ran"), dir.path().join("user-helper-ran"));
+        run(&repo, &["config", "credential.helper", &format!("!touch {}", repo_marker.display())]);
+        let global = dir.path().join("global.gitconfig");
+        std::fs::write(&global, format!("[credential]\n\thelper = \"!touch {}\"\n", user_marker.display())).unwrap();
+        TEST_GLOBAL_CONFIG.with(|config| *config.borrow_mut() = Some(global.clone()));
+        let push = || {
+            // As the user's git would see its own global config.
+            let output = command(Some(&repo), &["push", "origin", "main"], Hooks::User).unwrap().env("GIT_CONFIG_GLOBAL", &global).output().unwrap();
+            assert!(!output.status.success(), "nothing to log in with");
+        };
+
+        // Not trusted: the user's helper is asked, the repository's never.
+        untrust(&repo).unwrap();
+        push();
+        assert!(user_marker.exists(), "the user's own credential helper wasn't asked");
+        assert!(!repo_marker.exists(), "an untrusted repository's credential helper ran");
+
+        // Trusted: as the user's own git, the repository's helper included.
+        std::fs::remove_file(&user_marker).unwrap();
+        trust(&repo).unwrap();
+        push();
+        assert!(user_marker.exists() && repo_marker.exists());
+
+        // Anything that doesn't reach a remote has no helper at all.
+        let args: Vec<String> =
+            command(Some(&repo), &["status"], Hooks::Off).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().any(|arg| arg == "credential.helper=") && !args.iter().any(|arg| arg.contains("touch")), "{args:?}");
     }
 
     #[test]
