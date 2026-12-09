@@ -300,6 +300,11 @@ pub fn deliver_all(host_dir: &Path, company: &Path, interrupt: bool) -> Vec<Path
 
 #[cfg(test)]
 mod tests {
+    /// Socket paths are limited to about 100 bytes: `/tmp` on Unix, the temp folder on Windows.
+    fn short_tmp() -> std::path::PathBuf {
+        if cfg!(unix) { std::path::PathBuf::from("/tmp") } else { std::env::temp_dir() }
+    }
+
     use super::*;
     use crate::GridSize;
     use serde_json::json;
@@ -468,7 +473,7 @@ mod tests {
         use loomfox_term::SpawnSpec;
         use std::time::Instant;
 
-        let tmp = tempfile::Builder::new().prefix("lfd").tempdir_in("/tmp").unwrap();
+        let tmp = tempfile::Builder::new().prefix("lfd").tempdir_in(short_tmp()).unwrap();
         let host_dir = tmp.path().join("h");
         let run_dir = host_dir.clone();
         std::thread::spawn(move || crate::server::run(&run_dir).unwrap());
@@ -555,7 +560,7 @@ mod tests {
         use loomfox_term::SpawnSpec;
         use std::time::Instant;
 
-        let tmp = tempfile::Builder::new().prefix("lfw").tempdir_in("/tmp").unwrap();
+        let tmp = tempfile::Builder::new().prefix("lfw").tempdir_in(short_tmp()).unwrap();
         let host_dir = tmp.path().join("h");
         let run_dir = host_dir.clone();
         std::thread::spawn(move || crate::server::run(&run_dir).unwrap());

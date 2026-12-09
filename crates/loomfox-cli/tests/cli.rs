@@ -22,7 +22,7 @@ impl Env {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         // Socket paths are limited to 104 bytes: the host gets a short folder of its own.
-        let host_dir = tempfile::Builder::new().prefix("lfc").tempdir_in("/tmp").unwrap();
+        let host_dir = tempfile::Builder::new().prefix("lfc").tempdir_in(short_tmp()).unwrap();
         let home = dir.path().join("home");
         let root = dir.path().join("loomfox");
         let stubs = dir.path().join("bin");
@@ -1199,4 +1199,9 @@ fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
     assert!(!yours.contains("--setting-sources") && !yours.contains("--strict-mcp-config") && !yours.contains("--permission-mode"), "{yours}");
     // Your settings file is only read.
     assert_eq!(std::fs::read_to_string(&settings).unwrap(), r#"{"permissions":{"defaultMode":"acceptEdits"}}"#);
+}
+
+/// Socket paths are limited to about 100 bytes: `/tmp` on Unix, the temp folder on Windows.
+fn short_tmp() -> std::path::PathBuf {
+    if cfg!(unix) { std::path::PathBuf::from("/tmp") } else { std::env::temp_dir() }
 }
