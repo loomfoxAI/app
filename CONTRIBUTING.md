@@ -40,5 +40,5 @@ Tests use stub agents; they never start real Claude Code or Codex sessions.
 ## License
 
 By contributing, you agree that your contributions are licensed under the project's terms: MIT OR
-Apache-2.0, at the user's option. The Loomfox name, logo and fox illustrations are trademarks and are not
-covered by that license.
+Apache-2.0, at the user's option. The Loomfox name, logo and fox illustrations are trademarks of Digital
+Native, CO and are not covered by that license (see [TRADEMARKS.md](TRADEMARKS.md)).

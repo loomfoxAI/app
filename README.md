@@ -161,4 +161,5 @@ than a fix, open an issue so we can agree on the shape. Report security problems
 Licensed under either of [Apache License 2.0](https://github.com/loomfoxAI/app/blob/main/LICENSE-APACHE) or [MIT](https://github.com/loomfoxAI/app/blob/main/LICENSE-MIT), at your option.
 Third-party code is credited in [THIRD_PARTY_NOTICES.md](https://github.com/loomfoxAI/app/blob/main/THIRD_PARTY_NOTICES.md).
 
-The Loomfox name, logo and fox illustrations are trademarks and are not covered by the code license.
+Copyright (c) 2026 Digital Native, CO. The Loomfox name, logo and fox illustrations are trademarks of Digital Native, CO
+and are not covered by the code license; see [TRADEMARKS.md](https://github.com/loomfoxAI/app/blob/main/TRADEMARKS.md).
