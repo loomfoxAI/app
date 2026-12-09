@@ -306,12 +306,23 @@ mod tests {
         fn a_programs_last_output_arrives_before_its_exit() {
             let (_tmp, dir) = host();
             let app = connect(&dir);
-            for _ in 0..3 {
-                let (terminal, _) = app.spawn(&cmd(&["/c", "echo loomfox-last"]), GridSize::default(), json!({})).unwrap();
-                wait_for("its exit", || terminal.exit().is_some());
-                // The frames before EXITED are already in; give the parser a moment.
-                std::thread::sleep(Duration::from_millis(200));
-                assert!(screen(&terminal).contains("loomfox-last"), "{}", screen(&terminal));
+            for round in 0..3 {
+                let (mut terminal, info) =
+                    app.spawn(&cmd(&["/c", "echo loomfox-last"]), GridSize::default(), json!({})).unwrap();
+                // The terminal takes in what the host sent, in order, as it is polled.
+                let deadline = Instant::now() + Duration::from_secs(15);
+                while terminal.exit().is_none() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "round {round}: no exit after 15s; the host lists it as {:?}; screen: {:?}",
+                        exited(&app, info.id),
+                        screen(&terminal)
+                    );
+                    terminal.poll();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert_eq!(terminal.exit(), Some(Some(0)));
+                assert!(screen(&terminal).contains("loomfox-last"), "round {round}: {:?}", screen(&terminal));
             }
         }
 
