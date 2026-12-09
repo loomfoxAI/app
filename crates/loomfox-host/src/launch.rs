@@ -422,7 +422,8 @@ mod tests {
         let (program, args) = sys::command_on(&agent, None, &bin.to_string_lossy());
         assert!(program.to_lowercase().ends_with("powershell.exe") && Path::new(&program).is_absolute());
         assert!(args.iter().all(|arg| !arg.contains("calc")), "{args:?}");
-        assert!(args.last().unwrap().contains("can't start safely"), "{args:?}");
+        // PowerShell doubles the quote in "can't".
+        assert!(args.last().unwrap().contains("start safely"), "{args:?}");
         // Plain arguments are safe through cmd.exe and go as they are.
         let plain = AgentSpec { args: vec!["--version".into()], ..agent };
         let (program, args) = sys::command_on(&plain, None, &bin.to_string_lossy());
