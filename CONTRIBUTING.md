@@ -9,6 +9,7 @@ every size are welcome: bug reports, fixes, docs, new agent integrations and fea
 - **Anything larger** (a feature, a new agent, a change to how files are stored): open an issue first so we
   can agree on the shape before you spend time on it.
 - **Security problems**: don't open a public issue. See [SECURITY.md](SECURITY.md).
+- **Working with an AI agent?** Point it at [AGENTS.md](AGENTS.md); it holds the same rules in the form agents follow.
 
 ## Building
 

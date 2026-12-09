@@ -1,0 +1,53 @@
+# Runs the checks CONTRIBUTING.md asks for on every pull request and every push to main.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to the same pull request cancels the run that is still going.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: clippy and tests (macOS)
+    # The app builds on macOS only for now; Windows and Linux are in progress.
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Installs the toolchain pinned in rust-toolchain.toml, with clippy.
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Some code paths commit with the default identity; the runner has none.
+      - name: Git identity for tests
+        run: |
+          git config --global user.name "Loomfox CI"
+          git config --global user.email "ci@loomfox.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Tests use stub agents and a scratch Loomfox folder; they never start real agents.
+      - name: Tests
+        env:
+          LOOMFOX_ROOT: ${{ runner.temp }}/loomfox
+        run: cargo test --workspace --locked
