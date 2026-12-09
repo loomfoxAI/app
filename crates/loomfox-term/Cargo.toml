@@ -14,4 +14,10 @@ categories = ["command-line-interface", "development-tools"]
 [dependencies]
 alacritty_terminal = "0.26"
 async-channel = "2"
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+# The session host's ConPTY: alacritty's Windows reader returns 0 bytes when idle instead of blocking.
+portable-pty = "0.9"

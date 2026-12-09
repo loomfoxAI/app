@@ -6,6 +6,7 @@
 //! Zed's GPL `terminal` or `terminal_view` crates.
 
 mod color;
+mod host_pty;
 mod keys;
 mod mouse;
 
@@ -25,6 +26,7 @@ use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape as VteCursorShape, Processor};
 
 pub use color::{Palette, Rgb, TermColor, rgb};
+pub use host_pty::{HostPty, PtyExit, PtyInput, PtyProcess};
 pub use keys::{KeyInput, key_to_bytes};
 pub use mouse::{MouseButton, MouseMode, MouseModifiers, MouseReport, MouseTracking, encode_mouse};
 
@@ -252,7 +254,7 @@ impl Terminal {
             escape_args: true,
         };
         let pty = tty::new(&options, size.window_size(), 0)?;
-        let pid = pty.child().id();
+        let pid = child_pid(&pty);
 
         let (sender, events) = async_channel::unbounded();
         let pty_slot = Arc::new(FairMutex::new(None));
@@ -514,67 +516,14 @@ impl Drop for Terminal {
     }
 }
 
-/// A program in a PTY with no screen: the session host's side of a [`Terminal::remote`]. It
-/// only moves bytes; the app parses them.
-pub struct HostPty {
-    pty: tty::Pty,
-    pid: u32,
+#[cfg(unix)]
+fn child_pid(pty: &tty::Pty) -> u32 {
+    pty.child().id()
 }
 
-impl HostPty {
-    /// Starts `spec.program` as [`Terminal::spawn`] would (same environment defaults).
-    pub fn spawn(spec: &SpawnSpec, size: GridSize) -> io::Result<Self> {
-        let mut env = spec.env.clone();
-        env.entry("TERM".into()).or_insert_with(|| "xterm-256color".into());
-        env.entry("COLORTERM".into()).or_insert_with(|| "truecolor".into());
-        let options = tty::Options {
-            shell: Some(tty::Shell::new(spec.program.clone(), spec.args.clone())),
-            working_directory: Some(spec.cwd.clone()),
-            drain_on_exit: false,
-            env,
-            #[cfg(target_os = "windows")]
-            escape_args: true,
-        };
-        let pty = tty::new(&options, size.window_size(), 0)?;
-        let pid = pty.child().id();
-        // alacritty's own loop polls the PTY; the host reads it from a thread instead.
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            let fd = pty.file().as_raw_fd();
-            // SAFETY: fcntl on a descriptor this PTY owns, only clearing O_NONBLOCK.
-            unsafe {
-                let flags = libc::fcntl(fd, libc::F_GETFL);
-                if flags >= 0 {
-                    libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
-                }
-            }
-        }
-        Ok(Self { pty, pid })
-    }
-
-    pub fn pid(&self) -> u32 {
-        self.pid
-    }
-
-    /// A handle on the PTY's master side, to read output from or write input to.
-    pub fn file(&self) -> io::Result<std::fs::File> {
-        self.pty.file().try_clone()
-    }
-
-    pub fn resize(&mut self, size: GridSize) {
-        use alacritty_terminal::event::OnResize;
-        self.pty.on_resize(size.window_size());
-    }
-
-    /// The PTY's foreground process group, to tell it to redraw (SIGWINCH).
-    #[cfg(unix)]
-    pub fn foreground_group(&self) -> Option<i32> {
-        use std::os::fd::AsRawFd;
-        // SAFETY: tcgetpgrp only reads from a descriptor this PTY owns.
-        let group = unsafe { libc::tcgetpgrp(self.pty.file().as_raw_fd()) };
-        (group > 0).then_some(group)
-    }
+#[cfg(windows)]
+fn child_pid(pty: &tty::Pty) -> u32 {
+    pty.child_watcher().pid().map_or(0, std::num::NonZeroU32::get)
 }
 
 /// Output for a [`Terminal::remote`], from whichever thread reads it.

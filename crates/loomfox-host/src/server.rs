@@ -1,7 +1,7 @@
 //! `loomfox session-host`: owns the PTYs (see [`super`]).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use loomfox_agents::session::{self, SessionEvent};
-use loomfox_term::{HostPty, SpawnSpec};
+use loomfox_term::{HostPty, PtyExit, PtyInput, SpawnSpec};
 use serde_json::{Value, json};
 
 use crate::{Frame, Info, RING, VERSION, kind, size_from};
@@ -27,7 +27,7 @@ struct Session {
     ring: VecDeque<u8>,
     /// Gone once the program has exited.
     pty: Option<HostPty>,
-    input: Option<File>,
+    input: Option<PtyInput>,
     /// Clients that see this session's output.
     watchers: Vec<(u64, Sender<Frame>)>,
     /// The one client whose input and resizes reach the program: the last to attach or to be
@@ -321,11 +321,11 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
         return reply(json!({ "error": "bad spawn request" }));
     };
     let size = size_from(&request["size"]).unwrap_or_default();
-    let pty = match HostPty::spawn(&spec, size) {
+    let mut pty = match HostPty::spawn(&spec, size) {
         Ok(pty) => pty,
         Err(error) => return reply(json!({ "error": error.to_string() })),
     };
-    let (Ok(output), Ok(input)) = (pty.file(), pty.file()) else {
+    let (Ok(output), Ok(input), Some(exit)) = (pty.output(), pty.input(), pty.take_exit()) else {
         return reply(json!({ "error": "could not open the terminal" }));
     };
     let pid = pty.pid();
@@ -360,7 +360,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
         std::thread::spawn(move || pump(&state, id, output))
     };
     let state = state.clone();
-    std::thread::spawn(move || wait(&state, id, pid, reader));
+    std::thread::spawn(move || wait(&state, id, exit, reader));
 }
 
 fn spec_from(request: &Value) -> Option<SpawnSpec> {
@@ -382,7 +382,7 @@ fn spec_from(request: &Value) -> Option<SpawnSpec> {
 }
 
 /// Copies the program's output into the ring and to the watching apps.
-fn pump(state: &Shared, id: u64, mut output: File) {
+fn pump(state: &Shared, id: u64, mut output: Box<dyn Read + Send>) {
     let mut buffer = vec![0; 64 * 1024];
     loop {
         let n = match output.read(&mut buffer) {
@@ -469,18 +469,8 @@ pub fn asks_trust(output: &[u8]) -> Option<&'static str> {
 
 /// Waits for the program to exit, then records it: in the session, to the watching apps, and
 /// as the exit line of the tab's session file.
-fn wait(state: &Shared, id: u64, pid: u32, reader: std::thread::JoinHandle<()>) {
-    let mut status = 0;
-    let code = loop {
-        // SAFETY: waitpid on our own child, writing its status into a local.
-        let waited = unsafe { libc::waitpid(pid as i32, &mut status, 0) };
-        if waited == pid as i32 {
-            break if libc::WIFEXITED(status) { Some(libc::WEXITSTATUS(status)) } else { None };
-        }
-        if waited < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            break None;
-        }
-    };
+fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<()>) {
+    let code = exit.wait();
     // Let the last output arrive first (it can't once nothing holds the terminal open, but a
     // background job may keep it open: don't wait for that).
     let deadline = Instant::now() + Duration::from_millis(300);
@@ -517,7 +507,7 @@ fn wait(state: &Shared, id: u64, pid: u32, reader: std::thread::JoinHandle<()>) 
 /// Ends a session: hangs up on a running program (then kills it if it stays), or forgets an
 /// exited one.
 fn kill(state: &Shared, id: u64) {
-    let pid = {
+    let process = {
         let mut state = lock(state);
         let Some(session) = state.sessions.get_mut(&id) else { return };
         if session.info.exited.is_some() {
@@ -525,32 +515,23 @@ fn kill(state: &Shared, id: u64) {
             return;
         }
         session.killed = true;
-        session.info.pid
+        let Some(process) = session.pty.as_ref().map(HostPty::process) else { return };
+        process
     };
-    signal_group(pid, libc::SIGHUP);
+    process.hang_up();
     let state = state.clone();
     std::thread::spawn(move || {
         std::thread::sleep(KILL_GRACE);
         if lock(&state).sessions.get(&id).is_some_and(|session| session.info.exited.is_none()) {
-            signal_group(pid, libc::SIGKILL);
+            process.kill();
         }
     });
-}
-
-/// Signals the program's process group (it leads its own session).
-fn signal_group(pid: u32, signal: i32) {
-    // SAFETY: kill only sends a signal.
-    unsafe {
-        if libc::kill(-(pid as i32), signal) != 0 {
-            libc::kill(pid as i32, signal);
-        }
-    }
 }
 
 /// Replays the session's output to `client`, then streams it; the program is told to redraw
 /// (SIGWINCH), since a screen rebuilt from the last 2 MB may be partial.
 fn attach(state: &Shared, client: u64, sender: &Sender<Frame>, id: u64) {
-    let group = {
+    {
         let mut state = lock(state);
         let Some(session) = state.sessions.get_mut(&id) else {
             let _ = sender.send(Frame::json(kind::EXITED, id, &json!({ "code": null, "gone": true })));
@@ -561,16 +542,13 @@ fn attach(state: &Shared, client: u64, sender: &Sender<Frame>, id: u64) {
         let _ = sender.send(Frame::new(kind::REPLAY, id, [front, back].concat()));
         if let Some(code) = session.info.exited {
             let _ = sender.send(Frame::json(kind::EXITED, id, &json!({ "code": code })));
-            None
         } else {
             session.watchers.push((client, sender.clone()));
             session.active = Some(client);
-            session.pty.as_ref().and_then(HostPty::foreground_group)
+            if let Some(pty) = session.pty.as_ref() {
+                pty.redraw();
+            }
         }
-    };
-    if let Some(group) = group {
-        // SAFETY: kill only sends a signal.
-        unsafe { libc::kill(-group, libc::SIGWINCH) };
     }
 }
 
