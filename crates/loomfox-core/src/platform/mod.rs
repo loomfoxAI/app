@@ -76,6 +76,9 @@ pub fn executable_names(command: &str) -> Vec<String> {
     sys::executable_names(command)
 }
 
+/// What separates the folders of a `PATH` value.
+pub const PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
+
 /// The command's own file name in a bin folder: `loomfox`; `loomfox.exe` on Windows.
 pub fn exe_name(name: &str) -> String {
     format!("{name}{}", std::env::consts::EXE_SUFFIX)

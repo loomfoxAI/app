@@ -242,7 +242,7 @@ fn agent_path() -> String {
     if let Ok(stubs) = std::env::var("LOOMFOX_AGENT_PATH")
         && !stubs.is_empty()
     {
-        path = format!("{stubs}:{path}");
+        path = format!("{stubs}{}{path}", loomfox_core::platform::PATH_SEPARATOR);
     }
     path
 }

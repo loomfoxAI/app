@@ -356,7 +356,7 @@ fn installed(global: &Global) -> Result<Out> {
     if let Ok(stubs) = std::env::var("LOOMFOX_AGENT_PATH")
         && !stubs.is_empty()
     {
-        path = format!("{stubs}:{path}");
+        path = format!("{stubs}{}{path}", loomfox_core::platform::PATH_SEPARATOR);
     }
     let found = catalog::detect(&agents, &path);
     let mut text = String::new();

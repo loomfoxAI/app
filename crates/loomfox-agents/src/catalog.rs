@@ -232,6 +232,10 @@ pub fn agents(file: &AgentsFile) -> Vec<AgentSpec> {
 /// The PATH of the user's login shell, the one agent tabs start through. Shell startup files
 /// can print (conda's `(base)`, banners), so the value is read between markers.
 pub fn login_path() -> Option<String> {
+    // Windows has no login shell: programs get the user's PATH as this process has it.
+    if cfg!(windows) {
+        return std::env::var("PATH").ok();
+    }
     let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
     let output =
         Command::new(shell).args(["-lc", "printf '__LOOMFOX_PATH__%s__LOOMFOX_PATH__' \"$PATH\""]).output().ok()?;

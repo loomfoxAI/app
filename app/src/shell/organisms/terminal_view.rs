@@ -193,9 +193,10 @@ impl TerminalView {
         mono: SharedString,
         cx: &mut Context<Self>,
     ) -> Self {
+        let (program, args) = crate::host::launch::script_command(script);
         let spec = loomfox_term::SpawnSpec {
-            program: crate::host::launch::shell(),
-            args: vec!["-lc".into(), script],
+            program,
+            args,
             cwd,
             env,
             title: None,
