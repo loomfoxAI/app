@@ -48,6 +48,8 @@ pub struct CompanyView {
     pub workflows: Vec<loomfox_core::workflow::Workflow>,
     /// Each workflow's runs, newest first, by its id.
     pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
+    /// What arrived for you, by unread key (see [`loomfox_core::unread`]).
+    pub arrivals: std::collections::BTreeMap<String, Vec<u64>>,
 }
 
 /// Whose run a session is and what it is on.
@@ -346,6 +348,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     // A company made before Channels recorded its goal's channel; make it now (once).
     let _ = loomfox_core::channel::ensure_first(&company.path);
     let channels = loomfox_core::channel::list(&company.path);
+    let arrivals = loomfox_core::unread::arrivals(&company);
     let all = company.foxes();
     let lines = loomfox_core::org::lines(&all);
     let profiles: Vec<FoxView> = all
@@ -498,6 +501,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         projects,
         rows,
         channels,
+        arrivals,
         origins,
         runs,
         workflow_runs: loomfox_core::workflow::list(&company_path)

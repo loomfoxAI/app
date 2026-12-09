@@ -43,6 +43,7 @@ pub mod setup;
 pub mod skills;
 pub mod task;
 pub mod time;
+pub mod unread;
 pub mod usage;
 pub mod worker;
 pub mod workflow;

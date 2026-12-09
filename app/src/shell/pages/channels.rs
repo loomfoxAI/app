@@ -393,11 +393,15 @@ impl Shell {
             .map(|(ix, item)| {
                 let selected = matches!(&page, Page::Channel(name) if *name == item.name);
                 let name = item.name.clone();
+                let unread = self.unread(company, &loomfox_core::unread::channel_key(&item.name));
                 probed(
                     format!("co-channel-{}", item.name),
                     div()
                         .id(("co-channel", ix))
                         .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .px_2()
                         .py_1()
                         .rounded_md()
@@ -406,7 +410,8 @@ impl Shell {
                         .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
                         .when(!selected, |this| this.text_color(theme.muted_foreground))
                         .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
-                        .child(format!("# {}", item.name))
+                        .child(div().flex_1().min_w_0().truncate().when(unread > 0, |this| this.text_color(theme.foreground)).child(format!("# {}", item.name)))
+                        .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-ch-{}", item.name)))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_channel(&name, cx))),
                 )
             })
@@ -895,8 +900,9 @@ impl Shell {
     }
 
     /// The Direct section's row for your notes.
-    pub(in crate::shell) fn notes_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::shell) fn notes_row(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.co.page == Page::Notes;
+        let unread = self.unread(company, loomfox_core::unread::NOTES);
         probed(
             "co-notes",
             div()
@@ -913,7 +919,8 @@ impl Shell {
                 .hover(|this| this.bg(theme.accent))
                 .child(self.user_avatar(18.0, theme))
                 .child(div().truncate().child("You"))
-                .child(div().text_xs().text_color(theme.muted_foreground).child("notes"))
+                .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child("notes"))
+                .children(crate::shell::templates::companies::unread_badge(unread, "co-unread-notes".to_string()))
                 .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
         )
     }

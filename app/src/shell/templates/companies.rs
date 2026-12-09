@@ -426,6 +426,9 @@ impl Shell {
         if let Page::Approval(n) = page {
             self.load_review(n, cx);
         }
+        // What arrived while the page was open, and the page opened, are read.
+        let left = self.co.page.clone();
+        self.mark_read(&[&left, &page]);
         self.co.page = page;
         self.co.error = None;
         self.co.reports_menu = None;
@@ -541,7 +544,7 @@ impl Shell {
                         .child(channels_heading)
                         .children(channels)
                         .child(section("Direct"))
-                        .child(self.notes_row(theme, cx))
+                        .child(self.notes_row(company, theme, cx))
                         .children(self.direct_rows(company, theme, cx))
                         .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
                         .child(section("Company"))
@@ -1312,6 +1315,65 @@ pub(in crate::shell) fn manager_name(company: &CompanyView, fox: &FoxView) -> St
     } else {
         company.profile(&fox.reports_to).map(|manager| manager.name.clone()).unwrap_or_else(|| fox.reports_to.clone())
     }
+}
+
+/// The unread key a page shows, if it shows one (see `loomfox_core::unread`).
+pub(in crate::shell) fn unread_key(page: &Page) -> Option<String> {
+    match page {
+        Page::Channel(name) => Some(loomfox_core::unread::channel_key(name)),
+        Page::Notes => Some(loomfox_core::unread::NOTES.to_string()),
+        Page::Direct(fox) => Some(loomfox_core::unread::direct_key(fox)),
+        _ => None,
+    }
+}
+
+impl Shell {
+    /// How many things under `key` arrived since you last opened it; none for the page you are on.
+    pub(in crate::shell) fn unread(&self, company: &CompanyView, key: &str) -> usize {
+        if self.mode == crate::shell::COMPANIES_MODE && unread_key(&self.co.page).as_deref() == Some(key) {
+            return 0;
+        }
+        let Some(times) = company.arrivals.get(key) else { return 0 };
+        let ui = self.company_ui();
+        loomfox_core::unread::count(times, ui.read.get(key).copied().unwrap_or(ui.read_since))
+    }
+
+    /// For the screenshot checks: each unread count shown, by key, as `[key:n|key:n]`.
+    #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
+    pub(in crate::shell) fn unread_state(&self) -> String {
+        let Some(company) = self.current_company() else { return String::new() };
+        let counts: Vec<String> = company
+            .arrivals
+            .keys()
+            .map(|key| (key, self.unread(company, key)))
+            .filter(|(_, n)| *n > 0)
+            .map(|(key, n)| format!("{key}:{n}"))
+            .collect();
+        format!("[{}]", counts.join("|"))
+    }
+
+    /// `pages`' keys read now, and the company's counting begun if it hadn't.
+    pub(in crate::shell) fn mark_read(&mut self, pages: &[&Page]) {
+        let keys: Vec<String> = pages.iter().filter_map(|page| unread_key(page)).collect();
+        let Some(key) = self.current_company().map(|company| company.path.to_string_lossy().to_string()) else { return };
+        let now = loomfox_core::time::now_secs();
+        let ui = self.projects.state.companies.entry(key).or_default();
+        let before = (ui.read.clone(), ui.read_since);
+        if ui.read_since == 0 {
+            ui.read_since = now;
+        }
+        for key in keys {
+            ui.read.insert(key, now);
+        }
+        if (ui.read.clone(), ui.read_since) != before {
+            self.projects.state.save();
+        }
+    }
+}
+
+/// A row's unread count, or nothing.
+pub(in crate::shell) fn unread_badge(n: usize, probe: String) -> Option<AnyElement> {
+    (n > 0).then(|| crate::shell::pages::onboarding::probed(probe, count_badge(n)))
 }
 
 #[cfg(test)]

@@ -504,6 +504,10 @@ impl Shell {
             self.ensure_tabs(cx);
         }
         self.enforce_budgets(cx);
+        // The page you are on in Companies is read as things arrive; counting begins on the
+        // first load.
+        let page = (self.mode == COMPANIES_MODE).then(|| self.co.page.clone());
+        self.mark_read(&page.iter().collect::<Vec<_>>());
         // A worker's answer lands in messages.jsonl from its own process.
         self.load_channel(cx);
         cx.notify();
@@ -1198,7 +1202,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} {}",
+             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1279,6 +1283,7 @@ impl Shell {
             self.new_co.as_ref().map(|new| new.step),
             self.wf_state(),
             self.mode,
+            self.unread_state(),
             self.install_summary(),
         )
     }

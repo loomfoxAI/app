@@ -192,6 +192,11 @@ pub struct CompanyUi {
     /// Code's bell: on, the flat task list with messages on top; off, each worktree as a card
     /// with its agents.
     pub notify: bool,
+    /// When you last opened each channel, your notes and each Direct conversation (Unix
+    /// seconds), by unread key (see `loomfox_core::unread`).
+    pub read: BTreeMap<String, u64>,
+    /// When unread counting began for this company: what nothing was opened since counts from.
+    pub read_since: u64,
 }
 
 /// A named, foldable heading over some projects in the sidebar (how the app shows a company,

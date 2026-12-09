@@ -27,6 +27,9 @@ impl Shell {
             .chain(company.profiles.iter().filter(|fox| !fox.pending && lead.is_none_or(|lead| lead.id != fox.id)))
             .collect();
         let total = workers.len();
+        // What waits in the folded rows shows on More.
+        let folded: usize =
+            workers.iter().skip(Self::DIRECT_SHOWN).map(|fox| self.unread(company, &loomfox_core::unread::direct_key(&fox.id))).sum();
         let shown = if self.direct.more { total } else { total.min(Self::DIRECT_SHOWN) };
         let mut rows: Vec<AnyElement> = workers
             .into_iter()
@@ -37,6 +40,7 @@ impl Shell {
                 let selected = self.co.page == Page::Direct(fox.id.clone());
                 let id = fox.id.clone();
                 let probe = if is_lead { "co-direct-lead".to_string() } else { format!("co-direct-{ix}") };
+                let unread = self.unread(company, &loomfox_core::unread::direct_key(&fox.id));
                 probed(
                     probe.clone(),
                     div()
@@ -54,6 +58,8 @@ impl Shell {
                         .child(crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 18.0))
                         .child(div().truncate().child(fox.name.clone()))
                         .when(is_lead, |this| this.child(div().text_xs().text_color(theme.muted_foreground).child("workflows")))
+                        .child(div().flex_1())
+                        .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-dm-{}", fox.id)))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_direct(id.clone(), cx))),
                 )
             })
@@ -70,7 +76,11 @@ impl Shell {
                     .text_color(theme.muted_foreground)
                     .cursor_pointer()
                     .hover(|this| this.text_color(theme.foreground))
-                    .child(label)
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(label))
+                    .children(if self.direct.more { None } else { crate::shell::templates::companies::unread_badge(folded, "co-unread-more".to_string()) })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.direct.more = !this.direct.more;
                         cx.notify();
