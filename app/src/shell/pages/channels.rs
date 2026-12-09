@@ -872,7 +872,7 @@ impl Shell {
         cx.notify();
         let job = cx.background_executor().spawn(async move {
             let (program, path) = crate::shell::pages::hire_page::agent_program(&agent.command)?;
-            let runner = loomfox_core::notes_skill::Agent { id: &agent.id, program: &program, path: &path };
+            let runner = loomfox_core::notes_skill::Agent { id: &agent.id, program: &program, path: &path, model: "" };
             loomfox_core::notes_skill::run(&company_path, &globe, &note, &runner, &scratch, crate::shell::pages::hire_page::DRAFT_TIMEOUT)
         });
         cx.spawn(async move |this, cx| {

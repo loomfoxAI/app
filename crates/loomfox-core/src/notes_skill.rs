@@ -77,6 +77,13 @@ pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, Str
     Ok(args)
 }
 
+/// Asks for `model` when one is set; with none the agent's own default runs.
+pub fn with_model(args: &mut Vec<String>, model: &str) {
+    if !model.trim().is_empty() {
+        args.extend(["--model".to_string(), model.trim().to_string()]);
+    }
+}
+
 /// What the agent is asked; the skill's instructions go in as its system prompt. The company
 /// folder isn't where it runs, so it is told where to read.
 pub fn prompt(company: &Path, rest: &str) -> String {
@@ -118,6 +125,8 @@ pub struct Agent<'a> {
     pub id: &'a str,
     pub program: &'a Path,
     pub path: &'a str,
+    /// The model to ask for (`--model`), or empty for the agent's own default.
+    pub model: &'a str,
 }
 
 /// Runs the skill `note` names in a fresh folder under `scratch`, reading `company`, and keeps
@@ -127,7 +136,8 @@ pub fn run(company: &Path, globe: &Path, note: &Post, agent: &Agent, scratch: &P
     let skill = yours(globe).into_iter().find(|skill| skill.name == name).ok_or_else(|| format!("No skill named /{name}"))?;
     let body = std::fs::read_to_string(&skill.path).map_err(|error| format!("/{name}: {error}"))?;
     let canonical = std::fs::canonicalize(company).map_err(|error| format!("{}: {error}", company.display()))?;
-    let args = args(agent.id, &body, &canonical)?;
+    let mut args = args(agent.id, &body, &canonical)?;
+    with_model(&mut args, agent.model);
     let out = crate::hire::run(agent.program, &args, &prompt(&canonical, rest), agent.path, scratch, timeout)?;
     let (text, usd_micros) = read_reply(agent.id, &out)?;
     if text.is_empty() {
@@ -230,7 +240,7 @@ mod tests {
         std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
         let company_view = crate::Company::open(&company).unwrap();
         let note = channel::note_to_self(&company_view, "/summarize-week since Monday", &[]).unwrap().post;
-        let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin" };
+        let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin", model: "" };
         let answer = run(&company, &globe, &note, &agent, &scratch, Duration::from_secs(10)).unwrap();
         assert_eq!((answer.text.as_str(), answer.usd_micros, answer.thread.as_deref()), ("Gift cards shipped.", Some(40_000), Some(note.id.as_str())));
         assert_eq!(answer.by, "skill:summarize-week");
@@ -261,19 +271,19 @@ mod tests {
         std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
         let company_view = crate::Company::open(&company).unwrap();
         let program = stub(&bin, "", 1);
-        let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin" };
+        let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin", model: "" };
         let unknown = channel::note_to_self(&company_view, "/nope hi", &[]).unwrap().post;
         assert_eq!(run(&company, &globe, &unknown, &agent, &scratch, Duration::from_secs(10)).unwrap_err(), "No skill named /nope");
         let failing = channel::note_to_self(&company_view, "/remind", &[]).unwrap().post;
         let error = run(&company, &globe, &failing, &agent, &scratch, Duration::from_secs(10)).unwrap_err();
         assert!(error.contains("not signed in"), "{error}");
         let refused = stub(&bin, r#"{"is_error":true,"result":"Credit balance is too low"}"#, 0);
-        let agent = Agent { id: "claude", program: &refused, path: "/usr/bin:/bin" };
+        let agent = Agent { id: "claude", program: &refused, path: "/usr/bin:/bin", model: "" };
         assert_eq!(run(&company, &globe, &failing, &agent, &scratch, Duration::from_secs(10)).unwrap_err(), "Credit balance is too low");
         assert_eq!(channel::posts(&channel::notes(&company)).len(), 2, "only the two notes");
         assert!(args("gemini", "x", &company).is_err());
         // Codex is refused before it runs: no note kept, nothing started.
-        let codex = Agent { id: "codex", program: &program, path: "/usr/bin:/bin" };
+        let codex = Agent { id: "codex", program: &program, path: "/usr/bin:/bin", model: "" };
         std::fs::remove_file(bin.join("claude.args")).ok();
         assert_eq!(run(&company, &globe, &failing, &codex, &scratch, Duration::from_secs(10)).unwrap_err(), CODEX_LATER);
         assert!(!bin.join("claude.args").exists());

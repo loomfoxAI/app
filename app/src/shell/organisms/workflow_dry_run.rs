@@ -30,6 +30,7 @@ pub(in crate::shell) struct Lead {
     pub name: String,
     pub agent: String,
     pub command: String,
+    pub model: String,
 }
 
 impl Shell {
@@ -38,7 +39,7 @@ impl Shell {
         let lead = crate::shell::organisms::workflow_chat::lead_of(company).ok_or("A dry run is done by your lead worker. Hire one first.")?;
         let agent = if lead.agent.is_empty() { "claude".to_string() } else { lead.agent.clone() };
         let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", lead.name))?;
-        Ok(Lead { name: lead.name.clone(), agent, command: spec.command.clone() })
+        Ok(Lead { name: lead.name.clone(), agent, command: spec.command.clone(), model: loomfox_core::worker::model(&company.path, &lead.id) })
     }
 
     /// Dry run: the draft as it stands (saved or not) to the lead, off the UI thread.
@@ -70,10 +71,10 @@ impl Shell {
         let seq = self.wf.dry_seq;
         self.wf.dry = Some(Dry::Running(lead.name.clone()));
         cx.notify();
-        let (agent, command, who) = (lead.agent, lead.command, lead.name);
+        let (agent, command, who, model) = (lead.agent, lead.command, lead.name, lead.model);
         let job = cx.background_executor().spawn(async move {
             let (program, path) = crate::shell::pages::hire_page::agent_program(&command)?;
-            let runner = loomfox_core::notes_skill::Agent { id: &agent, program: &program, path: &path };
+            let runner = loomfox_core::notes_skill::Agent { id: &agent, program: &program, path: &path, model: &model };
             workflow::dry_run(&company_path, &draft, &offer, &runner, &scratch, crate::shell::pages::hire_page::DRAFT_TIMEOUT)
         });
         cx.spawn_in(window, async move |this, cx| {

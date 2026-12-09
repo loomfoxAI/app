@@ -565,7 +565,9 @@ pub fn dry_run(
         return Err("there are no steps yet".into());
     }
     let canonical = std::fs::canonicalize(company).map_err(|error| format!("{}: {error}", company.display()))?;
-    let args = dry_run_args(agent.id, &canonical)?;
+    // The lead's own model: a dry run reads many files, and the default can be the dearest.
+    let mut args = dry_run_args(agent.id, &canonical)?;
+    crate::notes_skill::with_model(&mut args, agent.model);
     let out = crate::hire::run(agent.program, &args, &dry_run_prompt(workflow, &canonical, offer), agent.path, scratch, timeout)?;
     let (text, usd_micros) = crate::notes_skill::read_reply(agent.id, &out)?;
     let (steps, notes) = parse_dry_run(&text, workflow.steps.len())?;
@@ -747,11 +749,12 @@ mod tests {
         let reply = r#"{"type":"result","is_error":false,"result":"{\"steps\":[\"a\",\"b\",\"c\"],\"notes\":\"n\"}","total_cost_usd":0.03}"#;
         std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\ncat > /dev/null\nprintf '%s' '{reply}'\n")).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let agent = crate::notes_skill::Agent { id: "claude", program: &program, path: "/usr/bin:/bin" };
+        let agent = crate::notes_skill::Agent { id: "claude", program: &program, path: "/usr/bin:/bin", model: "haiku" };
         let report = dry_run(&company, &weekly(), &offer(), &agent, &scratch, std::time::Duration::from_secs(10)).unwrap();
         assert_eq!(report, DryRun { steps: vec!["a".into(), "b".into(), "c".into()], notes: "n".into(), usd_micros: Some(30_000) });
         let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();
         assert!(args.contains("--setting-sources\n\n") && args.contains("--tools\nRead,Grep,Glob\n"), "{args}");
+        assert!(args.ends_with("--model\nhaiku\n"), "the lead's model: {args}");
         assert_eq!(std::fs::read_dir(&company).unwrap().count(), 0, "nothing written in the company");
         let codex = crate::notes_skill::Agent { id: "codex", ..agent };
         std::fs::remove_file(bin.join("claude.args")).unwrap();
