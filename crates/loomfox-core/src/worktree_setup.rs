@@ -9,7 +9,6 @@
 //! a symbolic link, never over a file already there, and only ones git ignores, so a secret
 //! can't end up in a commit.
 
-use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 use crate::{Project, fox, git};
@@ -170,43 +169,143 @@ fn copy_one(repo: &Path, dir: &Path, entry: &str) -> Copy {
         Ok(entry) => entry,
         Err(why) => return Copy::Refused(why),
     };
-    let from = match source(repo, &entry) {
-        Ok(Some(from)) => from,
+    // Read and written through handles opened one folder at a time without following links
+    // ([`held`]), so a link swapped in after any look at the paths can't redirect either side.
+    let (bytes, mode) = match held::read(repo, &entry) {
+        Ok(Some(found)) => found,
         Ok(None) => return Copy::Missing,
         Err(why) => return Copy::Refused(why),
     };
-    if let Err(why) = no_links(dir, &entry, true) {
-        return Copy::Refused(why);
-    }
     if !git::ignored(dir, &entry) {
         return Copy::NotIgnored;
     }
-    let to = dir.join(&entry);
-    if std::fs::symlink_metadata(&to).is_ok() {
-        return Copy::Exists;
+    match held::create(dir, &entry, mode, &bytes) {
+        Ok(true) => Copy::Copied,
+        Ok(false) => Copy::Exists,
+        Err(why) => Copy::Refused(why),
     }
-    if let Some(parent) = to.parent()
-        && let Err(error) = std::fs::create_dir_all(parent)
-    {
-        return Copy::Refused(error.to_string());
+}
+
+/// Files read and made under a root folder through file handles: each folder on the way is
+/// opened relative to the one before it and never through a symbolic link (`openat` with
+/// `O_NOFOLLOW`), and the file itself is checked on the handle that is read or written. Nothing
+/// can lead outside the root, however the paths change meanwhile.
+#[cfg(unix)]
+mod held {
+    use std::ffi::CString;
+    use std::io::{Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Component, Path};
+
+    const LINK: &str = "a symbolic link is on the way";
+
+    fn open_at(dir: &OwnedFd, name: &std::ffi::OsStr, flags: libc::c_int, mode: libc::c_uint) -> std::io::Result<OwnedFd> {
+        let name = CString::new(name.as_bytes()).map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: openat with a descriptor we own and a NUL-terminated name; the result is
+        // checked before it is wrapped.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC, mode) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: a fresh descriptor nothing else owns.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
-    let Ok(bytes) = std::fs::read(&from) else { return Copy::Refused(format!("{entry}: couldn't read it.")) };
-    let mode = {
+
+    fn open_root(root: &Path) -> std::io::Result<OwnedFd> {
+        std::fs::File::open(root).map(OwnedFd::from)
+    }
+
+    fn parts(entry: &str) -> Vec<&std::ffi::OsStr> {
+        Path::new(entry)
+            .components()
+            .filter_map(|part| match part {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn is_link(error: &std::io::Error) -> bool {
+        matches!(error.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR))
+    }
+
+    /// The file `entry` under `root` and its permission bits: None when it isn't there.
+    pub fn read(root: &Path, entry: &str) -> Result<Option<(Vec<u8>, u32)>, String> {
+        let parts = parts(entry);
+        let Some((name, folders)) = parts.split_last() else { return Err(format!("{entry}: not a file.")) };
+        let mut dir = open_root(root).map_err(|error| error.to_string())?;
+        for folder in folders {
+            dir = match open_at(&dir, folder, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0) {
+                Ok(next) => next,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) if is_link(&error) => return Err(format!("{entry}: {LINK}.")),
+                Err(error) => return Err(format!("{entry}: {error}")),
+            };
+        }
+        // O_NONBLOCK: a pipe put there can't hold the copy up.
+        let file = match open_at(&dir, name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK, 0) {
+            Ok(file) => std::fs::File::from(file),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(format!("{entry}: {LINK}.")),
+            Err(error) => return Err(format!("{entry}: {error}")),
+        };
+        let meta = file.metadata().map_err(|error| error.to_string())?;
+        if !meta.file_type().is_file() {
+            return Err(format!("{entry}: not a regular file."));
+        }
+        let mut bytes = Vec::new();
+        (&file).read_to_end(&mut bytes).map_err(|error| format!("{entry}: {error}"))?;
         use std::os::unix::fs::PermissionsExt;
-        std::fs::symlink_metadata(&from).map(|meta| meta.permissions().mode() & 0o777).unwrap_or(0o600)
-    };
-    // `create_new` never follows a link put there in the meantime, and never overwrites.
-    let made = {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&to)
-    };
-    match made {
-        Ok(mut file) => match file.write_all(&bytes) {
-            Ok(()) => Copy::Copied,
-            Err(error) => Copy::Refused(error.to_string()),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Copy::Exists,
-        Err(error) => Copy::Refused(error.to_string()),
+        Ok(Some((bytes, meta.permissions().mode() & 0o777)))
+    }
+
+    /// Makes `entry` under `root` with `bytes`, its folders too. False when it was already
+    /// there (never overwritten).
+    pub fn create(root: &Path, entry: &str, mode: u32, bytes: &[u8]) -> Result<bool, String> {
+        let parts = parts(entry);
+        let Some((name, folders)) = parts.split_last() else { return Err(format!("{entry}: not a file.")) };
+        let mut dir = open_root(root).map_err(|error| error.to_string())?;
+        for folder in folders {
+            let c = CString::new(folder.as_bytes()).map_err(|_| format!("{entry}: a bad name."))?;
+            // SAFETY: mkdirat with a descriptor we own and a NUL-terminated name.
+            if unsafe { libc::mkdirat(dir.as_raw_fd(), c.as_ptr(), 0o755) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(format!("{entry}: {error}"));
+                }
+            }
+            dir = match open_at(&dir, folder, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW, 0) {
+                Ok(next) => next,
+                Err(error) if is_link(&error) => return Err(format!("{entry}: {LINK}.")),
+                Err(error) => return Err(format!("{entry}: {error}")),
+            };
+        }
+        let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+        let file = match open_at(&dir, name, flags, mode as libc::c_uint) {
+            Ok(file) => std::fs::File::from(file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(format!("{entry}: {LINK}.")),
+            Err(error) => return Err(format!("{entry}: {error}")),
+        };
+        (&file).write_all(bytes).map_err(|error| format!("{entry}: {error}"))?;
+        Ok(true)
+    }
+}
+
+/// Elsewhere nothing is copied until the same guarantees are written for that system.
+#[cfg(not(unix))]
+mod held {
+    use std::path::Path;
+
+    const UNSUPPORTED: &str = "copying isn't available on this system yet";
+
+    pub fn read(_root: &Path, entry: &str) -> Result<Option<(Vec<u8>, u32)>, String> {
+        Err(format!("{entry}: {UNSUPPORTED}."))
+    }
+
+    pub fn create(_root: &Path, entry: &str, _mode: u32, _bytes: &[u8]) -> Result<bool, String> {
+        Err(format!("{entry}: {UNSUPPORTED}."))
     }
 }
 
@@ -399,7 +498,35 @@ mod tests {
         std::fs::remove_file(repo.join("secrets")).unwrap();
         std::fs::create_dir_all(repo.join("secrets")).unwrap();
         std::fs::write(repo.join("secrets/.env"), "in repo\n").unwrap();
-        assert!(matches!(copy_into(&project, &work)[0].1, Copy::Refused(_)));
+        // git won't look past the link, and the handle walk refuses it: either way not copied.
+        assert_ne!(copy_into(&project, &work)[0].1, Copy::Copied);
         assert_eq!(std::fs::read_to_string(outside.join(".env")).unwrap(), "outside\n");
+    }
+
+    #[test]
+    fn handles_never_lead_outside_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("root"), dir.path().join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        // A folder on the way swapped for a link out of the root, as if after any check.
+        std::os::unix::fs::symlink(&outside, root.join("config")).unwrap();
+        assert!(held::create(&root, "config/.env", 0o600, b"x").unwrap_err().contains("symbolic link"));
+        assert!(!outside.join(".env").exists());
+        // The file itself a link: not written through, not read through.
+        std::fs::write(outside.join("target"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.join("target"), root.join(".env")).unwrap();
+        assert_eq!(held::create(&root, ".env", 0o600, b"x"), Ok(false));
+        assert_eq!(std::fs::read_to_string(outside.join("target")).unwrap(), "secret");
+        assert!(held::read(&root, ".env").unwrap_err().contains("symbolic link"));
+        assert!(held::read(&root, "config/target").unwrap_err().contains("symbolic link"));
+        // Plain files and new folders work.
+        assert_eq!(held::create(&root, "a/b/.env", 0o640, b"ok"), Ok(true));
+        assert_eq!(held::read(&root, "a/b/.env").unwrap(), Some((b"ok".to_vec(), 0o640)));
+        assert_eq!(held::read(&root, "a/missing/.env").unwrap(), None);
+        // A pipe isn't a file, and doesn't hold the read up.
+        let fifo = std::ffi::CString::new(root.join("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(held::read(&root, "pipe").unwrap_err().contains("not a regular file"));
     }
 }
