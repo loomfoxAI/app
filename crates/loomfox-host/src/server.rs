@@ -365,14 +365,15 @@ fn pump(state: &Shared, id: u64, mut output: File) {
         let over = session.ring.len().saturating_sub(RING);
         session.ring.drain(..over);
         session.watchers.retain(|(_, watcher)| watcher.send(Frame::new(kind::OUTPUT, id, bytes.to_vec())).is_ok());
-        // Claude Code's first-run trust prompt comes before any hook can say so: the session
-        // shows as Needs you. Loomfox never answers it.
+        // Claude Code's and Codex's first-run trust prompts come before any hook can say so:
+        // the session shows as Needs you. Loomfox never answers them.
         let file = session.info.meta["session"].as_str().map(PathBuf::from);
-        if !session.trust_asked && file.is_some() && asks_trust(session.ring.make_contiguous()) {
+        let asked = if session.trust_asked || file.is_none() { None } else { asks_trust(session.ring.make_contiguous()) };
+        if let Some(detail) = asked {
             session.trust_asked = true;
             drop(state);
             if let Some(path) = file {
-                let detail = Some(TRUST_DETAIL.to_string());
+                let detail = Some(detail.to_string());
                 let status = SessionEvent::Status { status: loomfox_agents::SessionStatus::NeedsYou, detail };
                 let _ = loomfox_agents::session::append(&path, status);
             }
@@ -382,10 +383,13 @@ fn pump(state: &Shared, id: u64, mut output: File) {
 
 /// What a session at Claude Code's trust prompt says it needs.
 pub const TRUST_DETAIL: &str = "Claude Code asks you to trust this folder once";
+/// What a session at Codex's trust prompt says it needs. Answering it writes ~/.codex.
+pub const CODEX_TRUST_DETAIL: &str = "Codex asks you to trust this folder once";
 
-/// Whether `output` (a terminal's raw output) shows Claude Code's workspace trust prompt. Escape
-/// sequences and spacing are dropped first: the screen is drawn with cursor moves between words.
-pub fn asks_trust(output: &[u8]) -> bool {
+/// Which agent's workspace trust prompt `output` (a terminal's raw output) shows, as what the
+/// session needs. Escape sequences and spacing are dropped first: the screen is drawn with
+/// cursor moves between words.
+pub fn asks_trust(output: &[u8]) -> Option<&'static str> {
     let mut text = String::with_capacity(output.len());
     let mut chars = String::from_utf8_lossy(output).into_owned();
     chars.retain(|c| c != '\r');
@@ -416,7 +420,13 @@ pub fn asks_trust(output: &[u8]) -> bool {
             text.push(c);
         }
     }
-    text.contains("Yes,Itrustthisfolder")
+    if text.contains("Yes,Itrustthisfolder") {
+        Some(TRUST_DETAIL)
+    } else if text.contains("Trustthisfolder?") && text.contains("Trustandcontinue") {
+        Some(CODEX_TRUST_DETAIL)
+    } else {
+        None
+    }
 }
 
 /// Waits for the program to exit, then records it: in the session, to the watching apps, and
@@ -528,14 +538,22 @@ fn attach(state: &Shared, client: u64, sender: &Sender<Frame>, id: u64) {
 
 #[cfg(test)]
 mod trust_tests {
-    use super::asks_trust;
+    use super::{CODEX_TRUST_DETAIL, TRUST_DETAIL, asks_trust};
 
     #[test]
     fn claude_codes_trust_prompt_is_seen_through_its_drawing() {
         // Drawn with colours and cursor moves between the words, the way Claude Code draws it.
         let drawn = "\x1b[2J\x1b[1;1H Quick safety check\r\n \x1b[36m❯\x1b[39m No, exit\r\n   \x1b[1mYes,\x1b[1CI\x1b[1Ctrust\x1b[1Cthis\x1b[22m folder and its repository\r\n\x1b]0;claude\x07";
-        assert!(asks_trust(drawn.as_bytes()));
-        assert!(!asks_trust(b"I trust this folder, said nobody\r\n"));
-        assert!(!asks_trust("\x1b[1mWelcome to Claude Code\x1b[22m".as_bytes()));
+        assert_eq!(asks_trust(drawn.as_bytes()), Some(TRUST_DETAIL));
+        assert_eq!(asks_trust(b"I trust this folder, said nobody\r\n"), None);
+        assert_eq!(asks_trust("\x1b[1mWelcome to Claude Code\x1b[22m".as_bytes()), None);
+    }
+
+    #[test]
+    fn codexs_trust_prompt_is_seen_too() {
+        // As Codex 0.174 draws it.
+        let drawn = "\x1b[2J  Folder access\r\n  /tmp/repo\r\n  \x1b[1mTrust this folder?\x1b[22m Codex can read, edit, and run files here.\r\n  Your trust decision will be saved.\r\n\x1b[36m›\x1b[39m 1. Trust\x1b[1Cand\x1b[1Ccontinue\r\n  2. Back to Agent Command Center\r\n  enter continue · esc back · ⌃c quit\r\n";
+        assert_eq!(asks_trust(drawn.as_bytes()), Some(CODEX_TRUST_DETAIL));
+        assert_eq!(asks_trust(b"Should I trust this folder? I said trust and continue.\r\n"), None);
     }
 }

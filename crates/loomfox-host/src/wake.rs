@@ -37,10 +37,11 @@ pub fn shows_choice(screen: &str) -> bool {
     let lines: Vec<&str> = screen.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
     let bottom = &lines[lines.len().saturating_sub(14)..];
     let numbered = |line: &str| {
-        let rest = line.trim_start_matches(['❯', '>', ' ']);
+        let rest = line.trim_start_matches(['❯', '›', '>', ' ']);
         rest.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
     };
-    let picked = bottom.iter().any(|line| (line.starts_with('❯') || line.starts_with('>')) && numbered(line));
+    // Claude Code marks the picked option with ❯, Codex with ›.
+    let picked = bottom.iter().any(|line| line.starts_with(['❯', '›', '>']) && numbered(line));
     let options = bottom.iter().filter(|line| numbered(line)).count() >= 2;
     let confirm = bottom.iter().any(|line| line.contains("Enter to confirm"));
     let asks = bottom.iter().any(|line| line.contains("Do you want"));
@@ -429,6 +430,9 @@ mod tests {
         let answer = "⏺ Next steps:\n  1. Add the line\n  2. Commit it\n\n────\n❯ \n────\n  ⏵⏵ auto mode on\n";
         assert!(!shows_choice(answer));
         assert!(!shows_choice(""));
+        // Codex's dialogs.
+        assert!(shows_choice("  Trust this folder?\n› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back\n"));
+        assert!(!shows_choice("• Done: added the line.\n\n› Ask Codex to do anything\n  gpt-6-luna · 100% left\n"));
     }
 
     /// A dialog on screen: the mail waits and the session is Needs you; back at the prompt, it goes in.
