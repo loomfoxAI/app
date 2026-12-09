@@ -1,4 +1,9 @@
 //! Windows: a ConPTY through `portable-pty` (MIT, from WezTerm), whose reader blocks.
+//!
+//! portable-pty makes the console with PSEUDOCONSOLE_INHERIT_CURSOR: ConPTY first asks where
+//! the cursor is (`ESC[6n`) and holds the program until it hears back. A session started with
+//! no app watching would wait forever, so the host answers that one question itself (a fresh
+//! screen's cursor is at 1;1) and takes it out of the output, so no app answers it again.
 
 use std::io::{self, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -51,7 +56,8 @@ impl Pty {
     }
 
     pub fn output(&self) -> io::Result<Box<dyn Read + Send>> {
-        self.master.try_clone_reader().map_err(other)
+        let inner = self.master.try_clone_reader().map_err(other)?;
+        Ok(Box::new(Output { inner, input: self.writer.try_clone()?, answered: false }))
     }
 
     pub fn input(&self) -> io::Result<Input> {
@@ -72,6 +78,34 @@ impl Pty {
 
     /// ConPTY redraws on a resize; there is no signal to send.
     pub fn redraw(&self) {}
+}
+
+/// ConPTY's cursor question, asked once as the console starts.
+const ASK_CURSOR: &[u8] = b"\x1b[6n";
+const CURSOR_AT_START: &[u8] = b"\x1b[1;1R";
+
+/// The program's output, with ConPTY's opening cursor question answered and removed.
+struct Output {
+    inner: Box<dyn Read + Send>,
+    input: Input,
+    answered: bool,
+}
+
+impl Read for Output {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buffer)?;
+        if self.answered || n == 0 {
+            return Ok(n);
+        }
+        // The question is the console's first output, in one write.
+        self.answered = true;
+        let Some(at) = buffer[..n].windows(ASK_CURSOR.len()).position(|window| window == ASK_CURSOR) else {
+            return Ok(n);
+        };
+        self.input.write_all(CURSOR_AT_START)?;
+        buffer.copy_within(at + ASK_CURSOR.len()..n, at);
+        Ok(n - ASK_CURSOR.len())
+    }
 }
 
 /// ConPTY's input pipe can be taken only once: writers share it.
@@ -122,5 +156,48 @@ impl Exit {
     pub fn wait(mut self) -> Option<i32> {
         // Windows has no signals: every exit has a code (a killed program's is 1).
         self.child.wait().ok().map(|status| status.exit_code() as i32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+
+    use crate::{GridSize, HostPty, SpawnSpec};
+
+    /// Nobody watches this console, as when `loomfox agent launch` starts a session with no
+    /// app open: the program still runs, prints and exits.
+    #[test]
+    fn a_program_runs_with_no_terminal_answering_for_it() {
+        let spec = SpawnSpec {
+            program: "cmd.exe".into(),
+            args: vec!["/c".into(), "echo loomfox-alone".into()],
+            cwd: std::env::temp_dir(),
+            ..Default::default()
+        };
+        let mut pty = HostPty::spawn(&spec, GridSize::default()).unwrap();
+        let mut output = pty.output().unwrap();
+        let exit = pty.take_exit().unwrap();
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(exit.wait()));
+        let reader = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < deadline && !String::from_utf8_lossy(&seen).contains("loomfox-alone") {
+                match output.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => seen.extend_from_slice(&chunk[..n]),
+                }
+            }
+            seen
+        });
+        let code = done.recv_timeout(Duration::from_secs(20)).expect("the program never exited");
+        assert_eq!(code, Some(0));
+        drop(pty);
+        let seen = String::from_utf8_lossy(&reader.join().unwrap()).into_owned();
+        assert!(seen.contains("loomfox-alone"), "{seen:?}");
+        assert!(!seen.contains("\x1b[6n"), "the cursor question reached the screen: {seen:?}");
     }
 }

@@ -220,10 +220,22 @@ mod tests {
         ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
     };
 
-    /// `path`'s access list as SDDL.
-    fn dacl_of(path: &Path) -> String {
+    /// What `path`'s access list says: whether it is protected from inheritance, and each
+    /// entry's type, flags, access mask and SID bytes. Also the list as SDDL, for messages.
+    struct Dacl {
+        protected: bool,
+        entries: Vec<(u8, u8, u32, Vec<u8>)>,
+        sddl: String,
+    }
+
+    fn dacl_of(path: &Path) -> Dacl {
+        use windows_sys::Win32::Security::{
+            ACCESS_ALLOWED_ACE, ACE_HEADER, AclSizeInformation, GetAce, GetAclInformation, GetSecurityDescriptorControl,
+            SE_DACL_PROTECTED, ACL_SIZE_INFORMATION,
+        };
         let name = wide(path);
         let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+        let mut dacl: *mut ACL = ptr::null_mut();
         let error = unsafe {
             GetNamedSecurityInfoW(
                 name.as_ptr(),
@@ -231,12 +243,30 @@ mod tests {
                 DACL_SECURITY_INFORMATION,
                 ptr::null_mut(),
                 ptr::null_mut(),
-                ptr::null_mut(),
+                &mut dacl,
                 ptr::null_mut(),
                 &mut descriptor,
             )
         };
         assert_eq!(error, ERROR_SUCCESS);
+        let (mut control, mut revision) = (0u16, 0u32);
+        assert_ne!(unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) }, 0);
+        let mut size: ACL_SIZE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            GetAclInformation(dacl, (&mut size as *mut ACL_SIZE_INFORMATION).cast(), size_of::<ACL_SIZE_INFORMATION>() as u32, AclSizeInformation)
+        };
+        assert_ne!(ok, 0);
+        let mut entries = Vec::new();
+        for index in 0..size.AceCount {
+            let mut ace: *mut c_void = ptr::null_mut();
+            assert_ne!(unsafe { GetAce(dacl, index, &mut ace) }, 0);
+            let header = unsafe { &*ace.cast::<ACE_HEADER>() };
+            // Every entry here is ACCESS_ALLOWED (type 0) or would fail the type check below.
+            let allowed = unsafe { &*ace.cast::<ACCESS_ALLOWED_ACE>() };
+            let sid = (&allowed.SidStart as *const u32).cast_mut().cast::<c_void>();
+            let sid = unsafe { std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec() };
+            entries.push((header.AceType, header.AceFlags, allowed.Mask, sid));
+        }
         let mut text: *mut u16 = ptr::null_mut();
         let ok = unsafe {
             ConvertSecurityDescriptorToStringSecurityDescriptorW(
@@ -248,12 +278,12 @@ mod tests {
             )
         };
         assert_ne!(ok, 0);
-        let out = unsafe { wide_to_string(text) };
+        let sddl = unsafe { wide_to_string(text) };
         unsafe {
             LocalFree(text.cast());
             LocalFree(descriptor);
         }
-        out
+        Dacl { protected: control & SE_DACL_PROTECTED != 0, entries, sddl }
     }
 
     fn sid(text: &str) -> Vec<u8> {
@@ -270,14 +300,22 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("host");
         prepare_dir(&dir).unwrap();
-        let ours = format!("D:P(A;OICI;FA;;;{})", current_user_string().unwrap());
-        assert_eq!(dacl_of(&dir), ours);
-        // The socket inherits the folder's one entry, and nothing else.
+        // One entry, allowing this user everything, inherited by what is made inside; nothing
+        // inherited from the parent folder.
+        const ALLOWED: u8 = 0; // ACCESS_ALLOWED_ACE_TYPE
+        const INHERITED_BY_CHILDREN: u8 = 0x1 | 0x2; // OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE
+        const FILE_ALL_ACCESS: u32 = 0x001F_01FF;
+        let ours = current_user().unwrap();
+        let folder = dacl_of(&dir);
+        assert!(folder.protected, "{}", folder.sddl);
+        assert_eq!(folder.entries, [(ALLOWED, INHERITED_BY_CHILDREN, FILE_ALL_ACCESS, ours.clone())], "{}", folder.sddl);
+        // The socket inherits that one entry, and nothing else.
         let socket = dir.join("host.sock");
         let _listener = listen(&socket, || Ok(())).unwrap();
         let inherited = dacl_of(&socket);
-        assert!(inherited.contains(&current_user_string().unwrap()), "{inherited}");
-        assert_eq!(inherited.matches("(A;").count(), 1, "{inherited}");
+        assert_eq!(inherited.entries.len(), 1, "{}", inherited.sddl);
+        let (kind, _, mask, sid) = &inherited.entries[0];
+        assert_eq!((*kind, *mask, sid), (ALLOWED, FILE_ALL_ACCESS, &ours), "{}", inherited.sddl);
         // A file where the folder should be is refused.
         let file = tmp.path().join("file");
         std::fs::write(&file, "").unwrap();
