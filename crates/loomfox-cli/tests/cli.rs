@@ -1063,6 +1063,33 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
 /// project,local --strict-mcp-config`, with your permission mode carried over; with
 /// `use_user_setup = true` none of those.
 #[test]
+fn a_launch_naming_no_agent_starts_the_workers_own() {
+    let env = Env::new();
+    env.booking();
+    env.stub("claude", r#"echo claude > "$LOOMFOX_SESSION.agent"; exec sleep 60"#);
+    env.stub("codex", r#"echo codex > "$LOOMFOX_SESSION.agent"; exec sleep 60"#);
+    let started = |worker: &str| -> String {
+        let launched = env.json(&["agent", "launch", "--project", "booking", "--worker", worker]);
+        let file = format!("{}.agent", launched["session_file"].as_str().unwrap());
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                return text.trim().to_string();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("no agent started: {file}");
+    };
+    assert_eq!(started("ren"), "claude", "a worker with no agent of its own runs Claude Code");
+    let fox = env.company().join("foxes/ren/fox.toml");
+    let text = std::fs::read_to_string(&fox).unwrap();
+    std::fs::write(&fox, format!("agent = \"codex\"\n{text}")).unwrap();
+    assert_eq!(started("ren"), "codex", "a Codex worker runs Codex");
+    // Named, the agent wins.
+    let launched = env.json(&["agent", "launch", "--project", "booking", "--worker", "ren", "--agent", "claude"]);
+    assert_eq!(launched["agent"], "claude", "{launched}");
+}
+
+#[test]
 fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
     let env = Env::new();
     env.booking();

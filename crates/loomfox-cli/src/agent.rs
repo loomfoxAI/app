@@ -407,16 +407,19 @@ pub fn launch_agent(
         None if project.kind == ProjectKind::Code => project.repo().ok_or("The project has no repository.")?,
         None => project.work_dir(),
     };
-    let agent_id =
-        agent.or_else(|| task.as_ref().and_then(|item| item.agent.clone())).unwrap_or_else(|| "claude".into());
+    let fox = fox.or_else(|| task.as_ref().and_then(|item| item.fox.clone()));
+    let found = fox.as_deref().map(|fox| here.assignable(fox)).transpose()?;
+    // Not named: the task's agent, then the worker's own (a Codex worker runs Codex), then Claude.
+    let agent_id = agent
+        .or_else(|| task.as_ref().and_then(|item| item.agent.clone()))
+        .or_else(|| found.as_ref().map(|found| found.agent.trim().to_string()).filter(|agent| !agent.is_empty()))
+        .unwrap_or_else(|| "claude".into());
     let mut spec = here
         .agents()
         .into_iter()
         .find(|spec| spec.id == agent_id)
         .ok_or_else(|| Fail::from(format!("No agent \"{agent_id}\"; see `loomfox agent installed`.")))?;
-    let fox = fox.or_else(|| task.as_ref().and_then(|item| item.fox.clone()));
-    if let Some(fox) = &fox {
-        let found = here.assignable(fox)?;
+    if let Some(found) = &found {
         if let Some(refusal) = loomfox_core::usage::launch_refusal(&here.company.path, &found.id) {
             return Err(refusal.into());
         }

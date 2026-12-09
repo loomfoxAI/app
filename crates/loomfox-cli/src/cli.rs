@@ -570,7 +570,7 @@ pub enum AgentCommand {
         task: Option<String>,
         #[arg(long)]
         project: String,
-        /// A catalog id. Default: the task's agent, else claude.
+        /// A catalog id. Default: the task's agent, else the worker's own, else claude.
         #[arg(long)]
         agent: Option<String>,
         /// Run as this worker (an id). Default: the task's worker.
