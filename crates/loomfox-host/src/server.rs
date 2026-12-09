@@ -418,9 +418,15 @@ pub fn asks_trust(output: &[u8]) -> Option<&'static str> {
 /// as the exit line of the tab's session file.
 fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<()>) {
     let code = exit.wait();
+    // On Windows the output ends only once the console is closed, which the program's exit
+    // doesn't do: close it now, so the last output arrives before EXITED is sent.
+    if cfg!(windows) {
+        let pty = lock(state).sessions.get_mut(&id).and_then(|session| session.pty.take());
+        drop(pty);
+    }
     // Let the last output arrive first (it can't once nothing holds the terminal open, but a
     // background job may keep it open: don't wait for that).
-    let deadline = Instant::now() + Duration::from_millis(300);
+    let deadline = Instant::now() + Duration::from_millis(if cfg!(windows) { 1000 } else { 300 });
     while !reader.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }

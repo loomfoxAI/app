@@ -300,6 +300,21 @@ mod tests {
             assert_eq!(exited(&app, info.id), Some(Some(0)));
         }
 
+        /// The last thing a program prints reaches the app before its exit does (the app
+        /// drops output that comes after).
+        #[test]
+        fn a_programs_last_output_arrives_before_its_exit() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            for _ in 0..3 {
+                let (terminal, _) = app.spawn(&cmd(&["/c", "echo loomfox-last"]), GridSize::default(), json!({})).unwrap();
+                wait_for("its exit", || terminal.exit().is_some());
+                // The frames before EXITED are already in; give the parser a moment.
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(screen(&terminal).contains("loomfox-last"), "{}", screen(&terminal));
+            }
+        }
+
         #[test]
         fn typing_reaches_the_program_and_closing_the_tab_ends_it() {
             let (_tmp, dir) = host();
