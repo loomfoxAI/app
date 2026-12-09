@@ -202,7 +202,11 @@ pub fn one_shot_args(agent: &str, model: &str, system: &str) -> Result<Vec<Strin
             }
         },
         "codex" => {
-            args.extend(["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"].map(String::from));
+            // The user's ~/.codex/config.toml (hooks, MCP servers, default model) stays out; the
+            // login still comes from CODEX_HOME. The model is the worker's or Codex's own default.
+            args.extend(
+                ["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "-s", "read-only"].map(String::from),
+            );
             if !model.is_empty() {
                 args.extend(["--model".to_string(), model.to_string()]);
             }
@@ -341,7 +345,7 @@ mod tests {
         assert!(!codex.iter().any(|arg| arg.contains("Be brief.")));
         assert!(full_prompt("codex", "Be brief.", "Go.").starts_with("<instructions>\nBe brief."));
         assert_eq!(full_prompt("claude", "Be brief.", "Go."), "Go.");
-        assert_eq!(codex[..5], ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"]);
+        assert_eq!(codex[..6], ["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "-s", "read-only"]);
         assert!(one_shot_args("gemini", "", "").is_err());
     }
 
