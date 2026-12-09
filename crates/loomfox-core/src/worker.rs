@@ -484,8 +484,8 @@ pub fn preamble(name: &str, company: &str) -> String {
     format!(
         "You are {name}, a worker in {company}, run by Loomfox. Your coworkers are Loomfox workers. \
 Reach them only with the `loomfox` command (the loomfox-cli and loomfox-orchestration skills say how): \
-hand work out with `loomfox task create --worker <id> --start --agent <agent>`, ask with `loomfox ask`, \
-and finish your task with `loomfox done --report`. Never use your own subagents, teammates or teams to \
+hand work out with `loomfox task create --worker <id>` then `loomfox task start <task> --agent <agent>`, \
+ask with `loomfox ask`, and finish your task with `loomfox done --report`. Never use your own subagents, teammates or teams to \
 stand in for a coworker. Replies arrive as messages: don't poll or wait for them."
     )
 }
@@ -528,7 +528,8 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
     let mut skills = crate::session_skills::of_worker(company, id);
     // Unit tests never look at the real home's skills.
     let home = if cfg!(test) { None } else { crate::skills::home() };
-    let bundled = bundled_skills(home.as_deref(), agent, dir, &skills)?;
+    // Kept with the session plugins when there are any, not in the project's folders.
+    let bundled = bundled_skills(home.as_deref(), agent, session.map_or(dir, |(scratch, _)| scratch), &skills)?;
     skills.extend(bundled);
     let opened = crate::Company::open(company);
     let name = opened.as_ref().and_then(|co| co.foxes().into_iter().find(|fox| fox.id == id)).map(|fox| fox.name).unwrap_or_else(|| id.to_string());
