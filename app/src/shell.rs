@@ -176,6 +176,9 @@ pub struct Shell {
     /// Focus when nothing inside has it (Companies or Market mode, where no tab is drawn), so
     /// the menu bar's items still find their handlers.
     root_focus: gpui::FocusHandle,
+    /// Settings just closed: what had focus there isn't drawn any more, which would leave every
+    /// menu item (⌘, included) without a handler. The next frame focuses the app again.
+    refocus: bool,
 }
 
 impl Shell {
@@ -288,6 +291,7 @@ impl Shell {
             _subscriptions: vec![activation, search_events, file_events],
             window_save: None,
             root_focus: cx.focus_handle(),
+            refocus: false,
         };
         // Screenshot builds keep a fixed window, so their shots stay comparable.
         if !cfg!(feature = "screenshot") {
@@ -1319,6 +1323,13 @@ impl Render for Shell {
             window.focus(&self.onboarding.focus, cx);
         }
         self.save_layouts(cx);
+        if std::mem::take(&mut self.refocus) {
+            if self.mode == CODE_MODE && self.active_tab().is_some() {
+                self.focus_active(window, cx);
+            } else {
+                window.focus(&self.root_focus, cx);
+            }
+        }
         // A tab focused in Code mode isn't drawn in the other modes, and a focus outside the drawn
         // tree leaves every menu item without a handler.
         if self.mode != CODE_MODE

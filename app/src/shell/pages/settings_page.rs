@@ -128,6 +128,7 @@ impl Shell {
         }
         self.agent_settings.open = false;
         self.projects.settings_project = None;
+        self.refocus = true;
         cx.notify();
     }
 
