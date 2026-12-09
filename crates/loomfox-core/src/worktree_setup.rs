@@ -293,8 +293,204 @@ mod held {
     }
 }
 
+/// The same on Windows: each folder is opened relative to the handle of the one before it
+/// (`NtCreateFile` with a root directory handle, so no path is resolved again) and as itself
+/// when it is a link or junction (`FILE_OPEN_REPARSE_POINT`); every handle opened is then
+/// checked, and one on a reparse point is refused. A name never holds a separator or a
+/// stream (`:`), so it can only be a child of the folder held.
+#[cfg(windows)]
+mod held {
+    use std::io::{Read, Write};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::{Component, Path};
+
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF, FILE_OPEN_REPARSE_POINT,
+        FILE_SYNCHRONOUS_IO_NONALERT, NtCreateFile,
+    };
+    use windows_sys::Win32::Foundation::{HANDLE, RtlNtStatusToDosError, UNICODE_STRING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
+        FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, GetFileInformationByHandleEx, SYNCHRONIZE,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    const LINK: &str = "a symbolic link is on the way";
+    const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const WALK: u32 = FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    const MAKE: u32 = WALK | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY;
+
+    // NTSTATUS values (ntstatus.h).
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
+    const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003A_u32 as i32;
+    const STATUS_OBJECT_NAME_COLLISION: i32 = 0xC000_0035_u32 as i32;
+    const STATUS_NOT_A_DIRECTORY: i32 = 0xC000_0103_u32 as i32;
+    const STATUS_FILE_IS_A_DIRECTORY: i32 = 0xC000_00BA_u32 as i32;
+
+    enum Opened {
+        Handle(OwnedHandle),
+        Failed(i32),
+    }
+
+    /// Opens `name` inside the folder `dir` holds, never following a reparse point at `name`.
+    fn open_in(dir: &OwnedHandle, name: &[u16], access: u32, disposition: u32, options: u32) -> Opened {
+        let bytes = (name.len() * 2) as u16;
+        let object_name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: dir.as_raw_handle() as HANDLE,
+            ObjectName: &object_name,
+            Attributes: 0,
+            SecurityDescriptor: std::ptr::null(),
+            SecurityQualityOfService: std::ptr::null(),
+        };
+        let mut handle: HANDLE = std::ptr::null_mut();
+        // SAFETY: IO_STATUS_BLOCK is plain data, valid zeroed.
+        let mut status_block: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: every pointer is to a live local; `name` outlives the call; the handle is
+        // only wrapped when the call succeeded.
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                access,
+                &attributes,
+                &mut status_block,
+                std::ptr::null(),
+                FILE_ATTRIBUTE_NORMAL,
+                SHARE_ALL,
+                disposition,
+                options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Opened::Failed(status);
+        }
+        // SAFETY: a fresh handle nothing else owns.
+        Opened::Handle(unsafe { OwnedHandle::from_raw_handle(handle as _) })
+    }
+
+    fn os_error(status: i32) -> std::io::Error {
+        // SAFETY: a pure lookup.
+        std::io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(status) } as i32)
+    }
+
+    /// The attributes of what `handle` holds.
+    fn attributes(handle: &OwnedHandle) -> std::io::Result<u32> {
+        // SAFETY: plain data, valid zeroed.
+        let mut info: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a writable FILE_ATTRIBUTE_TAG_INFO of the size given.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                handle.as_raw_handle() as HANDLE,
+                FileAttributeTagInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        };
+        if ok == 0 { Err(std::io::Error::last_os_error()) } else { Ok(info.FileAttributes) }
+    }
+
+    /// Refuses a handle on a link or junction: it was opened as itself, so it leads nowhere,
+    /// but nothing may be read or made through it.
+    fn checked(handle: OwnedHandle, entry: &str) -> Result<OwnedHandle, String> {
+        match attributes(&handle) {
+            Ok(found) if found & FILE_ATTRIBUTE_REPARSE_POINT != 0 => Err(format!("{entry}: {LINK}.")),
+            Ok(_) => Ok(handle),
+            Err(error) => Err(format!("{entry}: {error}")),
+        }
+    }
+
+    fn open_root(root: &Path, access: u32) -> Result<OwnedHandle, String> {
+        std::fs::OpenOptions::new()
+            .access_mode(access)
+            .share_mode(SHARE_ALL)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(root)
+            .map(OwnedHandle::from)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The entry's names as UTF-16, each one a plain child name.
+    fn parts(entry: &str) -> Result<Vec<Vec<u16>>, String> {
+        let mut names = Vec::new();
+        for part in Path::new(entry).components() {
+            match part {
+                Component::CurDir => {},
+                Component::Normal(name) => {
+                    let name = name.to_str().ok_or_else(|| format!("{entry}: a bad name."))?;
+                    if name.contains([':', '\\', '/']) || name.len() > 255 {
+                        return Err(format!("{entry}: a bad name."));
+                    }
+                    names.push(name.encode_utf16().collect());
+                },
+                _ => return Err(format!("{entry}: give a path inside the repository.")),
+            }
+        }
+        Ok(names)
+    }
+
+    /// The file `entry` under `root` and its permission bits (0o444 when read-only, else
+    /// 0o644): None when it isn't there.
+    pub fn read(root: &Path, entry: &str) -> Result<Option<(Vec<u8>, u32)>, String> {
+        let parts = parts(entry)?;
+        let Some((name, folders)) = parts.split_last() else { return Err(format!("{entry}: not a file.")) };
+        let mut dir = open_root(root, WALK)?;
+        for folder in folders {
+            dir = match open_in(&dir, folder, WALK, FILE_OPEN, FILE_DIRECTORY_FILE) {
+                Opened::Handle(next) => checked(next, entry)?,
+                Opened::Failed(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => return Ok(None),
+                Opened::Failed(STATUS_NOT_A_DIRECTORY) => return Err(format!("{entry}: {LINK}.")),
+                Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
+            };
+        }
+        let file = match open_in(&dir, name, FILE_GENERIC_READ, FILE_OPEN, FILE_NON_DIRECTORY_FILE) {
+            Opened::Handle(file) => checked(file, entry)?,
+            Opened::Failed(STATUS_OBJECT_NAME_NOT_FOUND | STATUS_OBJECT_PATH_NOT_FOUND) => return Ok(None),
+            Opened::Failed(STATUS_FILE_IS_A_DIRECTORY) => return Err(format!("{entry}: not a regular file.")),
+            Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
+        };
+        let found = attributes(&file).map_err(|error| format!("{entry}: {error}"))?;
+        let file = std::fs::File::from(file);
+        if !file.metadata().map_err(|error| error.to_string())?.file_type().is_file() {
+            return Err(format!("{entry}: not a regular file."));
+        }
+        let mut bytes = Vec::new();
+        (&file).read_to_end(&mut bytes).map_err(|error| format!("{entry}: {error}"))?;
+        Ok(Some((bytes, if found & FILE_ATTRIBUTE_READONLY != 0 { 0o444 } else { 0o644 })))
+    }
+
+    /// Makes `entry` under `root` with `bytes`, its folders too. False when it was already
+    /// there (never overwritten). `mode` has no meaning here.
+    pub fn create(root: &Path, entry: &str, _mode: u32, bytes: &[u8]) -> Result<bool, String> {
+        let parts = parts(entry)?;
+        let Some((name, folders)) = parts.split_last() else { return Err(format!("{entry}: not a file.")) };
+        let mut dir = open_root(root, MAKE)?;
+        for folder in folders {
+            dir = match open_in(&dir, folder, MAKE, FILE_OPEN_IF, FILE_DIRECTORY_FILE) {
+                Opened::Handle(next) => checked(next, entry)?,
+                Opened::Failed(STATUS_NOT_A_DIRECTORY) => return Err(format!("{entry}: {LINK}.")),
+                Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
+            };
+        }
+        // FILE_CREATE fails on any name already there, a link included, so nothing is followed.
+        let file = match open_in(&dir, name, FILE_GENERIC_WRITE, FILE_CREATE, FILE_NON_DIRECTORY_FILE) {
+            Opened::Handle(file) => std::fs::File::from(checked(file, entry)?),
+            Opened::Failed(STATUS_OBJECT_NAME_COLLISION) => return Ok(false),
+            Opened::Failed(status) => return Err(format!("{entry}: {}", os_error(status))),
+        };
+        (&file).write_all(bytes).map_err(|error| format!("{entry}: {error}"))?;
+        Ok(true)
+    }
+}
+
 /// Elsewhere nothing is copied until the same guarantees are written for that system.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 mod held {
     use std::path::Path;
 
@@ -448,7 +644,6 @@ mod tests {
         assert_eq!(plan(&project), Plan::Changed);
     }
 
-    #[cfg(unix)]
     #[test]
     fn copies_ignored_regular_files_only() {
         let (_dir, company, project, work) = fixture();
@@ -457,7 +652,7 @@ mod tests {
         std::fs::write(repo.join("notes.txt"), "not ignored\n").unwrap();
         std::fs::create_dir_all(repo.join("secrets")).unwrap();
         std::fs::write(repo.join("secrets/key.txt"), "k\n").unwrap();
-        std::os::unix::fs::symlink(repo.join(".env"), repo.join(".env.link")).unwrap();
+        crate::platform::symlink(&repo.join(".env"), &repo.join(".env.link")).unwrap();
         std::fs::write(work.join(".env.local"), "mine\n").unwrap();
         std::fs::write(repo.join(".env.local"), "theirs\n").unwrap();
         let list: Vec<String> =
@@ -478,7 +673,6 @@ mod tests {
         assert_eq!(review(&project).iter().find(|(entry, _)| entry == "notes.txt").unwrap().1, Copy::NotIgnored);
     }
 
-    #[cfg(unix)]
     #[test]
     fn nothing_is_copied_through_a_linked_folder_or_without_approval() {
         let (dir, company, project, work) = fixture();
@@ -486,7 +680,7 @@ mod tests {
         let outside = dir.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join(".env"), "outside\n").unwrap();
-        std::os::unix::fs::symlink(&outside, repo.join("secrets")).unwrap();
+        crate::platform::symlink(&outside, &repo.join("secrets")).unwrap();
         std::fs::write(repo.join(".env"), "KEY=1\n").unwrap();
         // Written behind Settings: nothing is copied.
         let list = toml::Value::Array(vec![toml::Value::String(".env".into())]);
@@ -496,8 +690,8 @@ mod tests {
         save(&company, "shop", "", &["secrets/.env".into()]).unwrap();
         assert!(matches!(copy_into(&project, &work)[0].1, Copy::Refused(_)));
         // A linked folder in the worktree is refused too.
-        std::os::unix::fs::symlink(&outside, work.join("secrets")).unwrap();
-        std::fs::remove_file(repo.join("secrets")).unwrap();
+        crate::platform::symlink(&outside, &work.join("secrets")).unwrap();
+        crate::platform::remove_link(&repo.join("secrets")).unwrap();
         std::fs::create_dir_all(repo.join("secrets")).unwrap();
         std::fs::write(repo.join("secrets/.env"), "in repo\n").unwrap();
         // git won't look past the link, and the handle walk refuses it: either way not copied.
@@ -505,7 +699,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(outside.join(".env")).unwrap(), "outside\n");
     }
 
-    #[cfg(unix)]
     #[test]
     fn handles_never_lead_outside_the_root() {
         let dir = tempfile::tempdir().unwrap();
@@ -513,23 +706,59 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         // A folder on the way swapped for a link out of the root, as if after any check.
-        std::os::unix::fs::symlink(&outside, root.join("config")).unwrap();
+        crate::platform::symlink(&outside, &root.join("config")).unwrap();
         assert!(held::create(&root, "config/.env", 0o600, b"x").unwrap_err().contains("symbolic link"));
         assert!(!outside.join(".env").exists());
         // The file itself a link: not written through, not read through.
         std::fs::write(outside.join("target"), "secret").unwrap();
-        std::os::unix::fs::symlink(outside.join("target"), root.join(".env")).unwrap();
+        crate::platform::symlink(&outside.join("target"), &root.join(".env")).unwrap();
         assert_eq!(held::create(&root, ".env", 0o600, b"x"), Ok(false));
         assert_eq!(std::fs::read_to_string(outside.join("target")).unwrap(), "secret");
         assert!(held::read(&root, ".env").unwrap_err().contains("symbolic link"));
         assert!(held::read(&root, "config/target").unwrap_err().contains("symbolic link"));
         // Plain files and new folders work.
         assert_eq!(held::create(&root, "a/b/.env", 0o640, b"ok"), Ok(true));
-        assert_eq!(held::read(&root, "a/b/.env").unwrap(), Some((b"ok".to_vec(), 0o640)));
+        let mode = if cfg!(unix) { 0o640 } else { 0o644 };
+        assert_eq!(held::read(&root, "a/b/.env").unwrap(), Some((b"ok".to_vec(), mode)));
         assert_eq!(held::read(&root, "a/missing/.env").unwrap(), None);
+        assert!(held::read(&root, "a").unwrap_err().contains("not a regular file"));
         // A pipe isn't a file, and doesn't hold the read up.
-        let fifo = std::ffi::CString::new(root.join("pipe").to_str().unwrap()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(held::read(&root, "pipe").unwrap_err().contains("not a regular file"));
+        #[cfg(unix)]
+        {
+            let fifo = std::ffi::CString::new(root.join("pipe").to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+            assert!(held::read(&root, "pipe").unwrap_err().contains("not a regular file"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_or_a_stream_never_leads_outside_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, outside) = (dir.path().join("root"), dir.path().join("outside"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join(".env"), "secret").unwrap();
+        // A junction needs no privilege, so anyone can plant one.
+        let made = std::process::Command::new(crate::platform::system_program("cmd.exe"))
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(root.join("config"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stderr));
+        assert!(held::read(&root, "config/.env").unwrap_err().contains("symbolic link"));
+        assert!(held::create(&root, "config/.new", 0o600, b"x").unwrap_err().contains("symbolic link"));
+        assert!(!outside.join(".new").exists());
+        // A junction where the file should be is no file either.
+        assert!(held::read(&root, "config").is_err());
+        // Streams and drive-relative names are refused before anything is opened.
+        std::fs::write(root.join(".env"), "mine").unwrap();
+        assert!(held::read(&root, ".env:hidden").unwrap_err().contains("bad name"));
+        assert!(held::create(&root, ".env:hidden", 0o600, b"x").unwrap_err().contains("bad name"));
+        assert!(held::read(&root, "C:.env").is_err());
+        assert_eq!(std::fs::read_to_string(outside.join(".env")).unwrap(), "secret");
     }
 }
