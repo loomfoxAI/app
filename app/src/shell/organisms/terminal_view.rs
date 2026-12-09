@@ -106,6 +106,8 @@ pub struct TerminalView {
     one_off: bool,
     /// When this tab was opened (Unix seconds): a row's age without a session file.
     opened: u64,
+    /// For a shell: the agent the user started in it, while it runs in front.
+    front: Option<AgentSpec>,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
@@ -296,6 +298,7 @@ impl TerminalView {
             recent_images: Vec::new(),
             drop_notice: None,
             one_off: false,
+            front: None,
             opened: loomfox_core::time::now_secs(),
         }
     }
@@ -431,6 +434,25 @@ impl TerminalView {
 
     pub fn launch(&self) -> &Launch {
         &self.launch
+    }
+
+    /// A shell's program, while it runs, and not a one-off: what [`crate::foreground`] looks at.
+    pub fn shell_pid(&self) -> Option<u32> {
+        let terminal = self.terminal.as_ref()?;
+        (self.launch == Launch::Shell && !self.one_off && terminal.exit().is_none() && terminal.pid() > 0)
+            .then(|| terminal.pid())
+    }
+
+    /// The agent running in front in this shell, if one is.
+    pub fn front_agent(&self) -> Option<&AgentSpec> {
+        self.front.as_ref()
+    }
+
+    /// Sets [`Self::front_agent`]; true when it changed.
+    pub fn set_front_agent(&mut self, front: Option<AgentSpec>) -> bool {
+        let changed = self.front.as_ref().map(|spec| &spec.id) != front.as_ref().map(|spec| &spec.id);
+        self.front = front;
+        changed
     }
 
     /// The program's own title (OSC 0/2), if it set one.

@@ -6,6 +6,7 @@ mod commands;
 mod data;
 mod file_drop;
 mod files;
+mod foreground;
 mod pan_zoom;
 mod panes;
 mod plan_usage;

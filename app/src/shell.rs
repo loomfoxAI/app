@@ -325,6 +325,7 @@ impl Shell {
         shell._subscriptions.push(group_named);
         shell.wire_workflows(cx);
         shell.start_workflow_ticks(cx);
+        shell.watch_front_agents(cx);
         // Settings › a project: Return saves its name, its letters, or its colour.
         for (input, save) in [
             (shell.projects.settings_name.clone(), Shell::save_settings_name as fn(&mut Shell, &mut Context<Shell>)),
@@ -1211,7 +1212,7 @@ impl Shell {
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
-             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
+             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
              assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} {}",
             self.menu.open,
             self.menu.submenu,
@@ -1267,6 +1268,15 @@ impl Shell {
                 .map(|project| project.repo.is_some() && !project.hooks_off),
             self.projects.setup_plan,
             self.tasks.error,
+            self.active_set()
+                .map(|set| {
+                    set.tabs
+                        .iter()
+                        .filter_map(|tab| tab.terminal())
+                        .filter_map(|view| view.read(cx).front_agent().map(|spec| spec.id.clone()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
             self.co.org_remove,
             self.co.org_move,
             self.tasks.new_project.source,

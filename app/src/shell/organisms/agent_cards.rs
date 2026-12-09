@@ -412,10 +412,6 @@ impl Shell {
             .into_any_element()
     }
 
-    /// An agent in a card, one line after Orca's compact row: its status, its agent's logo (a
-    /// terminal for a shell), what it is on, mail waiting for it or its jobs' fold, the agent's
-    /// name and how long ago it last finished a turn. Under it where it came from, and its
-    /// background jobs (folded with its chevron). The worker shows on the card, not the row.
     /// The row's status icon: a change crossfades from the old icon, and a run that finishes
     /// draws its check left to right (only the crossfade under Reduce Motion).
     fn row_status(&self, key: &str, status: SessionStatus, place: &str, cx: &App) -> AnyElement {
@@ -451,6 +447,45 @@ impl Shell {
         changes::pop(&format!("mail-{key}"), 14.0, badge, arrived, cx)
     }
 
+    /// Every 1.5s, off the UI thread: which shells have an agent running in front, so their
+    /// rows show its logo (and the terminal glyph again once it quits).
+    pub(in crate::shell) fn watch_front_agents(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let specs = loomfox_agents::catalog::builtins();
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
+                let Ok(shells) = this.update(cx, |this, cx| {
+                    this.tab_sets
+                        .values()
+                        .flat_map(|set| set.tabs())
+                        .filter_map(|tab| tab.terminal().cloned())
+                        .filter_map(|view| Some((view.read(cx).shell_pid()?, view)))
+                        .collect::<Vec<_>>()
+                }) else {
+                    return;
+                };
+                let pids: Vec<u32> = shells.iter().map(|(pid, _)| *pid).collect();
+                let specs_now = specs.clone();
+                let fronts =
+                    cx.background_executor().spawn(async move { crate::foreground::agents_in_front(&pids, &specs_now) }).await;
+                let _ = this.update(cx, |_, cx| {
+                    for (pid, view) in shells {
+                        let front = fronts.get(&pid).cloned();
+                        if view.update(cx, |view, _| view.set_front_agent(front)) {
+                            view.update(cx, |_, cx| cx.notify());
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// An agent in a card, one line after Orca's compact row: its status, its agent's logo (a
+    /// terminal for a shell, unless an agent runs in front of it), what it is on (never the
+    /// agent's own name), mail waiting for it or its jobs' fold, whose it is (a worker's name or
+    /// You) and how long ago it last finished a turn; hovering says whose, which agent, where.
+    /// Under it where it came from, and its background jobs (folded with its chevron).
     #[allow(clippy::too_many_arguments)]
     fn card_agent_row(
         &self,
@@ -474,26 +509,50 @@ impl Shell {
         let task_title = run.and_then(|run| run.title.clone());
         let has_run_title = task_title.is_some();
         let named = agent.tab.name.as_deref();
-        let title = match &launch {
-            Launch::Agent(spec) => agent_title(
+        // A shell the user typed `claude` into reads as that agent while it runs in front.
+        let front = view.front_agent().cloned();
+        let shown_agent = match &launch {
+            Launch::Agent(spec) => Some(spec.clone()),
+            Launch::Shell => front.clone(),
+        };
+        let folder = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let title = match &shown_agent {
+            Some(spec) => agent_title(
                 task_title.as_deref(),
                 named,
                 view.program_title(),
                 &[spec.name.as_str(), spec.command.as_str(), spec.id.as_str()],
                 prompt_arg(&spec.args),
+                &folder,
             ),
-            Launch::Shell => shell_title(named, view.program_title(), path),
+            None => shell_title(named, view.program_title(), path),
         };
+        let place_key = format!("{project}-{k}-{i}");
         let selected = self.selected.as_deref() == Some(path)
             && self.tab_sets.get(path).is_some_and(|layout| layout.focused == agent.pane && layout.focused().active == agent.ix);
         let worker = run.and_then(|run| run.worker.clone()).or_else(|| agent.tab.fox.clone());
-        let (logo, agent_name) = match &launch {
-            Launch::Agent(spec) => (
-                crate::shell::atoms::logos::agent_mark(&spec.id, &spec.name, LOGO).into_any_element(),
-                Some(command_name(&spec.command)),
-            ),
-            Launch::Shell => (icon(SQUARE_TERMINAL).size(px(LOGO)).text_color(theme.muted_foreground).into_any_element(), None),
+        // Whose session: the worker's name, or You; the logo already says which agent.
+        let who = match &worker {
+            Some(fox) => crate::shell::molecules::foxes::display(company.profile(fox), fox),
+            None => "You".to_string(),
         };
+        let logo = match &shown_agent {
+            Some(spec) => probed(
+                format!("agent-mark-{place_key}-{}", spec.id),
+                crate::shell::atoms::logos::agent_mark(&spec.id, &spec.name, LOGO),
+            ),
+            None => probed(
+                format!("agent-mark-{place_key}-shell"),
+                icon(SQUARE_TERMINAL).size(px(LOGO)).text_color(theme.muted_foreground),
+            ),
+        };
+        let tip = [Some(who.clone()), shown_agent.as_ref().map(|spec| spec.name.clone()), Some(folder.clone())]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let agent_name = Some(who);
         let wants_jobs = matches!(&launch, Launch::Agent(spec) if running && spec.id.starts_with("claude"));
         let seen = session.as_deref().map(|session| self.session_seen(session, wants_jobs)).unwrap_or_default();
         let jobs = seen.jobs;
@@ -552,7 +611,7 @@ impl Shell {
                 this.activate_in(pane, ix, window, cx);
             }))
             .child(probed(format!("agent-status-{place}-{}", status_word(status)), self.row_status(&watch_key, status, &place, cx)))
-            // Whose it is, for the checks, in the logo's box: the worker shows on the card.
+            // Whose it is, for the checks, in the logo's box.
             .child(
                 div()
                     .flex_none()
@@ -584,17 +643,18 @@ impl Shell {
             })
             .when(mail > 0, |row| row.child(self.row_mail(&watch_key, mail, mail_arrived, &place, cx)))
             .children(chevron)
-            // Mail waiting takes the agent's name's place: the logo still says which agent it is.
+            // Mail waiting takes the name's place; the tooltip still says whose it is.
             .children(agent_name.filter(|_| mail == 0).map(|name| {
                 probed(
-                    format!("agent-name-{place}"),
-                    div().flex_shrink(1.0).min_w_0().max_w(px(72.0)).truncate().font_family(self.mono.clone()).text_size(px(10.5)).text_color(muted).child(name),
+                    format!("agent-name-{place}-{name}"),
+                    div().flex_shrink(1.0).min_w_0().max_w(px(72.0)).truncate().text_size(px(11.0)).text_color(muted).child(name),
                 )
             }))
             .child(probed(
                 format!("agent-age-{place}"),
                 div().flex_none().font_family(self.mono.clone()).text_size(px(10.5)).text_color(muted).child(when),
             ));
+        let row = Tooltip::new(SharedString::from(format!("agent-tip-{place}")), tip).trigger(row);
         let mut out = vec![wide(format!("agent-{place}"), row)];
         if let Some(origin) = origin {
             out.push(wide(
@@ -731,11 +791,6 @@ fn clean_title(title: &str) -> &str {
     title.trim_start_matches(|c: char| !(c.is_alphanumeric() || "\"'`([{#@~/.".contains(c))).trim()
 }
 
-/// The program as the row names it: `claude`, `codex`, without its folder.
-fn command_name(command: &str) -> String {
-    Path::new(command).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| command.to_string())
-}
-
 /// The prompt an agent was started with, when its last argument is one: not an option, and not
 /// an option's value.
 fn prompt_arg(args: &[String]) -> Option<&str> {
@@ -750,7 +805,14 @@ fn prompt_arg(args: &[String]) -> Option<&str> {
 /// What an agent's row reads: the task it's on, else the name you gave its tab, else its
 /// conversation's name (the title the agent sets, unless that's only its own name), else the
 /// first line of its prompt, else the agent's name (`names[0]`).
-fn agent_title(task: Option<&str>, named: Option<&str>, program: Option<&str>, names: &[&str], prompt: Option<&str>) -> String {
+fn agent_title(
+    task: Option<&str>,
+    named: Option<&str>,
+    program: Option<&str>,
+    names: &[&str],
+    prompt: Option<&str>,
+    folder: &str,
+) -> String {
     let conversation = program.map(clean_title).filter(|title| {
         !title.is_empty() && !names.iter().any(|name| title.eq_ignore_ascii_case(name))
     });
@@ -760,7 +822,8 @@ fn agent_title(task: Option<&str>, named: Option<&str>, program: Option<&str>, n
         .flatten()
         .map(str::trim)
         .find(|title| !title.is_empty())
-        .unwrap_or(names.first().copied().unwrap_or_default())
+        // Never the agent's own name: its logo already says that.
+        .unwrap_or(folder)
         .to_string()
 }
 
@@ -771,7 +834,15 @@ fn shell_title(named: Option<&str>, program: Option<&str>, folder: &Path) -> Str
         return named.to_string();
     }
     let folder_name = || folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let Some(title) = program.map(clean_title).filter(|title| !title.is_empty()) else { return folder_name() };
+    // An agent's own name left as the title after it quit says nothing a row needs.
+    let agent_name = |title: &str| {
+        loomfox_agents::catalog::builtins()
+            .iter()
+            .any(|spec| [&spec.name, &spec.command, &spec.id].iter().any(|name| title.eq_ignore_ascii_case(name)))
+    };
+    let Some(title) = program.map(clean_title).filter(|title| !title.is_empty() && !agent_name(title)) else {
+        return folder_name();
+    };
     if !title.contains('/') && !title.contains('~') {
         return title.to_string();
     }
@@ -788,11 +859,12 @@ mod tests {
     #[test]
     fn rows_read_as_the_task_then_the_tab_then_the_conversation_then_the_prompt() {
         let names = ["Claude Code", "claude", "claude"];
-        assert_eq!(agent_title(Some("Add SMS reminders"), Some("mine"), Some("✳ Fixing auth"), &names, Some("hi")), "Add SMS reminders");
-        assert_eq!(agent_title(None, Some("mine"), Some("✳ Fixing auth"), &names, Some("hi")), "mine");
-        assert_eq!(agent_title(None, None, Some("✳ Fixing auth"), &names, Some("hi")), "Fixing auth");
-        assert_eq!(agent_title(None, None, Some("⠂ Claude Code"), &names, Some("\n  Look at the login page\nthen more")), "Look at the login page");
-        assert_eq!(agent_title(None, None, None, &names, None), "Claude Code");
+        assert_eq!(agent_title(Some("Add SMS reminders"), Some("mine"), Some("✳ Fixing auth"), &names, Some("hi"), "4-sms"), "Add SMS reminders");
+        assert_eq!(agent_title(None, Some("mine"), Some("✳ Fixing auth"), &names, Some("hi"), "4-sms"), "mine");
+        assert_eq!(agent_title(None, None, Some("✳ Fixing auth"), &names, Some("hi"), "4-sms"), "Fixing auth");
+        assert_eq!(agent_title(None, None, Some("⠂ Claude Code"), &names, Some("\n  Look at the login page\nthen more"), "4-sms"), "Look at the login page");
+        assert_eq!(agent_title(None, None, None, &names, None, "4-sms"), "4-sms");
+        assert_eq!(agent_title(None, None, Some("✳ Claude Code"), &names, None, "4-sms"), "4-sms");
         assert_eq!(clean_title("✳ \"Quoted\" title"), "\"Quoted\" title");
     }
 
@@ -805,6 +877,7 @@ mod tests {
         assert_eq!(shell_title(None, Some("mina@mac: ~/code/booking"), folder), "booking");
         assert_eq!(shell_title(None, Some("mina@mac:~"), folder), "4-sms");
         assert_eq!(shell_title(None, Some("npm run dev"), folder), "npm run dev");
+        assert_eq!(shell_title(None, Some("✳ Claude Code"), folder), "4-sms");
     }
 
     #[test]
@@ -815,7 +888,6 @@ mod tests {
         assert_eq!(prompt_arg(&args(&["--model", "opus"])), None);
         assert_eq!(prompt_arg(&args(&["--yolo"])), None);
         assert_eq!(prompt_arg(&[]), None);
-        assert_eq!(command_name("/opt/bin/codex"), "codex");
     }
 
     #[test]
