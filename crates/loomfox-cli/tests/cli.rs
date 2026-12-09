@@ -1190,7 +1190,8 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
 fn codex_skips_its_trust_prompt_only_in_projects_you_trust() {
     let env = Env::new();
     env.booking();
-    env.stub("codex", r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args"; exec sleep 60"#);
+    // Written whole, then renamed into place: the test reads the file as soon as it exists.
+    env.stub("codex", r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args.part"; mv "$LOOMFOX_SESSION.args.part" "$LOOMFOX_SESSION.args"; exec sleep 60"#);
     let args_of = |project: &str, title: &str| -> String {
         let launched = env.json(&["task", "create", "--project", project, "--title", title, "--worker", "ren", "--start", "--agent", "codex"]);
         let file = format!("{}.args", launched["session_file"].as_str().unwrap());
@@ -1245,8 +1246,8 @@ fn codex_skips_its_trust_prompt_only_in_projects_you_trust() {
 fn a_launch_naming_no_agent_starts_the_workers_own() {
     let env = Env::new();
     env.booking();
-    env.stub("claude", r#"echo claude > "$LOOMFOX_SESSION.agent"; exec sleep 60"#);
-    env.stub("codex", r#"echo codex > "$LOOMFOX_SESSION.agent"; exec sleep 60"#);
+    env.stub("claude", r#"echo claude > "$LOOMFOX_SESSION.agent.part"; mv "$LOOMFOX_SESSION.agent.part" "$LOOMFOX_SESSION.agent"; exec sleep 60"#);
+    env.stub("codex", r#"echo codex > "$LOOMFOX_SESSION.agent.part"; mv "$LOOMFOX_SESSION.agent.part" "$LOOMFOX_SESSION.agent"; exec sleep 60"#);
     let started = |worker: &str| -> String {
         let launched = env.json(&["agent", "launch", "--project", "booking", "--worker", worker]);
         let file = format!("{}.agent", launched["session_file"].as_str().unwrap());
@@ -1275,7 +1276,7 @@ fn a_launch_naming_no_agent_starts_the_workers_own() {
 fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
     let env = Env::new();
     env.booking();
-    env.stub("claude", r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args"; exec sleep 60"#);
+    env.stub("claude", r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args.part"; mv "$LOOMFOX_SESSION.args.part" "$LOOMFOX_SESSION.args"; exec sleep 60"#);
     let settings = env.home.join(".claude/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     std::fs::write(&settings, r#"{"permissions":{"defaultMode":"acceptEdits"}}"#).unwrap();
