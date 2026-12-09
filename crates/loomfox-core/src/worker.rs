@@ -533,37 +533,40 @@ pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_
 }
 
 /// Codex's `-c projects={ "<dir>" = { trust_level = "trusted" } }` for a session in `folder`, so it
-/// starts without its trust prompt, only when the project's own trust already says yes
-/// ([`crate::git::trusted`]: a repository Loomfox made with init, or one the user trusted with
-/// `project trust` or `--trust-hooks`; never a clone or an added folder on their own) and the
-/// folder is the project's repository or a task worktree directly under its `work/`, which
-/// shares the repository's answer. Folders are compared as canonical paths, so a symlink out of
-/// the project never counts. A worktree also trusts its repository, which Codex looks up for a
-/// worktree. Anything else gets nothing: Codex asks, and the session is Needs you. Nothing is
-/// written to ~/.codex.
+/// starts without its trust prompt, only when the project's own repository is trusted
+/// ([`crate::git::trusted`] on that repository: one Loomfox made with init, or one the user
+/// trusted with `project trust` or `--trust-hooks`; never a clone or an added folder on their
+/// own), and the folder is that repository or one of its task worktrees directly under the
+/// project's `work/`. A worktree must be the repository's own: its `git rev-parse
+/// --git-common-dir` is the repository's `.git` and the repository lists it, so a repository an
+/// agent cloned or made under `work/` never counts, whatever its own files say. Folders are
+/// compared as canonical paths, so a symlink out of the project never counts. A worktree also
+/// trusts its repository, which Codex looks up for a worktree. Anything else gets nothing: Codex
+/// asks, and the session is Needs you. Nothing is written to ~/.codex.
 pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> {
     let (Ok(root), Ok(folder)) = (project.path.canonicalize(), folder.canonicalize()) else {
         return Vec::new();
     };
     // The repository: Loomfox's own `repo/` must really be there (not a link out of the
     // project); an added one is wherever the user keeps it.
-    let repo = match &project.external {
+    let Some(repo) = match &project.external {
         Some(external) => external.canonicalize().ok(),
         None => root.join("repo").canonicalize().ok().filter(|real| *real == root.join("repo")),
     }
-    .filter(|repo| repo.is_dir());
-    let worktree = folder.parent() == Some(root.join("work").as_path()) && folder.is_dir();
-    let mut trusted = Vec::new();
-    if repo.as_ref() == Some(&folder) {
-        trusted.push(folder);
-    } else if worktree {
-        trusted.push(folder);
-        trusted.extend(repo);
-    }
-    // The project's own answer, read for the folder itself (a worktree's is its repository's).
-    if trusted.first().is_none_or(|folder| !crate::git::trusted(folder)) {
+    .filter(|repo| repo.is_dir()) else {
+        return Vec::new();
+    };
+    // The project's answer, read from its own repository only.
+    if !crate::git::trusted(&repo) {
         return Vec::new();
     }
+    let trusted = if folder == repo {
+        vec![folder]
+    } else if folder.parent() == Some(root.join("work").as_path()) && is_worktree_of(&folder, &repo) {
+        vec![folder, repo]
+    } else {
+        Vec::new()
+    };
     if trusted.is_empty() {
         return Vec::new();
     }
@@ -575,6 +578,27 @@ pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> 
         .map(|dir| format!("{} = {{ trust_level = \"trusted\" }}", toml::Value::String(dir.to_string_lossy().into_owned())))
         .collect();
     vec!["-c".to_string(), format!("projects={{ {} }}", entries.join(", "))]
+}
+
+/// Whether `folder` is a worktree of the repository at `repo`: git in `folder` names `repo`'s
+/// `.git` as its common folder, and `repo`'s own worktree list has `folder`. Both canonical.
+fn is_worktree_of(folder: &Path, repo: &Path) -> bool {
+    let Ok(dot_git) = repo.join(".git").canonicalize() else { return false };
+    // Only a read: rev-parse runs no hooks, and fsmonitor is off for it.
+    let common = std::process::Command::new("git")
+        .args(["-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .current_dir(folder)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).canonicalize().ok());
+    if common.as_ref() != Some(&dot_git) {
+        return false;
+    }
+    crate::git::list_worktrees(repo)
+        .unwrap_or_default()
+        .iter()
+        .any(|tree| tree.path.canonicalize().ok().as_deref() == Some(folder))
 }
 
 /// Settings › Agents' "Default model for Codex workers", from the company's globe agents.toml.
@@ -1110,6 +1134,17 @@ mod tests {
         assert!(codex_trust_args(&project, &made.join("work/escape")).is_empty());
         assert!(codex_trust_args(&project, &made).is_empty());
         assert!(codex_trust_args(&project, &elsewhere).is_empty());
+        // A repository made under work/ on its own (an agent's clone, say), trusted in its own
+        // right, isn't the project's worktree: nothing.
+        let stray = made.join("work/stray");
+        crate::git::init_repo(&stray, "Stray").unwrap();
+        assert!(crate::git::trusted(&stray));
+        assert!(codex_trust_args(&project, &stray).is_empty());
+        // Nor one whose .git file points into the project's repository.
+        let fake = made.join("work/fake");
+        std::fs::create_dir_all(&fake).unwrap();
+        std::fs::write(fake.join(".git"), format!("gitdir: {}\n", made.join("repo/.git/worktrees/kts-1").display())).unwrap();
+        assert!(codex_trust_args(&project, &fake).is_empty());
 
         // Cloned: a stranger's content, not trusted until the user says so; its worktree follows.
         let cloned = dir.path().join("cloned");
