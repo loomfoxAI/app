@@ -28,13 +28,14 @@ use crate::shell::atoms::illustrations::{self, Art};
 use crate::shell::organisms::menu::agent_mark;
 use crate::shell::{CODE_MODE, COMPANIES_MODE, Shell};
 use crate::tokens::brand;
-use crate::tokens::icons::{ARROW_LEFT, CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_ALERT, CIRCLE_DASHED, COPY, FOLDER, TERMINAL, X, icon};
+use crate::tokens::icons::{ARROW_LEFT, CHECK, CHEVRON_DOWN, CHEVRON_RIGHT, CIRCLE_ALERT, CIRCLE_CHECK, CIRCLE_DASHED, COPY, FOLDER, TERMINAL, X, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
 use crate::ui::dialog::Dialog;
 use crate::ui::input::TextInput;
 use crate::ui::motion;
+use crate::ui::tooltip::Tooltip;
 use crate::ui_state::SetupRecord;
 
 /// The steps by kind. `onboarding.step` is a position in [`Shell::setup_order`]: both paths share
@@ -527,6 +528,77 @@ pub(in crate::shell) struct OnboardingUi {
     pub bring_copy: bool,
     /// What the skills step brought in, for Done: "48 skills and memory, linked".
     pub brought: Option<String>,
+    /// The last Install of the Loomfox skills, played row by row.
+    pub skill_run: Option<SkillRun>,
+}
+
+/// One Install of the Loomfox skills: what each folder's write did, in row order. The writes
+/// are done before the run starts; the sheet then shows them one row at a time, [`STAGGER`]
+/// apart, so the user sees it happen. A row only shows a check if its write worked.
+#[derive(Clone, Debug)]
+pub(in crate::shell) struct SkillRun {
+    /// When the sheet first drew the run: it plays from there, not from the click.
+    pub started: std::cell::Cell<Option<std::time::Instant>>,
+    /// Unix seconds, for "Installed 5m ago".
+    pub at: u64,
+    pub rows: Vec<(&'static str, Result<SkillOutcome, String>)>,
+    /// Counts runs, so each one plays its rows' entrances once.
+    pub generation: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum SkillOutcome {
+    Installed,
+    /// From this earlier version.
+    Updated(String),
+}
+
+/// Where a row of the skills sheet is in a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum RowPhase {
+    Pending,
+    Installing,
+    Done(Result<SkillOutcome, String>),
+}
+
+/// How far apart the rows of a run resolve.
+const STAGGER: Duration = Duration::from_millis(100);
+
+impl SkillRun {
+    /// Where `id`'s row is `elapsed` into the run; None for a folder the run didn't write.
+    /// Without motion every row resolves at once.
+    fn phase(&self, id: &str, elapsed: Duration, reduced: bool) -> Option<RowPhase> {
+        let ix = self.rows.iter().position(|(row, _)| *row == id)?;
+        let result = self.rows[ix].1.clone();
+        if reduced {
+            return Some(RowPhase::Done(result));
+        }
+        let start = STAGGER * ix as u32;
+        Some(if elapsed < start {
+            RowPhase::Pending
+        } else if elapsed < start + STAGGER {
+            RowPhase::Installing
+        } else {
+            RowPhase::Done(result)
+        })
+    }
+
+    /// How far the run has played; it starts at the first call (the first draw after the writes).
+    fn elapsed(&self) -> Duration {
+        let started = self.started.get().unwrap_or_else(std::time::Instant::now);
+        self.started.set(Some(started));
+        started.elapsed()
+    }
+
+    /// How long the run plays.
+    fn length(&self) -> Duration {
+        STAGGER * self.rows.len() as u32
+    }
+}
+
+/// `v0.1.0` for a build's version `0.1.0+c1115ef6`.
+fn short_version(version: &str) -> String {
+    format!("v{}", version.split('+').next().unwrap_or(version))
 }
 
 impl OnboardingUi {
@@ -567,6 +639,7 @@ impl OnboardingUi {
             bring_off: Vec::new(),
             bring_copy: false,
             brought: None,
+            skill_run: None,
         }
     }
 }
@@ -1381,14 +1454,21 @@ impl Shell {
     }
 
     /// Installs or updates the skill in every folder that needs it; an edited copy only through
-    /// `replace` (after its confirm).
+    /// `replace` (after its confirm). `only` retries one folder. The writes happen now; the sheet
+    /// then plays their results row by row.
     fn install_skills(&mut self, replace: Option<Target>, cx: &mut Context<Self>) {
+        self.install_skills_in(replace, None, cx);
+    }
+
+    fn install_skills_in(&mut self, replace: Option<Target>, only: Option<Target>, cx: &mut Context<Self>) {
         self.onboarding.replace_confirm = None;
         self.onboarding.needs_focus = true;
         let Some(status) = self.onboarding.status.clone() else { return };
-        let mut written = Vec::new();
-        let mut failed = Vec::new();
+        let mut rows = Vec::new();
         for row in &status.skills {
+            if only.is_some_and(|only| only != row.target) {
+                continue;
+            }
             let wanted = match &row.state {
                 SkillState::Missing | SkillState::Outdated(_) | SkillState::New(_) => replace.is_none() || replace == Some(row.target),
                 SkillState::Edited => replace == Some(row.target),
@@ -1397,19 +1477,35 @@ impl Shell {
             if !wanted {
                 continue;
             }
-            match writes_allowed()
+            let outcome = match &row.state {
+                SkillState::Outdated(old) => SkillOutcome::Updated(old.clone()),
+                _ => SkillOutcome::Installed,
+            };
+            let result = writes_allowed()
                 .and_then(|()| agent_skill::install(&status.skills_home, row.target, replace == Some(row.target)))
-            {
-                Ok(file) => written.push(status.short(&file)),
-                Err(error) => failed.push(error),
-            }
+                .map(|_| outcome);
+            rows.push((row.target.id, result));
         }
-        failed.dedup();
-        self.onboarding.message = match (written.is_empty(), failed.is_empty()) {
-            (_, false) => Some((false, failed.join(" "))),
-            (false, true) => Some((true, format!("Wrote {}.", written.join(", ")))),
-            (true, true) => None,
-        };
+        // What happened shows on each row now, not in a paragraph under them.
+        self.onboarding.message = None;
+        if !rows.is_empty() {
+            let generation = self.onboarding.skill_run.as_ref().map_or(0, |run| run.generation + 1);
+            let run = SkillRun { started: Default::default(), at: loomfox_core::time::now_secs(), rows, generation };
+            // From the click: the run starts at the next draw, and a window may draw late.
+            let until = run.length() + Duration::from_millis(1500);
+            self.onboarding.skill_run = Some(run);
+            // Redraws while the rows play.
+            cx.spawn(async move |this, cx| {
+                let start = std::time::Instant::now();
+                while start.elapsed() < until {
+                    cx.background_executor().timer(Duration::from_millis(40)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+        }
         self.check_setup(cx);
         cx.notify();
     }
@@ -2584,30 +2680,61 @@ impl Shell {
 
     fn skills_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(status) = &self.onboarding.status else { return checking(theme) };
-        let version = agent_skill::version();
-        let needs_install = status.skills.iter().any(|row| row.state.wants_install());
+        let build = agent_skill::version();
+        let version = short_version(&build);
+        let reduced = motion::reduced(cx);
+        let run = self.onboarding.skill_run.as_ref();
+        let elapsed = run.map(SkillRun::elapsed).unwrap_or_default();
+        let playing = run.is_some_and(|run| elapsed < run.length());
+        let now = loomfox_core::time::now_secs();
+        let skill_names = agent_skill::SKILLS.map(|skill| skill.name).join(", ");
         let rows = status.skills.iter().map(|row| {
-            let files: Vec<String> =
-                agent_skill::SKILLS.into_iter().map(|skill| status.short(&row.target.file_of(&status.skills_home, skill))).collect();
-            let (done, text) = match &row.state {
-                SkillState::Missing => (false, "Not installed".to_string()),
-                SkillState::Current => (true, format!("Installed · {version}")),
-                SkillState::Outdated(old) => (false, format!("Update ready · {old} → {version}")),
-                SkillState::New(names) => (false, format!("{} · {}", agent_skill::new_label(names), names.join(", "))),
-                SkillState::Edited => {
-                    let (theirs, ours) = row.diff.unwrap_or_default();
-                    (false, format!("Edited by you · {theirs} lines of yours, {ours} of this version's differ"))
+            let id = row.target.id;
+            let phase = run.and_then(|run| run.phase(id, elapsed, reduced));
+            let generation = run.map_or(0, |run| run.generation);
+            // The icon: dim while waiting, the spinner while its write plays, then the result.
+            let (word, lead): (&str, AnyElement) = match &phase {
+                Some(RowPhase::Pending) => ("pending", crate::shell::status_icon(loomfox_agents::SessionStatus::Idle, format!("skill-{id}"))),
+                Some(RowPhase::Installing) => ("installing", crate::shell::status_icon(loomfox_agents::SessionStatus::Working, format!("skill-{id}"))),
+                Some(RowPhase::Done(Ok(_))) => ("installed", appear_check(format!("skill-done-{id}-{generation}"), reduced)),
+                Some(RowPhase::Done(Err(_))) => ("failed", crate::shell::status_icon(loomfox_agents::SessionStatus::Failed, format!("skill-{id}"))),
+                None => match &row.state {
+                    SkillState::Current | SkillState::Linked => ("current", icon(CIRCLE_CHECK).size(px(14.0)).text_color(brand::ready()).into_any_element()),
+                    _ => ("waiting", crate::shell::status_icon(loomfox_agents::SessionStatus::Idle, format!("skill-{id}"))),
                 },
-                SkillState::Linked => (true, "A link managed elsewhere; Loomfox leaves it".to_string()),
+            };
+            let (text, failed): (String, bool) = match &phase {
+                Some(RowPhase::Pending) => ("Waiting".into(), false),
+                Some(RowPhase::Installing) => ("Installing…".into(), false),
+                Some(RowPhase::Done(Ok(SkillOutcome::Installed))) => (format!("Installed {}", loomfox_core::time::ago(run.map_or(now, |run| run.at), now)), false),
+                Some(RowPhase::Done(Ok(SkillOutcome::Updated(old)))) => {
+                    (format!("Updated from {} · {}", short_version(old), loomfox_core::time::ago(run.map_or(now, |run| run.at), now)), false)
+                },
+                Some(RowPhase::Done(Err(_))) => ("Couldn't install".into(), true),
+                None => (
+                    match &row.state {
+                        SkillState::Missing => "Not installed".to_string(),
+                        SkillState::Current => "Up to date".to_string(),
+                        SkillState::Outdated(old) => format!("Update ready · {} → {version}", short_version(old)),
+                        SkillState::New(names) => format!("{} · {}", agent_skill::new_label(names), names.join(", ")),
+                        SkillState::Edited => {
+                            let (theirs, ours) = row.diff.unwrap_or_default();
+                            format!("Edited by you · left alone ({theirs} lines of yours, {ours} of this version's differ)")
+                        },
+                        SkillState::Linked => "Linked elsewhere · left alone".to_string(),
+                    },
+                    false,
+                ),
             };
             if let SkillState::New(_) = &row.state {
-                crate::probe::record(format!("setup-skill-new-{}", row.target.id), gpui::Bounds::default());
+                crate::probe::record(format!("setup-skill-new-{id}"), gpui::Bounds::default());
             }
-            let action = matches!(row.state, SkillState::Edited).then(|| {
-                let target = row.target;
-                probed(
-                    format!("setup-replace-{}", target.id),
-                    Button::new(SharedString::from(format!("setup-replace-{}", target.id)), "Replace…")
+            crate::probe::record(format!("setup-skill-state-{id}-{word}"), gpui::Bounds::default());
+            let target = row.target;
+            let action = if matches!(row.state, SkillState::Edited) && phase.is_none() {
+                Some(probed(
+                    format!("setup-replace-{id}"),
+                    Button::new(SharedString::from(format!("setup-replace-{id}")), "Replace…")
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Sm)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -2615,15 +2742,85 @@ impl Shell {
                             cx.notify();
                         }))
                         .into_any_element(),
-                )
-            });
-            div()
+                ))
+            } else if failed && !playing {
+                Some(probed(
+                    format!("setup-retry-{id}"),
+                    Button::new(SharedString::from(format!("setup-retry-{id}")), "Retry")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(move |this, _, _, cx| this.install_skills_in(None, Some(target), cx)))
+                        .into_any_element(),
+                ))
+            } else {
+                None
+            };
+            let folder = status.short(&row.target.root(&status.skills_home));
+            let files: Vec<String> =
+                agent_skill::SKILLS.into_iter().map(|skill| status.short(&row.target.file_of(&status.skills_home, skill))).collect();
+            let logo = agent_mark(row.target.agents.first().copied().unwrap_or(id), row.target.name, 16.0);
+            let current = matches!(row.state, SkillState::Current) && phase.is_none();
+            let root = row.target.root(&status.skills_home);
+            let line = div()
+                .id(SharedString::from(format!("setup-skill-{id}")))
                 .flex()
-                .flex_col()
-                .gap_1()
-                .child(check_row(row.target.name, done, text, action, theme))
-                .children(files.iter().map(|file| div().ml(px(28.0)).child(code_line(file, self.mono.clone(), theme))))
-                .into_any_element()
+                .items_center()
+                .gap(px(10.0))
+                .py(px(6.0))
+                .cursor_pointer()
+                // Shows the folder in Finder; checks never open it.
+                .on_click(move |_, _, _| {
+                    if !cfg!(feature = "screenshot") {
+                        let _ = std::process::Command::new("open").arg(&root).spawn();
+                    }
+                })
+                .child(div().flex_none().w(px(16.0)).flex().justify_center().child(lead))
+                .child(div().flex_none().child(logo))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_2()
+                                .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(row.target.name))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .text_color(if failed { theme.destructive } else { theme.muted_foreground })
+                                        .child(text),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(self.mono.clone())
+                                .text_xs()
+                                .text_color(if failed { theme.destructive } else { theme.muted_foreground.opacity(0.8) })
+                                .child(match &phase {
+                                    // Why, with the home folder as ~ (the full path is in the tooltip).
+                                    Some(RowPhase::Done(Err(error))) => error.replace(&status.home.display().to_string(), "~"),
+                                    _ => format!("{folder} · {skill_names}"),
+                                }),
+                        ),
+                )
+                .when(current, |line| {
+                    line.child(
+                        div().flex_none().font_family(self.mono.clone()).text_xs().text_color(theme.muted_foreground).child(version.clone()),
+                    )
+                })
+                .children(action);
+            let tip = format!("{}\nBuild {build}. Click to show the folder in Finder.", files.join("\n"));
+            Tooltip::new(SharedString::from(format!("setup-skill-tip-{id}")), tip).trigger(line).into_any_element()
         });
         let label = if status.skill_new() {
             "Install"
@@ -2632,15 +2829,37 @@ impl Shell {
         } else {
             "Install skills"
         };
+        // Rows whose last write failed have their own Retry.
+        let failed_last = |id: &str| run.is_some_and(|run| run.rows.iter().any(|(row, result)| *row == id && result.is_err()));
+        let needs_install = !playing && status.skills.iter().any(|row| row.state.wants_install() && !failed_last(row.target.id));
+        // After the last row: one line for the whole sheet.
+        let done = status.skills.iter().filter(|row| {
+            matches!(row.state, SkillState::Current | SkillState::Linked)
+                || run.is_some_and(|run| run.rows.iter().any(|(id, result)| *id == row.target.id && result.is_ok()))
+        });
+        let done = done.count();
+        let summary = (!playing && done > 0 && !needs_install).then(|| {
+            let skills = agent_skill::SKILLS.len();
+            let text = format!("{skills} skills installed for {done} {}.", if done == 1 { "agent" } else { "agents" });
+            let line = div().text_sm().text_color(theme.muted_foreground).child(text);
+            let line = match run {
+                Some(run) => line
+                    .with_animation(("skill-summary", run.generation), gpui::Animation::new(Duration::from_millis(240)), |line, t| line.opacity(t))
+                    .into_any_element(),
+                None => line.into_any_element(),
+            };
+            probed("setup-skills-summary", line)
+        });
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_1()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-skill-row-", &bounds))
             .children(rows)
+            .children(summary.map(|summary| div().pt_2().child(summary).into_any_element()))
             .when(needs_install, |this| {
                 this.child(
-                    div().child(probed(
+                    div().pt_2().child(probed(
                         "setup-install-skills",
                         Button::new("setup-install-skills", label)
                             .on_click(cx.listener(|this, _, _, cx| this.install_skills(None, cx))),
@@ -3440,6 +3659,21 @@ fn check_row(label: &str, done: bool, text: String, action: Option<AnyElement>, 
         .into_any_element()
 }
 
+/// The emerald check a skill row lands on: it scales and fades in, or only fades without motion.
+fn appear_check(id: String, reduced: bool) -> AnyElement {
+    let check = icon(CIRCLE_CHECK).size(px(14.0)).text_color(brand::ready());
+    gpui::AnimationExt::with_animation(
+        check,
+        SharedString::from(id),
+        gpui::Animation::new(Duration::from_millis(if reduced { 160 } else { 220 })).with_easing(motion::ease_out),
+        move |check, t| {
+            let check = check.opacity(t);
+            if reduced { check } else { check.with_transformation(gpui::Transformation::scale(gpui::size(0.4 + 0.6 * t, 0.4 + 0.6 * t))) }
+        },
+    )
+    .into_any_element()
+}
+
 fn code_line(text: &str, mono: SharedString, theme: &Theme) -> Div {
     div()
         .px_2()
@@ -3458,6 +3692,38 @@ fn code_line(text: &str, mono: SharedString, theme: &Theme) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run(rows: Vec<(&'static str, Result<SkillOutcome, String>)>) -> SkillRun {
+        SkillRun { started: Default::default(), at: 0, rows, generation: 0 }
+    }
+
+    #[test]
+    fn a_skill_run_resolves_its_rows_one_by_one() {
+        let run = run(vec![
+            ("claude", Ok(SkillOutcome::Installed)),
+            ("codex", Err("No room.".into())),
+            ("cursor", Ok(SkillOutcome::Updated("0.0.9".into()))),
+        ]);
+        let at = |ms: u64, id: &str| run.phase(id, Duration::from_millis(ms), false);
+        assert_eq!(at(0, "claude"), Some(RowPhase::Installing));
+        assert_eq!(at(0, "codex"), Some(RowPhase::Pending));
+        assert_eq!(at(150, "claude"), Some(RowPhase::Done(Ok(SkillOutcome::Installed))));
+        assert_eq!(at(150, "codex"), Some(RowPhase::Installing));
+        assert_eq!(at(150, "cursor"), Some(RowPhase::Pending));
+        // A failed write never lands on a check.
+        assert_eq!(at(250, "codex"), Some(RowPhase::Done(Err("No room.".into()))));
+        assert_eq!(at(300, "cursor"), Some(RowPhase::Done(Ok(SkillOutcome::Updated("0.0.9".into())))));
+        assert_eq!(at(0, "kiro"), None);
+        assert_eq!(run.length(), Duration::from_millis(300));
+        // Without motion every row has its result at once.
+        assert_eq!(run.phase("cursor", Duration::ZERO, true), Some(RowPhase::Done(Ok(SkillOutcome::Updated("0.0.9".into())))));
+    }
+
+    #[test]
+    fn skill_versions_show_without_the_build() {
+        assert_eq!(short_version("0.1.0+c1115ef6"), "v0.1.0");
+        assert_eq!(short_version("0.1.0"), "v0.1.0");
+    }
 
     #[test]
     fn the_first_company_is_named_for_the_user() {

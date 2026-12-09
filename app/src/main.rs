@@ -209,6 +209,25 @@ mod screenshot {
                 }
                 continue;
             }
+            // `shot:NAME` saves the window now, next to the run's screenshot as `{stem}-NAME.png`
+            // (a frame of an animation, say).
+            if let Some(name) = step.strip_prefix("shot:") {
+                redraw(window, cx);
+                let out = std::env::var_os("LOOMFOX_SCREENSHOT").map(std::path::PathBuf::from).map(|out| {
+                    let stem = out.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+                    out.with_file_name(format!("{stem}-{name}.png"))
+                });
+                if let Some(out) = out
+                    && let Ok(Ok(image)) = window.update(cx, |_, window, _| window.render_to_image())
+                    && image.save(&out).is_ok()
+                {
+                    eprintln!("loomfox: saved {}", out.to_string_lossy());
+                } else {
+                    eprintln!("loomfox: FAIL shot {name}");
+                    failed = true;
+                }
+                continue;
+            }
             if let Some(wanted) = step.strip_prefix("expect:") {
                 let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
                 if state.contains(wanted) {
