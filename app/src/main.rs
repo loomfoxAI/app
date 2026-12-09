@@ -1,4 +1,6 @@
 //! Loomfox: one desktop app with three modes. This is the Code mode shell.
+// A Windows release build is a GUI program, so opening it shows no console window behind it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod activity;
 mod app_menu;
