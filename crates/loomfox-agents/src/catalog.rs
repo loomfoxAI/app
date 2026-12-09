@@ -246,18 +246,17 @@ fn parse_marked_path(text: &str) -> Option<String> {
 }
 
 /// Where `command` resolves on `path` (a `PATH` value): the first executable file. A command
-/// with a `/` is checked as is.
+/// with a `/` is checked as is. On Windows `claude` is found as `claude.exe`, `claude.cmd` and
+/// so on, in `PATHEXT` order.
 pub fn find_on_path(command: &str, path: &str) -> Option<PathBuf> {
-    if command.contains('/') {
+    use loomfox_core::platform;
+    if platform::is_path_like(command) {
         let candidate = PathBuf::from(command);
-        return is_executable(&candidate).then_some(candidate);
+        return platform::is_executable(&candidate).then_some(candidate);
     }
-    std::env::split_paths(path).map(|dir| dir.join(command)).find(|candidate| is_executable(candidate))
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    let names = platform::executable_names(command);
+    std::env::split_paths(path)
+        .find_map(|dir| names.iter().map(|name| dir.join(name)).find(|candidate| platform::is_executable(candidate)))
 }
 
 /// Where each built-in agent's own docs say how to install it, for "How to install" links: the
@@ -332,12 +331,28 @@ mod tests {
     use loomfox_core::agents::AgentEntry;
 
     fn stub(dir: &Path, name: &str, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
         let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        loomfox_core::platform::set_mode(&path, mode).unwrap();
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn finds_programs_by_their_pathext_names_on_windows() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        stub(first.path(), "claude", 0o755); // npm's sh script: Windows can't run it
+        stub(second.path(), "claude.exe", 0o755);
+        stub(first.path(), "codex.cmd", 0o755);
+        let path = std::env::join_paths([first.path(), second.path()]).unwrap().into_string().unwrap();
+        assert_eq!(find_on_path("claude", &path), Some(second.path().join("claude.exe")));
+        assert_eq!(find_on_path("codex", &path), Some(first.path().join("codex.cmd")));
+        assert_eq!(find_on_path("gemini", &path), None);
+        let absolute = second.path().join("claude.exe");
+        assert_eq!(find_on_path(absolute.to_str().unwrap(), ""), Some(absolute.clone()));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn finds_executables_on_a_fake_path() {
         let first = tempfile::tempdir().unwrap();
