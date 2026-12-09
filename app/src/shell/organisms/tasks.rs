@@ -471,11 +471,12 @@ impl Shell {
             .filter(|(_, row)| !row.task.as_ref().is_some_and(|task| view.hide_legacy && task.legacy))
             .filter(|(_, row)| !(hide_outside && made_outside(row)))
             .collect();
-        let mut out: Vec<AnyElement> = Vec::new();
-        out.extend(self.project_main_row(project, theme, cx));
+        // Keyed, so a task whose status changes slides to its new group (see `list_motion`).
+        let mut out: Vec<(String, AnyElement)> = Vec::new();
+        out.extend(self.project_main_row(project, theme, cx).into_iter().map(|row| ("main".to_string(), row)));
         // Your own shell in the project is its header's name now (and Workers › You).
         for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none() && row.fox.is_some()) {
-            out.push(self.worktree_row(*ix, row, theme, cx).into_any_element());
+            out.push((row.path.display().to_string(), self.worktree_row(*ix, row, theme, cx).into_any_element()));
         }
         let rank = |status: TaskStatus| MOVABLE_ORDER.iter().position(|other| *other == status).unwrap_or(usize::MAX);
         let mut open: Vec<&(usize, &WorktreeRow)> = rows
@@ -514,10 +515,10 @@ impl Shell {
                 continue;
             }
             if let Some(label) = label {
-                out.push(group_label(label, theme).into_any_element());
+                out.push((format!("group-{label}"), group_label(label, theme).into_any_element()));
             }
             for (ix, row) in group {
-                out.push(self.task_row(*ix, row, theme, cx).into_any_element());
+                out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
             }
         }
         let done: Vec<&(usize, &WorktreeRow)> = rows
@@ -525,13 +526,14 @@ impl Shell {
             .filter(|(_, row)| row.task.as_ref().is_some_and(|task| task.status == TaskStatus::Done))
             .collect();
         if !done.is_empty() && view.show_done {
-            out.push(group_label(format!("Done · {}", done.len()), theme).into_any_element());
+            out.push(("group-done".to_string(), group_label(format!("Done · {}", done.len()), theme).into_any_element()));
             for (ix, row) in done {
-                out.push(self.task_row(*ix, row, theme, cx).into_any_element());
+                out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
             }
         } else if !done.is_empty() {
             let open = self.tasks.done_open.contains(&project);
-            out.push(
+            out.push((
+                "done-toggle".to_string(),
                 div()
                     .on_children_prepainted(move |bounds, _, _| {
                         if let Some(bounds) = bounds.first() {
@@ -562,14 +564,16 @@ impl Shell {
                     )
                     .child(format!("Done · {}", done.len()))
                     .into_any_element(),
-            );
+            ));
             if open {
                 for (ix, row) in done {
-                    out.push(self.task_row(*ix, row, theme, cx).into_any_element());
+                    out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
                 }
             }
         }
-        out
+        // The sidebar's own gap, between these rows too.
+        let list = format!("project-rows-{}-{}", company.path.display(), project_view.id);
+        vec![crate::shell::atoms::list_motion::motion_list_gap(&list, out, 4.0, cx)]
     }
 
     /// Whether project `project` has worktrees made outside Loomfox (for its menu's toggle).

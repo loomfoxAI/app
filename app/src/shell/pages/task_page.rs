@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, SharedString, Window,
+    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, SharedString, Window,
     div, prelude::*, px, relative,
 };
 use loomfox_core::activity::verb;
@@ -118,11 +118,29 @@ fn status_flow(status: TaskStatus, fox: bool, blocked: bool) -> Flow {
 }
 
 fn pill(flow: Flow, mono: &SharedString, theme: &Theme) -> Div {
-    let color: Hsla = match flow {
+    pill_frame(mono, theme).text_color(pill_color(flow, theme)).child(flow.label())
+}
+
+/// [`pill`] for a task whose status can change while it is shown: the word and its colour
+/// crossfade and the pill's width follows (see `changes`). `key` names the task.
+fn live_pill(key: &str, flow: Flow, mono: &SharedString, theme: &Theme, cx: &App) -> AnyElement {
+    use crate::shell::atoms::changes;
+    let word = |flow: Flow| div().whitespace_nowrap().text_color(pill_color(flow, theme)).child(flow.label()).into_any_element();
+    let change = changes::watch(&format!("pill-{key}"), &flow);
+    let old = change.previous.filter(|_| change.changed()).map(word);
+    let content = changes::crossfade(&format!("pill-{key}"), change.generation, old, word(flow));
+    pill_frame(mono, theme).child(changes::follow_width(&format!("pill-{key}"), word(flow), content, cx)).into_any_element()
+}
+
+fn pill_color(flow: Flow, theme: &Theme) -> Hsla {
+    match flow {
         Flow::Backlog | Flow::Todo => theme.muted_foreground,
         Flow::Done => theme.foreground,
         other => other.color(),
-    };
+    }
+}
+
+fn pill_frame(mono: &SharedString, theme: &Theme) -> Div {
     div()
         .flex_none()
         .px_2()
@@ -132,8 +150,6 @@ fn pill(flow: Flow, mono: &SharedString, theme: &Theme) -> Div {
         .border_color(theme.border)
         .text_xs()
         .font_family(mono.clone())
-        .text_color(color)
-        .child(flow.label())
 }
 
 /// "4m 12s", "1h 5m"; "—" for nothing.
@@ -538,7 +554,7 @@ impl Shell {
             .gap_3()
             .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
             .children(live)
-            .child(pill(flow, &mono, theme))
+            .child(live_pill(&format!("{}-{id}", company.path.display()), flow, &mono, theme, cx))
             .child(div().flex_1())
             .children(review);
         let made = match (&task.parent, &task.by) {
@@ -1740,7 +1756,7 @@ impl Shell {
             .items_center()
             .gap_1()
             .cursor_pointer()
-            .child(pill(flow, mono, theme))
+            .child(live_pill(&format!("panel-{}", task.key), flow, mono, theme, cx))
             .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut status_menu = DropdownMenu::new("tp-status-menu", self.tp.status_menu)
             .side(Side::Bottom)

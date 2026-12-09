@@ -410,7 +410,7 @@ impl Shell {
                         .when(!selected, |this| this.text_color(theme.muted_foreground))
                         .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
                         .child(div().flex_1().min_w_0().truncate().when(unread > 0, |this| this.text_color(theme.foreground)).child(format!("# {}", item.name)))
-                        .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-ch-{}", item.name)))
+                        .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-ch-{}", item.name), cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_channel(&name, cx))),
                 )
             })
@@ -919,7 +919,7 @@ impl Shell {
                 .child(self.user_avatar(18.0, theme))
                 .child(div().truncate().child("You"))
                 .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child("notes"))
-                .children(crate::shell::templates::companies::unread_badge(unread, "co-unread-notes".to_string()))
+                .children(crate::shell::templates::companies::unread_badge(unread, "co-unread-notes".to_string(), cx))
                 .on_click(cx.listener(|this, _, _, cx| this.open_notes(cx))),
         )
     }

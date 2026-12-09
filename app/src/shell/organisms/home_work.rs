@@ -405,12 +405,13 @@ impl Shell {
                 )
             })
             .collect();
-        let rows: Vec<AnyElement> = tasks
+        let rows: Vec<(String, AnyElement)> = tasks
             .iter()
             .filter(|item| item.flow != Flow::Done && !item.task.legacy)
             .take(8)
             .enumerate()
             .map(|(ix, item)| {
+                let key = item.row.path.display().to_string();
                 let worker = item.row.fox.as_deref().map(name_of);
                 let face = match item.row.fox.as_deref().and_then(|id| company.profile(id)) {
                     Some(fox) => crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 32.0),
@@ -502,7 +503,7 @@ impl Shell {
                     .child(pill)
                     .children(button)
                     .on_click(cx.listener(move |this, _, window, cx| this.home_task_action(TaskAction::Open, path.clone(), window, cx)));
-                probed_wide(format!("home-taskrow-{ix}"), row)
+                (key, probed_wide(format!("home-taskrow-{ix}"), row))
             })
             .collect();
         let all = probed(
@@ -535,7 +536,8 @@ impl Shell {
                     .child(all),
             )
             .child(div().flex().flex_col().gap_2().px_4().pb_3().child(bar).child(legend))
-            .children(rows)
+            // A task whose status changes moves to its new place; new ones come in.
+            .child(crate::shell::atoms::list_motion::motion_list(&format!("home-tasks-{}", company.path.display()), rows, cx))
             .children(legacy_rows)
             .into_any_element()
     }
@@ -697,6 +699,7 @@ impl Shell {
             let name = loomfox_core::approval::requester_words(id).or_else(|| fox.map(|fox| fox.name.clone())).unwrap_or_else(|| id.to_string());
             crate::shell::molecules::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), size)
         };
+        let keys: Vec<String> = needs.iter().take(6).map(Need::key).collect();
         let rows: Vec<AnyElement> = needs
             .iter()
             .take(6)
@@ -864,7 +867,11 @@ impl Shell {
                         .child(quiet("Nothing waits on you right now.", theme)),
                 )
             })
-            .children(rows)
+            .child(crate::shell::atoms::list_motion::motion_list(
+                &format!("home-needs-{}", company.path.display()),
+                keys.into_iter().zip(rows).collect(),
+                cx,
+            ))
             .into_any_element()
     }
 

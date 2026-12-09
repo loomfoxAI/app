@@ -9,13 +9,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, App, Context, FontWeight, SharedString, div, prelude::*, px};
 use loomfox_agents::jobs::{self, Job, Scan};
 use loomfox_agents::SessionStatus;
 use loomfox_agents::session::{Tail, TurnClock};
 use loomfox_core::task::TaskStatus;
 
 use crate::shell::Shell;
+use crate::shell::atoms::changes;
+use crate::ui::motion;
 use crate::shell::templates::companies::{Need, NeedAction, NeedParts};
 use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::templates::companies::probed_wide as wide;
@@ -117,7 +119,7 @@ fn rank(row: &WorktreeRow) -> (u8, u32) {
     }
 }
 
-fn mail_badge(count: usize, probe: String) -> AnyElement {
+fn mail_badge(count: impl IntoElement, probe: String) -> AnyElement {
     probed(
         probe,
         div()
@@ -132,7 +134,7 @@ fn mail_badge(count: usize, probe: String) -> AnyElement {
             .text_size(px(10.0))
             .font_weight(FontWeight::SEMIBOLD)
             .child(icon(MAIL).size(px(10.0)).text_color(gpui::black()))
-            .child(count.to_string()),
+            .child(count),
     )
 }
 
@@ -380,6 +382,41 @@ impl Shell {
     /// terminal for a shell), what it is on, mail waiting for it or its jobs' fold, the agent's
     /// name and how long ago it last finished a turn. Under it where it came from, and its
     /// background jobs (folded with its chevron). The worker shows on the card, not the row.
+    /// The row's status icon: a change crossfades from the old icon, and a run that finishes
+    /// draws its check left to right (only the crossfade under Reduce Motion).
+    fn row_status(&self, key: &str, status: SessionStatus, place: &str, cx: &App) -> AnyElement {
+        let change = changes::watch(&format!("status-{key}"), &status);
+        let icon_of = |status: SessionStatus| crate::shell::status_icon(status, format!("row-{place}"), cx);
+        // Just now: a row drawn again later (a card reopened) shows the check as it is.
+        let finished = change.changed()
+            && status == SessionStatus::Ready
+            && change.previous != Some(SessionStatus::Ready)
+            && changes::recent::<SessionStatus>(&format!("status-{key}"), changes::paced(motion::ENTER));
+        let new = if finished && !motion::reduced(cx) {
+            // The check draws once: revealed from its left edge on the entrance curve.
+            let generation = change.generation;
+            div()
+                .w(px(12.0))
+                .child(div().overflow_hidden().child(icon_of(status)).with_animation(
+                    SharedString::from(format!("check-draw-{key}-{generation}")),
+                    Animation::new(changes::paced(motion::ENTER)).with_easing(motion::ease_out),
+                    |this, t| this.w(px(12.0 * t)),
+                ))
+                .into_any_element()
+        } else {
+            icon_of(status)
+        };
+        let old = change.previous.filter(|_| change.changed()).map(icon_of);
+        changes::crossfade(&format!("status-{key}"), change.generation, old, new)
+    }
+
+    /// Mail waiting: the badge pops in when mail arrives (not when the page loads with it),
+    /// and its count ticks.
+    fn row_mail(&self, key: &str, mail: usize, arrived: bool, place: &str, cx: &App) -> AnyElement {
+        let badge = mail_badge(changes::tick(&format!("mail-{key}"), mail, cx), format!("agent-mail-{place}"));
+        changes::pop(&format!("mail-{key}"), 14.0, badge, arrived, cx)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn card_agent_row(
         &self,
@@ -431,6 +468,14 @@ impl Shell {
         let key = session.clone().unwrap_or_default();
         let folded = self.tasks.jobs_folded.contains(&key);
         let place = format!("{project}-{k}-{i}");
+        // What its motions are remembered by: the session, or the tab, never the row's place.
+        let watch_key = match &session {
+            Some(session) => session.display().to_string(),
+            None => format!("{}#{}-{}", path.display(), agent.pane, agent.ix),
+        };
+        // Every frame, so mail that comes, goes and comes back pops each time it comes.
+        let mail_arrived = changes::watch(&format!("mail-seen-{watch_key}"), &(mail > 0)).changed()
+            && changes::recent::<bool>(&format!("mail-seen-{watch_key}"), changes::paced(motion::ENTER));
         let origin = session.as_ref().and_then(|session| company.origins.get(session));
         let mut chevron = (!jobs.is_empty()).then(|| {
             let key = key.clone();
@@ -472,7 +517,7 @@ impl Shell {
                 this.select_worktree(Some(target.clone()), window, cx);
                 this.activate_in(pane, ix, window, cx);
             }))
-            .child(probed(format!("agent-status-{place}-{}", status_word(status)), crate::shell::status_icon(status, format!("row-{place}"), cx)))
+            .child(probed(format!("agent-status-{place}-{}", status_word(status)), self.row_status(&watch_key, status, &place, cx)))
             // Whose it is, for the checks, in the logo's box: the worker shows on the card.
             .child(
                 div()
@@ -492,11 +537,18 @@ impl Shell {
                             crate::probe::record(name.clone(), *bounds);
                         }
                     })
-                    .child(div().w_full().truncate().text_color(theme.foreground.opacity(if selected { 1.0 } else { 0.9 })).child(title))
+                    .child({
+                        // A new title crossfades in over the old one; ages never animate.
+                        let color = theme.foreground.opacity(if selected { 1.0 } else { 0.9 });
+                        let line = |text: String| div().w_full().truncate().text_color(color).child(text).into_any_element();
+                        let change = changes::watch(&format!("title-{watch_key}"), &title);
+                        let old = change.previous.clone().filter(|_| change.changed()).map(line);
+                        changes::crossfade(&format!("title-{watch_key}"), change.generation, old, line(title.clone()))
+                    })
                     // Marks that the row reads as its run's task.
                     .when(has_run_title, |title| title.child(probed(format!("agent-task-{place}"), div().size_0())))
             })
-            .when(mail > 0, |row| row.child(mail_badge(mail, format!("agent-mail-{place}"))))
+            .when(mail > 0, |row| row.child(self.row_mail(&watch_key, mail, mail_arrived, &place, cx)))
             .children(chevron)
             // Mail waiting takes the agent's name's place: the logo still says which agent it is.
             .children(agent_name.filter(|_| mail == 0).map(|name| {

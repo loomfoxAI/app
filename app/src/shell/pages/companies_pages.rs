@@ -96,18 +96,19 @@ impl Shell {
                 .collect();
             if rows.is_empty() { quiet("Nothing decided yet.", theme) } else { card(rows, theme) }
         } else {
-            let rows: Vec<AnyElement> = all
+            let rows: Vec<(String, AnyElement)> = all
                 .iter()
                 .filter(|need| filter == InboxFilter::All || need.filter() == filter)
                 .enumerate()
-                .map(|(ix, need)| self.need_row("inbox", ix, company, need, now, theme, cx))
+                .map(|(ix, need)| (need.key(), self.need_row("inbox", ix, company, need, now, theme, cx)))
                 .collect();
             if rows.is_empty() && company.profiles.is_empty() {
                 self.hire_line("inbox", "Nothing needs you yet", "Your workers ask here when they need you: approvals, questions, reviews.", theme, cx)
             } else if rows.is_empty() {
                 quiet("Inbox zero. Nothing waits on you.", theme)
             } else {
-                card(rows, theme)
+                // By filter too: switching tabs never plays as rows coming and going.
+                crate::shell::templates::companies::motion_card(&format!("inbox-{}-{filter:?}", company.path.display()), rows, theme, cx)
             }
         };
         page_scroll(

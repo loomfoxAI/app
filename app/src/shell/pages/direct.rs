@@ -59,7 +59,7 @@ impl Shell {
                         .child(div().truncate().child(fox.name.clone()))
                         .when(is_lead, |this| this.child(div().text_xs().text_color(theme.muted_foreground).child("workflows")))
                         .child(div().flex_1())
-                        .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-dm-{}", fox.id)))
+                        .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-dm-{}", fox.id), cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_direct(id.clone(), cx))),
                 )
             })
@@ -80,7 +80,7 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().child(label))
-                    .children(if self.direct.more { None } else { crate::shell::templates::companies::unread_badge(folded, "co-unread-more".to_string()) })
+                    .children(if self.direct.more { None } else { crate::shell::templates::companies::unread_badge(folded, "co-unread-more".to_string(), cx) })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.direct.more = !this.direct.more;
                         cx.notify();

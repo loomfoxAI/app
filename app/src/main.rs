@@ -501,6 +501,12 @@ mod screenshot {
                 let _ = any.update(cx, |_, window, cx| window.dispatch_event(PlatformInput::MouseMove(event), cx));
                 continue;
             }
+            // `quick:name` clicks and goes straight on (no settling wait), for frames of what the
+            // click starts.
+            let (quick, step) = match step.strip_prefix("quick:") {
+                Some(rest) => (true, rest),
+                None => (false, step),
+            };
             // `dbl:name` double-clicks; `mid:name` and `right:name` click with the middle or right
             // button.
             let (double, step) = match step.strip_prefix("dbl:") {
@@ -551,7 +557,9 @@ mod screenshot {
                 cx.background_executor().timer(Duration::from_millis(60)).await;
                 send(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count: 2 }), cx);
             }
-            cx.background_executor().timer(Duration::from_millis(600)).await;
+            if !quick {
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+            }
             let state = window.update(cx, |shell, _, cx| shell.ui_state(cx)).unwrap_or_default();
             eprintln!(
                 "loomfox: clicked {step} at ({:.0}, {:.0}): {state}",

@@ -10,11 +10,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{Animation, AnimationExt, AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::{self, GOD};
 
+use crate::shell::atoms::changes;
 use crate::shell::molecules::foxes::fox_badge;
+use crate::ui::motion;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::{CODE_MODE, SIDEBAR, Shell};
 use crate::tokens::brand;
@@ -360,6 +362,19 @@ pub(in crate::shell) enum Need<'a> {
     Budget(&'a FoxView),
 }
 
+impl Need<'_> {
+    /// What the need is known by in a list, so its row can come and go with motion.
+    pub(in crate::shell) fn key(&self) -> String {
+        match self {
+            Need::Approval(item) => format!("approval-{}", item.n),
+            Need::Question(run) => format!("question-{}", run.file.display()),
+            Need::Mail(mail) => format!("mail-{}", mail.id),
+            Need::Memory(run) => format!("memory-{}", run.n),
+            Need::Budget(fox) => format!("budget-{}", fox.id),
+        }
+    }
+}
+
 /// What waits on you, approvals first (oldest first), then questions, then budgets at a hard stop.
 pub(in crate::shell) fn needs(company: &CompanyView, now: u64) -> Vec<Need<'_>> {
     let mut out: Vec<Need> = Vec::new();
@@ -468,7 +483,14 @@ impl Shell {
         };
         let section =
             |label: &'static str| div().px_2().pt_4().pb_1().text_xs().text_color(theme.muted_foreground).child(label);
-        let badge = (need_count > 0).then(|| count_badge(need_count));
+        // By company, so switching companies never plays a change.
+        let needs_key = format!("co-needs-{}", company.path.display());
+        let badge = (need_count > 0).then(|| ticking_badge(&needs_key, need_count, cx));
+        // When more comes to need you, the row flashes its tint once.
+        let needs_change = changes::watch(&format!("{needs_key}-rise"), &need_count);
+        let rose = needs_change.previous.is_some_and(|old| need_count > old)
+            && changes::recent::<usize>(&format!("{needs_key}-rise"), changes::paced(motion::ENTER));
+        let flash = needs_change.generation;
         // No spend and no budget: no "$0.00".
         let spend = match home.budget {
             Some(budget) => Some(format!("{} / {}", dollars(home.spend), dollars(budget.monthly_usd))),
@@ -539,7 +561,25 @@ impl Shell {
                         .flex_col()
                         .px_2()
                         .pb_3()
-                        .child(nav("needs", "Needs you".into(), Page::Inbox, badge, cx))
+                        .child({
+                            let row = nav("needs", "Needs you".into(), Page::Inbox, badge, cx);
+                            div().relative().child(row).when(rose, |this| {
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full()
+                                        .rounded_md()
+                                        .bg(brand::fox_orange())
+                                        .with_animation(
+                                            ("co-needs-flash", flash as usize),
+                                            Animation::new(changes::paced(motion::ENTER)).with_easing(motion::ease_out),
+                                            |this, t| this.opacity(0.14 * (1.0 - t)),
+                                        ),
+                                )
+                            })
+                        })
                         .child(nav("home", "Home".into(), Page::Home, None, cx))
                         .child(channels_heading)
                         .children(channels)
@@ -1248,6 +1288,24 @@ pub(in crate::shell) fn list_row(badge: AnyElement, title: &str, line: &str, the
     )
 }
 
+/// [`card`] whose rows come, go and move with motion (see `list_motion`), by key.
+pub(in crate::shell) fn motion_card(list: &str, rows: Vec<(String, AnyElement)>, theme: &Theme, cx: &App) -> AnyElement {
+    let last = rows.len().saturating_sub(1);
+    let rows = rows
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (key, row))| (key, div().when(ix < last, |this| this.border_b_1().border_color(theme.border)).child(row).into_any_element()))
+        .collect();
+    div()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(brand::panel_raised())
+        .overflow_hidden()
+        .child(crate::shell::atoms::list_motion::motion_list(list, rows, cx))
+        .into_any_element()
+}
+
 pub(in crate::shell) fn card(rows: Vec<AnyElement>, theme: &Theme) -> AnyElement {
     let last = rows.len().saturating_sub(1);
     div()
@@ -1267,6 +1325,15 @@ pub(in crate::shell) fn card(rows: Vec<AnyElement>, theme: &Theme) -> AnyElement
 }
 
 pub(in crate::shell) fn count_badge(n: usize) -> AnyElement {
+    count_pill(n.to_string())
+}
+
+/// A count badge whose digits tick when the count changes (see [`changes::tick`]).
+pub(in crate::shell) fn ticking_badge(key: &str, n: usize, cx: &App) -> AnyElement {
+    count_pill(changes::tick(key, n, cx))
+}
+
+fn count_pill(n: impl IntoElement) -> AnyElement {
     div()
         .flex_none()
         .px_1p5()
@@ -1274,7 +1341,7 @@ pub(in crate::shell) fn count_badge(n: usize) -> AnyElement {
         .text_xs()
         .bg(brand::fox_orange().opacity(0.18))
         .text_color(brand::apricot())
-        .child(n.to_string())
+        .child(n)
         .into_any_element()
 }
 
@@ -1372,8 +1439,8 @@ impl Shell {
 }
 
 /// A row's unread count, or nothing.
-pub(in crate::shell) fn unread_badge(n: usize, probe: String) -> Option<AnyElement> {
-    (n > 0).then(|| crate::shell::pages::onboarding::probed(probe, count_badge(n)))
+pub(in crate::shell) fn unread_badge(n: usize, probe: String, cx: &App) -> Option<AnyElement> {
+    (n > 0).then(|| crate::shell::pages::onboarding::probed(probe.clone(), ticking_badge(&probe, n, cx)))
 }
 
 #[cfg(test)]
