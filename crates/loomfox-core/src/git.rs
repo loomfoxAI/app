@@ -374,8 +374,13 @@ fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String
         command.arg("--ignore-submodules=all");
     }
     command.args(args.get(ix + 1..).unwrap_or_default());
+    // Git for Windows keeps the user's line endings (core.autocrlf) in its system config, which
+    // only an administrator can change: without it every file its checkouts wrote looks
+    // changed. Elsewhere the system config is left out.
+    if cfg!(unix) {
+        command.env("GIT_CONFIG_NOSYSTEM", "1");
+    }
     command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(std::process::Stdio::null());
@@ -1653,9 +1658,8 @@ prunable gitdir file points to non-existent location
             .map(|(key, _)| key.to_string_lossy().into_owned())
             .collect();
         assert!(
-            ["GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"]
-                .iter()
-                .all(|key| envs.contains(&key.to_string()))
+            ["GIT_TERMINAL_PROMPT", "GIT_OPTIONAL_LOCKS"].iter().all(|key| envs.contains(&key.to_string()))
         );
+        assert_eq!(envs.contains(&"GIT_CONFIG_NOSYSTEM".to_string()), cfg!(unix));
     }
 }
