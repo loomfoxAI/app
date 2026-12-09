@@ -1100,7 +1100,7 @@ fn codex_skips_its_trust_prompt_only_in_projects_you_trust() {
         table["p"].as_table().unwrap().keys().cloned().collect()
     };
     // Made with --init (the default): Loomfox's own. A task worktree follows its project.
-    let booking = env.company().join("projects/booking").canonicalize().unwrap();
+    let booking = env.company().join("projects/booking").real_path().unwrap();
     let made = trusted(&args_of("booking", "Readme line"));
     assert_eq!(made.len(), 2, "{made:?}");
     assert!(made.contains(&format!("{}/repo", booking.display())), "{made:?}");
@@ -1132,6 +1132,7 @@ fn codex_skips_its_trust_prompt_only_in_projects_you_trust() {
     assert!(!env.home.join(".codex").exists());
 }
 
+#[cfg(unix)]
 #[test]
 fn a_launch_naming_no_agent_starts_the_workers_own() {
     let env = Env::new();

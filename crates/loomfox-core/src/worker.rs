@@ -45,6 +45,7 @@
 //! ([`session_args`]). A connector's access level is asked of the worker (in its instructions)
 //! and passed to the server as `LOOMFOX_ACCESS=read|write`; a server isn't made to enforce it.
 
+use crate::platform::RealPath;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -544,14 +545,14 @@ pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_
 /// trusts its repository, which Codex looks up for a worktree. Anything else gets nothing: Codex
 /// asks, and the session is Needs you. Nothing is written to ~/.codex.
 pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> {
-    let (Ok(root), Ok(folder)) = (project.path.canonicalize(), folder.canonicalize()) else {
+    let (Ok(root), Ok(folder)) = (project.path.real_path(), folder.real_path()) else {
         return Vec::new();
     };
     // The repository: Loomfox's own `repo/` must really be there (not a link out of the
     // project); an added one is wherever the user keeps it.
     let Some(repo) = match &project.external {
-        Some(external) => external.canonicalize().ok(),
-        None => root.join("repo").canonicalize().ok().filter(|real| *real == root.join("repo")),
+        Some(external) => external.real_path().ok(),
+        None => root.join("repo").real_path().ok().filter(|real| *real == root.join("repo")),
     }
     .filter(|repo| repo.is_dir()) else {
         return Vec::new();
@@ -583,7 +584,7 @@ pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> 
 /// Whether `folder` is a worktree of the repository at `repo`: git in `folder` names `repo`'s
 /// `.git` as its common folder, and `repo`'s own worktree list has `folder`. Both canonical.
 fn is_worktree_of(folder: &Path, repo: &Path) -> bool {
-    let Ok(dot_git) = repo.join(".git").canonicalize() else { return false };
+    let Ok(dot_git) = repo.join(".git").real_path() else { return false };
     // Only a read: rev-parse runs no hooks, and fsmonitor is off for it.
     let common = std::process::Command::new("git")
         .args(["-c", "core.fsmonitor=false", "rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -591,14 +592,14 @@ fn is_worktree_of(folder: &Path, repo: &Path) -> bool {
         .output()
         .ok()
         .filter(|output| output.status.success())
-        .and_then(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).canonicalize().ok());
+        .and_then(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()).real_path().ok());
     if common.as_ref() != Some(&dot_git) {
         return false;
     }
     crate::git::list_worktrees(repo)
         .unwrap_or_default()
         .iter()
-        .any(|tree| tree.path.canonicalize().ok().as_deref() == Some(folder))
+        .any(|tree| tree.path.real_path().ok().as_deref() == Some(folder))
 }
 
 /// Settings › Agents' "Default model for Codex workers", from the company's globe agents.toml.
@@ -987,7 +988,7 @@ mod tests {
         let (dir, co) = company();
         let elsewhere = dir.path().join("elsewhere.md");
         std::fs::write(&elsewhere, "not yours").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, co.join("foxes/fern/SOUL.md")).unwrap();
+        crate::platform::symlink(&elsewhere, &co.join("foxes/fern/SOUL.md")).unwrap();
         assert!(set_soul(&co, "fern", "# Fern").is_err());
         assert!(set_soul(&co, "fern", "").is_err());
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "not yours");
@@ -1097,7 +1098,7 @@ mod tests {
             assert!(status.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&status.stderr));
         };
         let dir = tempfile::tempdir().unwrap();
-        let real = |path: PathBuf| path.canonicalize().unwrap().to_string_lossy().into_owned();
+        let real = |path: PathBuf| path.real_path().unwrap().to_string_lossy().into_owned();
         // The folders the one `-c projects={…}` trusts, in the order written.
         let read = |args: Vec<String>| -> Vec<String> {
             if args.is_empty() {
@@ -1131,7 +1132,7 @@ mod tests {
         // A symlink out of the project, even to a trusted repository, and other folders: nothing.
         let elsewhere = dir.path().join("elsewhere");
         crate::git::init_repo(&elsewhere, "Elsewhere").unwrap();
-        std::os::unix::fs::symlink(&elsewhere, made.join("work/escape")).unwrap();
+        crate::platform::symlink(&elsewhere, &made.join("work/escape")).unwrap();
         assert!(codex_trust_args(&project, &made.join("work/escape")).is_empty());
         assert!(codex_trust_args(&project, &made).is_empty());
         assert!(codex_trust_args(&project, &elsewhere).is_empty());
@@ -1162,7 +1163,7 @@ mod tests {
         // A repo/ that links out of the project isn't the project's, trusted or not.
         let linked = dir.path().join("linked");
         std::fs::create_dir_all(&linked).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, linked.join("repo")).unwrap();
+        crate::platform::symlink(&elsewhere, &linked.join("repo")).unwrap();
         assert!(codex_trust_args(&crate::Project::open(&linked), &linked.join("repo")).is_empty());
 
         // Added with --path: the user's folder, trusted only when they said so.
