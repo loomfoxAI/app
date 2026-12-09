@@ -10,6 +10,10 @@
 //! direct/morgan/draft.toml       the draft (a workflow, not yet saved)
 //! direct/morgan/saved_as         once Create saved it: the workflow's id
 //! ```
+//!
+//! Any other worker's Direct conversation is kept the same way, without a draft: each of your
+//! messages is one no-tools call (its soul and instructions as the system prompt, see
+//! [`chat_prompt`]) and its answer is plain text ([`answer_text`]).
 
 use std::path::{Path, PathBuf};
 
@@ -240,6 +244,36 @@ pub fn reads_like_a_workflow(text: &str) -> bool {
     })
 }
 
+/// What a worker (not the lead drafting a workflow) is asked after each of your messages: the
+/// conversation, and to answer the last one in plain text. Who it is comes in the system prompt.
+pub fn chat_prompt(company: &str, name: &str, turns: &[Turn]) -> String {
+    let skip = turns.len().saturating_sub(PROMPT_TURNS);
+    let mut talk: Vec<String> = Vec::new();
+    if skip > 0 {
+        talk.push(format!("(Earlier, {skip} messages left out.)"));
+    }
+    talk.extend(turns.iter().skip(skip).map(|turn| format!("{}: {}", if turn.yours() { "User" } else { name }, turn.text.trim())));
+    format!(
+        "You are {name}, a worker in the company {company}, in a direct conversation with the user (who runs the company). \
+         You have no tools here: you can't run anything, read files or change anything, so answer from what you know and \
+         say plainly when something needs a task instead.\n\n\
+         The conversation:\n<conversation>\n{}\n</conversation>\n\n\
+         Reply to the user's last message in plain text, as {name}, briefly (a few sentences at most).",
+        talk.join("\n"),
+    )
+}
+
+/// Writes a worker's plain answer down (see [`chat_prompt`]); an empty one is an error.
+pub fn answer_text(company: &Path, fox: &str, reply: &str) -> Result<Turn, String> {
+    let text: String = reply.trim().chars().take(MAX_MESSAGE).collect();
+    if text.is_empty() {
+        return Err("the reply was empty".into());
+    }
+    let turn = Turn { ts: crate::time::now(), by: fox.to_string(), text, ..Turn::default() };
+    append(company, fox, &turn)?;
+    Ok(turn)
+}
+
 /// Writes the worker's reply down, and its draft (keeping the one before when it gave none).
 pub fn answer(company: &Path, fox: &str, reply: &Reply) -> Result<Turn, String> {
     if let Some(draft) = &reply.draft {
@@ -274,6 +308,21 @@ mod tests {
             projects: vec!["booking".into()],
             channels: vec!["launch".into()],
         }
+    }
+
+    #[test]
+    fn a_workers_direct_conversation_is_plain_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        say(company, "ren", "How is the calendar fix going?").unwrap();
+        let prompt = chat_prompt("Kitsune Studio", "Ren", &turns(company, "ren"));
+        assert!(prompt.contains("User: How is the calendar fix going?") && prompt.contains("no tools"), "{prompt}");
+        assert!(!prompt.contains("JSON"), "no workflow draft: {prompt}");
+        assert!(answer_text(company, "ren", "  \n ").is_err());
+        let turn = answer_text(company, "ren", " Nearly done: the time zones are next. ").unwrap();
+        assert_eq!(turn.text, "Nearly done: the time zones are next.");
+        assert_eq!(turns(company, "ren").len(), 2);
+        assert!(draft(company, "ren").is_none());
     }
 
     #[test]

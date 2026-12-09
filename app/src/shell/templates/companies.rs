@@ -542,7 +542,7 @@ impl Shell {
                         .children(channels)
                         .child(section("Direct"))
                         .child(self.notes_row(theme, cx))
-                        .children(self.direct_row(company, theme, cx))
+                        .children(self.direct_rows(company, theme, cx))
                         .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
                         .child(section("Company"))
                         .child(nav("workers", "Workers".into(), Page::Workers, None, cx))

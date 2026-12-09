@@ -42,6 +42,8 @@ pub(in crate::shell) struct DirectUi {
     pub side: Option<String>,
     /// The panel shows the dry run's card.
     pub dry: bool,
+    /// Direct shows every worker's row, not only the first few.
+    pub more: bool,
 }
 
 impl DirectUi {
@@ -60,6 +62,7 @@ impl DirectUi {
             created: None,
             side: None,
             dry: false,
+            more: false,
         }
     }
 }
@@ -102,9 +105,21 @@ impl Shell {
         self.direct.fox = fox.to_string();
     }
 
-    /// Direct › the lead: its page.
+    /// Whether the conversation shown is with the lead (who drafts a workflow), not another worker.
+    pub(in crate::shell) fn direct_is_lead(&self) -> bool {
+        self.current_company().and_then(lead_of).is_some_and(|lead| lead.id == self.direct.fox)
+    }
+
+    /// Direct › a worker: its page. The lead's drafts a workflow; anyone else's is a conversation.
     pub(in crate::shell) fn open_direct(&mut self, fox: String, cx: &mut Context<Self>) {
         self.direct_load(&fox);
+        let hint = if self.direct_is_lead() {
+            "What should happen, and when?".to_string()
+        } else {
+            let name = self.current_company().and_then(|company| company.profile(&fox)).map(|fox| fox.name.clone()).unwrap_or_default();
+            format!("Message {name}")
+        };
+        self.direct.input.text.update(cx, |input, cx| input.set_placeholder(hint, cx));
         self.direct.side = None;
         self.go(crate::shell::templates::companies::Page::Direct(fox), cx);
     }
@@ -156,6 +171,9 @@ impl Shell {
         if self.direct.busy.is_some() {
             return;
         }
+        if !self.direct_is_lead() {
+            return self.direct_ask_worker(window, cx);
+        }
         let Some(company) = self.current_company() else { return };
         let path = company.path.clone();
         let fox = self.direct.fox.clone();
@@ -205,6 +223,53 @@ impl Shell {
                             this.direct.dry = false;
                         }
                     },
+                    Err(why) => this.direct.error = Some(format!("{who} couldn't answer that: {}.", why.trim().trim_end_matches('.'))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A worker's answer (not the lead's): one no-tools call with its soul and instructions,
+    /// read as plain text.
+    fn direct_ask_worker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let (path, name) = (company.path.clone(), company.name.clone());
+        let fox = self.direct.fox.clone();
+        let started = company
+            .profile(&fox)
+            .ok_or_else(|| "they aren't in this company any more".to_string())
+            .and_then(|worker| self.writer_for(&path, worker))
+            .and_then(|writer| {
+                let prompt = workflow_chat::chat_prompt(&name, &writer.who, &self.direct.turns);
+                Self::ask_as(writer, prompt, cx)
+            });
+        let (who, task) = match started {
+            Ok(started) => started,
+            Err(error) => {
+                self.direct.error = Some(error);
+                cx.notify();
+                return;
+            },
+        };
+        self.direct.run += 1;
+        let run = self.direct.run;
+        self.direct.busy = Some(format!("{who} is writing…"));
+        self.direct.error = None;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let reply = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.direct.run != run || this.direct.fox != fox {
+                    return;
+                }
+                this.direct.busy = None;
+                let read = reply
+                    .map_err(|error| error.lines().next().unwrap_or_default().chars().take(160).collect::<String>())
+                    .and_then(|reply| workflow_chat::answer_text(&path, &fox, &reply));
+                match read {
+                    Ok(turn) => this.direct.turns.push(turn),
                     Err(why) => this.direct.error = Some(format!("{who} couldn't answer that: {}.", why.trim().trim_end_matches('.'))),
                 }
                 cx.notify();
@@ -344,16 +409,15 @@ impl Shell {
             })
             .collect();
         let body: Vec<AnyElement> = if rows.is_empty() {
-            vec![
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "Tell {} what should happen, and when. It asks what it needs and keeps a draft of the workflow beside the conversation.",
-                        lead.name
-                    ))
-                    .into_any_element(),
-            ]
+            let hint = if self.direct_is_lead() {
+                format!(
+                    "Tell {} what should happen, and when. It asks what it needs and keeps a draft of the workflow beside the conversation.",
+                    lead.name
+                )
+            } else {
+                format!("Ask {} anything about their work. Each message gets one answer, with no tools: nothing runs here.", lead.name)
+            };
+            vec![div().text_sm().text_color(theme.muted_foreground).child(hint).into_any_element()]
         } else {
             rows
         };
