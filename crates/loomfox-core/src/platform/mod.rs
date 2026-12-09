@@ -85,3 +85,92 @@ pub fn exe_name(name: &str) -> String {
 pub fn is_path_like(command: &str) -> bool {
     command.contains('/') || (cfg!(windows) && command.contains('\\'))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_keeps_its_id_and_another_file_has_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("one"), dir.path().join("two"));
+        std::fs::write(&one, "1").unwrap();
+        std::fs::write(&two, "2").unwrap();
+        assert!(file_id(&one).is_some());
+        assert_eq!(file_id(&one), file_id(&one));
+        assert_ne!(file_id(&one), file_id(&two));
+        // A folder has one too (the trust key is a repository's .git folder).
+        assert!(file_id(dir.path()).is_some());
+        assert_eq!(file_id(&dir.path().join("missing")), None);
+    }
+
+    #[test]
+    fn a_link_or_its_copy_reads_as_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let skill = dir.path().join("skills/review");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "review").unwrap();
+        let linked = dir.path().join("plugin/review");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        link_or_copy(&skill, &linked).unwrap();
+        assert_eq!(std::fs::read_to_string(linked.join("SKILL.md")).unwrap(), "review");
+        let file = dir.path().join("plugin/notes.md");
+        link_or_copy(&skill.join("SKILL.md"), &file).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "review");
+    }
+
+    #[test]
+    fn the_local_offset_is_a_real_time_zone() {
+        let offset = local_offset(1_765_000_000);
+        assert!((-14 * 3600..=14 * 3600).contains(&offset), "{offset}");
+        assert_eq!(offset % 60, 0);
+    }
+
+    #[test]
+    fn program_names_and_paths() {
+        assert_eq!(exe_name("loomfox"), format!("loomfox{}", std::env::consts::EXE_SUFFIX));
+        assert!(is_path_like("/usr/local/bin/claude"));
+        assert!(!is_path_like("claude"));
+        let names = executable_names("claude");
+        if cfg!(windows) {
+            assert!(names.contains(&"claude.exe".to_string()), "{names:?}");
+            assert!(!names.contains(&"claude".to_string()));
+            assert_eq!(executable_names("claude.exe"), ["claude.exe"]);
+            assert!(is_path_like(r"C:\Tools\claude.exe"));
+        } else {
+            assert_eq!(names, ["claude"]);
+        }
+    }
+
+    #[test]
+    fn home_and_the_state_folder() {
+        // Whatever the machine, the state folder is named for Loomfox.
+        if let Some(dir) = state_dir() {
+            assert!(dir.ends_with("Loomfox"), "{}", dir.display());
+        }
+        if cfg!(windows) {
+            assert!(home().is_some_and(|home| !home.is_empty()), "USERPROFILE is always set");
+        }
+    }
+
+    #[test]
+    fn a_group_started_apart_is_ended_with_what_it_started() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("ping");
+            command.args(["-n", "30", "127.0.0.1"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        command.stdout(std::process::Stdio::null());
+        let mut child = own_group(&mut command).spawn().unwrap();
+        kill_group(child.id());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline, "the group outlived kill_group");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
