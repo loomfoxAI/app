@@ -113,7 +113,7 @@ Loomfox runs on macOS today. Windows and Linux builds are in progress.
 **Build from source** (needs Rust; the toolchain version is pinned in `rust-toolchain.toml`):
 
 ```sh
-git clone https://github.com/loomfoxSI/app.git loomfox
+git clone https://github.com/loomfoxAI/app.git loomfox
 cd loomfox
 scripts/bundle-macos.sh --install   # builds Loomfox.app into /Applications and links the loomfox command
 ```
