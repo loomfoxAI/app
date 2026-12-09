@@ -73,6 +73,9 @@ pub struct NewFox {
     pub instructions: String,
     /// Who it is (temperament, voice, values), written to `SOUL.md`. Empty: no file.
     pub soul: String,
+    /// `use_user_setup = true`: its Claude Code sessions load your own Claude Code setup.
+    /// False (the default): clean sessions, and no line is written.
+    pub use_user_setup: bool,
     /// Linked (not copied) into the fox's `skills/`: skills from the library, so updates there
     /// show here.
     pub linked_skills: Vec<PathBuf>,
@@ -337,6 +340,10 @@ pub fn fox_toml(fox: &NewFox) -> String {
         // Top-level keys go before the first table.
         let at = out.find("\n[portrait]").unwrap_or(out.len());
         out.insert_str(at, &format!("max_tasks = {n}\n"));
+    }
+    if fox.use_user_setup {
+        let at = out.find("\n[portrait]").unwrap_or(out.len());
+        out.insert_str(at, "use_user_setup = true\n");
     }
     let budget: Vec<String> = [("monthly_usd", fox.budget_usd), ("per_task_usd", fox.per_task_usd)]
         .into_iter()

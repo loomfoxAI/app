@@ -802,6 +802,22 @@ impl Shell {
                             .child(div().text_sm().child(if max == 1 { "task at once" } else { "tasks at once" })),
                     ),
             )
+            // Codex is unchanged by it: only Claude Code workers have the switch.
+            .when(agent == "claude", |this| {
+                let on = self
+                    .current_company()
+                    .and_then(|c| worker::settings(&c.path, &fox.id).ok())
+                    .is_some_and(|settings| settings.use_user_setup);
+                this.child(crate::shell::pages::hire_page::user_setup_toggle(
+                    "ws-user-setup",
+                    on,
+                    theme,
+                    cx.listener(|this, on: &bool, _, cx| {
+                        let on = *on;
+                        this.ws_save("whether it uses your Claude Code setup", cx, move |co, worker| worker::set_use_user_setup(co, worker, on));
+                    }),
+                ))
+            })
             .into_any_element()
     }
 

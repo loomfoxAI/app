@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, prelude::*, px};
 use loomfox_core::fox::{self, GOD};
 use loomfox_core::hire::{self, Draft, Offer};
 use loomfox_core::skills::{self, LevelSkill};
@@ -66,6 +66,8 @@ pub(in crate::shell) struct HireUi {
     pub read_only: Vec<String>,
     pub ask_before: Vec<String>,
     pub max_tasks: u32,
+    /// "Use my Claude Code setup" (off: a clean session).
+    pub use_user_setup: bool,
     pub model: String,
     pub model_open: bool,
     /// Bumped by every Generate and Write for me, and when the page closes: a reply for an
@@ -97,6 +99,7 @@ impl HireUi {
             read_only: Vec::new(),
             ask_before: Vec::new(),
             max_tasks: 1,
+            use_user_setup: false,
             model: String::new(),
             model_open: false,
             run: 0,
@@ -403,6 +406,7 @@ impl Shell {
         new.connectors = self.hire.connectors.clone();
         new.read_only = self.hire.read_only.clone();
         new.max_tasks = Some(self.hire.max_tasks);
+        new.use_user_setup = self.hire.use_user_setup && self.new_fox.agent.as_deref().unwrap_or("claude") == "claude";
         new.budget_usd = dollars(&self.hire.monthly.read(cx).text())?;
         new.per_task_usd = dollars(&self.hire.per_task.read(cx).text())?;
         new.ask_before = self.hire.ask_before.clone();
@@ -717,6 +721,17 @@ impl Shell {
                     .child(probed("hire-max-up", stepper("+", "hire-max-up", 1)))
                     .child(div().text_sm().child(if max == 1 { "task at once" } else { "tasks at once" })),
             )
+            .when(agent == "claude", |this| {
+                this.child(user_setup_toggle(
+                    "hire-user-setup",
+                    self.hire.use_user_setup,
+                    theme,
+                    cx.listener(|this, on: &bool, _, cx| {
+                        this.hire.use_user_setup = *on;
+                        cx.notify();
+                    }),
+                ))
+            })
             .into_any_element()
     }
 
@@ -947,6 +962,29 @@ impl Shell {
             ))
             .into_any_element()
     }
+}
+
+/// "Use my Claude Code setup" with what off means under it; for the Hire page and Worker settings.
+pub(in crate::shell) fn user_setup_toggle(
+    probe: &'static str,
+    on: bool,
+    theme: &Theme,
+    toggle: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(probed(probe, Switch::new(probe, on).on_toggle(toggle)))
+                .child(div().text_sm().child("Use my Claude Code setup")),
+        )
+        .child(div().text_xs().text_color(theme.muted_foreground).child("Off: your Claude Code plugins, hooks and MCP servers aren't loaded."))
+        .into_any_element()
 }
 
 #[cfg(test)]

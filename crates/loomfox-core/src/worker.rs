@@ -74,6 +74,9 @@ pub struct Settings {
     pub ask_before: Vec<String>,
     /// Connector id → `read` (absent: read and write).
     pub access: BTreeMap<String, String>,
+    /// `use_user_setup`: its Claude Code sessions load your own Claude Code setup (plugins,
+    /// hooks, statusline, MCP servers, permissions). Absent: false, a clean session.
+    pub use_user_setup: bool,
 }
 
 /// An entry of the connectors list.
@@ -259,7 +262,8 @@ pub fn settings(company: &Path, id: &str) -> Result<Settings, String> {
         .and_then(|v| v.as_table())
         .map(|t| t.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    Ok(Settings { soul, instructions, max_tasks, per_task_usd, ask_before, access })
+    let use_user_setup = fox.get("use_user_setup").and_then(|v| v.as_bool()).unwrap_or(false);
+    Ok(Settings { soul, instructions, max_tasks, per_task_usd, ask_before, access, use_user_setup })
 }
 
 /// The worker's model (`""`: its agent's default).
@@ -327,6 +331,22 @@ pub fn set_max_tasks(company: &Path, id: &str, n: u32) -> Result<(), String> {
         return Err("A worker runs 1 to 10 tasks at once.".into());
     }
     set_top_level_value(&fox_dir(company, id)?.join("fox.toml"), "max_tasks", toml::Value::Integer(n.into()))
+}
+
+/// Whether its Claude Code sessions load your own Claude Code setup (`use_user_setup`).
+pub fn set_use_user_setup(company: &Path, id: &str, on: bool) -> Result<(), String> {
+    set_top_level_value(&fox_dir(company, id)?.join("fox.toml"), "use_user_setup", toml::Value::Boolean(on))
+}
+
+/// The permission mode in your own Claude Code settings (`permissions.defaultMode` in
+/// `~/.claude/settings.json`), if it names one. A clean session doesn't load your settings, so
+/// it is given this mode to ask no more, and no less, than your sessions do. Only that key is read.
+pub fn user_permission_mode(home: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(home.join(".claude/settings.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let mode = value.get("permissions")?.get("defaultMode")?.as_str()?;
+    const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
+    MODES.contains(&mode).then(|| mode.to_string())
 }
 
 /// The model its sessions start with (empty: the agent's default).
@@ -550,6 +570,15 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             if let Some(model) = &model {
                 args.extend(["--model".to_string(), model.clone()]);
             }
+            // Clean (the default): none of your user-level setup (plugins, hooks, statusline, MCP
+            // servers); the project's and Loomfox's own (skills, connectors, hooks) still load.
+            if !settings.use_user_setup {
+                args.extend(["--setting-sources".to_string(), "project,local".to_string(), "--strict-mcp-config".to_string()]);
+                let user_home = if cfg!(test) { None } else { std::env::var_os("HOME").map(PathBuf::from) };
+                if let Some(mode) = user_home.as_deref().and_then(user_permission_mode) {
+                    args.extend(["--permission-mode".to_string(), mode]);
+                }
+            }
             // Claude Code loads the skills as a plugin (below), so its prompt has no index.
             let prompt = with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, ""));
             args.push("--append-system-prompt".into());
@@ -636,6 +665,41 @@ mod tests {
         std::fs::create_dir_all(company.join("foxes")).unwrap();
         create_fox(&company, &NewFox { name: "fern".into(), role: "backend".into(), ..NewFox::default() }).unwrap();
         (dir, company)
+    }
+
+    #[test]
+    fn a_claude_worker_is_clean_unless_it_uses_your_setup() {
+        let (dir, co) = company();
+        let out = dir.path().join("s");
+        let clean = ["--setting-sources", "project,local", "--strict-mcp-config"];
+        let has = |args: &[String], words: &[&str]| args.windows(words.len()).any(|w| w.iter().zip(words).all(|(a, b)| a == b));
+        // Absent in fox.toml: clean.
+        assert!(!settings(&co, "fern").unwrap().use_user_setup);
+        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        assert!(has(&args, &clean), "{args:?}");
+        // On: your full setup, as before.
+        set_use_user_setup(&co, "fern", true).unwrap();
+        assert!(std::fs::read_to_string(co.join("foxes/fern/fox.toml")).unwrap().contains("use_user_setup = true"));
+        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        assert!(!args.iter().any(|a| a == "--setting-sources" || a == "--strict-mcp-config" || a == "--permission-mode"), "{args:?}");
+        // Codex is never touched by it.
+        set_use_user_setup(&co, "fern", false).unwrap();
+        let codex = session_args(&co, "fern", "codex", &out, None).unwrap();
+        assert!(!codex.iter().any(|a| a == "--setting-sources" || a == "--strict-mcp-config"), "{codex:?}");
+    }
+
+    #[test]
+    fn a_clean_session_keeps_your_permission_mode_and_nothing_else() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(user_permission_mode(home.path()), None, "no settings: none");
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        let write = |text: &str| std::fs::write(home.path().join(".claude/settings.json"), text).unwrap();
+        write(r#"{"theme":"dark","permissions":{"defaultMode":"acceptEdits","allow":["Bash(ls)"]}}"#);
+        assert_eq!(user_permission_mode(home.path()).as_deref(), Some("acceptEdits"));
+        write(r#"{"permissions":{"defaultMode":"whatever"}}"#);
+        assert_eq!(user_permission_mode(home.path()), None, "not a mode Claude Code knows");
+        write("not json");
+        assert_eq!(user_permission_mode(home.path()), None);
     }
 
     #[test]
@@ -753,9 +817,14 @@ mod tests {
         remove_connector(&co, "linear").unwrap();
         remove_connector(&co, "github").unwrap();
         assert!(worker_connectors(&co, "fern").is_empty());
-        // Nothing of its own: only what every worker is told.
+        // Nothing of its own: only what every worker is told, in a clean session.
         let args = session_args(&co, "fern", "claude", &out, None).unwrap();
-        assert_eq!(args, ["--append-system-prompt".to_string(), preamble("fern", "your company")]);
+        let expected: Vec<String> = ["--setting-sources", "project,local", "--strict-mcp-config", "--append-system-prompt"]
+            .into_iter()
+            .map(str::to_string)
+            .chain([preamble("fern", "your company")])
+            .collect();
+        assert_eq!(args, expected);
     }
 
     #[test]

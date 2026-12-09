@@ -139,7 +139,7 @@ prompt= skip=
 for arg; do
   if [ -n "$skip" ]; then skip=; continue; fi
   case "$arg" in
-    --append-system-prompt|--settings|--plugin-dir|--model|--mcp-config) skip=1 ;;
+    --append-system-prompt|--settings|--plugin-dir|--model|--mcp-config|--setting-sources|--permission-mode) skip=1 ;;
     -*) ;;
     *) [ -z "$prompt" ] && prompt=$arg ;;
   esac
@@ -1057,4 +1057,38 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     // The user's own settings files are byte for byte what they were.
     assert_eq!(std::fs::read_to_string(&claude_settings).unwrap(), "{\"theme\":\"dark\"}\n");
     assert_eq!(std::fs::read_to_string(&codex_config).unwrap(), "model = \"o4\"\n");
+}
+
+/// (d): a Claude worker's session is clean unless it uses your setup: `--setting-sources
+/// project,local --strict-mcp-config`, with your permission mode carried over; with
+/// `use_user_setup = true` none of those.
+#[test]
+fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
+    let env = Env::new();
+    env.booking();
+    env.stub("claude", r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args"; exec sleep 60"#);
+    let settings = env.home.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"permissions":{"defaultMode":"acceptEdits"}}"#).unwrap();
+    let args_of = |title: &str| -> String {
+        let launched = env.json(&["task", "create", "--project", "booking", "--title", title, "--worker", "ren", "--start", "--agent", "claude"]);
+        let file = format!("{}.args", launched["session_file"].as_str().unwrap());
+        for _ in 0..100 {
+            if let Ok(text) = std::fs::read_to_string(&file) {
+                return text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        panic!("the stub never started: {file}");
+    };
+    let clean = args_of("Clean");
+    assert!(clean.contains("--setting-sources\nproject,local\n--strict-mcp-config\n"), "{clean}");
+    assert!(clean.contains("--permission-mode\nacceptEdits\n"), "{clean}");
+    let fox = env.company().join("foxes/ren/fox.toml");
+    let text = std::fs::read_to_string(&fox).unwrap();
+    std::fs::write(&fox, format!("use_user_setup = true\n{text}")).unwrap();
+    let yours = args_of("Yours");
+    assert!(!yours.contains("--setting-sources") && !yours.contains("--strict-mcp-config") && !yours.contains("--permission-mode"), "{yours}");
+    // Your settings file is only read.
+    assert_eq!(std::fs::read_to_string(&settings).unwrap(), r#"{"permissions":{"defaultMode":"acceptEdits"}}"#);
 }
