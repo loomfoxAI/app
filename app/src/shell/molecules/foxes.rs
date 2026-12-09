@@ -363,13 +363,22 @@ impl Shell {
         let note = missing.map(str::to_string).or(detail);
         let muted = |text: String| div().flex_none().text_color(theme.muted_foreground).child(text);
 
+        // After the name: the agent at work in the tab (its own, or one started in its shell),
+        // else a worker's role; a bare shell of yours says nothing more.
+        let agent = self.active_tab().and_then(OpenTab::terminal).and_then(|view| {
+            let view = view.read(cx);
+            match view.launch() {
+                crate::shell::organisms::terminal_view::Launch::Agent(spec) => Some(spec.name.clone()),
+                crate::shell::organisms::terminal_view::Launch::Shell => view.front_agent().map(|spec| spec.name.clone()),
+            }
+        });
         let (face, name, role) = match (&row.fox, profile) {
             (Some(fox), profile) => (
                 fox_avatar(&display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 28.0),
                 display(profile, fox),
-                profile.and_then(|p| p.role.clone()),
+                agent.or_else(|| profile.and_then(|p| p.role.clone())),
             ),
-            (None, _) => (self.user_avatar(28.0, theme), self.user_label(), Some("your shell".to_string())),
+            (None, _) => (self.user_avatar(28.0, theme), self.user_label(), agent),
         };
         let who = match &row.fox {
             Some(fox) => {
@@ -466,7 +475,7 @@ impl Shell {
             .border_b_1()
             .border_color(theme.border)
             .child(who)
-            .when_some(role, |this, role| this.child(muted(role)))
+            .when_some(role, |this, role| this.child(muted(format!("· {role}"))))
             .child(muted(format!("· {project}")))
             .child(path_tip)
             .child(div().flex_none().text_xs().text_color(git_color).child(git_line))
