@@ -3572,7 +3572,7 @@ dependencies = [
 
 [[package]]
 name = "loomfox"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "assert_cmd",
  "clap",
@@ -3587,7 +3587,7 @@ dependencies = [
 
 [[package]]
 name = "loomfox-agents"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loomfox-core",
  "serde",
@@ -3597,7 +3597,7 @@ dependencies = [
 
 [[package]]
 name = "loomfox-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "gpui",
@@ -3628,7 +3628,7 @@ dependencies = [
 
 [[package]]
 name = "loomfox-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "libc",
@@ -3641,7 +3641,7 @@ dependencies = [
 
 [[package]]
 name = "loomfox-host"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "loomfox-agents",
@@ -3655,7 +3655,7 @@ dependencies = [
 
 [[package]]
 name = "loomfox-term"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "alacritty_terminal",
  "async-channel",
