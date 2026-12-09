@@ -1,5 +1,6 @@
-//! Windows: an AF_UNIX socket (`uds_windows`) in a folder whose access list names only this
-//! user, and the peer's user SID (from `SIO_AF_UNIX_GETPEERPID`) compared with ours.
+//! Windows: an AF_UNIX socket (`uds_windows`) in a folder this user owns and whose access list
+//! names only this user, and the peer's token (from `SIO_AF_UNIX_GETPEERPID`) checked against
+//! ours: the same user, at our integrity level or above, and not sandboxed.
 
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
@@ -18,8 +19,10 @@ use windows_sys::Win32::Security::Authorization::{
     SetNamedSecurityInfoW,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetLengthSid, GetSecurityDescriptorDacl, GetTokenInformation,
-    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    ACL, DACL_SECURITY_INFORMATION, GetLengthSid, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsTokenRestricted, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TOKEN_USER, TokenIntegrityLevel, TokenIsAppContainer, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, GetCurrentProcess, OpenProcess, OpenProcessToken,
@@ -32,8 +35,9 @@ fn not_ours(dir: &Path) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not our folder", dir.display()))
 }
 
-/// Makes `dir` if needed and gives it an access list naming only this user (not inherited
-/// from above), the equivalent of 0700. A link, a file, or a folder we may not change is refused.
+/// Makes `dir` if needed, makes this user its owner and gives it an access list naming only
+/// this user (not inherited from above), the equivalent of 0700. A link, a file, or a folder we
+/// may not take over (another user's, made for us on a shared path) is refused.
 pub fn prepare_dir(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let meta = fs::symlink_metadata(dir)?;
@@ -60,8 +64,28 @@ pub fn listen(socket: &Path, publish: impl FnOnce() -> io::Result<()>) -> io::Re
     Listener::bind(socket)
 }
 
+/// Whether the peer may drive this host: see [`admits`].
 pub fn same_user(stream: &Stream) -> bool {
-    peer_pid(stream).and_then(process_user).is_some_and(|sid| is_ours(&sid))
+    let (Some(ours), Some(peer)) = (current_token(), peer_pid(stream).and_then(process_token)) else { return false };
+    admits(&ours, &peer)
+}
+
+/// What the peer check reads from a process's token.
+#[derive(Clone, Debug, PartialEq)]
+struct Token {
+    /// The user SID's bytes.
+    user: Vec<u8>,
+    /// The mandatory integrity level's RID (0x2000 medium, 0x3000 high, …).
+    integrity: u32,
+    app_container: bool,
+    restricted: bool,
+}
+
+/// A peer drives this host only if it runs as this user, at this host's integrity level or
+/// above (a host started elevated must not take orders from a normal process: that would get
+/// round UAC), and isn't an AppContainer or a restricted token (a sandbox).
+fn admits(ours: &Token, peer: &Token) -> bool {
+    peer.user == ours.user && peer.integrity >= ours.integrity && !peer.app_container && !peer.restricted
 }
 
 pub fn detach(command: &mut Command) -> &mut Command {
@@ -69,6 +93,7 @@ pub fn detach(command: &mut Command) -> &mut Command {
 }
 
 /// Whether `sid` (a SID's bytes) is this process's user.
+#[cfg(test)]
 fn is_ours(sid: &[u8]) -> bool {
     current_user().is_some_and(|ours| ours == sid)
 }
@@ -94,48 +119,71 @@ fn peer_pid(stream: &Stream) -> Option<u32> {
 }
 
 fn current_user() -> Option<Vec<u8>> {
-    // SAFETY: the pseudo handle for this process needs no closing.
-    token_user(unsafe { GetCurrentProcess() })
+    current_token().map(|token| token.user)
 }
 
-fn process_user(pid: u32) -> Option<Vec<u8>> {
+fn current_token() -> Option<Token> {
+    // SAFETY: the pseudo handle for this process needs no closing.
+    read_token(unsafe { GetCurrentProcess() })
+}
+
+fn process_token(pid: u32) -> Option<Token> {
     // SAFETY: a handle opened only to read the process's token; closed below.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
         return None;
     }
-    let user = token_user(process);
+    let token = read_token(process);
     // SAFETY: `process` was opened above.
     unsafe { CloseHandle(process) };
-    user
+    token
 }
 
-/// The user SID of `process`'s token, as bytes.
-fn token_user(process: HANDLE) -> Option<Vec<u8>> {
+#[cfg(test)]
+fn process_user(pid: u32) -> Option<Vec<u8>> {
+    process_token(pid).map(|token| token.user)
+}
+
+/// The facts the peer check needs from `process`'s token.
+fn read_token(process: HANDLE) -> Option<Token> {
     let mut token: HANDLE = ptr::null_mut();
     // SAFETY: writes a token handle we close below.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return None;
     }
-    let mut needed = 0;
-    // SAFETY: the first call only reports the size needed.
-    unsafe { GetTokenInformation(token, TokenUser, ptr::null_mut(), 0, &mut needed) };
-    // u64s, so the TOKEN_USER written into it is aligned.
-    let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
-    // SAFETY: `buffer` holds `needed` bytes.
-    let ok = unsafe { GetTokenInformation(token, TokenUser, buffer.as_mut_ptr().cast(), needed, &mut needed) } != 0;
+    let read = || -> Option<Token> {
+        let user = token_info(token, TokenUser)?;
+        let label = token_info(token, TokenIntegrityLevel)?;
+        let app_container = token_info(token, TokenIsAppContainer)?;
+        // SAFETY: each buffer holds what GetTokenInformation wrote for its class: a TOKEN_USER
+        // and a TOKEN_MANDATORY_LABEL whose SIDs point into their buffers, and a u32.
+        unsafe {
+            let sid = (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid;
+            let user = std::slice::from_raw_parts(sid.cast::<u8>(), GetLengthSid(sid) as usize).to_vec();
+            let label: PSID = (*label.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+            let count = *GetSidSubAuthorityCount(label);
+            let integrity = if count == 0 { 0 } else { *GetSidSubAuthority(label, u32::from(count) - 1) };
+            let app_container = *app_container.as_ptr().cast::<u32>() != 0;
+            let restricted = IsTokenRestricted(token) != 0;
+            Some(Token { user, integrity, app_container, restricted })
+        }
+    };
+    let facts = read();
     // SAFETY: `token` was opened above.
     unsafe { CloseHandle(token) };
-    if !ok {
-        return None;
-    }
-    // SAFETY: GetTokenInformation wrote a TOKEN_USER whose SID points into `buffer`.
-    unsafe {
-        let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-        let sid = user.User.Sid;
-        let len = GetLengthSid(sid) as usize;
-        Some(std::slice::from_raw_parts(sid.cast::<u8>(), len).to_vec())
-    }
+    facts
+}
+
+/// One GetTokenInformation class, in an 8-byte-aligned buffer.
+fn token_info(token: HANDLE, class: TOKEN_INFORMATION_CLASS) -> Option<Vec<u64>> {
+    let mut needed = 0;
+    // SAFETY: the first call only reports the size needed.
+    unsafe { GetTokenInformation(token, class, ptr::null_mut(), 0, &mut needed) };
+    let mut buffer = vec![0u64; (needed as usize).div_ceil(8).max(1)];
+    let size = (buffer.len() * 8) as u32;
+    // SAFETY: `buffer` holds `size` bytes.
+    let ok = unsafe { GetTokenInformation(token, class, buffer.as_mut_ptr().cast(), size, &mut needed) } != 0;
+    ok.then_some(buffer)
 }
 
 /// This user's SID as text (`S-1-5-21-…`), for an SDDL string.
@@ -172,7 +220,7 @@ fn wide(path: &Path) -> Vec<u16> {
 /// made inside, and nothing inherited from the parent.
 fn user_only_sddl() -> io::Result<String> {
     let sid = current_user_string().ok_or_else(io::Error::last_os_error)?;
-    Ok(format!("D:P(A;OICI;FA;;;{sid})"))
+    Ok(format!("O:{sid}D:P(A;OICI;FA;;;{sid})"))
 }
 
 fn restrict_to_user(dir: &Path) -> io::Result<()> {
@@ -189,15 +237,21 @@ fn restrict_to_user(dir: &Path) -> io::Result<()> {
     let mut dacl: *mut ACL = ptr::null_mut();
     // SAFETY: reads the DACL pointer out of the descriptor made above.
     let found = unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) } != 0;
-    let result = if found && present != 0 {
+    let mut owner: PSID = ptr::null_mut();
+    // SAFETY: reads the owner SID pointer out of the same descriptor.
+    let owned = unsafe { GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) } != 0 && !owner.is_null();
+    let result = if found && present != 0 && owned {
         let name = wide(dir);
         // SAFETY: `name` is NUL-terminated and `dacl` lives in `descriptor` until it is freed.
         let error = unsafe {
             SetNamedSecurityInfoW(
                 name.as_ptr(),
                 SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                ptr::null_mut(),
+                // Owner and access list at once: a folder another user made (and so owns, able
+                // to change its access list again) is ours afterwards, or refused if it won't
+                // let us take it.
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                owner,
                 ptr::null_mut(),
                 dacl,
                 ptr::null(),
@@ -348,5 +402,49 @@ mod tests {
         assert!(is_ours(&sid(&current_user_string().unwrap())));
         // A process that doesn't exist has no user.
         assert_eq!(process_user(u32::MAX - 3), None);
+    }
+
+    /// An elevated host takes no orders from a normal process of the same user, and no
+    /// sandboxed process is admitted.
+    #[test]
+    fn a_peer_below_our_integrity_or_sandboxed_is_refused() {
+        let ours = current_token().unwrap();
+        assert!(!ours.app_container && !ours.restricted && ours.integrity >= 0x2000, "{ours:?}");
+        assert!(admits(&ours, &ours));
+        let elevated = Token { integrity: 0x3000, ..ours.clone() };
+        let medium = Token { integrity: 0x2000, ..ours.clone() };
+        assert!(!admits(&elevated, &medium), "an elevated host admitted a medium peer");
+        assert!(admits(&medium, &elevated));
+        let low = Token { integrity: 0x1000, ..ours.clone() };
+        assert!(!admits(&ours, &low));
+        assert!(!admits(&ours, &Token { app_container: true, ..ours.clone() }));
+        assert!(!admits(&ours, &Token { restricted: true, ..ours.clone() }));
+        assert!(!admits(&ours, &Token { user: sid("S-1-5-18"), ..ours.clone() }));
+    }
+
+    #[test]
+    fn the_host_folder_is_owned_by_this_user() {
+        use windows_sys::Win32::Security::Authorization::GetNamedSecurityInfoW;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("host");
+        prepare_dir(&dir).unwrap();
+        let name = wide(&dir);
+        let (mut owner, mut descriptor): (PSID, PSECURITY_DESCRIPTOR) = (ptr::null_mut(), ptr::null_mut());
+        let error = unsafe {
+            GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut owner,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut descriptor,
+            )
+        };
+        assert_eq!(error, ERROR_SUCCESS);
+        let owner = unsafe { std::slice::from_raw_parts(owner.cast::<u8>(), GetLengthSid(owner) as usize).to_vec() };
+        unsafe { LocalFree(descriptor) };
+        assert_eq!(owner, current_user().unwrap());
     }
 }
