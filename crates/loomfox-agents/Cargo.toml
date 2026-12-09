@@ -1,11 +1,15 @@
 [package]
 name = "loomfox-agents"
-description = "Agent sessions: which fox runs which CLI agent on which worktree. Types only; the PTY lives in loomfox-term."
+description = "Loomfox's agent sessions: which worker runs which coding agent (Claude Code, Codex and others) in which worktree, and the hooks agents report through."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+publish = true
+readme = "README.md"
+keywords = ["ai-agents", "claude-code", "codex", "hooks", "loomfox"]
+categories = ["development-tools"]
 
 [dependencies]
 loomfox-core.workspace = true

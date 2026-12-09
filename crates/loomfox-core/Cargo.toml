@@ -1,11 +1,15 @@
 [package]
 name = "loomfox-core"
-description = "The ~/loomfox folder as data: globes, companies, foxes, projects, worktrees, skills and memories. No UI."
+description = "Loomfox's data: companies, workers, projects, tasks, worktrees, skills and memories, as plain folders under ~/loomfox."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+publish = true
+readme = "README.md"
+keywords = ["ai-agents", "claude-code", "codex", "worktrees", "loomfox"]
+categories = ["development-tools", "filesystem"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }

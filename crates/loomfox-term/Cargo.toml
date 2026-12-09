@@ -1,11 +1,15 @@
 [package]
 name = "loomfox-term"
-description = "Terminals for session tabs: alacritty_terminal state and PTY, plus key and color helpers. No UI, and no code from Zed's GPL terminal crates."
+description = "Loomfox's terminals: a program in a PTY with its screen kept by alacritty_terminal, plus key and color helpers. No UI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+publish = true
+readme = "README.md"
+keywords = ["terminal", "pty", "alacritty", "loomfox"]
+categories = ["command-line-interface", "development-tools"]
 
 [dependencies]
 alacritty_terminal = "0.26"

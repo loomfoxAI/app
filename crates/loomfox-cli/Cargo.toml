@@ -1,10 +1,17 @@
 [package]
 name = "loomfox"
+description = "Run teams of AI coding agents from the command line: hire workers, hand them tasks in their own git worktrees, and see who's doing what."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+publish = true
+readme = "../../README.md"
+keywords = ["ai-agents", "claude-code", "codex", "worktrees", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+# The tests read the whole repo (the app's strings, the skills), so they stay out of the package.
+exclude = ["tests/"]
 
 # `loomfox`: Loomfox from the command line, for people and for agents. The app is `loomfox-app`.
 [[bin]]

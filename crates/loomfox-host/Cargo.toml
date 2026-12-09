@@ -1,10 +1,15 @@
 [package]
 name = "loomfox-host"
+description = "Loomfox's session host: a background process that keeps your workers' agent terminals running when the app quits or updates."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+publish = true
+readme = "README.md"
+keywords = ["ai-agents", "terminal", "pty", "session", "loomfox"]
+categories = ["development-tools"]
 
 [dependencies]
 loomfox-agents.workspace = true
