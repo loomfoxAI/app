@@ -1,11 +1,8 @@
 //! `loomfox session-host`: owns the PTYs (see [`super`]).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,6 +12,8 @@ use loomfox_agents::session::{self, SessionEvent};
 use loomfox_term::{HostPty, PtyExit, PtyInput, SpawnSpec};
 use serde_json::{Value, json};
 
+pub use crate::transport::prepare_dir;
+use crate::transport::{self, Stream};
 use crate::{Frame, Info, RING, VERSION, kind, size_from};
 
 /// How long the host stays with no program running and no app connected.
@@ -90,41 +89,18 @@ impl Paths {
     }
 }
 
-/// Makes `dir` (0700) if needed and refuses one that isn't a real folder of ours.
-pub fn prepare_dir(dir: &Path) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
-    let meta = fs::symlink_metadata(dir)?;
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: geteuid has no preconditions.
-    let uid = unsafe { libc::geteuid() };
-    if !meta.is_dir() || meta.uid() != uid {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} is not our folder", dir.display())));
-    }
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
-}
-
 /// Runs the host in `dir` until it has been idle for [`IDLE`] (`LOOMFOX_HOST_IDLE_SECS`).
 /// Returns at once if another host holds the lock.
 pub fn run(dir: &Path) -> io::Result<()> {
     prepare_dir(dir)?;
     let paths = Paths::new(dir);
-    let lock_file = OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&paths.lock)?;
-    // SAFETY: flock on a descriptor we own; it is released when the process exits.
-    if unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Ok(());
-    }
+    let Some(_lock) = transport::try_lock(&paths.lock)? else { return Ok(()) };
     // No session runs yet: what a crashed host left of their skill plugins goes, before the
     // socket appears, so nothing can connect (and no launch can count on the host) mid-sweep.
     let skills = loomfox_core::session_skills::scratch(dir);
     loomfox_core::session_skills::sweep(&skills);
-    // The socket is bound under a scratch name, made 0600 and only then moved into place, so
-    // nobody ever sees host.sock with the umask's mode, and host.pid is there once it is.
-    let fresh = paths.socket.with_extension("sock.new");
-    let _ = fs::remove_file(&fresh);
-    let listener = UnixListener::bind(&fresh)?;
-    fs::set_permissions(&fresh, fs::Permissions::from_mode(0o600))?;
-    fs::write(&paths.pid, format!("{}\n", std::process::id()))?;
-    fs::rename(&fresh, &paths.socket)?;
+    // Nobody ever sees host.sock open to anyone but this user, and host.pid is there once it is.
+    let listener = transport::listen(&paths.socket, || fs::write(&paths.pid, format!("{}\n", std::process::id())))?;
     let idle = std::env::var("LOOMFOX_HOST_IDLE_SECS")
         .ok()
         .and_then(|secs| secs.parse().ok())
@@ -139,7 +115,7 @@ pub fn run(dir: &Path) -> io::Result<()> {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
-                if !same_user(&stream) {
+                if !transport::same_user(&stream) {
                     continue;
                 }
                 let _ = stream.set_nonblocking(false);
@@ -162,37 +138,8 @@ pub fn run(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the peer runs as this user.
-#[cfg(not(target_os = "linux"))]
-fn same_user(stream: &UnixStream) -> bool {
-    let (mut uid, mut gid) = (0, 0);
-    // SAFETY: getpeereid writes two ids for a connected socket we own.
-    let ok = unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == 0;
-    // SAFETY: geteuid has no preconditions.
-    ok && uid == unsafe { libc::geteuid() }
-}
-
-/// Whether the peer runs as this user (Linux has SO_PEERCRED instead of getpeereid).
-#[cfg(target_os = "linux")]
-fn same_user(stream: &UnixStream) -> bool {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: SO_PEERCRED writes one ucred of `len` bytes for a connected socket we own.
-    let ok = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    } == 0;
-    // SAFETY: geteuid has no preconditions.
-    ok && cred.uid == unsafe { libc::geteuid() }
-}
-
 /// One app: frames in on this thread, frames out on a writer thread.
-fn serve(stream: UnixStream, state: Shared) {
+fn serve(stream: Stream, state: Shared) {
     let Ok(mut out) = stream.try_clone() else { return };
     let (sender, frames) = mpsc::channel::<Frame>();
     let writer = std::thread::spawn(move || {

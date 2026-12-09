@@ -3649,6 +3649,8 @@ dependencies = [
  "loomfox-term",
  "serde_json",
  "tempfile",
+ "uds_windows",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -2,8 +2,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Sender};
@@ -14,6 +12,7 @@ use loomfox_term::{Backend, Feed, GridSize, SpawnSpec, Terminal};
 use serde_json::{Value, json};
 
 use crate::server::{Paths, prepare_dir};
+use crate::transport::{self, Stream};
 use crate::{Frame, Info, VERSION, kind, size_json};
 
 /// How long a request waits for the host's answer.
@@ -35,7 +34,7 @@ struct Routes {
 
 /// A connection to the session host.
 pub struct Host {
-    out: Mutex<UnixStream>,
+    out: Mutex<Stream>,
     routes: Arc<Mutex<Routes>>,
     pub host_pid: u32,
 }
@@ -64,7 +63,7 @@ impl Host {
 
     /// Connects to a running host in `dir` and checks it speaks [`VERSION`].
     pub fn connect(dir: &Path) -> io::Result<Arc<Self>> {
-        let mut stream = UnixStream::connect(Paths::new(dir).socket)?;
+        let mut stream = transport::connect(&Paths::new(dir).socket)?;
         stream.set_read_timeout(Some(REPLY))?;
         Frame::json(kind::HELLO, 0, &json!({ "version": VERSION })).write(&mut stream)?;
         let welcome = Frame::read(&mut stream)?
@@ -287,16 +286,7 @@ fn start(dir: &Path) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
-    // SAFETY: setsid is async-signal-safe and only detaches the child from our session.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = command.spawn()?;
+    let mut child = transport::detach(&mut command).spawn()?;
     // Reap it if it exits at once (another host won the lock); otherwise it lives on alone.
     std::thread::spawn(move || {
         let _ = child.wait();

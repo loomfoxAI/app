@@ -20,6 +20,7 @@ pub mod client;
 pub mod launch;
 pub mod server;
 pub mod summon;
+mod transport;
 pub mod wake;
 
 use std::io::{self, Read, Write};
@@ -174,13 +175,12 @@ pub fn size_from(value: &Value) -> Option<GridSize> {
 }
 
 /// Where the host keeps its socket: `LOOMFOX_HOST_DIR`, else
-/// `~/Library/Application Support/Loomfox`.
+/// `~/Library/Application Support/Loomfox` (`%LOCALAPPDATA%\\Loomfox` on Windows).
 pub fn dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("LOOMFOX_HOST_DIR").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-    Some(PathBuf::from(home).join("Library/Application Support/Loomfox"))
+    loomfox_core::platform::state_dir()
 }
 
 #[cfg(test)]
@@ -234,6 +234,90 @@ mod tests {
         assert_eq!(Info::from_json(&exited.to_json()), Some(exited));
     }
 
+    // The host on a thread of this process, running cmd.exe in a ConPTY.
+    #[cfg(windows)]
+    mod live_windows {
+        use std::path::{Path, PathBuf};
+        use std::time::{Duration, Instant};
+
+        use loomfox_term::{SpawnSpec, Terminal};
+
+        use super::*;
+        use crate::client::Host;
+        use crate::server;
+
+        fn host() -> (tempfile::TempDir, PathBuf) {
+            let dir = tempfile::Builder::new().prefix("lfh").tempdir().unwrap();
+            let path = dir.path().join("h");
+            let run = path.clone();
+            std::thread::spawn(move || server::run(&run).unwrap());
+            let socket = path.join("host.sock");
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !socket.exists() {
+                assert!(Instant::now() < deadline, "the host never listened");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            (dir, path)
+        }
+
+        fn cmd(args: &[&str]) -> SpawnSpec {
+            SpawnSpec {
+                program: "cmd.exe".into(),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                cwd: std::env::temp_dir(),
+                ..Default::default()
+            }
+        }
+
+        fn wait_for(what: &str, done: impl Fn() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+
+        fn screen(terminal: &Terminal) -> String {
+            terminal.snapshot().text()
+        }
+
+        fn exited(host: &Host, id: u64) -> Option<Option<i32>> {
+            host.list().unwrap().into_iter().find(|session| session.id == id).and_then(|session| session.exited)
+        }
+
+        fn connect(dir: &Path) -> std::sync::Arc<Host> {
+            Host::connect(dir).unwrap()
+        }
+
+        #[test]
+        fn a_program_runs_in_a_conpty_and_its_exit_is_seen() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            let (terminal, info) = app.spawn(&cmd(&["/c", "echo loomfox-hi"]), GridSize::default(), json!({})).unwrap();
+            assert!(info.pid > 0);
+            wait_for("its output", || screen(&terminal).contains("loomfox-hi"));
+            wait_for("its exit", || exited(&app, info.id).is_some());
+            assert_eq!(exited(&app, info.id), Some(Some(0)));
+        }
+
+        #[test]
+        fn typing_reaches_the_program_and_closing_the_tab_ends_it() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            let (terminal, info) = app.spawn(&cmd(&["/q", "/k", "prompt $g"]), GridSize::default(), json!({})).unwrap();
+            terminal.write(b"echo got-%OS%\r".to_vec());
+            wait_for("the typed line", || screen(&terminal).contains("got-Windows_NT"));
+            // A second app sees the same session, replayed.
+            let other = connect(&dir);
+            let watching = other.attach(&info).unwrap();
+            wait_for("the replay", || screen(&watching).contains("got-Windows_NT"));
+            terminal.kill();
+            wait_for("the session to go", || app.list().unwrap().iter().all(|session| session.id != info.id));
+        }
+    }
+
+    // The host on a thread of this process, running /bin/sh.
+    #[cfg(unix)]
     mod live {
         use std::os::unix::fs::PermissionsExt;
         use std::path::{Path, PathBuf};
