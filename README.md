@@ -1,5 +1,5 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/loomfoxAI/app/main/docs/assets/readme/icon.png" alt="" width="64" valign="middle" /> loomfox
+  <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/icon.png" alt="" width="64" valign="middle" /> loomfox
 </h1>
 
 <p align="center">
@@ -16,10 +16,10 @@
   Bring your own agents: Claude Code, Codex, Gemini CLI and a dozen more, on your own machine.
 </p>
 
-<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>Website</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/app/blob/main/docs/DEVELOPING.md"><ins>Developing</ins></a></h3>
+<h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.si"><ins>Website</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Developing</ins></a></h3>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/loomfoxAI/app/main/docs/assets/readme/home.png" alt="A company's home in Loomfox: the goal, a budget warning, a box to give someone a task, the task list and what needs you" width="960" />
+  <img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/home.png" alt="A company's home in Loomfox: the goal, a budget warning, a box to give someone a task, the task list and what needs you" width="960" />
 </p>
 
 ## What it is
@@ -47,7 +47,7 @@ Post to a channel like you would in Slack. @-mention a worker to hand them the w
 your lead worker hands it out. Replies, unread counts and direct chats with every worker are built in.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/app/main/docs/assets/readme/channel.png" alt="A #launch channel where a post to no one shows 'Morgan will hand this out'" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="A #launch channel where a post to no one shows 'Morgan will hand this out'" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
@@ -58,7 +58,7 @@ Every task gets its own branch and folder. Open terminals, files, a browser or a
 review the changes, then merge or discard. Agent sessions keep running when you quit or update the app.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/app/main/docs/assets/readme/code.png" alt="Code mode: workers and projects on the left, a task's terminal in the middle, files on the right" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code mode: workers and projects on the left, a task's terminal in the middle, files on the right" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
@@ -70,7 +70,7 @@ budget. Describe the worker you want and Loomfox drafts one for you. Workers sta
 your personal plugins and hooks, but they keep your permission rules.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/app/main/docs/assets/readme/worker.png" alt="A worker's page with its role, tasks, soul, skills and connectors" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="A worker's page with its role, tasks, soul, skills and connectors" width="100%" /></td>
 </tr>
 </table>
 
@@ -113,7 +113,7 @@ Loomfox runs on macOS today. Windows and Linux builds are in progress.
 **Build from source** (needs Rust; the toolchain version is pinned in `rust-toolchain.toml`):
 
 ```sh
-git clone https://github.com/loomfoxAI/app.git loomfox
+git clone https://github.com/loomfoxAI/loomfox.git loomfox
 cd loomfox
 scripts/bundle-macos.sh --install   # builds Loomfox.app into /Applications and links the loomfox command
 ```
@@ -134,7 +134,7 @@ loomfox approval list                                 # what needs you
 loomfox agent-context                                 # every command, as JSON, for agents
 ```
 
-Add `--json` to any command. The full reference is in [docs/DEVELOPING.md](https://github.com/loomfoxAI/app/blob/main/docs/DEVELOPING.md#the-loomfox-command).
+Add `--json` to any command. The full reference is in [docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md#the-loomfox-command).
 
 ## Developing
 
@@ -148,18 +148,18 @@ cargo clippy --workspace --all-targets
 The workspace is one GPUI app (`app/`) and five crates: `loomfox-core` (companies, workers, tasks, on disk),
 `loomfox-agents` (the agent catalog and session records), `loomfox-term` (terminals), `loomfox-host` (the
 session host that keeps agents running) and `loomfox-cli`. Architecture, build notes and test tooling are in
-[docs/DEVELOPING.md](https://github.com/loomfoxAI/app/blob/main/docs/DEVELOPING.md).
+[docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md).
 
 ## Contributing
 
-Issues and pull requests are welcome. Read [CONTRIBUTING.md](https://github.com/loomfoxAI/app/blob/main/CONTRIBUTING.md) first; for anything larger
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](https://github.com/loomfoxAI/loomfox/blob/main/CONTRIBUTING.md) first; for anything larger
 than a fix, open an issue so we can agree on the shape. Report security problems privately, as
-[SECURITY.md](https://github.com/loomfoxAI/app/blob/main/SECURITY.md) describes.
+[SECURITY.md](https://github.com/loomfoxAI/loomfox/blob/main/SECURITY.md) describes.
 
 ## License
 
-Licensed under either of [Apache License 2.0](https://github.com/loomfoxAI/app/blob/main/LICENSE-APACHE) or [MIT](https://github.com/loomfoxAI/app/blob/main/LICENSE-MIT), at your option.
-Third-party code is credited in [THIRD_PARTY_NOTICES.md](https://github.com/loomfoxAI/app/blob/main/THIRD_PARTY_NOTICES.md).
+Licensed under either of [Apache License 2.0](https://github.com/loomfoxAI/loomfox/blob/main/LICENSE-APACHE) or [MIT](https://github.com/loomfoxAI/loomfox/blob/main/LICENSE-MIT), at your option.
+Third-party code is credited in [THIRD_PARTY_NOTICES.md](https://github.com/loomfoxAI/loomfox/blob/main/THIRD_PARTY_NOTICES.md).
 
 Copyright (c) 2026 Digital Native, CO. The Loomfox name, logo and fox illustrations are trademarks of Digital Native, CO
-and are not covered by the code license; see [TRADEMARKS.md](https://github.com/loomfoxAI/app/blob/main/TRADEMARKS.md).
+and are not covered by the code license; see [TRADEMARKS.md](https://github.com/loomfoxAI/loomfox/blob/main/TRADEMARKS.md).

@@ -9,4 +9,4 @@ writes them, and has no UI. The app and the command both go through it, so they 
 
 Most people want the command instead: `cargo install loomfox`.
 
-Source, docs and issues: <https://github.com/loomfoxAI/app>. Licensed under MIT or Apache-2.0.
+Source, docs and issues: <https://github.com/loomfoxAI/loomfox>. Licensed under MIT or Apache-2.0.

@@ -10,4 +10,4 @@ UI here.
 
 Most people want the command instead: `cargo install loomfox`.
 
-Source, docs and issues: <https://github.com/loomfoxAI/app>. Licensed under MIT or Apache-2.0.
+Source, docs and issues: <https://github.com/loomfoxAI/loomfox>. Licensed under MIT or Apache-2.0.

@@ -6,7 +6,7 @@ Loomfox starts coding agents on your machine, so we take reports seriously.
 
 Please report privately, not in a public issue:
 
-- Use GitHub's **Report a vulnerability** button on the [Security tab](https://github.com/loomfoxAI/app/security), or
+- Use GitHub's **Report a vulnerability** button on the [Security tab](https://github.com/loomfoxAI/loomfox/security), or
 - email **contact@loomfox.si** with "Security" in the subject.
 
 Include what you found, how to reproduce it, and the version (`loomfox --version`). We'll confirm we got
