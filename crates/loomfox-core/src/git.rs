@@ -1457,7 +1457,9 @@ prunable gitdir file points to non-existent location
             command(Some(&repo), &["worktree", "add", "-q", &work_arg, "-b", "task/1-hours", "feature"], Hooks::User);
         let out = with_global(add.unwrap());
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "Opening hours: 10 to 6.\n");
+        // Git for Windows' own config turns on core.autocrlf, so the checkout may end lines in CRLF.
+        let checked_out = std::fs::read_to_string(work.join("a.txt")).unwrap().replace("\r\n", "\n");
+        assert_eq!(checked_out, "Opening hours: 10 to 6.\n");
         // Conflicts with main's change, which would ask the merge driver.
         let merge = command(Some(&repo), &["merge-tree", "--write-tree", "main", "task/1-hours"], Hooks::User);
         with_global(merge.unwrap());
