@@ -5,7 +5,7 @@ name: cross-build
 on:
   workflow_dispatch:
   push:
-    branches: [ci/cross-build, port/windows]
+    branches: [ci/cross-build, port/windows, "port/windows-*"]
 
 jobs:
   build:
