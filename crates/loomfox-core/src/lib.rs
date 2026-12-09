@@ -36,6 +36,7 @@ pub mod hire;
 pub mod git;
 pub mod goal;
 pub mod org;
+pub mod portraits;
 pub mod project;
 mod resolve;
 pub mod session_skills;

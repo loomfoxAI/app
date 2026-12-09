@@ -24,22 +24,8 @@ use crate::ui::input::TextInput;
 use crate::ui::label::Label;
 use crate::ui::tooltip::Tooltip;
 
-macro_rules! sample {
-    ($file:literal) => {
-        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/portraits/", $file))
-    };
-}
-
 /// The sample portraits, all PNG.
-pub(in crate::shell) const SAMPLES: [&[u8]; 7] = [
-    sample!("fox-0.png"),
-    sample!("fox-1.png"),
-    sample!("fox-2.png"),
-    sample!("fox-3.png"),
-    sample!("fox-4.png"),
-    sample!("fox-5.png"),
-    sample!("fox-6.png"),
-];
+pub(in crate::shell) use loomfox_core::portraits::SAMPLES;
 
 thread_local! {
     static SAMPLE_IMAGES: RefCell<Vec<Arc<Image>>> = const { RefCell::new(Vec::new()) };

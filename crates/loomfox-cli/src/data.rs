@@ -13,16 +13,7 @@ use crate::cli::{CompanyCommand, FoxCommand, KindArg, ProjectCommand, StatusArg,
 use crate::context::{self, Global, Here};
 use crate::{Fail, Out, Result};
 
-/// The sample portraits the app offers, `sample:0` to `sample:6`.
-const SAMPLES: [&[u8]; 7] = [
-    include_bytes!("../../../app/assets/portraits/fox-0.png"),
-    include_bytes!("../../../app/assets/portraits/fox-1.png"),
-    include_bytes!("../../../app/assets/portraits/fox-2.png"),
-    include_bytes!("../../../app/assets/portraits/fox-3.png"),
-    include_bytes!("../../../app/assets/portraits/fox-4.png"),
-    include_bytes!("../../../app/assets/portraits/fox-5.png"),
-    include_bytes!("../../../app/assets/portraits/fox-6.png"),
-];
+use loomfox_core::portraits::SAMPLES;
 
 fn status_of(arg: StatusArg) -> TaskStatus {
     match arg {

@@ -547,7 +547,7 @@ address and title).
   - A fox with a `{fox}/…` branch can't get a `{fox}` branch. Git's message is shown, and no
     other name is picked automatically.
   - **Portraits**: New fox starts with a Portrait row: a large preview, seven sample foxes
-    (bundled from `app/assets/portraits/`, the brand's own art), **Upload…** (PNG, JPEG or
+    (bundled from `crates/loomfox-core/assets/portraits/`, the brand's own art), **Upload…** (PNG, JPEG or
     WebP, checked by content and decoded, up to 5 MB) and Shuffle. A random sample is
     preselected, preferring one no other fox in the company wears. The image is saved as
     `foxes/{fox}/portrait.{ext}` and `fox.toml` gets `[portrait] file = "portrait.{ext}"`
