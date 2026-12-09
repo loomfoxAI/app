@@ -123,9 +123,13 @@ impl Shell {
                 .child(close)
         };
         let body = match dry {
+            // A placeholder per step, shaped like what each would do.
             Dry::Running(who) => panel(theme)
                 .child(head("Dry run".into(), None))
-                .child(probed("wf-dry-busy", div().text_sm().text_color(brand::apricot()).child(format!("{who} is reading the company…")))),
+                .child(probed("wf-dry-busy", div().text_sm().text_color(brand::apricot()).child(format!("{who} is reading the company…"))))
+                .children((0..self.wf.draft.steps.len().max(1)).map(|ix| {
+                    crate::shell::atoms::waiting::placeholder(&format!("wf-dry-{ix}"), &[(0.45, 12.0), (1.0, 10.0), (0.8, 10.0)], 6.0, cx)
+                })),
             Dry::Failed(why) => panel(theme).child(head("Dry run".into(), None)).child(probed(
                 "wf-dry-error",
                 div()
@@ -180,6 +184,7 @@ impl Shell {
                     .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child("Nothing was started, sent or written."))
             },
         };
-        Some(probed("wf-dry", div().w_full().child(body)))
+        let running = matches!(dry, Dry::Running(_));
+        Some(probed("wf-dry", div().w_full().child(crate::shell::atoms::waiting::settled("wf-dry", running, body, cx))))
     }
 }

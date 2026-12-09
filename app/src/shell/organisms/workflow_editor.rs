@@ -221,10 +221,28 @@ impl Shell {
                     .child(div().flex_1())
                     .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child("drag to reorder")),
             )
-            .when(draft.steps.is_empty(), |this| {
-                this.child(div().px_4().pb_3().text_sm().text_color(theme.muted_foreground).child("None yet."))
+            .child({
+                // While the lead drafts it, placeholder steps; the drafted ones fade in.
+                let busy = self.wf.busy.is_some();
+                let body = if busy {
+                    div()
+                        .px_4()
+                        .pb_3()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .children((0..3).map(|ix| crate::shell::atoms::waiting::placeholder(&format!("wf-steps-{ix}"), &[(0.6, 12.0), (0.35, 10.0)], 6.0, cx)))
+                } else {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .when(draft.steps.is_empty(), |this| {
+                            this.child(div().px_4().pb_3().text_sm().text_color(theme.muted_foreground).child("None yet."))
+                        })
+                        .children(rows)
+                };
+                crate::shell::atoms::waiting::settled("wf-steps", busy, body, cx)
             })
-            .children(rows)
             .into_any_element()
     }
 

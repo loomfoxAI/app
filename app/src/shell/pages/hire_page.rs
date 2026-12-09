@@ -519,6 +519,42 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, window, cx| this.hire_start_from(ix, window, cx))),
                 )
             })));
+        // While it generates, each section is a placeholder shaped like it; the filled form
+        // then fades in where they were.
+        let form: AnyElement = if busy {
+            use crate::shell::atoms::waiting::placeholder;
+            let shapes: [&[(f32, f32)]; 6] = [
+                &[(0.2, 14.0), (1.0, 40.0), (0.48, 32.0), (0.48, 32.0)],
+                &[(0.2, 14.0), (0.7, 36.0)],
+                &[(0.2, 14.0), (1.0, 28.0), (1.0, 28.0), (1.0, 28.0)],
+                &[(0.25, 14.0), (1.0, 28.0), (1.0, 28.0)],
+                &[(0.25, 14.0), (1.0, 56.0)],
+                &[(0.2, 14.0), (0.5, 32.0)],
+            ];
+            div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .children(shapes.iter().enumerate().map(|(ix, bars)| placeholder(&format!("hire-{ix}"), bars, 10.0, cx)))
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .child(self.hire_identity(company, theme, cx))
+                .child(self.hire_agent(theme, cx))
+                .child(self.hire_skills(&mono, theme, cx))
+                .child(self.hire_connectors(company, theme, cx))
+                .child(
+                    section("First memory", None, theme)
+                        .child(div().text_xs().text_color(theme.muted_foreground).child("Optional. Something it should always remember."))
+                        .child(div().h(px(56.0)).child(probed("hire-memory", self.new_fox.memory.clone()))),
+                )
+                .child(self.hire_budget(theme, cx))
+                .into_any_element()
+        };
+        let form = crate::shell::atoms::waiting::settled("hire", busy, form, cx);
         div()
             .flex()
             .flex_col()
@@ -526,16 +562,7 @@ impl Shell {
             .pb_4()
             .child(describe)
             .child(roles)
-            .child(self.hire_identity(company, theme, cx))
-            .child(self.hire_agent(theme, cx))
-            .child(self.hire_skills(&mono, theme, cx))
-            .child(self.hire_connectors(company, theme, cx))
-            .child(
-                section("First memory", None, theme)
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Optional. Something it should always remember."))
-                    .child(div().h(px(56.0)).child(probed("hire-memory", self.new_fox.memory.clone()))),
-            )
-            .child(self.hire_budget(theme, cx))
+            .child(form)
             .into_any_element()
     }
 
