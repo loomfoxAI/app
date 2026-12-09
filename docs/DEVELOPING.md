@@ -45,7 +45,8 @@ crates/loomfox-host     the session host (`session-host`), its client, and how a
 crates/loomfox-cli      package and binary `loomfox`: the command line (see "The `loomfox` command")
 skills/                 the agent skills `loomfox skills install` writes; crates/loomfox-core/skills/ is a
                         copy for crates.io, checked by a test (copy skills/ over it after an edit)
-scripts/                bundle-macos.sh builds and installs the app and the command
+scripts/                bundle-macos.sh builds and installs the app and the command; release-macos.sh
+                        zips it for a release
 ```
 
 The app and the command share everything below them: data goes through loomfox-core, sessions
@@ -677,7 +678,13 @@ session host, with stub agents.
 ```sh
 scripts/bundle-macos.sh            # builds target/release/Loomfox.app
 scripts/bundle-macos.sh --install  # also copies it to /Applications
+scripts/release-macos.sh           # the release zip, target/dist/Loomfox-<version>-macos-arm64.zip
 ```
+
+`release-macos.sh` builds from a clean tree in `target/dist-build`, with your home folder and the
+checkout's path remapped out of the binaries and no `LoomfoxSourceDir` in `Info.plist`, zips the
+app with `ditto -c -k --keepParent` and prints its sha256. It uploads nothing. The zip is ad hoc
+signed, not notarized, so people open it the first time with right-click > Open.
 
 The bundle holds the app (`Contents/MacOS/loomfox-app`), the command (`Contents/Resources/bin/loomfox`), `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; sharing it with others needs a Developer ID signature and notarization. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
 

@@ -7,9 +7,13 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-env-changed=LOOMFOX_BUILD_ID");
+    println!("cargo:rerun-if-env-changed=LOOMFOX_RELEASE");
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
     let repo = std::path::Path::new(&manifest).parent().map(|dir| dir.to_path_buf()).unwrap_or_default();
-    println!("cargo:rustc-env=LOOMFOX_SOURCE_DIR={}", repo.display());
+    // A release for others (scripts/release-macos.sh) doesn't carry the builder's checkout path.
+    if std::env::var_os("LOOMFOX_RELEASE").is_none() {
+        println!("cargo:rustc-env=LOOMFOX_SOURCE_DIR={}", repo.display());
+    }
     let id = std::env::var("LOOMFOX_BUILD_ID").ok().filter(|id| !id.is_empty()).unwrap_or_else(|| {
         // Rebuild when the commit moves.
         let git_dir = repo.join(".git");

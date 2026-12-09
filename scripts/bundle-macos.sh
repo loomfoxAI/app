@@ -16,7 +16,8 @@
 # building (with a bar), bundling, installing, then ready, or failed.
 # LOOMFOX_BUNDLE_OUT=dir builds the bundle there instead of target/release;
 # LOOMFOX_INSTALL_DIR=dir installs there instead of /Applications, and LOOMFOX_BIN_DIR=dir links
-# the CLI there instead of ~/.local/bin (both for testing).
+# the CLI there instead of ~/.local/bin (both for testing). CARGO_TARGET_DIR is honoured.
+# LOOMFOX_RELEASE=1 (scripts/release-macos.sh) leaves this checkout's path out of the bundle.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
@@ -25,7 +26,8 @@ STATUS="${LOOMFOX_UPDATE_STATUS:-$HOME/Library/Application Support/Loomfox/updat
 LOG="$(dirname "$STATUS")/update.log"
 mkdir -p "$(dirname "$STATUS")"
 chmod 700 "$(dirname "$STATUS")"
-OUT="${LOOMFOX_BUNDLE_OUT:-target/release}"
+BUILT="${CARGO_TARGET_DIR:-target}/release"
+OUT="${LOOMFOX_BUNDLE_OUT:-$BUILT}"
 mkdir -p "$OUT"
 APP="$(cd "$OUT" && pwd)/Loomfox.app"
 INSTALL=$([[ "${1:-}" == "--install" ]] && echo yes || true)
@@ -41,6 +43,8 @@ SHA=$(git rev-parse --short=7 HEAD)
 DIRTY=$([[ -n "$(git status --porcelain --untracked-files=no)" ]] && echo .dirty || true)
 export LOOMFOX_BUILD_ID="${VERSION}+${SHA}${DIRTY}"
 BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+# Where the app finds release notes in git; a release for others has no checkout to point at.
+SOURCE_KEY=$([[ -n "${LOOMFOX_RELEASE:-}" ]] || echo "<key>LoomfoxSourceDir</key><string>$(pwd)</string>")
 : > "$LOG" && chmod 600 "$LOG"
 status building 0 0 ""
 cargo build --release -p loomfox-app -p loomfox --message-format=json-render-diagnostics 2>>"$LOG" \
@@ -49,8 +53,8 @@ cargo build --release -p loomfox-app -p loomfox --message-format=json-render-dia
 status bundling 0 0 ""
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/bin"
-cp target/release/loomfox-app "$APP/Contents/MacOS/loomfox-app"
-cp target/release/loomfox "$APP/Contents/Resources/bin/loomfox"
+cp "$BUILT/loomfox-app" "$APP/Contents/MacOS/loomfox-app"
+cp "$BUILT/loomfox" "$APP/Contents/Resources/bin/loomfox"
 ln -s ../Resources/bin/loomfox "$APP/Contents/MacOS/loomfox"
 cp app/assets/icon/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Release notes for when the repo isn't around: the last 20 commit subjects.
@@ -69,7 +73,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${LOOMFOX_BUILD_ID}</string>
   <key>LoomfoxBuildTime</key><string>${BUILD_TIME}</string>
-  <key>LoomfoxSourceDir</key><string>$(pwd)</string>
+  ${SOURCE_KEY}
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
