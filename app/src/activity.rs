@@ -148,16 +148,9 @@ pub fn now() -> i64 {
         .unwrap_or_default()
 }
 
-/// "now", "5m", "2h", "3d", "6w", as the inbox's time column.
+/// The inbox's time column: [`loomfox_core::time::short_age`].
 pub fn ago(at: i64, now: i64) -> String {
-    let seconds = (now - at).max(0);
-    match seconds {
-        0..60 => "now".into(),
-        60..3_600 => format!("{}m", seconds / 60),
-        3_600..86_400 => format!("{}h", seconds / 3_600),
-        86_400..604_800 => format!("{}d", seconds / 86_400),
-        _ => format!("{}w", seconds / 604_800),
-    }
+    loomfox_core::time::short_age((now - at).max(0) as u64)
 }
 
 #[cfg(test)]

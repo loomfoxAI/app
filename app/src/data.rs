@@ -75,11 +75,7 @@ pub enum Origin {
 impl Origin {
     /// "↳ handed off by Morgan · task ALX-7", "↳ woken in #launch · 4m", "↳ woken by sora's mail · 4m".
     pub fn line(&self, now: u64) -> String {
-        let ago = |at: u64| match now.saturating_sub(at) {
-            secs @ 0..3600 => format!("{}m", (secs / 60).max(1)),
-            secs @ 3600..86_400 => format!("{}h", secs / 3600),
-            secs => format!("{}d", secs / 86_400),
-        };
+        let ago = |at: u64| loomfox_core::time::age(at, now);
         match self {
             Origin::HandedOff { by, task: Some(task) } => format!("↳ handed off by {by} · task {task}"),
             Origin::HandedOff { by, task: None } => format!("↳ handed off by {by}"),

@@ -187,16 +187,6 @@ fn day_word_at(secs: u64, now: u64, offset: i64) -> String {
     }
 }
 
-/// "2m", "14m", "1h", "3d".
-pub(in crate::shell) fn ago(then: u64, now: u64) -> String {
-    let secs = now.saturating_sub(then);
-    match secs {
-        0..3600 => format!("{}m", (secs / 60).max(1)),
-        3600..86_400 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86_400),
-    }
-}
-
 /// "Sam started ALX-4", as parts: plain text, then the task's id in the mono face, then the rest.
 pub(in crate::shell) fn event_words(event: &Event, name_of: &dyn Fn(&str) -> String) -> (String, Option<String>, String) {
     let by = name_of(&event.by);
@@ -433,7 +423,7 @@ impl Shell {
                         .border_color(theme.border)
                         .into_any_element(),
                 };
-                let when = (item.updated > 0).then(|| format!("updated {} ago", ago(item.updated, now)));
+                let when = (item.updated > 0).then(|| format!("updated {}", loomfox_core::time::ago(item.updated, now)));
                 let (line, warn) = match item.flow {
                     _ if item.stale => (format!("No update for {}h · may be stuck", now.saturating_sub(item.updated) / 3600), true),
                     Flow::Blocked => (join(&[worker.clone(), waits_on(company, item.task, item.run)]), false),
@@ -897,7 +887,7 @@ impl Shell {
             .enumerate()
             .map(|(ix, event)| {
                 let (head, task, tail) = event_words(event, &name_of);
-                let when = loomfox_core::time::parse_rfc3339(&event.ts).map(|then| ago(then, now)).unwrap_or_default();
+                let when = loomfox_core::time::parse_rfc3339(&event.ts).map(|then| loomfox_core::time::age(then, now)).unwrap_or_default();
                 probed_wide(
                     format!("home-event-{ix}"),
                     div()
@@ -988,14 +978,6 @@ mod tests {
         assert_eq!(day_word_at(at("2026-12-08T09:00:00Z"), now, 0), "Tue");
         assert_eq!(short_counts(&[(1, "hire", "hires"), (1, "post", "posts"), (0, "x", "xs"), (2, "budget", "budgets")]), "1 hire · 1 post · +2");
         assert_eq!(short_counts(&[(0, "hire", "hires")]), "");
-    }
-
-    #[test]
-    fn ages_read_short() {
-        assert_eq!(ago(1000, 1000), "1m");
-        assert_eq!(ago(0, 14 * 60), "14m");
-        assert_eq!(ago(0, 3 * 3600 + 5), "3h");
-        assert_eq!(ago(0, 2 * 86_400), "2d");
     }
 
     #[test]

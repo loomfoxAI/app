@@ -119,6 +119,35 @@ pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// How long `secs` is, short, for time columns: "now" under a minute, then "5m", "3h", "6d",
+/// "1w" from 7 days to "4w", and "1mo", "2mo" … from 30 days.
+pub fn short_age(secs: u64) -> String {
+    const MINUTE: u64 = 60;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    match secs {
+        0..MINUTE => "now".into(),
+        MINUTE..HOUR => format!("{}m", secs / MINUTE),
+        HOUR..DAY => format!("{}h", secs / HOUR),
+        _ if secs < 7 * DAY => format!("{}d", secs / DAY),
+        _ if secs < 30 * DAY => format!("{}w", secs / (7 * DAY)),
+        _ => format!("{}mo", secs / (30 * DAY)),
+    }
+}
+
+/// [`short_age`] from `then` to `now` (seconds since the Unix epoch); a future `then` is "now".
+pub fn age(then: u64, now: u64) -> String {
+    short_age(now.saturating_sub(then))
+}
+
+/// [`age`] in a sentence: "just now", "5m ago", "1w ago".
+pub fn ago(then: u64, now: u64) -> String {
+    match now.saturating_sub(then) {
+        0..60 => "just now".into(),
+        secs => format!("{} ago", short_age(secs)),
+    }
+}
+
 /// `2026-12` for seconds since the Unix epoch: the month usage is filed under.
 pub fn month_of(secs: u64) -> String {
     civil(secs).0[..7].to_string()
@@ -139,5 +168,40 @@ mod parse_tests {
         assert_eq!(parse_rfc3339("2026-12-04"), parse_rfc3339("2026-12-04T00:00:00Z"));
         assert_eq!(parse_rfc3339("Friday"), None);
         assert_eq!(month_of(parse_rfc3339("2026-12-31T23:59:59Z").unwrap()), "2026-12");
+    }
+}
+
+#[cfg(test)]
+mod age_tests {
+    use super::*;
+
+    #[test]
+    fn ages_turn_over_at_each_unit() {
+        const M: u64 = 60;
+        const H: u64 = 3600;
+        const D: u64 = 86_400;
+        let cases = [
+            (0, "now"),
+            (59, "now"),
+            (60, "1m"),
+            (59 * M + 59, "59m"),
+            (H, "1h"),
+            (23 * H + 59 * M, "23h"),
+            (D, "1d"),
+            (6 * D + 23 * H, "6d"),
+            (7 * D, "1w"),
+            (13 * D, "1w"),
+            (14 * D, "2w"),
+            (28 * D, "4w"),
+            (29 * D + 23 * H, "4w"),
+            (30 * D, "1mo"),
+            (65 * D, "2mo"),
+        ];
+        for (secs, want) in cases {
+            assert_eq!(short_age(secs), want, "{secs}s");
+        }
+        assert_eq!(age(100, 130), "now");
+        assert_eq!(age(500, 100), "now");
+        assert_eq!([ago(0, 59), ago(0, 300), ago(0, 7 * D)], ["just now", "5m ago", "1w ago"]);
     }
 }

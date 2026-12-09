@@ -18,7 +18,6 @@ use loomfox_host::summon::{self, Woken};
 
 use crate::shell::Shell;
 use crate::shell::templates::companies::{Page, quiet};
-use crate::shell::organisms::home_work::ago;
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
 use crate::data::CompanyView;
@@ -805,7 +804,7 @@ impl Shell {
                         } else {
                             format!("{} replies", thread.len())
                         }))
-                        .child(div().text_color(theme.muted_foreground).child(format!("last {} ago", ago(last, now))))
+                        .child(div().text_color(theme.muted_foreground).child(format!("last {}", loomfox_core::time::ago(last, now))))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ch.thread = Some(id.clone());
                             this.direct.side = None;

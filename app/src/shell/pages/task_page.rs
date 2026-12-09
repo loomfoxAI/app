@@ -15,7 +15,8 @@ use loomfox_core::task::{self, Message, NewTask, Task, TaskStatus};
 use loomfox_core::usage::Run;
 
 use crate::shell::templates::companies::{Page, dollars, limit_usd, quiet};
-use crate::shell::organisms::home_work::{Flow, ago};
+use crate::shell::organisms::home_work::Flow;
+use loomfox_core::time::{age, ago};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::{CODE_MODE, COMPANIES_MODE, Shell};
 use crate::tokens::brand;
@@ -513,7 +514,7 @@ impl Shell {
                 .font_family(mono.clone())
                 .text_color(gpui::rgb(0xFF9A4B))
                 .child(div().size(px(6.0)).rounded_full().bg(gpui::rgb(0xFF9A4B)))
-                .child(format!("Live · working {}", ago(run.started, now)))
+                .child(format!("Live · working {}", age(run.started, now)))
         });
         let review = (task.status == TaskStatus::Review).then(|| {
             let path = task.dir.clone();
@@ -1047,7 +1048,7 @@ impl Shell {
                                     .items_baseline()
                                     .gap_2()
                                     .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name_of(&message.by)))
-                                    .child(div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(format!("{} ago", ago(when, now)))),
+                                    .child(div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(ago(when, now))),
                             )
                             .child(div().text_sm().line_height(px(21.0)).child(message.text.clone())),
                     )
@@ -1162,7 +1163,7 @@ impl Shell {
                     .font_family(mono.clone())
                     .text_color(theme.muted_foreground)
                     .child(div().size(px(6.0)).rounded_full().bg(theme.muted_foreground))
-                    .child(format!("{words} · {} ago", ago(when, now)))
+                    .child(format!("{words} · {}", ago(when, now)))
                     .into_any_element(),
             ));
         }
@@ -1524,7 +1525,7 @@ impl Shell {
                             .flex()
                             .gap_3()
                             .text_sm()
-                            .child(div().w(px(36.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(ago(when, now)))
+                            .child(div().w(px(36.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(age(when, now)))
                             .child(div().flex_1().min_w_0().child(line))
                     }))
                     .when(company.home.activity.iter().all(|event| event.task.as_deref() != Some(id.as_str())) && runs.is_empty(), |this| {
@@ -1615,7 +1616,7 @@ impl Shell {
             .enumerate()
             .map(|(ix, (other, by, text, ts))| {
                 let who = if by == GOD { "You".to_string() } else { company.profile(by).map(|fox| fox.name.clone()).unwrap_or_else(|| by.clone()) };
-                let when = loomfox_core::time::parse_rfc3339(ts).map(|then| ago(then, loomfox_core::time::now_secs())).unwrap_or_default();
+                let when = loomfox_core::time::parse_rfc3339(ts).map(|then| age(then, loomfox_core::time::now_secs())).unwrap_or_default();
                 let target = other.clone();
                 probed(
                     format!("tp-mention-{ix}"),
@@ -1905,7 +1906,7 @@ impl Shell {
                     )
             }));
         let when = |ts: &str| -> String {
-            loomfox_core::time::parse_rfc3339(ts).map(|then| format!("{} ago", ago(then, now))).unwrap_or_else(|| "—".into())
+            loomfox_core::time::parse_rfc3339(ts).map(|then| ago(then, now)).unwrap_or_else(|| "—".into())
         };
         let about = group("About")
             .child(prop(

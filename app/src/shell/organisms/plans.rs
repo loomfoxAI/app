@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use gpui::{AnyElement, Context, Div, FontWeight, div, prelude::*, px};
+use loomfox_core::time::ago;
 
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
@@ -52,16 +53,6 @@ fn now() -> u64 {
     loomfox_core::time::now_secs()
 }
 
-/// "just now", "4m ago", "3h ago", "2d ago".
-fn ago(at: u64, now: u64) -> String {
-    let secs = now.saturating_sub(at);
-    match secs {
-        0..60 => "just now".into(),
-        60..3600 => format!("{}m ago", secs / 60),
-        3600..86_400 => format!("{}h ago", secs / 3600),
-        _ => format!("{}d ago", secs / 86_400),
-    }
-}
 
 fn pct(used: f32) -> String {
     format!("{}%", used.round() as i64)

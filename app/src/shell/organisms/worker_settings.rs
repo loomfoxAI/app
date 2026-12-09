@@ -426,7 +426,7 @@ impl Shell {
             .and_then(|meta| meta.created())
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|since| crate::shell::organisms::home_work::ago(since.as_secs(), loomfox_core::time::now_secs()));
+            .map(|since| loomfox_core::time::ago(since.as_secs(), loomfox_core::time::now_secs()));
         let mut line = vec![];
         if let Some(role) = fox.role.as_deref() {
             line.push(crate::shell::organisms::workflow_chat::role_label(role));

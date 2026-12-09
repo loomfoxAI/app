@@ -54,19 +54,9 @@ struct AgentTab {
     tab: OpenTab,
 }
 
-/// "now", "4m", "2h", "3d".
-fn age(secs: u64) -> String {
-    match secs {
-        0..60 => "now".into(),
-        60..3600 => format!("{}m", secs / 60),
-        3600..86_400 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86_400),
-    }
-}
-
-/// How long since `at`, as [`age`].
+/// How long since `at`, as [`loomfox_core::time::short_age`].
 fn changed_ago(at: SystemTime) -> String {
-    age(at.elapsed().map(|elapsed| elapsed.as_secs()).unwrap_or(0))
+    loomfox_core::time::short_age(at.elapsed().map(|elapsed| elapsed.as_secs()).unwrap_or(0))
 }
 
 /// Reads each of `wanted`'s sessions (with its jobs when asked): the log's time and, if it
@@ -521,7 +511,7 @@ impl Shell {
         }
         if !folded {
             for (j, job) in jobs.iter().enumerate() {
-                let started = job.started.as_deref().and_then(loomfox_core::time::parse_rfc3339).map(|at| age(now.saturating_sub(at)));
+                let started = job.started.as_deref().and_then(loomfox_core::time::parse_rfc3339).map(|at| loomfox_core::time::age(at, now));
                 out.push(wide(
                     format!("job-{place}-{j}"),
                     div()
@@ -560,7 +550,7 @@ impl Shell {
             };
             let NeedParts { who, portrait, title, action, act, .. } = self.need_parts(company, need, now);
             let line = match at {
-                Some(at) => format!("{who} → you · {}", age(now.saturating_sub(at))),
+                Some(at) => format!("{who} → you · {}", loomfox_core::time::age(at, now)),
                 None => format!("{who} → you"),
             };
             let button = Button::new(("msg-act", ix), action).variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(
@@ -616,14 +606,4 @@ impl Shell {
 
 pub(in crate::shell) fn task_unread_dot() -> gpui::Div {
     unread_dot()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::age;
-
-    #[test]
-    fn ages_read_short() {
-        assert_eq!([age(5), age(240), age(7200), age(200_000)], ["now", "4m", "2h", "2d"]);
-    }
 }

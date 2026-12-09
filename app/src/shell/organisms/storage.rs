@@ -376,7 +376,7 @@ impl Shell {
         let any_on = rules.anything_on() || self.storage.any_on;
         let when = if any_on {
             match last {
-                Some(last) => format!("Checks every hour while Loomfox is open. Last run {} ago.", crate::shell::organisms::home_work::ago(last, now)),
+                Some(last) => format!("Checks every hour while Loomfox is open. Last run {}.", loomfox_core::time::ago(last, now)),
                 None => "Checks every hour while Loomfox is open.".into(),
             }
         } else {
@@ -505,7 +505,7 @@ impl Shell {
             .take(8)
             .map(|outcome| {
                 let when = loomfox_core::time::parse_rfc3339(&outcome.at)
-                    .map(|at| format!("{} ago", crate::shell::organisms::home_work::ago(at, now)))
+                    .map(|at| loomfox_core::time::ago(at, now))
                     .unwrap_or_default();
                 let what = outcome.task.clone().unwrap_or_else(|| {
                     std::path::Path::new(&outcome.path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default()
