@@ -2,6 +2,7 @@
 //! saved with ⌘S. Parsing is pulldown-cmark's; [`parse`] turns its events into a few block
 //! kinds this view knows how to draw.
 
+use loomfox_core::platform::RealPath;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -56,7 +57,7 @@ pub fn classify_link(dest: &str, dir: &Path, root: Option<&Path>) -> LinkTarget 
             }
             let Ok(path) = joined.to_file_path() else { return LinkTarget::Refused };
             // Canonical paths, so `..` and symlinks can't step outside the company folder.
-            match (path.canonicalize(), root.canonicalize()) {
+            match (path.real_path(), root.real_path()) {
                 (Ok(path), Ok(root)) if path.starts_with(&root) && path.is_file() => LinkTarget::File(path),
                 _ => LinkTarget::Refused,
             }
@@ -847,7 +848,7 @@ mod tests {
         std::fs::write(company.join("company.toml"), "x").unwrap();
         std::fs::write(outer.path().join("secret.txt"), "x").unwrap();
         let root = Some(company.as_path());
-        let file = |path: PathBuf| LinkTarget::File(path.canonicalize().unwrap());
+        let file = |path: PathBuf| LinkTarget::File(path.real_path().unwrap());
         assert_eq!(classify_link("next.md#part", &docs, root), file(docs.join("next.md")));
         assert_eq!(classify_link("../../company.toml", &docs, root), file(company.join("company.toml")));
         assert_eq!(classify_link("../../../secret.txt", &docs, root), LinkTarget::Refused);

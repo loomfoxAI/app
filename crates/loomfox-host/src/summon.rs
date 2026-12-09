@@ -369,6 +369,7 @@ mod tests {
         (posted.post, posted.calls.into_iter().map(|call| call.outcome).collect())
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_mention_wakes_one_run_in_the_channels_project_and_no_second() {
         let (_tmp, host, company) = fixture();

@@ -12,6 +12,7 @@
 //! `loomfox skills` run. Nothing is installed without a click: an agent only after its confirm sheet
 //! (see `agent_install`), and every check runs off the UI thread.
 
+use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -222,7 +223,7 @@ pub(in crate::shell) fn scan_bring(home: &Path) -> Vec<BringSource> {
             .into_iter()
             .filter(|skill| !skill.broken && !agent_skill::is_bundled(&skill.name))
             .filter_map(|skill| {
-                let real = skill.entry.canonicalize().ok()?;
+                let real = skill.entry.real_path().ok()?;
                 if seen.contains(&real) {
                     return None;
                 }
@@ -435,7 +436,7 @@ fn cli_target() -> Option<PathBuf> {
         return Some(PathBuf::from(target));
     }
     let exe = std::env::current_exe().ok()?;
-    let exe = exe.canonicalize().unwrap_or(exe);
+    let exe = exe.real_path().unwrap_or(exe);
     let dir = exe.parent()?;
     let bundled = dir.parent()?.join("Resources/bin/loomfox");
     if dir.ends_with("Contents/MacOS") && bundled.is_file() {
@@ -3845,7 +3846,7 @@ mod tests {
         assert_eq!(brought, 4);
         let level = home.path().join(".loomfox");
         let review = std::fs::read_link(level.join("skills/review")).unwrap();
-        assert_eq!(review, home.path().join(".agents/skills/review").canonicalize().unwrap());
+        assert_eq!(review, home.path().join(".agents/skills/review").real_path().unwrap());
         assert!(std::fs::symlink_metadata(level.join("memories/CLAUDE.md")).unwrap().file_type().is_symlink());
         assert!(home.path().join(".agents/skills/review/SKILL.md").is_file());
         // Again: nothing new, nothing refused.

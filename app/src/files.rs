@@ -3,6 +3,7 @@
 //! letters with folders inheriting their children's, type-ahead, the file operations of the
 //! right-click menu, and the Contents search.
 
+use loomfox_core::platform::RealPath;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -230,12 +231,12 @@ pub fn git_dir_ok(repo: &Path, mains: &[PathBuf]) -> bool {
         .iter()
         .map(|main| main.join(".git"))
         .filter(|dot_git| real_dir(dot_git))
-        .filter_map(|dot_git| dot_git.canonicalize().ok())
+        .filter_map(|dot_git| dot_git.real_path().ok())
         .collect();
     let dot_git = repo.join(".git");
     let Ok(meta) = std::fs::symlink_metadata(&dot_git) else { return false };
     if meta.is_dir() {
-        return dot_git.canonicalize().is_ok_and(|dot_git| mains.contains(&dot_git));
+        return dot_git.real_path().is_ok_and(|dot_git| mains.contains(&dot_git));
     }
     if !meta.is_file() {
         return false;
@@ -251,7 +252,7 @@ pub fn git_dir_ok(repo: &Path, mains: &[PathBuf]) -> bool {
     };
     std::fs::read_to_string(gitdir.join("commondir"))
         .ok()
-        .and_then(|text| gitdir.join(text.trim()).canonicalize().ok())
+        .and_then(|text| gitdir.join(text.trim()).real_path().ok())
         .is_some_and(|common| common == main)
 }
 

@@ -34,6 +34,7 @@
 //! New task files are created exclusively (two writers can't take the same number); changes
 //! re-read the file and replace it atomically.
 
+use crate::platform::RealPath;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -378,7 +379,7 @@ pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> Stri
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    path.real_path().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The task named `key`: a number, its short id (KTS-3), or `old-{folder}`.

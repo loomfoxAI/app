@@ -1,0 +1,2 @@
+# Rust sources embed text files (include_str!) whose bytes must not depend on the checkout.
+* text=auto eol=lf

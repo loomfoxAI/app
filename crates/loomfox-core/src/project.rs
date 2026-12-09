@@ -5,6 +5,7 @@
 //! repository is `repo/` (made with `git init` or `git clone`), or an existing folder named by
 //! `repo = "/abs/path"` in `project.toml`, used where it is rather than copied.
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use crate::fox::{self, unique_id, validate_name};
@@ -77,8 +78,8 @@ pub fn project_dir(company: &Path, id: &str) -> Result<PathBuf, String> {
     if !meta.file_type().is_dir() {
         return Err(refuse());
     }
-    let projects = projects.canonicalize().map_err(|error| format!("{}: {error}", projects.display()))?;
-    let canonical = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
+    let projects = projects.real_path().map_err(|error| format!("{}: {error}", projects.display()))?;
+    let canonical = dir.real_path().map_err(|error| format!("{}: {error}", dir.display()))?;
     if canonical.parent() != Some(projects.as_path()) {
         return Err(refuse());
     }
@@ -88,7 +89,7 @@ pub fn project_dir(company: &Path, id: &str) -> Result<PathBuf, String> {
 /// `globes/{account}/companies/{company}` → the Loomfox root, when the company sits in one.
 pub(crate) fn loomfox_root(company: &Path) -> Option<PathBuf> {
     let root = company.parent()?.parent()?.parent()?.parent()?;
-    root.join("globes").is_dir().then(|| root.canonicalize().ok()).flatten()
+    root.join("globes").is_dir().then(|| root.real_path().ok()).flatten()
 }
 
 /// Checks an existing folder for a project and returns it canonical: a folder, not inside the
@@ -98,11 +99,11 @@ pub fn check_existing(company: &Path, path: &Path, kind: ProjectKind) -> Result<
     if !path.is_absolute() {
         return Err("Choose the folder by its full path.".into());
     }
-    let canonical = path.canonicalize().map_err(|_| format!("{} isn't a folder.", path.display()))?;
+    let canonical = path.real_path().map_err(|_| format!("{} isn't a folder.", path.display()))?;
     if !canonical.is_dir() {
         return Err(format!("{} isn't a folder.", path.display()));
     }
-    let root = loomfox_root(company).unwrap_or_else(|| company.canonicalize().unwrap_or(company.to_path_buf()));
+    let root = loomfox_root(company).unwrap_or_else(|| company.real_path().unwrap_or(company.to_path_buf()));
     if canonical.starts_with(&root) {
         return Err("That folder is inside your Loomfox folder. Choose a folder of your own.".into());
     }
@@ -110,7 +111,7 @@ pub fn check_existing(company: &Path, path: &Path, kind: ProjectKind) -> Result<
         return Err("That folder holds your Loomfox folder. Choose the project's own folder.".into());
     }
     if kind == ProjectKind::Code {
-        match git::top_level(&canonical).and_then(|top| top.canonicalize().ok()) {
+        match git::top_level(&canonical).and_then(|top| top.real_path().ok()) {
             Some(top) if top == canonical => {},
             Some(top) => {
                 return Err(format!(
@@ -159,7 +160,7 @@ pub fn create_project(company: &Path, new: &NewProject, progress: &mut dyn FnMut
     };
     if let Some(external) = &external
         && let Some(taken) = listed.iter().find(|project| {
-            project.external.as_ref().and_then(|path| path.canonicalize().ok()).as_ref() == Some(external)
+            project.external.as_ref().and_then(|path| path.real_path().ok()).as_ref() == Some(external)
         })
     {
         return Err(format!("{} is already the project {}.", external.display(), taken.name));
@@ -616,7 +617,7 @@ pub(crate) mod tests {
         let site =
             create_project(&company, &new("Site", ProjectKind::Code, Source::Existing(outside.clone())), &mut progress)
                 .unwrap();
-        assert_eq!(site.repo(), Some(outside.canonicalize().unwrap()));
+        assert_eq!(site.repo(), Some(outside.real_path().unwrap()));
         assert!(!site.path.join("repo").exists());
         assert!(std::fs::read_to_string(site.path.join("project.toml")).unwrap().contains("repo = "));
 
@@ -658,7 +659,7 @@ pub(crate) mod tests {
         );
         // A plain folder is fine for a folder project.
         let made = create_project(&company, &new(plain.clone(), ProjectKind::Folder), &mut progress).unwrap();
-        assert_eq!(made.work_dir(), plain.canonicalize().unwrap());
+        assert_eq!(made.work_dir(), plain.real_path().unwrap());
         // A failed clone leaves nothing behind.
         let bad = NewProject {
             name: "Gone".into(),

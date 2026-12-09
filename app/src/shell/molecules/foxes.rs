@@ -1,6 +1,7 @@
 //! Foxes on projects: each fox gets its own hidden branch and folder per code project, made on
 //! first use. "+ Add fox to project", the New fox dialog, and the fox header above the tabs.
 
+use loomfox_core::platform::RealPath;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -201,10 +202,10 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 impl Shell {
     /// The row whose folder is `folder` (compared canonically), as the sidebar has it.
     pub(in crate::shell) fn row_path(&self, folder: &std::path::Path) -> Option<PathBuf> {
-        let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+        let folder = folder.real_path().unwrap_or_else(|_| folder.to_path_buf());
         self.rows()
             .iter()
-            .find(|row| row.path.canonicalize().is_ok_and(|path| path == folder))
+            .find(|row| row.path.real_path().is_ok_and(|path| path == folder))
             .map(|row| row.path.clone())
     }
 

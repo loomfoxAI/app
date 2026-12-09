@@ -9,6 +9,7 @@
 //! The rules, the "always kept" holds and the re-check before removal follow Orca's workspace
 //! cleanup (see THIRD_PARTY_NOTICES.md).
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use crate::project::ProjectKind;
@@ -127,7 +128,7 @@ pub fn clear_workflow_runs(loomfox: &Loomfox, rules: &Rules, live: Live, places:
             continue;
         }
         if let (Some(worktree), Some(repo)) = (&found.worktree, found.project.as_deref().and_then(|project| crate::Project::open(project).repo())) {
-            let canonical = worktree.canonicalize().ok();
+            let canonical = worktree.real_path().ok();
             if rules.trash_ignored {
                 match trash_ignored(worktree, places.trash.as_deref()) {
                     Ok(names) => outcome.trashed = names,
@@ -565,10 +566,10 @@ fn holds(project: &Path, dir: &Path, repo: &Path, live: Live) -> Option<String> 
     if let Err(reason) = inside_project(project, dir, repo) {
         return Some(reason);
     }
-    let canonical = dir.canonicalize().ok()?;
+    let canonical = dir.real_path().ok()?;
     match live {
         None => return Some("couldn't check for running workers".into()),
-        Some(live) if live.iter().any(|path| path.canonicalize().is_ok_and(|path| path.starts_with(&canonical))) => {
+        Some(live) if live.iter().any(|path| path.real_path().is_ok_and(|path| path.starts_with(&canonical))) => {
             return Some("a worker is running in it".into());
         },
         _ => {},
@@ -595,12 +596,12 @@ fn inside_project(project: &Path, dir: &Path, repo: &Path) -> Result<(), String>
     if std::fs::symlink_metadata(dir).map(|meta| meta.file_type().is_symlink()).unwrap_or(true) {
         return Err(outside());
     }
-    let canonical = dir.canonicalize().map_err(|_| outside())?;
-    if repo.canonicalize().is_ok_and(|repo| repo == canonical) {
+    let canonical = dir.real_path().map_err(|_| outside())?;
+    if repo.real_path().is_ok_and(|repo| repo == canonical) {
         return Err("it is the project's main checkout".into());
     }
     let roots: Vec<PathBuf> =
-        ["work", "worktrees"].iter().filter_map(|folder| project.join(folder).canonicalize().ok()).collect();
+        ["work", "worktrees"].iter().filter_map(|folder| project.join(folder).real_path().ok()).collect();
     let parent = canonical.parent().ok_or_else(outside)?;
     if !roots.iter().any(|root| root == parent) {
         return Err(outside());
@@ -755,7 +756,7 @@ fn clear(loomfox: &Loomfox, candidate: &Candidate, rules: &Rules, live: Live, pl
     let Some(repo) = crate::Project::open(&fresh.project).repo() else {
         return outcome_for(&fresh, "kept", "the project has no repository".into());
     };
-    let Ok(canonical) = fresh.path.canonicalize() else {
+    let Ok(canonical) = fresh.path.real_path() else {
         return outcome_for(&fresh, "kept", "it isn't there any more".into());
     };
     let mut outcome = outcome_for(&fresh, "cleared", rule.as_str().into());
@@ -826,7 +827,7 @@ pub fn delete_claude_history(home: &Path, worktree: &Path) -> Result<bool, Strin
         return Err("Only a full path names a worktree.".into());
     }
     let projects = home.join(".claude/projects");
-    let Ok(base) = projects.canonicalize() else { return Ok(false) };
+    let Ok(base) = projects.real_path() else { return Ok(false) };
     let name = claude_project_name(worktree);
     if name.trim_matches('-').is_empty() {
         return Err("That folder has no history of its own.".into());
@@ -836,7 +837,7 @@ pub fn delete_claude_history(home: &Path, worktree: &Path) -> Result<bool, Strin
     if !meta.file_type().is_dir() {
         return Err(format!("{} isn't a folder.", target.display()));
     }
-    let resolved = target.canonicalize().map_err(|error| error.to_string())?;
+    let resolved = target.real_path().map_err(|error| error.to_string())?;
     if resolved.parent() != Some(base.as_path()) {
         return Err(format!("{} isn't in {}.", target.display(), base.display()));
     }
@@ -1107,7 +1108,7 @@ mod tests {
         let home = dir.path().join("home");
         let worktree = dir.path().join("p/work/1-cart");
         std::fs::create_dir_all(&worktree).unwrap();
-        let worktree = worktree.canonicalize().unwrap();
+        let worktree = worktree.real_path().unwrap();
         let projects = home.join(".claude/projects");
         let mine = projects.join(claude_project_name(&worktree));
         let neighbour = projects.join(format!("{}-2", claude_project_name(&worktree)));
@@ -1116,7 +1117,7 @@ mod tests {
         // A link named like the folder must not lead elsewhere.
         let other = dir.path().join("elsewhere");
         std::fs::create_dir_all(&other).unwrap();
-        let linked = dir.path().join("p/work/2-link").canonicalize().unwrap_or(dir.path().join("p/work/2-link"));
+        let linked = dir.path().join("p/work/2-link").real_path().unwrap_or(dir.path().join("p/work/2-link"));
         std::os::unix::fs::symlink(&other, projects.join(claude_project_name(&linked))).unwrap();
         assert!(delete_claude_history(&home, &linked).is_err(), "a link is refused");
         assert!(other.is_dir());

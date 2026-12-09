@@ -564,7 +564,7 @@ pub fn dry_run(
     if workflow.steps.is_empty() {
         return Err("there are no steps yet".into());
     }
-    let canonical = std::fs::canonicalize(company).map_err(|error| format!("{}: {error}", company.display()))?;
+    let canonical = crate::platform::real_path(company).map_err(|error| format!("{}: {error}", company.display()))?;
     // The lead's own model: a dry run reads many files, and the default can be the dearest.
     let mut args = dry_run_args(agent.id, &canonical)?;
     crate::notes_skill::with_model(&mut args, agent.model);

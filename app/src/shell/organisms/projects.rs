@@ -3,6 +3,7 @@
 //! each project's menu (Rename, Reveal in Finder, Open in an editor, Copy path, Move up/down,
 //! Hide, Remove), the Hidden projects list, and the Rename and Remove dialogs.
 
+use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, PathPromptOptions, Window, div, prelude::*, px};
@@ -437,10 +438,10 @@ impl Shell {
     /// name is taken): a repository as code, anything else as a folder. One that already is a
     /// project is opened instead. Repository hooks stay off until allowed from the project menu.
     pub(in crate::shell) fn add_existing_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let canonical = path.real_path().unwrap_or_else(|_| path.clone());
         let taken = self.current_company().and_then(|company| {
             company.projects.iter().find(|project| {
-                project.external.as_ref().and_then(|dir| dir.canonicalize().ok()).as_ref() == Some(&canonical)
+                project.external.as_ref().and_then(|dir| dir.real_path().ok()).as_ref() == Some(&canonical)
             })
         });
         if let Some(folder) = taken.and_then(|project| project.external.clone()) {

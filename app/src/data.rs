@@ -617,6 +617,8 @@ pub fn statuses(companies: &[CompanyView]) -> HashMap<PathBuf, GitStatus> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+
+    use loomfox_core::platform::RealPath;
     use std::process::Command;
 
     use loomfox_core::fox::{self, NewFox};
@@ -722,7 +724,7 @@ mod tests {
         assert_eq!(view.foxes, vec!["kit".to_string(), "test_fox".to_string()]);
         assert_eq!(view.fox_name("test_fox"), "Bram Stoker");
         let row = view.rows.iter().find(|row| row.fox.as_deref() == Some("test_fox")).unwrap();
-        assert_eq!(row.path.canonicalize().unwrap(), folder.canonicalize().unwrap());
+        assert_eq!(row.path.real_path().unwrap(), folder.real_path().unwrap());
         assert_eq!(row.label, "test_fox");
         // Kit still reports to the same fox, which now reads as its new name.
         assert!(kit_before.contains("reports_to = \"test_fox\""));
@@ -767,7 +769,7 @@ mod tests {
         assert_eq!((first.key.as_str(), first.title.as_str()), ("1", "Fix the booking calendar"));
         assert_eq!(rows[1].label, "task/1-fix-the-booking-calendar");
         assert!(rows[1].exists);
-        assert_eq!(rows[1].path.canonicalize().unwrap(), started.dir.canonicalize().unwrap());
+        assert_eq!(rows[1].path.real_path().unwrap(), started.dir.real_path().unwrap());
         assert_eq!(first.ahead, Some(0));
         let second = rows[2].task.as_ref().unwrap();
         assert_eq!(second.title, "Rewrite the onboarding copy");

@@ -76,6 +76,60 @@ pub fn executable_names(command: &str) -> Vec<String> {
     sys::executable_names(command)
 }
 
+/// `path` with every link followed, as `std::fs::canonicalize` gives it, but on Windows
+/// without the `\\?\` prefix when the plain form names the same file: git and most programs
+/// can't use verbatim paths.
+pub fn real_path(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let real = std::fs::canonicalize(path)?;
+    Ok(if cfg!(windows) { plain_path(real) } else { real })
+}
+
+/// [`real_path`] as a method, in place of `Path::canonicalize`.
+pub trait RealPath {
+    fn real_path(&self) -> io::Result<PathBuf>;
+}
+
+impl RealPath for Path {
+    fn real_path(&self) -> io::Result<PathBuf> {
+        real_path(self)
+    }
+}
+
+/// `\\?\C:\x` as `C:\x` and `\\?\UNC\host\share` as `\\host\share`, when nothing in the
+/// path needs the verbatim form (it is short enough and has no `.`/`..` or trailing dots or
+/// spaces that a plain path would normalise away).
+fn plain_path(path: PathBuf) -> PathBuf {
+    const MAX_PATH: usize = 260;
+    let Some(text) = path.to_str() else { return path };
+    let plain = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = text.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+        && rest.as_bytes()[0].is_ascii_alphabetic()
+    {
+        rest.to_string()
+    } else {
+        return path;
+    };
+    let tame = |part: &str| part != "." && part != ".." && !part.ends_with('.') && !part.ends_with(' ');
+    if plain.len() < MAX_PATH && plain.split('\\').skip(1).filter(|part| !part.is_empty()).all(tame) {
+        PathBuf::from(plain)
+    } else {
+        path
+    }
+}
+
+/// Removes a file or a link (on Windows a link to a folder is removed as a folder), never
+/// what a link points at.
+pub fn remove_link(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(_) if cfg!(windows) && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) => {
+            std::fs::remove_dir(path)
+        },
+        result => result,
+    }
+}
+
 /// What separates the folders of a `PATH` value.
 pub const PATH_SEPARATOR: char = if cfg!(windows) { ';' } else { ':' };
 
@@ -91,6 +145,18 @@ pub fn is_path_like(command: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn verbatim_paths_are_made_plain_only_when_that_names_the_same_file() {
+        let plain = |text: &str| super::plain_path(PathBuf::from(text)).to_string_lossy().into_owned();
+        assert_eq!(plain(r"\\?\C:\Users\mina\loomfox"), r"C:\Users\mina\loomfox");
+        assert_eq!(plain(r"\\?\UNC\server\share\x"), r"\\server\share\x");
+        assert_eq!(plain(r"\\?\C:\odd.\x"), r"\\?\C:\odd.\x");
+        assert_eq!(plain(r"\\?\Volume{1234}\x"), r"\\?\Volume{1234}\x");
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(plain(&long), long);
+        assert_eq!(plain("/Users/mina"), "/Users/mina");
+    }
+
     use super::*;
 
     #[test]

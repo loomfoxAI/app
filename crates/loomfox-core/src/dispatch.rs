@@ -6,6 +6,7 @@
 //! MEMORY.md (`LOOMFOX_MEMORY`) and a snapshot of it as the merge base; [`merge_memory`] folds the
 //! copy back at `done` with a three-way merge.
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use crate::{Project, time};
@@ -171,7 +172,7 @@ pub fn get(company: &crate::Company, n: u32) -> Option<Run> {
 }
 
 fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    path.real_path().unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The run a hook's session file belongs to. A session that isn't a dispatch (your own claude in

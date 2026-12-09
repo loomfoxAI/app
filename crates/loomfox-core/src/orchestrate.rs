@@ -2,6 +2,7 @@
 //! means, and `send`, `ask`, `reply` and `done`. The model (handles, the reply id, done reports
 //! moving work to review, a done dependency unblocking) follows Orca's orchestration skill.
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use crate::dispatch::{self, Run};
@@ -15,8 +16,8 @@ pub type Live<'a> = &'a [PathBuf];
 
 /// Whether `run` is still going: not done, and its session is running.
 pub fn is_live(run: &Run, live: Live) -> bool {
-    let file = run.session_file.canonicalize().unwrap_or_else(|_| run.session_file.clone());
-    run.ended.is_none() && live.iter().any(|live| *live == run.session_file || live.canonicalize().is_ok_and(|live| live == file))
+    let file = run.session_file.real_path().unwrap_or_else(|_| run.session_file.clone());
+    run.ended.is_none() && live.iter().any(|live| *live == run.session_file || live.real_path().is_ok_and(|live| live == file))
 }
 
 fn live_runs(company: &Company, live: Live) -> Vec<Run> {

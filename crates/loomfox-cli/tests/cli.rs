@@ -1,8 +1,10 @@
 //! The `loomfox` binary end to end, each test in its own HOME, Loomfox folder and session host
 //! (stopped when the test ends), with a stub agent instead of a real one.
 
+use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
+#[cfg(unix)]
 use std::time::Duration;
 
 use assert_cmd::Command;
@@ -99,6 +101,7 @@ impl Env {
         String::from_utf8(output.stderr).unwrap()
     }
 
+    #[cfg(unix)]
     /// A stub agent named `name`: runs `script` (sh) in the session's folder.
     fn stub(&self, name: &str, script: &str) {
         let path = self.stubs.join(name);
@@ -128,6 +131,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
 
+#[cfg(unix)]
 /// The stub Claude: says what it was asked, writes and commits a file, reports through the
 /// Loomfox hook like the real one, then waits.
 const CLAUDE: &str = r#"
@@ -281,7 +285,7 @@ fn projects_from_every_source() {
     std::fs::create_dir_all(&outside).unwrap();
     git(&outside, &["init", "-q", "-b", "main"]);
     let site = env.json(&["project", "create", "--name", "Site", "--path", outside.to_str().unwrap()]);
-    assert_eq!(PathBuf::from(site["repo"].as_str().unwrap()).canonicalize().unwrap(), outside.canonicalize().unwrap());
+    assert_eq!(PathBuf::from(site["repo"].as_str().unwrap()).real_path().unwrap(), outside.real_path().unwrap());
     let inside = env.company().join("projects/booking/repo");
     env.fails(&["project", "create", "--name", "Again", "--path", inside.to_str().unwrap()], 1);
     // Same name: a new id.
@@ -333,6 +337,7 @@ fn projects_are_renamed_hidden_and_removed() {
     assert_eq!(ids, ["site-2"]);
 }
 
+#[cfg(unix)]
 /// A folder of the user's own whose config would run programs from status and diff: one
 /// marker per way (filter, textconv, fsmonitor, external diff).
 fn hostile_folder(env: &Env) -> (PathBuf, PathBuf) {
@@ -361,6 +366,7 @@ fn hostile_folder(env: &Env) -> (PathBuf, PathBuf) {
     (repo, markers)
 }
 
+#[cfg(unix)]
 #[test]
 fn a_folder_of_your_own_runs_its_hooks_only_once_trusted_and_background_reads_never_do() {
     let env = Env::new();
@@ -386,7 +392,7 @@ fn a_folder_of_your_own_runs_its_hooks_only_once_trusted_and_background_reads_ne
             String::from_utf8_lossy(&output.stdout).into_owned() + &String::from_utf8_lossy(&output.stderr),
         )
     };
-    let canonical = repo.canonicalize().unwrap();
+    let canonical = repo.real_path().unwrap();
     let ran_in_repo = || {
         std::fs::read_to_string(&log)
             .unwrap_or_default()
@@ -585,6 +591,7 @@ fn a_merge_that_conflicts_names_the_files() {
     assert_eq!(env.json(&["task", "show", "2"])["status"], "doing");
 }
 
+#[cfg(unix)]
 #[test]
 fn an_agent_works_a_task_from_launch_to_merge() {
     let env = Env::new();
@@ -672,6 +679,7 @@ fn an_agent_works_a_task_from_launch_to_merge() {
     assert!(text.contains("\"task\":\"1\"") && text.contains("\"status\":\"needs_you\""), "{text}");
 }
 
+#[cfg(unix)]
 #[test]
 fn sessions_are_read_steered_waited_on_and_killed() {
     let env = Env::new();
@@ -699,6 +707,7 @@ fn sessions_are_read_steered_waited_on_and_killed() {
     assert!(env.fails(&["agent", "launch", "--project", "booking", "--agent", "gpt"], 1).contains("No agent \"gpt\""));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_killed_session_ends() {
     let env = Env::new();
@@ -717,6 +726,7 @@ fn a_killed_session_ends() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn skills_install_and_open() {
     let env = Env::new();
@@ -872,6 +882,7 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
     assert!(env.ok(&["approval", "list", "--all"]).contains("caption"));
 }
 
+#[cfg(unix)]
 /// 5a: goals and dependencies, dispatches, the mailbox's handles, ask going up to you, reply,
 /// done with a memory merge, and `@company` held for your approval. The user's own agent
 /// settings are never touched.
@@ -1063,6 +1074,7 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     assert_eq!(std::fs::read_to_string(&codex_config).unwrap(), "model = \"o4\"\n");
 }
 
+#[cfg(unix)]
 /// (d): a Claude worker's session is clean unless it uses your setup: `--setting-sources
 /// project,local --strict-mcp-config`, with your permission mode carried over; with
 /// `use_user_setup = true` none of those.

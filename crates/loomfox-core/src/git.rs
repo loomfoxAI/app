@@ -1,6 +1,7 @@
 //! The little git a project needs, by running the `git` command: list worktrees, read a
 //! worktree's status, validate a branch name and add a worktree.
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -435,7 +436,7 @@ fn checkout_git_dir(dir: &Path) -> Option<PathBuf> {
         let dot = top.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&dot) else { continue };
         if meta.is_dir() {
-            return dot.canonicalize().ok();
+            return dot.real_path().ok();
         }
         if !meta.is_file() {
             return None;
@@ -516,14 +517,14 @@ pub fn locate(dir: &Path) -> Option<(PathBuf, PathBuf)> {
         let dot = top.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&dot) else { continue };
         if meta.is_dir() {
-            return Some((top.to_path_buf(), dot.canonicalize().ok()?));
+            return Some((top.to_path_buf(), dot.real_path().ok()?));
         }
         if !meta.is_file() {
             return None;
         }
         let gitdir = gitdir_file(&dot)?;
         let common = match std::fs::read_to_string(gitdir.join("commondir")) {
-            Ok(text) => gitdir.join(text.trim()).canonicalize().ok()?,
+            Ok(text) => gitdir.join(text.trim()).real_path().ok()?,
             Err(_) => gitdir,
         };
         return Some((top.to_path_buf(), common));
@@ -535,7 +536,7 @@ pub fn locate(dir: &Path) -> Option<(PathBuf, PathBuf)> {
 pub fn gitdir_file(dot_git: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(dot_git).ok()?;
     let target = text.lines().next()?.strip_prefix("gitdir: ")?.trim();
-    dot_git.parent()?.join(target).canonicalize().ok()
+    dot_git.parent()?.join(target).real_path().ok()
 }
 
 /// Whether `dir`'s repository may run its own hooks and filters when the user starts, commits or
@@ -1275,6 +1276,7 @@ prunable gitdir file points to non-existent location
         assert_eq!(ignored, ["node_modules/"]);
     }
 
+    #[cfg(unix)]
     /// A repository whose config would run `script` (which creates `marker`) from status,
     /// diff and log, as a downloaded one could.
     /// A repository whose own config would run programs, each touching its own marker in
@@ -1335,6 +1337,7 @@ prunable gitdir file points to non-existent location
         (dir, repo, markers)
     }
 
+    #[cfg(unix)]
     fn fired(markers: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(markers)
             .unwrap()
@@ -1344,6 +1347,7 @@ prunable gitdir file points to non-existent location
         names
     }
 
+    #[cfg(unix)]
     /// Every background read the app and CLI make.
     fn read_everything(repo: &Path) -> Vec<Result<(), String>> {
         vec![
@@ -1377,6 +1381,7 @@ prunable gitdir file points to non-existent location
         (repo, marker, config)
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_driver_in_a_conditional_include_never_runs_in_an_untrusted_repository() {
         let dir = tempfile::tempdir().unwrap();
@@ -1405,6 +1410,7 @@ prunable gitdir file points to non-existent location
         assert!(!marker.exists(), "an untrusted repository's included driver ran");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_driver_named_only_on_the_branch_being_checked_out_never_runs_in_an_untrusted_repository() {
         let dir = tempfile::tempdir().unwrap();
@@ -1483,6 +1489,7 @@ prunable gitdir file points to non-existent location
         assert_eq!(parse_git_version("nonsense"), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_repositorys_config_never_runs_programs() {
         let (dir, repo, markers) = hostile_repo();
@@ -1598,7 +1605,7 @@ prunable gitdir file points to non-existent location
         tests::run(&repo, &["init", "-q", "-b", "main"]);
         assert!(!trusted(&repo));
         assert_eq!(status(&repo).unwrap().branch.as_deref(), Some("main"));
-        assert_eq!(trust(&repo.join(".")).unwrap(), repo.canonicalize().unwrap());
+        assert_eq!(trust(&repo.join(".")).unwrap(), repo.real_path().unwrap());
         assert!(trusted(&repo) && trusted(&repo.join("src")));
         assert_eq!(status(&repo).unwrap().branch.as_deref(), Some("main"));
         // Taken back, then given again.

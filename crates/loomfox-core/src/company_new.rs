@@ -3,6 +3,7 @@
 //! monthly budget, projects shared from other companies and connectors from the list. If any
 //! part fails, the half-made company folder is removed, so nothing is left behind.
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use crate::fox::{self, NewFox, Portrait};
@@ -176,7 +177,7 @@ fn copy_settings(from: &Path, to: &Path) -> Result<(), String> {
         let Ok(meta) = std::fs::symlink_metadata(&source) else { continue };
         let mode = if meta.file_type().is_symlink() { crate::skills::Mode::Link } else { crate::skills::Mode::Copy };
         // A link whose skill is gone is skipped rather than failing the whole company.
-        if source.canonicalize().is_err() {
+        if source.real_path().is_err() {
             continue;
         }
         crate::skills::add_skill(to, &source, mode)?;
@@ -218,8 +219,8 @@ pub fn share_project(company: &Path, source: &Path) -> Result<PathBuf, String> {
 /// Adds `folder` as a project where it is: code when it is a git repository's top folder.
 fn add_folder(company: &Path, folder: &Path) -> Result<(), String> {
     use crate::project::{NewProject, ProjectKind, Source};
-    let top = crate::git::top_level(folder).and_then(|top| top.canonicalize().ok());
-    let kind = if top.is_some() && top == folder.canonicalize().ok() { ProjectKind::Code } else { ProjectKind::Folder };
+    let top = crate::git::top_level(folder).and_then(|top| top.real_path().ok());
+    let kind = if top.is_some() && top == folder.real_path().ok() { ProjectKind::Code } else { ProjectKind::Folder };
     let path = crate::project::check_existing(company, folder, kind)?;
     let name = path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_else(|| "project".into());
     let new = NewProject { name, kind, source: Source::Existing(path), lead: None, trust_hooks: false };

@@ -38,6 +38,7 @@
 //! may_publish_without_asking = false  # else `loomfox approval request` first (default false)
 //! ```
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use crate::SkillEntry;
@@ -143,8 +144,8 @@ pub fn fox_dir(company: &Path, fox: &str) -> Result<PathBuf, String> {
     if !meta.file_type().is_dir() {
         return Err(refuse());
     }
-    let foxes = foxes.canonicalize().map_err(|error| format!("{}: {error}", foxes.display()))?;
-    let canonical = dir.canonicalize().map_err(|error| format!("{}: {error}", dir.display()))?;
+    let foxes = foxes.real_path().map_err(|error| format!("{}: {error}", foxes.display()))?;
+    let canonical = dir.real_path().map_err(|error| format!("{}: {error}", dir.display()))?;
     if canonical.parent() != Some(foxes.as_path()) {
         return Err(refuse());
     }
@@ -560,7 +561,7 @@ pub fn create_fox(company: &Path, fox: &NewFox) -> Result<PathBuf, String> {
             skill.path.clone()
         };
         // The skill itself when the entry is a link, so a linked skill is copied, not skipped.
-        let source = source.canonicalize().unwrap_or(source);
+        let source = source.real_path().unwrap_or(source);
         let target = dir.join("skills").join(source.file_name().unwrap_or_default());
         crate::fs::copy_fresh(&source, &target).map_err(|error| format!("copying skill {}: {error}", skill.name))?;
     }

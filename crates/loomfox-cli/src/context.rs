@@ -1,6 +1,7 @@
 //! Where commands work: the Loomfox folder, the company, its projects and foxes; and the
 //! commands about Loomfox itself (status, open, skills).
 
+use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
 
 use loomfox_agents::catalog::{self, AgentSpec};
@@ -207,7 +208,7 @@ pub fn status(global: &Global) -> Result<Out> {
 /// The Loomfox app: the bundle this CLI is inside, else the installed one.
 pub fn open(dry_run: bool) -> Result<Out> {
     // Through ~/.local/bin/loomfox, a link into the bundle: follow it.
-    let exe = std::env::current_exe().ok().map(|exe| exe.canonicalize().unwrap_or(exe));
+    let exe = std::env::current_exe().ok().map(|exe| exe.real_path().unwrap_or(exe));
     let bundle = exe
         .as_deref()
         .and_then(|exe| exe.ancestors().find(|dir| dir.extension().is_some_and(|ext| ext == "app")))
@@ -325,7 +326,7 @@ pub fn setup(command: SetupCommand) -> Result<Out> {
     use loomfox_core::setup;
     let home = loomfox_core::platform::home().filter(|home| !home.is_empty()).map(PathBuf::from).ok_or("No HOME.")?;
     let bin = setup::bin_dir(&home);
-    let this = || std::env::current_exe().map(|exe| exe.canonicalize().unwrap_or(exe)).map_err(|e| e.to_string());
+    let this = || std::env::current_exe().map(|exe| exe.real_path().unwrap_or(exe)).map_err(|e| e.to_string());
     match command {
         SetupCommand::Cli { target } => {
             let target = match target {

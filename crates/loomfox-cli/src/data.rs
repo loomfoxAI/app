@@ -1,6 +1,7 @@
 //! Companies, projects, foxes and tasks: straight on the Loomfox folder, through loomfox-core,
 //! the same code the app runs.
 
+use loomfox_core::platform::RealPath;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -227,7 +228,7 @@ pub fn project(global: &Global, command: ProjectCommand) -> Result<Out> {
             let roots: Vec<PathBuf> = [Some(listed.path.clone()), listed.external.clone()]
                 .into_iter()
                 .flatten()
-                .map(|dir| dir.canonicalize().unwrap_or(dir))
+                .map(|dir| dir.real_path().unwrap_or(dir))
                 .collect();
             let trash_dir = if trash { Some(project::trash_dir().ok_or("No Trash folder: set HOME.")?) } else { None };
             let removed = project::remove(&here.company.path, &project, trash_dir.as_deref())?;
@@ -858,7 +859,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
         TaskCommand::Merge { task, commit_all, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             // Sessions record their folder as the system resolved it (/private/var for /var).
-            let dir = item.dir.canonicalize().unwrap_or_else(|_| item.dir.clone());
+            let dir = item.dir.real_path().unwrap_or_else(|_| item.dir.clone());
             let merged = task::merge(&project, &item, commit_all).map_err(|error| task_error(&item, error))?;
             let ended = crate::agent::end_sessions_in(&dir);
             Ok(Out::new(
@@ -875,7 +876,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
         TaskCommand::Discard { task, force, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             // Sessions record their folder as the system resolved it (/private/var for /var).
-            let dir = item.dir.canonicalize().unwrap_or_else(|_| item.dir.clone());
+            let dir = item.dir.real_path().unwrap_or_else(|_| item.dir.clone());
             let gone = task::discard(&project, &item, force).map_err(|error| task_error(&item, error))?;
             let ended = crate::agent::end_sessions_in(&dir);
             Ok(Out::new(

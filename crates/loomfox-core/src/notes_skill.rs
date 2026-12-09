@@ -135,7 +135,7 @@ pub fn run(company: &Path, globe: &Path, note: &Post, agent: &Agent, scratch: &P
     let (name, rest) = parse(&note.text).ok_or("This note doesn't start with a skill.")?;
     let skill = yours(globe).into_iter().find(|skill| skill.name == name).ok_or_else(|| format!("No skill named /{name}"))?;
     let body = std::fs::read_to_string(&skill.path).map_err(|error| format!("/{name}: {error}"))?;
-    let canonical = std::fs::canonicalize(company).map_err(|error| format!("{}: {error}", company.display()))?;
+    let canonical = crate::platform::real_path(company).map_err(|error| format!("{}: {error}", company.display()))?;
     let mut args = args(agent.id, &body, &canonical)?;
     with_model(&mut args, agent.model);
     let out = crate::hire::run(agent.program, &args, &prompt(&canonical, rest), agent.path, scratch, timeout)?;
@@ -249,7 +249,7 @@ mod tests {
         // It ran in an empty folder of its own under scratch, never the company's, and that
         // folder is gone; it was given the company only to read.
         let cwd = std::path::PathBuf::from(std::fs::read_to_string(bin.join("claude.cwd")).unwrap().trim());
-        let (canonical, scratch) = (std::fs::canonicalize(&company).unwrap(), std::fs::canonicalize(&scratch).unwrap());
+        let (canonical, scratch) = (crate::platform::real_path(&company).unwrap(), crate::platform::real_path(&scratch).unwrap());
         assert!(cwd.starts_with(&scratch) && cwd != scratch && !cwd.starts_with(&canonical), "{}", cwd.display());
         assert!(!cwd.exists() && std::fs::read_dir(&scratch).unwrap().next().is_none());
         let args = std::fs::read_to_string(bin.join("claude.args")).unwrap();

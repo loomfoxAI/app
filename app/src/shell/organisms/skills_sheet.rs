@@ -4,6 +4,7 @@
 //! (linked by default, or copied), written new, or installed from GitHub or a folder through the
 //! skills CLI. Memories can be read and added.
 
+use loomfox_core::platform::RealPath;
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Entity, FontWeight, PathPromptOptions, Window, div, prelude::*, px};
@@ -882,7 +883,7 @@ fn short(text: &str) -> String {
 
 /// Whether the fox's own skill of this name is a link to `skill`.
 fn fox_links_to(data: &SheetData, skill: &LevelSkill) -> bool {
-    let canonical = |path: &PathBuf| path.canonicalize().ok();
+    let canonical = |path: &PathBuf| path.real_path().ok();
     data.levels.first().filter(|(level, _, _)| *level == Level::Fox).is_some_and(|(_, _, own)| {
         own.iter().any(|mine| mine.name == skill.name && mine.link.is_some() && canonical(&mine.entry).is_some() && canonical(&mine.entry) == canonical(&skill.entry))
     })

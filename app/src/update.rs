@@ -3,6 +3,7 @@
 //! `CFBundleVersion` (the build id, `version+sha[.dirty]`) differs from the one compiled into
 //! this binary, the card offers Release notes and Update (relaunch).
 
+use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -253,7 +254,7 @@ fn parse_status(text: &str, bundle: &Path, now: u64) -> Option<Status> {
         return None;
     }
     let target = Path::new(object.get("bundle")?.as_str()?);
-    let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+    let same = |a: &Path, b: &Path| a == b || a.real_path().ok().is_some_and(|a| b.real_path().ok() == Some(a));
     if !target.is_absolute() || !same(target, bundle) {
         return None;
     }

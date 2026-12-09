@@ -11,6 +11,7 @@
 //!
 //! Everything takes the home folder and the shell as arguments, so tests never touch the user's.
 
+use crate::platform::RealPath;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -54,7 +55,7 @@ pub fn cli_link(bin: &Path, target: &Path) -> CliLink {
         return CliLink::Blocked;
     }
     let points = std::fs::read_link(&link).unwrap_or_default();
-    let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().is_some_and(|a| b.canonicalize().ok() == Some(a));
+    let same = |a: &Path, b: &Path| a == b || a.real_path().ok().is_some_and(|a| b.real_path().ok() == Some(a));
     if same(&points, target) { CliLink::Linked } else { CliLink::Stale(points) }
 }
 
@@ -200,10 +201,10 @@ pub fn login_path(shell: &str, timeout: Duration) -> Option<String> {
 
 /// Whether `dir` is one of `path`'s entries (compared as written and canonically).
 pub fn path_has(path: &str, dir: &Path) -> bool {
-    let canonical = dir.canonicalize().ok();
+    let canonical = dir.real_path().ok();
     std::env::split_paths(path).filter(|entry| !entry.as_os_str().is_empty()).any(|entry| {
         let entry = entry.as_path();
-        entry == dir || (canonical.is_some() && entry.canonicalize().ok() == canonical)
+        entry == dir || (canonical.is_some() && entry.real_path().ok() == canonical)
     })
 }
 
@@ -233,7 +234,7 @@ pub fn add_rc_block(rc: &Path, line: &str) -> Result<bool, String> {
     // A dotfiles manager's link is followed once, here, on purpose; the append itself then
     // refuses any link, so nothing can be swapped in between.
     let target = if std::fs::symlink_metadata(rc).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        rc.canonicalize().map_err(|error| format!("Could not follow {}: {error}", rc.display()))?
+        rc.real_path().map_err(|error| format!("Could not follow {}: {error}", rc.display()))?
     } else {
         rc.to_path_buf()
     };
@@ -336,6 +337,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "no temporary link left behind");
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_path_line_suits_the_shell() {
         let home = Path::new("/Users/mina");

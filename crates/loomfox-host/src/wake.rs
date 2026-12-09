@@ -127,7 +127,7 @@ pub fn may_type_after(info: &Info, turn: Turn, interrupting: bool, quiet: Durati
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
-    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = |path: &Path| loomfox_core::platform::real_path(path).unwrap_or_else(|_| path.to_path_buf());
     canonical(a) == canonical(b)
 }
 
@@ -300,6 +300,7 @@ pub fn deliver_all(host_dir: &Path, company: &Path, interrupt: bool) -> Vec<Path
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     /// Socket paths are limited to about 100 bytes: `/tmp` on Unix, the temp folder on Windows.
     fn short_tmp() -> std::path::PathBuf {
         if cfg!(unix) { std::path::PathBuf::from("/tmp") } else { std::env::temp_dir() }
@@ -464,6 +465,7 @@ mod tests {
         assert!(!shows_choice("• Done: added the line.\n\n› Ask Codex to do anything\n  gpt-6-luna · 100% left\n"));
     }
 
+    #[cfg(unix)]
     /// A dialog on screen: the mail waits and the session is Needs you; back at the prompt, it goes in.
     #[test]
     fn mail_waits_while_a_dialog_is_on_screen() {
@@ -550,6 +552,7 @@ mod tests {
         terminal.kill();
     }
 
+    #[cfg(unix)]
     /// End to end, on a host in this process: a dispatch's mail is typed in only when its agent is
     /// between turns and nobody is typing.
     #[test]

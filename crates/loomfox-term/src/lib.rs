@@ -570,6 +570,28 @@ mod tests {
 
     use super::*;
 
+    /// The in-app terminal on Windows: a ConPTY through alacritty_terminal.
+    #[cfg(windows)]
+    #[test]
+    fn on_windows_a_program_runs_takes_input_and_its_exit_code_is_seen() {
+        let spec = SpawnSpec {
+            program: "cmd.exe".into(),
+            args: vec!["/q".into(), "/k".into(), "prompt $G".into()],
+            cwd: std::env::temp_dir(),
+            ..Default::default()
+        };
+        let mut terminal = Terminal::spawn(spec, GridSize::default()).unwrap();
+        assert!(wait_for(&mut terminal, |t| t.snapshot().text().contains('>')), "no prompt");
+        terminal.write(b"echo loomfox-typed\r");
+        // The typed line, then what it printed.
+        let both = |t: &Terminal| t.snapshot().text().matches("loomfox-typed").count() >= 2;
+        assert!(wait_for(&mut terminal, both), "{}", terminal.snapshot().text());
+        terminal.write(b"exit 3\r");
+        assert!(wait_for(&mut terminal, |t| t.exit().is_some()), "exit not observed");
+        assert_eq!(terminal.exit(), Some(Some(3)));
+    }
+
+    #[cfg(unix)]
     fn sh(script: &str) -> SpawnSpec {
         SpawnSpec {
             program: "/bin/sh".into(),
@@ -592,6 +614,7 @@ mod tests {
         false
     }
 
+    #[cfg(unix)]
     #[test]
     fn runs_a_program_and_sees_it_exit() {
         let mut terminal = Terminal::spawn(sh("printf hello; sleep 0.2"), GridSize::default()).unwrap();
@@ -601,6 +624,7 @@ mod tests {
         assert_eq!(terminal.title(), "sh");
     }
 
+    #[cfg(unix)]
     #[test]
     fn reports_a_failing_exit_code_and_title() {
         let script = "printf '\\033]0;busy fox\\007'; sleep 0.1; exit 3";
@@ -611,6 +635,7 @@ mod tests {
         assert_eq!(terminal.title(), "busy fox");
     }
 
+    #[cfg(unix)]
     #[test]
     fn spawn_title_wins_over_the_program_title() {
         let spec = SpawnSpec { title: Some("Fix auth".into()), ..sh("printf '\\033]0;other\\007'") };
@@ -619,6 +644,7 @@ mod tests {
         assert_eq!(terminal.title(), "Fix auth");
     }
 
+    #[cfg(unix)]
     #[test]
     fn input_reaches_the_program_and_colors_parse() {
         let script = "read line; printf '\\033[31m%s\\033[0m' \"$line\"; sleep 0.2";
@@ -631,6 +657,7 @@ mod tests {
         assert!(red, "expected a red 'f' in:\n{}", snapshot.text());
     }
 
+    #[cfg(unix)]
     #[test]
     fn resize_changes_the_grid() {
         let mut terminal = Terminal::spawn(sh("sleep 0.3"), GridSize::default()).unwrap();
@@ -641,7 +668,12 @@ mod tests {
 
     #[test]
     fn missing_program_does_not_panic() {
-        let spec = SpawnSpec { program: "/definitely/not/here".into(), ..sh("") };
+        let spec = SpawnSpec {
+            program: "/definitely/not/here".into(),
+            args: vec!["-c".into(), String::new()],
+            cwd: std::env::temp_dir(),
+            ..Default::default()
+        };
         // Either spawning fails or the child exits non-zero; both are fine, a panic is not.
         if let Ok(mut terminal) = Terminal::spawn(spec, GridSize::default()) {
             assert!(wait_for(&mut terminal, |t| t.exit().is_some()));

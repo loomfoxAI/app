@@ -15,6 +15,7 @@
 //! of which may be a link. Writes never go through a link: new entries are created fresh, and
 //! removing a linked skill removes the link, not what it points at.
 
+use crate::platform::RealPath;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -191,7 +192,7 @@ pub fn add_skill(level: &Path, source: &Path, mode: Mode) -> Result<PathBuf, Str
         source
     };
     // The real skill, so a link to a link points at the original and a copy copies it.
-    let source = source.canonicalize().map_err(|error| format!("{}: {error}", source.display()))?;
+    let source = source.real_path().map_err(|error| format!("{}: {error}", source.display()))?;
     let file_name = source.file_name().ok_or("That skill has no name.")?.to_string_lossy().to_string();
     let name = file_name.strip_suffix(".md").unwrap_or(&file_name).to_string();
     if !source.is_dir() && !file_name.ends_with(".md") {
@@ -240,7 +241,7 @@ pub fn remove_skill(level: &Path, name: &str) -> Result<(), String> {
         level_skills(level).into_iter().find(|skill| skill.name == name).ok_or(format!("No skill {name} here."))?;
     let entry = &skill.entry;
     let meta = std::fs::symlink_metadata(entry).map_err(|error| format!("{}: {error}", entry.display()))?;
-    let result = if meta.file_type().is_dir() { std::fs::remove_dir_all(entry) } else { std::fs::remove_file(entry) };
+    let result = if meta.file_type().is_dir() { std::fs::remove_dir_all(entry) } else { crate::platform::remove_link(entry) };
     result.map_err(|error| format!("{}: {error}", entry.display()))
 }
 

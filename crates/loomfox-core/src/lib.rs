@@ -53,6 +53,7 @@ pub mod workflow_chat;
 pub mod workflow_run;
 pub mod worktree_setup;
 
+use crate::platform::RealPath;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -366,7 +367,7 @@ impl Project {
             return Ok(Vec::new());
         };
         let listed = git::list_worktrees(&repo)?;
-        let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let canonical = |path: &Path| path.real_path().unwrap_or_else(|_| path.to_path_buf());
         let repo_canonical = canonical(&repo);
         // A repository shared by projects in several companies: each lists only its own task
         // folders, never another project's.

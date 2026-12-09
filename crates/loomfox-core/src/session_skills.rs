@@ -122,7 +122,7 @@ pub fn index(skills: &[SkillEntry]) -> String {
     let mut out = String::from("Your skills. When a request matches one, read its SKILL.md first and follow it.\n");
     for skill in skills.iter().take(INDEX_CAP) {
         let (_, description) = crate::skills::front_matter(&skill.path);
-        let path = std::fs::canonicalize(&skill.path).unwrap_or_else(|_| skill.path.clone());
+        let path = crate::platform::real_path(&skill.path).unwrap_or_else(|_| skill.path.clone());
         match description {
             Some(description) => out.push_str(&format!("- {}: {description} ({})\n", skill.name, path.display())),
             None => out.push_str(&format!("- {} ({})\n", skill.name, path.display())),
@@ -203,7 +203,7 @@ mod tests {
         let skills: Vec<SkillEntry> = (0..INDEX_CAP + 2).map(|n| skill(tmp.path(), &format!("s{n:02}"), &format!("does {n}"))).collect();
         let text = index(&skills);
         assert!(text.starts_with("Your skills. When a request matches one, read its SKILL.md first and follow it.\n"));
-        let canonical = std::fs::canonicalize(&skills[0].path).unwrap();
+        let canonical = crate::platform::real_path(&skills[0].path).unwrap();
         assert!(text.contains(&format!("- s00: does 0 ({})\n", canonical.display())), "{text}");
         assert_eq!(text.lines().filter(|line| line.starts_with("- ")).count(), INDEX_CAP);
         assert!(text.ends_with(&format!("Also: s{:02}, s{:02}.\n", INDEX_CAP, INDEX_CAP + 1)), "{text}");
