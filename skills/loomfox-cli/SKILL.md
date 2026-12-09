@@ -1,6 +1,6 @@
 ---
 name: loomfox-cli
-description: Manage Loomfox from the command line through `loomfox`: companies, projects, workers and tasks, hiring, handing a task to a worker, approvals, channels, reviewing a task's diff and merging it. Use when the user mentions Loomfox, a Loomfox task or worker, or asks to hand work to another agent in Loomfox. To split work across workers and get their results back (dispatch, --deps, mail, done reports), use loomfox-orchestration.
+description: "Manage Loomfox from the command line through `loomfox`: companies, projects, workers and tasks, hiring, handing a task to a worker, approvals, channels, reviewing a task's diff and merging it. Use when the user mentions Loomfox, a Loomfox task or worker, or asks to hand work to another agent in Loomfox. To split work across workers and get their results back (dispatch, --deps, mail, done reports), use loomfox-orchestration."
 ---
 
 # Loomfox CLI

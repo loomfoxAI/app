@@ -1,6 +1,6 @@
 ---
 name: loomfox-orchestration
-description: Split work across Loomfox workers and get their results back: dispatch tasks to standing workers (each with its own memory, manager and budget), chain them with --deps, and coordinate by mail (send, ask, reply, done reports) instead of polling. Use when the user asks to split, parallelize or hand off work to Loomfox workers, to have another agent (Codex from Claude, or the other way) do a piece and report back, or when you are a dispatched worker (LOOMFOX_DISPATCH is set) and must ask a question or report with `loomfox done`. For managing the company itself (projects, workers, approvals, merging) use loomfox-cli.
+description: "Split work across Loomfox workers and get their results back: dispatch tasks to standing workers (each with its own memory, manager and budget), chain them with --deps, and coordinate by mail (send, ask, reply, done reports) instead of polling. Use when the user asks to split, parallelize or hand off work to Loomfox workers, to have another agent (Codex from Claude, or the other way) do a piece and report back, or when you are a dispatched worker (LOOMFOX_DISPATCH is set) and must ask a question or report with `loomfox done`. For managing the company itself (projects, workers, approvals, merging) use loomfox-cli."
 ---
 
 # Loomfox Orchestration
