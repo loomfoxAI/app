@@ -153,6 +153,11 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
         if payload.get("type").and_then(Value::as_str) != Some("agent-turn-complete") {
             return Ok(output);
         }
+        // Codex also notifies when its call that names the thread ends, mid-turn: its "last
+        // message" is then only `{"title":"…"}`. That isn't the agent's turn ending.
+        if payload.get("last-assistant-message").and_then(Value::as_str).is_some_and(names_the_thread) {
+            return Ok(output);
+        }
         output.deliver_to = Some(session.clone().into());
         let detail = payload.get("last-assistant-message").and_then(Value::as_str).map(|text| truncate(text, 200));
         SessionEvent::Status { status: SessionStatus::Ready, detail }
@@ -172,6 +177,13 @@ fn truncate(text: &str, max: usize) -> String {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),
     }
+}
+
+/// Whether a Codex "last message" is its thread-title call's answer: a JSON object holding only
+/// a `title` string.
+fn names_the_thread(message: &str) -> bool {
+    serde_json::from_str::<serde_json::Map<String, Value>>(message.trim())
+        .is_ok_and(|object| object.len() == 1 && object.get("title").is_some_and(Value::is_string))
 }
 
 #[cfg(test)]
@@ -249,6 +261,13 @@ mod tests {
         let payload = r#"{"type":"agent-turn-complete","thread-id":"t","turn-id":"1","cwd":"/x","input-messages":["hi"],"last-assistant-message":"Done."}"#;
         run(&args(&["--session", file.to_str().unwrap(), "--codex", payload]), "".as_bytes()).unwrap();
         run(&args(&["--session", file.to_str().unwrap(), "--codex", r#"{"type":"other"}"#]), "".as_bytes()).unwrap();
+        // Codex 0.174 naming the thread mid-turn (its last-assistant-message as seen in a real
+        // session): not the turn's end, so nothing is written and no mail is offered.
+        let title = r#"{"type":"agent-turn-complete","thread-id":"t","turn-id":"1","last-assistant-message":"{\"title\":\"Assign Kai README update\"}"}"#;
+        let named = run(&args(&["--session", file.to_str().unwrap(), "--codex", title]), "".as_bytes()).unwrap();
+        assert_eq!(named.deliver_to, None);
+        // An answer that merely mentions a title is a real turn end.
+        assert!(!names_the_thread(r#"{"title":"x","body":"y"}"#) && !names_the_thread("The title is \"x\"."));
         let records = read(&file).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(
