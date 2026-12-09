@@ -70,6 +70,14 @@ pub(in crate::shell) struct ProjectsUi {
     pub settings_tab: usize,
     /// A line under the project's heading: why a save failed, or "Path copied."
     pub settings_error: Option<String>,
+    /// Worktree setup: the command and the copy list (comma-separated), as typed.
+    pub settings_setup: Entity<TextInput>,
+    pub settings_copy: Entity<TextInput>,
+    /// What a new worktree would get, read when the page opens and after each save.
+    pub setup_plan: Option<loomfox_core::worktree_setup::Plan>,
+    pub setup_review: Vec<(String, loomfox_core::worktree_setup::Copy)>,
+    /// Why the setup wasn't saved.
+    pub setup_error: Option<String>,
 }
 
 impl ProjectsUi {
@@ -89,6 +97,11 @@ impl ProjectsUi {
             settings_hex: cx.new(|cx| TextInput::new(cx).placeholder("#ff9a4b")),
             settings_tab: 0,
             settings_error: None,
+            settings_setup: cx.new(|cx| TextInput::new(cx).placeholder("npm install")),
+            settings_copy: cx.new(|cx| TextInput::new(cx).placeholder(".env, .env.local")),
+            setup_plan: None,
+            setup_review: Vec::new(),
+            setup_error: None,
         }
     }
 }

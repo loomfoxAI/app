@@ -645,6 +645,18 @@ fn trust_file() -> Option<PathBuf> {
     Some(dir.join("trusted-repos.toml"))
 }
 
+/// `name` in the app's own state folder, next to the trusted repositories: never the company
+/// folder, so nothing an agent can write decides what Loomfox runs.
+pub(crate) fn state_file(name: &str) -> Option<PathBuf> {
+    trust_file().map(|file| file.with_file_name(name))
+}
+
+/// Whether git ignores `path` (relative to `dir`) there: `git check-ignore`. A tracked file
+/// isn't ignored.
+pub fn ignored(dir: &Path, path: &str) -> bool {
+    git_output(dir, &["check-ignore", "-q", "--", path]).is_ok_and(|(ok, _, _)| ok)
+}
+
 /// Runs git in `dir` and returns stdout, or stderr (trimmed) as the error.
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     run(dir, args, Hooks::Off)

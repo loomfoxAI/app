@@ -454,13 +454,13 @@ impl TerminalView {
     }
 
     /// The process exit first, then what the agent last reported, then running (idle for a
-    /// shell at its prompt, working for an agent).
+    /// shell at its prompt, working for an agent or a one-off command).
     pub fn status(&self) -> SessionStatus {
         let Some(terminal) = &self.terminal else {
             return SessionStatus::NeedsYou;
         };
         let reported = self.session.as_ref().and_then(|session| session.reported);
-        SessionStatus::effective(self.launch == Launch::Shell, reported, terminal.exit())
+        SessionStatus::effective(self.launch == Launch::Shell && !self.one_off, reported, terminal.exit())
     }
 
     /// How the program ended: `None` while it runs, `Some(code)` after (`code` is `None` for a

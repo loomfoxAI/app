@@ -725,6 +725,11 @@ pub fn start(project: &Project, task: &Task) -> Result<Task, String> {
         if !sparse.is_empty() {
             git::set_sparse(&task.dir, &sparse)?;
         }
+        for (entry, copied) in crate::worktree_setup::copy_into(project, &task.dir) {
+            if matches!(copied, crate::worktree_setup::Copy::Refused(_) | crate::worktree_setup::Copy::NotIgnored) {
+                eprintln!("loomfox: {entry} wasn't copied into {}: {}", task.title, copied.describe());
+            }
+        }
         base = Some(from);
         branch = Some(name);
     }

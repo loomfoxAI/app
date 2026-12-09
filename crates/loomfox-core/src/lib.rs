@@ -50,6 +50,7 @@ pub mod worker;
 pub mod workflow;
 pub mod workflow_chat;
 pub mod workflow_run;
+pub mod worktree_setup;
 
 use std::io;
 use std::path::{Path, PathBuf};

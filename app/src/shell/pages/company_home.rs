@@ -887,6 +887,7 @@ impl Shell {
         self.home.busy = true;
         self.co.error = None;
         cx.notify();
+        let setup_project = project.clone();
         let job = cx.background_executor().spawn(async move {
             let made = task::create(&project, &new)?;
             let made = task::start(&project, &made)?;
@@ -903,6 +904,7 @@ impl Shell {
                         this.apply(companies, git, cx);
                         let path = this.row_path(&made.dir).unwrap_or(made.dir.clone());
                         let launch = Launch::Agent(crate::shell::organisms::tasks::with_prompt(spec, &made.title, &made.body));
+                        this.co.error = this.run_worktree_setup(&setup_project, &made, cx);
                         this.open_tab(&path, launch, made.fox.clone(), cx);
                     },
                     Err(error) => this.co.error = Some(error),

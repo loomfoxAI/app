@@ -330,6 +330,8 @@ impl Shell {
             (shell.projects.settings_name.clone(), Shell::save_settings_name as fn(&mut Shell, &mut Context<Shell>)),
             (shell.projects.settings_letters.clone(), Shell::save_settings_letters),
             (shell.projects.settings_hex.clone(), Shell::save_settings_hex),
+            (shell.projects.settings_setup.clone(), Shell::save_project_setup),
+            (shell.projects.settings_copy.clone(), Shell::save_project_setup),
         ] {
             let saved = cx.subscribe(&input, move |this, _, event: &InputEvent, cx| {
                 if let InputEvent::Submit(_) = event {
@@ -1209,7 +1211,7 @@ impl Shell {
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
-             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
+             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
              assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} {}",
             self.menu.open,
             self.menu.submenu,
@@ -1263,6 +1265,8 @@ impl Shell {
                 .settings_project
                 .and_then(|ix| self.company_view()?.projects.get(ix))
                 .map(|project| project.repo.is_some() && !project.hooks_off),
+            self.projects.setup_plan,
+            self.tasks.error,
             self.co.org_remove,
             self.co.org_move,
             self.tasks.new_project.source,

@@ -1112,6 +1112,7 @@ impl Shell {
         self.tasks.new_task.busy = true;
         self.tasks.new_task.error = None;
         cx.notify();
+        let setup_project = project.clone();
         let job = cx.background_executor().spawn(async move {
             let made = task::create(&project, &new)?;
             let made = task::start(&project, &made)?;
@@ -1132,6 +1133,7 @@ impl Shell {
                             Some(spec) => Launch::Agent(with_prompt(spec, &made.title, &made.body)),
                             None => Launch::Shell,
                         };
+                        this.tasks.error = this.run_worktree_setup(&setup_project, &made, cx);
                         this.open_tab(&path, launch, made.fox.clone(), cx);
                         if more {
                             // Create more: the same project, worker and agent, a new name.
@@ -1156,6 +1158,18 @@ impl Shell {
         cx: &mut Context<Self>,
         action: impl FnOnce(&loomfox_core::Project, &task::Task) -> Result<task::Task, String> + Send + 'static,
     ) {
+        self.task_action_then(path, window, cx, action, |_, _, _| {});
+    }
+
+    /// [`Self::task_action`], then `after` with the task as the action left it.
+    fn task_action_then(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&loomfox_core::Project, &task::Task) -> Result<task::Task, String> + Send + 'static,
+        after: impl FnOnce(&mut Self, &task::Task, &mut Context<Self>) + 'static,
+    ) {
         let Some((project, row, foxes)) = self.task_parts(&path) else { return };
         let Some(key) = row.task.map(|task| task.key) else { return };
         let root = self.root.clone();
@@ -1175,8 +1189,9 @@ impl Shell {
                 match result {
                     Ok((done, companies, git)) => {
                         this.apply(companies, git, cx);
-                        let path = this.row_path(&done.dir).unwrap_or(done.dir);
+                        let path = this.row_path(&done.dir).unwrap_or(done.dir.clone());
                         this.select_worktree(Some(path), window, cx);
+                        after(this, &done, cx);
                     },
                     Err(error) => this.tasks.error = Some(error),
                 }
@@ -1187,7 +1202,61 @@ impl Shell {
     }
 
     fn start_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.task_action(path, window, cx, task::start);
+        // Only a worktree made now gets the project's setup, not one already there.
+        let Some((project, row, _)) = self.task_parts(&path) else { return };
+        let fresh = !row.exists;
+        self.task_action_then(path, window, cx, task::start, move |this, done, cx| {
+            if fresh {
+                this.tasks.error = this.run_worktree_setup(&project, done, cx);
+            }
+        });
+    }
+
+    /// Runs `project`'s setup command in the worktree just made for `made`, in a tab named
+    /// Setup there (its exit shows as the tab's status; a failure marks the worktree). Returns
+    /// why it didn't run, when there is a command that didn't.
+    pub(in crate::shell) fn run_worktree_setup(
+        &mut self,
+        project: &loomfox_core::Project,
+        made: &task::Task,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        use loomfox_core::worktree_setup::{Plan, plan};
+        let command = match plan(project) {
+            Plan::Nothing => return None,
+            Plan::Untrusted => {
+                return Some(
+                    "Setup didn't run. Trust this project to run its setup: Settings, the project, Agent folder trust."
+                        .into(),
+                );
+            },
+            Plan::Changed => {
+                return Some(
+                    "Setup didn't run: it was changed outside Settings. Review it in the project's settings.".into(),
+                );
+            },
+            Plan::Run(command) => command,
+        };
+        let path = self.row_path(&made.dir).unwrap_or(made.dir.clone());
+        let mut env = std::collections::HashMap::new();
+        if let Some(company) = self.company_view() {
+            env.insert("LOOMFOX_COMPANY".to_string(), company.name.clone());
+        }
+        env.insert("LOOMFOX_PROJECT".to_string(), project.id.clone());
+        env.insert("LOOMFOX_TASK".to_string(), made.key.clone());
+        if let Some(repo) = project.repo() {
+            env.insert("LOOMFOX_REPO".to_string(), repo.to_string_lossy().into_owned());
+        }
+        let mono = self.mono.clone();
+        let dir = made.dir.clone();
+        let view = cx.new(|cx| {
+            crate::shell::organisms::terminal_view::TerminalView::command("Setup".into(), command, dir, env, mono, cx)
+        });
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&view, |this, _, _: &crate::shell::organisms::terminal_view::Exited, cx| this.refresh(cx)).detach();
+        self.push_tab(&path, crate::tabs::OpenTab { tab: Tab::Terminal(view), fox: None, name: Some("Setup".into()) }, cx);
+        cx.notify();
+        None
     }
 
     fn move_task(&mut self, path: PathBuf, status: TaskStatus, window: &mut Window, cx: &mut Context<Self>) {

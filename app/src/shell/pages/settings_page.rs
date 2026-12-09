@@ -85,6 +85,9 @@ impl Shell {
             SettingsSection::Setup => self.check_setup(cx),
             SettingsSection::Project(ix) => {
                 let project = self.company_view().and_then(|company| company.projects.get(ix));
+                let setup = project
+                    .map(|project| loomfox_core::worktree_setup::configured(&loomfox_core::Project::open(&project.path)))
+                    .unwrap_or_default();
                 let name = project.map(|project| project.name.clone()).unwrap_or_default();
                 let letters = project
                     .and_then(|project| project.icon.as_ref())
@@ -104,6 +107,10 @@ impl Shell {
                 self.projects.settings_letters.update(cx, |input, cx| input.set_text(letters, window, cx));
                 self.projects.settings_hex.update(cx, |input, cx| input.set_text(hex, window, cx));
                 self.projects.settings_error = None;
+                self.projects.settings_setup.update(cx, |input, cx| input.set_text(setup.command, window, cx));
+                self.projects.settings_copy.update(cx, |input, cx| input.set_text(setup.copy.join(", "), window, cx));
+                self.projects.setup_error = None;
+                self.review_project_setup(ix);
             },
             SettingsSection::Worker => self.load_worker_settings(window, cx),
             SettingsSection::Storage => self.refresh_storage(cx),
@@ -847,6 +854,8 @@ impl Shell {
                 .into_any_element(),
         };
 
+        let worktree_setup = self.project_setup_section(ix, theme, cx);
+
         // Open in: the editor for this project, else the first one found.
         let editors = crate::shell::organisms::projects::installed_editors();
         let chosen_editor = project.editor.clone().or_else(|| editors.first().map(|name| name.to_string()));
@@ -985,6 +994,16 @@ impl Shell {
                 ),
                 trust,
             ))
+            .children(worktree_setup.map(|body| {
+                section(
+                    "Worktree setup",
+                    Some(
+                        "What each new worktree gets: files copied from the main checkout, then a command run \
+                         there in a tab named Setup. Only you set these, here.",
+                    ),
+                    body,
+                )
+            }))
             .child(section("Open in", Some("The editor Open opens this project in."), open_in))
             .children(project.repo.is_some().then(|| {
                 section(
@@ -1097,6 +1116,150 @@ impl Shell {
         };
         self.projects.settings_error = result.err();
         self.reload(cx);
+        self.review_project_setup(ix);
+        cx.notify();
+    }
+
+    /// Settings › a project › Worktree setup: the command, the copy list, what each entry would
+    /// do, and whether the command runs. None without a git repository.
+    fn project_setup_section(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use loomfox_core::worktree_setup::{Copy, Plan};
+        let project = self.company_view().and_then(|company| company.projects.get(ix))?;
+        project.repo.as_ref()?;
+        let label = |text: &str| div().text_xs().font_weight(FontWeight::MEDIUM).child(text.to_string());
+        let hint = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let entries: Vec<AnyElement> = self
+            .projects
+            .setup_review
+            .iter()
+            .map(|(entry, state)| {
+                let ok = *state == Copy::Copied;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .flex_none()
+                            .bg(if ok { brand::ready() } else { brand::idle() }),
+                    )
+                    .child(div().font_family(self.mono.clone()).child(entry.clone()))
+                    .child(div().text_color(theme.muted_foreground).child(if ok {
+                        "copied into each new worktree".to_string()
+                    } else {
+                        let why = state.describe();
+                        why.strip_prefix(&format!("{entry}: ")).map(str::to_string).unwrap_or(why)
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let status: AnyElement = match &self.projects.setup_plan {
+            Some(Plan::Untrusted) => div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(probed("ps-setup-untrusted", hint("Trust this project to run its setup.".into()).into_any_element()))
+                .child(probed(
+                    "ps-setup-trust",
+                    Button::new("ps-setup-trust", "Trust repository")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_project_trust(ix, true, cx))),
+                ))
+                .into_any_element(),
+            Some(Plan::Changed) => probed(
+                "ps-setup-changed",
+                hint("Changed outside Settings, so it doesn't run. Check it, then Save to use it.".into())
+                    .into_any_element(),
+            ),
+            Some(Plan::Run(_)) => hint("Runs in a tab named Setup in each new worktree.".into()).into_any_element(),
+            Some(Plan::Nothing) | None => hint("No command: new worktrees only get the files above.".into()).into_any_element(),
+        };
+        let saved = crate::shell::atoms::changes::confirm_label("ps-setup-saved", "Save", "Saved ✓", cx);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(label("Copy from the main checkout"))
+                        .child(probed("ps-copy-list", self.projects.settings_copy.clone().into_any_element()))
+                        .child(hint("Comma-separated paths. Only files git ignores are copied, never over a file already there.".into())),
+                )
+                .children((!entries.is_empty()).then(|| div().flex().flex_col().gap_1().children(entries)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(label("Setup command"))
+                        .child(probed("ps-setup", self.projects.settings_setup.clone().into_any_element())),
+                )
+                .child(status)
+                .children(self.projects.setup_error.clone().map(|error| {
+                    probed("ps-setup-error", div().text_xs().text_color(theme.destructive).child(error).into_any_element())
+                }))
+                .child(div().flex().child(probed(
+                    "ps-setup-save",
+                    Button::new("ps-setup-save", saved)
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(|this, _, _, cx| this.save_project_setup(cx))),
+                )))
+                .into_any_element(),
+        )
+    }
+
+    /// Reads what a new worktree of project `ix` would get from its setup.
+    fn review_project_setup(&mut self, ix: usize) {
+        let project = self.current_company().and_then(|company| company.projects.get(ix)).map(|project| project.path.clone());
+        let (plan, review) = match project {
+            Some(path) => {
+                let project = loomfox_core::Project::open(path);
+                (Some(loomfox_core::worktree_setup::plan(&project)), loomfox_core::worktree_setup::review(&project))
+            },
+            None => (None, Vec::new()),
+        };
+        self.projects.setup_plan = plan;
+        self.projects.setup_review = review;
+    }
+
+    /// Save, or Return in either setup field: the command and copy list as shown, approved.
+    pub(in crate::shell) fn save_project_setup(&mut self, cx: &mut Context<Self>) {
+        let Some(ix) = self.projects.settings_project else { return };
+        let Some((company, id)) = self.settings_target(ix) else { return };
+        let command = self.projects.settings_setup.read(cx).text().to_string();
+        let copy: Vec<String> = self
+            .projects
+            .settings_copy
+            .read(cx)
+            .text()
+            .split(',')
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect();
+        // Checks keep the user's own settings untouched: approvals need a folder of their own.
+        let result = if cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_STATE_DIR").is_none() {
+            Err("Set LOOMFOX_STATE_DIR to save a setup in a check.".to_string())
+        } else {
+            loomfox_core::worktree_setup::save(&company, &id, &command, &copy).map(|_| ())
+        };
+        match result {
+            Ok(()) => {
+                self.projects.setup_error = None;
+                crate::shell::atoms::changes::mark("ps-setup-saved");
+            },
+            Err(error) => self.projects.setup_error = Some(error),
+        }
+        self.review_project_setup(ix);
         cx.notify();
     }
 
