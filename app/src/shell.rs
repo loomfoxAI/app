@@ -326,6 +326,7 @@ impl Shell {
         shell.wire_workflows(cx);
         shell.start_workflow_ticks(cx);
         shell.watch_front_agents(cx);
+        shell.watch_pull_requests(cx);
         // Settings › a project: Return saves its name, its letters, or its colour.
         for (input, save) in [
             (shell.projects.settings_name.clone(), Shell::save_settings_name as fn(&mut Shell, &mut Context<Shell>)),

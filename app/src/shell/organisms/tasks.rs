@@ -152,6 +152,10 @@ pub(in crate::shell) struct TaskUi {
     /// The task row (by folder) whose Assign menu is open.
     pub assign_menu: Option<PathBuf>,
     pub assign_confirm: Option<AssignConfirm>,
+    /// Each task's pull request (by folder) as `gh` last reported it.
+    pub prs: std::collections::HashMap<PathBuf, loomfox_core::pr::Pr>,
+    /// The task (by folder) whose pull request is being opened.
+    pub pr_busy: Option<PathBuf>,
 }
 
 impl TaskUi {
@@ -215,6 +219,8 @@ impl TaskUi {
             copied: false,
             assign_menu: None,
             assign_confirm: None,
+            prs: std::collections::HashMap::new(),
+            pr_busy: None,
         }
     }
 }
@@ -1339,6 +1345,105 @@ impl Shell {
         .detach();
     }
 
+    /// Open pull request: pushes the task's branch and opens its pull request with `gh`, off the
+    /// UI thread; what went wrong (no gh, signed out, uncommitted work) shows in the header.
+    fn open_pull_request(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let Some((project, row, _)) = self.task_parts(&path) else { return };
+        let Some(info) = row.task.clone() else { return };
+        let item = task_of(&row, &info);
+        self.tasks.pr_busy = Some(path.clone());
+        self.tasks.error = None;
+        cx.notify();
+        let root = self.root.clone();
+        let job = cx.background_executor().spawn(async move {
+            let (_, pr) = loomfox_core::pr::open(&project, &item)?;
+            let companies = data::load(root);
+            let git = data::statuses(&companies);
+            Ok::<_, String>((pr, companies, git))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tasks.pr_busy = None;
+                match result {
+                    Ok((pr, companies, git)) => {
+                        this.tasks.prs.insert(path.clone(), pr);
+                        this.apply(companies, git, cx);
+                    },
+                    Err(error) => this.tasks.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Follows the current company's pull requests slowly: their state and checks, and a task
+    /// whose pull request merged on GitHub goes Done (then the board reloads).
+    pub(in crate::shell) fn watch_pull_requests(&mut self, cx: &mut Context<Self>) {
+        let every = std::env::var("LOOMFOX_PR_POLL_MS")
+            .ok()
+            .filter(|_| cfg!(feature = "screenshot"))
+            .and_then(|ms| ms.parse().ok())
+            .map(std::time::Duration::from_millis)
+            .unwrap_or(std::time::Duration::from_secs(90));
+        cx.spawn(async move |this, cx| {
+            loop {
+                let Ok((asks, root)) = this.update(cx, |this, _| {
+                    let asks: Vec<(PathBuf, loomfox_core::Project, task::Task)> = this
+                        .company_view()
+                        .map(|company| {
+                            company
+                                .rows
+                                .iter()
+                                .filter(|row| row.task.as_ref().is_some_and(|task| task.pr.is_some()))
+                                .filter_map(|row| {
+                                    let project = company.projects.get(row.project)?;
+                                    let item = task_of(row, row.task.as_ref()?);
+                                    Some((row.path.clone(), loomfox_core::Project::open(project.path.clone()), item))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    (asks, this.root.clone())
+                }) else {
+                    return;
+                };
+                if !asks.is_empty() {
+                    let seen = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut merged = false;
+                            let mut seen = Vec::new();
+                            for (path, project, item) in asks {
+                                if let Ok((after, Some(pr))) = loomfox_core::pr::sync(&project, &item) {
+                                    merged |= after.status != item.status;
+                                    seen.push((path, pr));
+                                }
+                            }
+                            let reload = merged.then(|| {
+                                let companies = data::load(root);
+                                let git = data::statuses(&companies);
+                                (companies, git)
+                            });
+                            (seen, reload)
+                        })
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        let (seen, reload) = seen;
+                        this.tasks.prs.extend(seen);
+                        if let Some((companies, git)) = reload {
+                            this.apply(companies, git, cx);
+                        }
+                        cx.notify();
+                    });
+                }
+                cx.background_executor().timer(every).await;
+            }
+        })
+        .detach();
+    }
+
     /// Merge…: what would be merged, in a confirm dialog.
     fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, row, _)) = self.task_parts(&path) else { return };
@@ -1698,6 +1803,37 @@ impl Shell {
                         .size(ButtonSize::Sm)
                         .on_click(cx.listener(move |this, _, window, cx| this.start_task(path.clone(), window, cx))),
                 )
+            })
+            .when_some(task.pr.filter(|_| started || task.status == TaskStatus::Done), |this, number| {
+                let shown = self.tasks.prs.get(&path);
+                let label = shown.map(|pr| pr.short()).unwrap_or_else(|| format!("PR #{number}"));
+                let tip = shown.map(|pr| format!("{} · open on GitHub", pr.summary())).unwrap_or_else(|| "Open on GitHub".into());
+                let url = shown.map(|pr| pr.url.clone()).filter(|url| !url.is_empty());
+                let button = Button::new("task-pr", label).variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        // Click checks open no browser.
+                        let checking = cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_SCREENSHOT").is_some();
+                        if let Some(url) = url.as_ref().filter(|_| !checking) {
+                            cx.open_url(url);
+                        }
+                    }),
+                );
+                this.child(crate::shell::pages::onboarding::probed(
+                    "task-pr",
+                    crate::ui::tooltip::Tooltip::new("task-pr-tip", tip).trigger(button),
+                ))
+            })
+            .when(active && started && task.pr.is_none() && task.branch.is_some(), |this| {
+                let path = path.clone();
+                let busy = self.tasks.pr_busy.as_ref() == Some(&path);
+                this.child(crate::shell::pages::onboarding::probed(
+                    "task-open-pr",
+                    Button::new("task-open-pr", if busy { "Opening…" } else { "Open pull request" })
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_pull_request(path.clone(), cx))),
+                ))
             })
             .when(active && started, |this| {
                 let (review, merge) = (path.clone(), path.clone());
