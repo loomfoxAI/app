@@ -89,12 +89,27 @@ pub fn remove(scratch: &Path, session: &str) {
     }
 }
 
-/// Removes every session's plugin folder: when the host starts, no session is running yet.
+/// How new a plugin folder is kept by [`sweep`]: the app or CLI that started the host made it
+/// for the session it is about to start.
+pub const FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Removes what crashed sessions left: when the host starts, no session is running yet, except
+/// the one whose launch started it, whose plugin is newer than [`FRESH`].
 pub fn sweep(scratch: &Path) {
+    sweep_at(scratch, std::time::SystemTime::now());
+}
+
+/// [`sweep`] as of `now`.
+pub fn sweep_at(scratch: &Path, now: std::time::SystemTime) {
     for entry in std::fs::read_dir(scratch).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(PREFIX) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if !entry.file_name().to_string_lossy().starts_with(PREFIX) {
+            continue;
         }
+        let made = entry.metadata().and_then(|meta| meta.modified()).ok();
+        if made.is_some_and(|made| now.duration_since(made).is_ok_and(|age| age < FRESH)) {
+            continue;
+        }
+        let _ = std::fs::remove_dir_all(entry.path());
     }
 }
 
@@ -156,10 +171,13 @@ mod tests {
         // No skills, no folder.
         assert_eq!(plugin(&scratch, "ren", "s2", &[]).unwrap(), None);
         assert!(!scratch.join("skills-ren-s2").exists());
-        // The host's start clears what a crash left.
+        // The host's start clears what a crash left, but not the plugin of the launch that
+        // started it (made just now, before the host ran).
         plugin(&scratch, "kit", "s3", &[review]).unwrap();
         std::fs::create_dir_all(scratch.join("keep")).unwrap();
         sweep(&scratch);
+        assert!(scratch.join("skills-kit-s3").exists());
+        sweep_at(&scratch, std::time::SystemTime::now() + FRESH + std::time::Duration::from_secs(1));
         assert!(!scratch.join("skills-kit-s3").exists() && scratch.join("keep").exists());
     }
 
