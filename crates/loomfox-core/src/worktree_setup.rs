@@ -122,6 +122,11 @@ fn windows_name_problem(name: &str) -> Option<&'static str> {
         return Some("a name ending in a dot or space, which Windows drops");
     }
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    if name.chars().count() <= 12
+        && stem.rsplit_once('~').is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Some("a short (8.3) name; give the full name");
+    }
     let numbered = |prefix: &str| {
         stem.strip_prefix(prefix).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit() && n != "0")
     };
@@ -369,7 +374,7 @@ mod held {
         FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
         FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_GENERIC_READ,
         FILE_GENERIC_WRITE, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileNameInfo,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileNormalizedNameInfo,
         GetFileInformationByHandleEx, SYNCHRONIZE,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
@@ -499,11 +504,13 @@ mod held {
         Ok(unsafe { (*buffer.as_ptr().cast::<FILE_ATTRIBUTE_TAG_INFO>()).FileAttributes })
     }
 
-    /// The last part of the name the file system has for what `handle` holds.
+    /// The last part of the long name the file system has for what `handle` holds.
     fn own_name(handle: &OwnedHandle) -> std::io::Result<Vec<u16>> {
         // FILE_NAME_INFO: a u32 length in bytes, then the path from the volume's root.
         let mut buffer = vec![0u64; (4 + 2 * 32_768) / 8 + 1];
-        info(handle, FileNameInfo, &mut buffer)?;
+        // Normalized: the long name of every part. FileNameInfo would give back the name as
+        // opened, short alias and all.
+        info(handle, FileNormalizedNameInfo, &mut buffer)?;
         // SAFETY: the buffer is at least 4 bytes and 8-byte aligned.
         let length = unsafe { *buffer.as_ptr().cast::<u32>() } as usize / 2;
         // SAFETY: the name follows the length, `length` UTF-16 units long, inside the buffer.
@@ -637,6 +644,15 @@ mod held {
         };
         (&file).write_all(bytes).map_err(|error| format!("{entry}: {error}"))?;
         Ok(true)
+    }
+
+    /// Opens `path` (by whatever name it gives) and checks the handle as if `asked` had been
+    /// the name used.
+    #[cfg(test)]
+    pub fn check_opened(path: &Path, asked: &str) -> Result<(), String> {
+        let handle = open_root(path, WALK)?;
+        let asked: Vec<u16> = asked.encode_utf16().collect();
+        checked(handle, &asked, "test").map(drop)
     }
 
     #[cfg(test)]
@@ -907,11 +923,11 @@ mod tests {
 
     #[test]
     fn names_windows_reads_differently_are_refused_there() {
-        let bad = ["NUL", "con.txt", "Com1.env", "LPT9", "conin$", "aux .env", ".env.", "config ", "a<b", "a|b", "a?", "a*", "a\"b", "a:b", "x\u{1}y"];
+        let bad = ["LONGFO~1", "config~2.env", "a~1", "NUL", "con.txt", "Com1.env", "LPT9", "conin$", "aux .env", ".env.", "config ", "a<b", "a|b", "a?", "a*", "a\"b", "a:b", "x\u{1}y"];
         for name in bad {
             assert!(windows_name_problem(name).is_some(), "{name}");
         }
-        for name in [".env", "console.log", "com10", "lpt0", "nul_file", "auxiliary.env", "a.b.c"] {
+        for name in [".env", "~backup", "notes~draft.md", "x~1longer_name.txt", "console.log", "com10", "lpt0", "nul_file", "auxiliary.env", "a.b.c"] {
             assert_eq!(windows_name_problem(name), None, "{name}");
         }
         // Settings refuses them up front on Windows; elsewhere they are ordinary names.
@@ -965,7 +981,12 @@ mod tests {
         match held::short_name(&root.join("longfoldername")) {
             Some(short) => {
                 let alias = short.file_name().unwrap().to_str().unwrap().to_string();
-                assert!(held::read(&root, &format!("{alias}/.env")).unwrap_err().contains("another name"), "{alias}");
+                // Refused by its shape up front...
+                assert!(held::read(&root, &format!("{alias}/.env")).unwrap_err().contains("short (8.3) name"), "{alias}");
+                // ...and by the handle's own long name, were it let through.
+                let err = held::check_opened(&root.join(&alias), &alias).unwrap_err();
+                assert!(err.contains("another name"), "{alias}: {err}");
+                held::check_opened(&root.join("longfoldername"), "LongFolderName").unwrap();
                 assert!(held::create(&root, &format!("{alias}/.new"), 0o600, b"x").is_err());
                 assert!(!root.join("longfoldername/.new").exists());
             },
