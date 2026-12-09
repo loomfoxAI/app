@@ -453,10 +453,16 @@ mod tests {
             let scratch = loomfox_core::session_skills::scratch(&dir);
             // Left by a host that crashed: gone once a host starts.
             std::fs::create_dir_all(scratch.join("skills-kit-old/skills")).unwrap();
+            // (Older than a launch's own plugin, which the sweep keeps.)
+            let old = std::time::SystemTime::now() - loomfox_core::session_skills::FRESH * 2;
+            std::fs::File::open(scratch.join("skills-kit-old")).unwrap().set_modified(old).unwrap();
+            // Made by the launch that is starting this host: kept.
+            std::fs::create_dir_all(scratch.join("skills-ren-s0/skills")).unwrap();
             let run = dir.clone();
             std::thread::spawn(move || server::run(&run).unwrap());
             wait_for("the host to listen", || dir.join("host.sock").exists());
             assert!(!scratch.join("skills-kit-old").exists(), "swept before listening");
+            assert!(scratch.join("skills-ren-s0").exists(), "a fresh plugin is kept");
             let app = connect(&dir);
             let plugin = scratch.join("skills-ren-s1");
             std::fs::create_dir_all(plugin.join("skills")).unwrap();
