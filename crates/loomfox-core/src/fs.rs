@@ -47,8 +47,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|error| error.error)?;
-    Ok(())
+    let mut tries = 0;
+    loop {
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            // Windows refuses the rename while another program has the file open without
+            // sharing deletes, as a virus scanner or the indexer does for a moment right
+            // after a file is written: try again for up to a second.
+            Err(error) if cfg!(windows) && error.error.kind() == std::io::ErrorKind::PermissionDenied && tries < 20 => {
+                tries += 1;
+                file = error.file;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            },
+            Err(error) => return Err(error.error),
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -178,6 +191,29 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// A program holding the file open without sharing deletes, as a virus scanner does for a
+    /// moment: the write waits for it instead of failing with "Access is denied".
+    #[cfg(windows)]
+    #[test]
+    fn write_atomic_waits_out_a_scanner_holding_the_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.toml");
+        std::fs::write(&path, "old").unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+        // Holding it, a plain replace is refused, as on the CI runner.
+        let blocked = tempfile::NamedTempFile::new_in(dir.path()).unwrap().persist(&path);
+        assert_eq!(blocked.unwrap_err().error.kind(), std::io::ErrorKind::PermissionDenied);
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        write_atomic(&path, b"new").unwrap();
+        release.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+
     #[test]
     fn write_atomic_replaces_a_symlink_instead_of_following_it() {
         let dir = tempfile::tempdir().unwrap();
