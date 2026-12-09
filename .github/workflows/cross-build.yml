@@ -19,6 +19,9 @@ jobs:
           # - os: windows-2022
           #   target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      DEBIAN_FRONTEND: noninteractive
     steps:
       - uses: actions/checkout@v4
 
@@ -32,9 +35,10 @@ jobs:
 
       - name: Linux libraries GPUI needs
         if: runner.os == 'Linux'
+        timeout-minutes: 15
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get install -y -q --no-install-recommends -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
             build-essential clang cmake pkg-config libasound2-dev libfontconfig-dev \
             libfreetype-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev \
             libxkbcommon-dev libvulkan-dev libssl-dev libzstd-dev libsqlite3-dev \
