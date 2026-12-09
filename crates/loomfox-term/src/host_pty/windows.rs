@@ -104,7 +104,11 @@ impl Read for Output {
         };
         self.input.write_all(CURSOR_AT_START)?;
         buffer.copy_within(at + ASK_CURSOR.len()..n, at);
-        Ok(n - ASK_CURSOR.len())
+        match n - ASK_CURSOR.len() {
+            // The question came alone: 0 would read as the end, so wait for what follows.
+            0 => self.inner.read(buffer),
+            left => Ok(left),
+        }
     }
 }
 
