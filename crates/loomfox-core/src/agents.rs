@@ -38,6 +38,10 @@ pub struct AgentEntry {
     pub args: Vec<String>,
     #[serde(default = "enabled_by_default")]
     pub enabled: bool,
+    /// The model workers on this agent run when they have none of their own (`codex` only, so
+    /// far: its interactive CLI can't skip the user's config, whose model may not start).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 fn enabled_by_default() -> bool {
@@ -83,7 +87,30 @@ impl AgentsFile {
                 command: None,
                 args: Vec::new(),
                 enabled,
+                model: None,
             }),
+        }
+    }
+
+    /// The model workers on `id` run when they have none of their own.
+    pub fn worker_model(&self, id: &str) -> Option<String> {
+        self.entry(id).and_then(|entry| entry.model.clone()).map(|model| model.trim().to_string()).filter(|model| !model.is_empty())
+    }
+
+    /// Sets (or with an empty `model`, clears) [`Self::worker_model`].
+    pub fn set_worker_model(&mut self, id: &str, model: &str) {
+        let model = Some(model.trim().to_string()).filter(|model| !model.is_empty());
+        match self.agents.iter_mut().find(|entry| entry.id == id) {
+            Some(entry) => entry.model = model,
+            None if model.is_some() => self.agents.push(AgentEntry {
+                id: id.to_string(),
+                name: None,
+                command: None,
+                args: Vec::new(),
+                enabled: true,
+                model,
+            }),
+            None => {},
         }
     }
 
@@ -136,6 +163,7 @@ mod tests {
             command: Some("my-agent".into()),
             args: vec!["--fast".into()],
             enabled: true,
+            model: None,
         });
         file.save(&path).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();

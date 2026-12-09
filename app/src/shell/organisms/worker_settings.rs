@@ -779,6 +779,19 @@ impl Shell {
                     .items_center()
                     .gap_4()
                     .child(div().flex().items_center().gap_2().child(div().text_sm().child("Model")).child(div().w(px(200.0)).child(menu)))
+                    // Interactive Codex reads the user's own config: with no model from Loomfox,
+                    // whatever model is set there runs (and may not start).
+                    .when(
+                        agent == "codex"
+                            && model.is_empty()
+                            && self.current_company().is_none_or(|c| worker::codex_default_model(&c.path).is_none()),
+                        |this| {
+                            this.child(probed(
+                                "ws-codex-default",
+                                div().text_xs().text_color(theme.muted_foreground).child("Uses your Codex default model"),
+                            ))
+                        },
+                    )
                     .child(
                         div()
                             .flex()

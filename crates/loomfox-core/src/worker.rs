@@ -472,6 +472,12 @@ pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_
         .join("\n\n")
 }
 
+/// Settings › Agents' "Default model for Codex workers", from the company's globe agents.toml.
+pub fn codex_default_model(company: &Path) -> Option<String> {
+    let globe = company.parent()?.parent()?;
+    crate::agents::AgentsFile::load(&crate::agents::AgentsFile::path(globe)).ok()?.worker_model("codex")
+}
+
 /// What a session for worker `id` running agent `agent` starts with, before its own arguments:
 /// the worker's model, its instructions (with its connectors' access levels), its connectors'
 /// servers and its skills ([`crate::session_skills`]). Claude Code gets `--model`,
@@ -537,8 +543,10 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             }
         },
         "codex" => {
-            if let Some(model) = &model {
-                args.extend(["-m".to_string(), model.clone()]);
+            // Always a model of Loomfox's choosing when there is one: interactive Codex reads
+            // the user's ~/.codex/config.toml, whose model may not start for this account.
+            if let Some(model) = model.clone().or_else(|| codex_default_model(company)) {
+                args.extend(["-m".to_string(), model]);
             }
             let quote = |text: &str| toml::Value::String(text.to_string()).to_string();
             // Codex has no flag for a system prompt or for skills: both go in as its
@@ -585,6 +593,34 @@ mod tests {
         std::fs::create_dir_all(company.join("foxes")).unwrap();
         create_fox(&company, &NewFox { name: "fern".into(), role: "backend".into(), ..NewFox::default() }).unwrap();
         (dir, company)
+    }
+
+    #[test]
+    fn codex_workers_always_get_a_model_loomfox_chose_when_there_is_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let globe = dir.path().join("globes/acct");
+        let co = globe.join("companies/acme");
+        std::fs::create_dir_all(co.join("foxes")).unwrap();
+        create_fox(&co, &NewFox { name: "fern".into(), role: "backend".into(), ..NewFox::default() }).unwrap();
+        let out = dir.path().join("s");
+        let model = |args: Vec<String>| args.iter().position(|a| a == "-m").map(|ix| args[ix + 1].clone());
+        // No default and no model of its own: nothing, so Codex uses its own default.
+        assert_eq!(model(session_args(&co, "fern", "codex", &out, None).unwrap()), None);
+        // Settings › Agents' default for Codex workers.
+        let mut file = crate::agents::AgentsFile::default();
+        file.set_worker_model("codex", " gpt-5-codex ");
+        file.save(&crate::agents::AgentsFile::path(&globe)).unwrap();
+        assert_eq!(codex_default_model(&co).as_deref(), Some("gpt-5-codex"));
+        assert_eq!(model(session_args(&co, "fern", "codex", &out, None).unwrap()).as_deref(), Some("gpt-5-codex"));
+        // The worker's own model wins; Claude workers never get the Codex default.
+        set_model(&co, "fern", "o4-mini").unwrap();
+        assert_eq!(model(session_args(&co, "fern", "codex", &out, None).unwrap()).as_deref(), Some("o4-mini"));
+        set_model(&co, "fern", "").unwrap();
+        assert!(!session_args(&co, "fern", "claude", &out, None).unwrap().iter().any(|a| a == "gpt-5-codex"));
+        // Cleared again: back to nothing.
+        file.set_worker_model("codex", "");
+        file.save(&crate::agents::AgentsFile::path(&globe)).unwrap();
+        assert_eq!(codex_default_model(&co), None);
     }
 
     #[test]

@@ -222,6 +222,7 @@ impl Shell {
         let agent_name = cx.new(|cx| TextInput::new(cx).placeholder("My agent"));
         let agent_command = cx.new(|cx| TextInput::new(cx).placeholder("my-agent"));
         let agent_args = cx.new(|cx| TextInput::new(cx).placeholder("--flag"));
+        let codex_model = cx.new(|cx| TextInput::new(cx).placeholder("A model your Codex account can run"));
         let mut shell = Self {
             root,
             companies,
@@ -262,6 +263,7 @@ impl Shell {
                 name: agent_name,
                 command: agent_command,
                 args: agent_args,
+                codex_model,
                 editing: None,
                 error: None,
             },

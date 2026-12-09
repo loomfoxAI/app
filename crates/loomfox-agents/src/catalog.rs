@@ -400,8 +400,9 @@ mod tests {
             command: Some("llm".into()),
             args: vec!["chat".into()],
             enabled: true,
+            model: None,
         });
-        file.upsert(AgentEntry { id: "broken".into(), name: None, command: None, args: vec![], enabled: true });
+        file.upsert(AgentEntry { id: "broken".into(), name: None, command: None, args: vec![], enabled: true, model: None });
         let agents = agents(&file);
         assert!(!agents.iter().find(|agent| agent.id == "gemini").unwrap().enabled);
         let local = agents.last().unwrap();

@@ -119,6 +119,8 @@ pub(in crate::shell) struct AgentSettings {
     pub name: Entity<TextInput>,
     pub command: Entity<TextInput>,
     pub args: Entity<TextInput>,
+    /// "Model for Codex workers": typed, then Save.
+    pub codex_model: Entity<TextInput>,
     /// The custom agent being edited.
     pub editing: Option<String>,
     pub error: Option<String>,
@@ -1055,7 +1057,7 @@ impl Shell {
             },
         };
         let enabled = self.agents.file.entry(&id).is_none_or(|entry| entry.enabled);
-        self.agents.file.upsert(AgentEntry { id, name: Some(name), command: Some(command), args, enabled });
+        self.agents.file.upsert(AgentEntry { id, name: Some(name), command: Some(command), args, enabled, model: None });
         self.agent_settings.editing = None;
         self.agent_settings.error = None;
         for input in [&self.agent_settings.name, &self.agent_settings.command, &self.agent_settings.args] {
@@ -1223,10 +1225,63 @@ impl Shell {
                     }),
             );
         let rows: Vec<_> = rows.collect();
+        // Interactive Codex always loads the user's ~/.codex config; a model from here keeps a
+        // model set there that this account can't run from stopping every Codex worker.
+        let saved = self.agents.file.worker_model("codex");
+        let codex = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_3()
+            .pb_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().font_weight(FontWeight::MEDIUM).child("Model for Codex workers"))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(match &saved {
+                Some(model) => format!("Codex workers with no model of their own run {model}."),
+                None => "Not set: Codex workers with no model of their own use your Codex default model.".to_string(),
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(280.0)).child(crate::shell::pages::onboarding::probed("settings-codex-model", settings.codex_model.clone())))
+                    .child(crate::shell::pages::onboarding::probed(
+                        "settings-codex-model-save",
+                        Button::new("settings-codex-model-save", "Save").size(ButtonSize::Sm).on_click(cx.listener(|this, _, window, cx| {
+                            let model = this.agent_settings.codex_model.read(cx).text().trim().to_string();
+                            if model.is_empty() {
+                                return;
+                            }
+                            this.agents.file.set_worker_model("codex", &model);
+                            this.agent_settings.codex_model.update(cx, |input, cx| input.set_text(String::new(), window, cx));
+                            this.save_agents(cx);
+                        })),
+                    ))
+                    .when(saved.is_some(), |this| {
+                        this.child(crate::shell::pages::onboarding::probed(
+                            "settings-codex-model-clear",
+                            Button::new("settings-codex-model-clear", "Clear").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.agents.file.set_worker_model("codex", "");
+                                    this.save_agents(cx);
+                                }),
+                            ),
+                        ))
+                    }),
+            );
         div()
             .flex()
             .flex_col()
-            .child(div().flex().flex_col().children(rows))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("agent-row-", &bounds))
+                    .children(rows),
+            )
+            .child(codex)
             .child(form)
             .into_any_element()
     }
