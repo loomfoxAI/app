@@ -26,6 +26,27 @@ pub const QUIET_FOR: Duration = Duration::from_secs(3);
 /// sent along with it.
 pub const RETRY_QUIET: Duration = Duration::from_secs(30);
 
+/// The Needs you line while an agent shows a choice: its mail waits until the screen is back at
+/// the prompt.
+pub const ASKING: &str = "Claude Code is asking something";
+
+/// Whether `screen` (a terminal's text) shows a choice the agent is waiting on: numbered options
+/// under a selection marker, "Enter to confirm", or "Do you want…" over numbered options. Only the
+/// bottom of the screen counts, so a numbered list in an answer above doesn't.
+pub fn shows_choice(screen: &str) -> bool {
+    let lines: Vec<&str> = screen.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let bottom = &lines[lines.len().saturating_sub(14)..];
+    let numbered = |line: &str| {
+        let rest = line.trim_start_matches(['❯', '>', ' ']);
+        rest.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let picked = bottom.iter().any(|line| (line.starts_with('❯') || line.starts_with('>')) && numbered(line));
+    let options = bottom.iter().filter(|line| numbered(line)).count() >= 2;
+    let confirm = bottom.iter().any(|line| line.contains("Enter to confirm"));
+    let asks = bottom.iter().any(|line| line.contains("Do you want"));
+    (picked && options) || confirm || (asks && options)
+}
+
 /// What happened to a session's mail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -127,11 +148,44 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
     let Some(info) = live_session(&host, session_file) else {
         return Delivery::Waiting(waiting, "the session isn't open");
     };
-    let turn = session::read(session_file).map(|records| Turn::of(&records)).unwrap_or_default();
+    let records = session::read(session_file).unwrap_or_default();
+    let mut turn = Turn::of(&records);
+    // Held for a choice on screen (see below): back at the prompt, it's Ready again.
+    let held = turn.status == Some(SessionStatus::NeedsYou) && latest_detail(&records).as_deref() == Some(ASKING);
+    let mut seen: Option<(loomfox_term::Terminal, String)> = None;
+    if held {
+        let Ok(mut terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host") };
+        let screen = settled_text(&mut terminal);
+        if shows_choice(&screen) {
+            host.close();
+            return Delivery::Waiting(waiting, ASKING);
+        }
+        let _ = session::append(session_file, session::SessionEvent::Status { status: SessionStatus::Ready, detail: None });
+        turn = Turn::of(&session::read(session_file).unwrap_or_default());
+        seen = Some((terminal, screen));
+    }
     if let Err(reason) = may_type_after(&info, turn, interrupt, quiet) {
+        host.close();
         return Delivery::Waiting(waiting, reason);
     }
-    let Ok(_terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host") };
+    // A choice on screen (a dialog, a menu): never typed into, as Enter would pick an option.
+    // The session is Needs you until the screen is back at the prompt; then the mail goes in.
+    let (_terminal, screen) = match seen {
+        Some(seen) => seen,
+        None => {
+            let Ok(mut terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host") };
+            let screen = settled_text(&mut terminal);
+            (terminal, screen)
+        },
+    };
+    if shows_choice(&screen) {
+        let _ = session::append(session_file, session::SessionEvent::Status {
+            status: SessionStatus::NeedsYou,
+            detail: Some(ASKING.into()),
+        });
+        host.close();
+        return Delivery::Waiting(waiting, ASKING);
+    }
     if interrupt {
         if host.inject(info.id, b"\x1b").is_err() {
             return Delivery::Waiting(waiting, "no session host");
@@ -145,6 +199,29 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
     std::thread::sleep(Duration::from_millis(100));
     host.close();
     delivery
+}
+
+/// The terminal's text once it has stopped drawing (at most about a second).
+fn settled_text(terminal: &mut loomfox_term::Terminal) -> String {
+    let start = std::time::Instant::now();
+    let mut last = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(1_200) {
+        if terminal.poll() > 0 {
+            last = std::time::Instant::now();
+        } else if last.elapsed() >= Duration::from_millis(200) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    terminal.snapshot().text()
+}
+
+/// The detail of the session's latest status, if it has one.
+fn latest_detail(records: &[session::Record]) -> Option<String> {
+    records.iter().rev().find_map(|record| match &record.event {
+        session::SessionEvent::Status { detail, .. } => Some(detail.clone()),
+        _ => None,
+    })?
 }
 
 /// Mail as one bracketed paste: its text can hold no control characters (so no paste-end marker
@@ -341,6 +418,103 @@ mod tests {
         let unknown_end = Turn { status: Some(SessionStatus::Working), ended_at: None };
         assert!(may_type(&typed(999_000), unknown_end, true).is_err());
         assert_eq!(may_type(&info(Some(60_000)), unknown_end, true), Ok(()));
+    }
+
+    #[test]
+    fn a_choice_on_screen_is_told_from_a_prompt() {
+        let dialog = "⏺ Done.\n────\n  You already have auto-mode entries — add to them, or start fresh?\n\n  ❯ 1. Add to them\n    2. Start fresh\n    3. Cancel\n\n  Enter to confirm · Esc to cancel\n";
+        assert!(shows_choice(dialog));
+        assert!(shows_choice(" Do you want to make this edit to README.md?\n ❯ 1. Yes\n   2. Yes, allow all edits\n   3. No\n"));
+        // An answer with a numbered list, then the prompt: not a choice.
+        let answer = "⏺ Next steps:\n  1. Add the line\n  2. Commit it\n\n────\n❯ \n────\n  ⏵⏵ auto mode on\n";
+        assert!(!shows_choice(answer));
+        assert!(!shows_choice(""));
+    }
+
+    /// A dialog on screen: the mail waits and the session is Needs you; back at the prompt, it goes in.
+    #[test]
+    fn mail_waits_while_a_dialog_is_on_screen() {
+        use loomfox_agents::session::{SessionEvent, append};
+        use loomfox_core::dispatch::{Run, save};
+        use loomfox_core::mail::{Kind, Mailbox, NewMail, post, waiting};
+        use loomfox_term::SpawnSpec;
+        use std::time::Instant;
+
+        let tmp = tempfile::Builder::new().prefix("lfd").tempdir_in("/tmp").unwrap();
+        let host_dir = tmp.path().join("h");
+        let run_dir = host_dir.clone();
+        std::thread::spawn(move || crate::server::run(&run_dir).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !host_dir.join("host.sock").exists() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let company = tmp.path().join("companies/co");
+        let sessions = company.join("projects/p/sessions");
+        std::fs::create_dir_all(sessions.join("runs")).unwrap();
+        let file = sessions.join("s.jsonl");
+        std::fs::write(&file, "").unwrap();
+        save(&Run {
+            n: 1,
+            project: "p".into(),
+            task: None,
+            worker: None,
+            by: None,
+            goal: None,
+            channel: None,
+            agent: "claude".into(),
+            session_id: "s".into(),
+            session_file: file.clone(),
+            started: String::new(),
+            ended: None,
+            memory_base: None,
+            memory: None,
+            memory_conflict: None,
+            file: sessions.join("runs/1.toml"),
+        })
+        .unwrap();
+        append(&file, SessionEvent::Status { status: SessionStatus::Ready, detail: None }).unwrap();
+        let app = Host::connect(&host_dir).unwrap();
+        // A stand-in agent showing a dialog; any line answers it and clears the screen.
+        let script = "printf '  Pick one?\\n  \\342\\235\\257 1. Add to them\\n    2. Start fresh\\n\\n  Enter to confirm\\n'; \
+                      read answer; printf '\\033[2J\\033[H> '; while read line; do echo \"seen: $line\"; done";
+        let spec = SpawnSpec { program: "/bin/sh".into(), args: vec!["-c".into(), script.into()], cwd: std::env::temp_dir(), ..Default::default() };
+        let (terminal, _) = app.spawn(&spec, GridSize::default(), json!({ "session": file })).unwrap();
+        std::thread::sleep(Duration::from_millis(1_100));
+        post(
+            &company,
+            &Mailbox::Dispatch(1),
+            NewMail {
+                from: "dispatch:2".into(),
+                from_name: "Noa".into(),
+                to: "dispatch:1".into(),
+                kind: Kind::Done,
+                subject: String::new(),
+                body: "report-from-noa".into(),
+                reply_to: None,
+                task: None,
+                interrupt: false,
+            },
+        )
+        .unwrap();
+        std::thread::sleep(QUIET_FOR);
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, ASKING));
+        let records = session::read(&file).unwrap();
+        assert_eq!((session::latest_status(&records), latest_detail(&records).as_deref()), (Some(SessionStatus::NeedsYou), Some(ASKING)));
+        // Still showing it: still waiting, and Needs you isn't written twice.
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, ASKING));
+        assert_eq!(session::read(&file).unwrap().len(), records.len());
+        // Someone answers it; once the keys are quiet the mail goes in.
+        terminal.write(b"3\r".to_vec());
+        std::thread::sleep(QUIET_FOR + Duration::from_millis(1_100));
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Typed(1));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !terminal.snapshot().text().contains("report-from-noa") {
+            assert!(Instant::now() < deadline, "the mail never reached the program");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(waiting(&company, &Mailbox::Dispatch(1)).is_empty());
+        terminal.kill();
     }
 
     /// End to end, on a host in this process: a dispatch's mail is typed in only when its agent is

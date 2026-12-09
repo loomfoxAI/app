@@ -1084,6 +1084,27 @@ fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
     let clean = args_of("Clean");
     assert!(clean.contains("--setting-sources\nproject,local\n--strict-mcp-config\n"), "{clean}");
     assert!(clean.contains("--permission-mode\nacceptEdits\n"), "{clean}");
+    // Your deny and ask rules come along in the one --settings, with Loomfox's hooks.
+    std::fs::write(&settings, r#"{"permissions":{"defaultMode":"auto","deny":["Bash(rm:*)"],"ask":["Bash(git push:*)"]},"autoMode":{"environment":["e"]}}"#).unwrap();
+    let rules = args_of("Rules");
+    let carried: Value = {
+        let lines: Vec<&str> = rules.lines().collect();
+        let at = lines.iter().position(|line| *line == "--settings").unwrap();
+        assert_eq!(lines.iter().filter(|line| **line == "--settings").count(), 1, "{rules}");
+        serde_json::from_str(lines[at + 1]).unwrap()
+    };
+    assert_eq!(carried["permissions"]["deny"], serde_json::json!(["Bash(rm:*)"]), "{carried}");
+    assert_eq!(carried["permissions"]["ask"], serde_json::json!(["Bash(git push:*)"]));
+    assert_eq!(carried["autoMode"]["environment"], serde_json::json!(["e"]));
+    assert!(carried["hooks"]["Stop"].is_array(), "Loomfox's hooks are in the same --settings");
+    assert!(rules.contains("--permission-mode\nauto\n"), "{rules}");
+    // bypassPermissions never carries; unreadable settings start in default.
+    std::fs::write(&settings, r#"{"permissions":{"defaultMode":"bypassPermissions"}}"#).unwrap();
+    assert!(args_of("Bypass").contains("--permission-mode\ndefault\n"));
+    std::fs::write(&settings, "{not json").unwrap();
+    let broken = args_of("Broken");
+    assert!(broken.contains("--permission-mode\ndefault\n") && !broken.contains("Bash(rm:*)"), "{broken}");
+    std::fs::write(&settings, r#"{"permissions":{"defaultMode":"acceptEdits"}}"#).unwrap();
     let fox = env.company().join("foxes/ren/fox.toml");
     let text = std::fs::read_to_string(&fox).unwrap();
     std::fs::write(&fox, format!("use_user_setup = true\n{text}")).unwrap();

@@ -30,8 +30,18 @@ pub fn shell() -> String {
 /// The command an agent runs, with Loomfox's hooks pointed at the session file. The hook
 /// command is this executable's `hook` subcommand (the app and the CLI both have one).
 pub fn agent_command(agent: &AgentSpec, session: Option<&Path>) -> String {
+    // A clean worker's carried settings (`--settings` in its args) and Loomfox's hooks go in
+    // as one --settings.
+    let hooked = matches!(agent.hooks, Hooks::Claude) && session.is_some();
+    let mut carried: Option<Value> = None;
     let mut command = hook::sh_quote(&agent.command);
-    for arg in &agent.args {
+    let mut args = agent.args.iter();
+    while let Some(arg) = args.next() {
+        if hooked && arg == "--settings" {
+            let value = args.next().and_then(|text| serde_json::from_str::<Value>(text).ok()).unwrap_or_else(|| json!({}));
+            carried = Some(merge_settings(carried.unwrap_or_else(|| json!({})), &value));
+            continue;
+        }
         command.push(' ');
         command.push_str(&hook::sh_quote(arg));
     }
@@ -40,11 +50,50 @@ pub fn agent_command(agent: &AgentSpec, session: Option<&Path>) -> String {
     };
     match agent.hooks {
         Hooks::Claude => {
-            format!("{command} --settings {}", hook::sh_quote(&hook::claude_settings(&exe, session).to_string()))
+            let settings = merge_settings(carried.unwrap_or_else(|| json!({})), &hook::claude_settings(&exe, session));
+            format!("{command} --settings {}", hook::sh_quote(&settings.to_string()))
         },
         Hooks::Codex => format!("{command} -c {}", hook::sh_quote(&hook::codex_notify_override(&exe, session))),
         Hooks::None => command,
     }
+}
+
+/// `more` laid over `base`: its keys win, except `permissions`, whose lists (allow, deny, ask,
+/// additionalDirectories) are joined, and a rule in `deny` is taken out of `allow` and `ask`:
+/// deny wins.
+pub fn merge_settings(mut base: Value, more: &Value) -> Value {
+    let (Some(base_map), Some(more_map)) = (base.as_object_mut(), more.as_object()) else { return base };
+    for (key, value) in more_map {
+        if key != "permissions" {
+            base_map.insert(key.clone(), value.clone());
+            continue;
+        }
+        let permissions = base_map.entry("permissions").or_insert_with(|| json!({}));
+        let (Some(into), Some(from)) = (permissions.as_object_mut(), value.as_object()) else { continue };
+        for (name, item) in from {
+            match (into.get_mut(name).and_then(Value::as_array_mut), item.as_array()) {
+                (Some(list), Some(more)) => {
+                    for rule in more {
+                        if !list.contains(rule) {
+                            list.push(rule.clone());
+                        }
+                    }
+                },
+                _ => {
+                    into.insert(name.clone(), item.clone());
+                },
+            }
+        }
+    }
+    if let Some(permissions) = base.get_mut("permissions").and_then(Value::as_object_mut) {
+        let deny: Vec<Value> = permissions.get("deny").and_then(Value::as_array).cloned().unwrap_or_default();
+        for name in ["allow", "ask"] {
+            if let Some(list) = permissions.get_mut(name).and_then(Value::as_array_mut) {
+                list.retain(|rule| !deny.contains(rule));
+            }
+        }
+    }
+    base
 }
 
 /// `agent` (or the login shell) in `cwd`, through the login shell so it is found on the user's
@@ -129,6 +178,28 @@ pub fn meta(plan: &Plan, context: &Context) -> Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn carried_settings_and_loomfox_hooks_go_in_as_one_settings_where_deny_wins() {
+        let carried = json!({"permissions": {"defaultMode": "auto", "deny": ["Bash(rm:*)"], "allow": ["Bash(ls)"]}, "autoMode": {"environment": ["x"]}});
+        let loomfox = json!({"hooks": {"Stop": []}, "permissions": {"allow": ["Bash(rm:*)", "Bash(loomfox:*)"], "deny": ["Read(.env)"]}});
+        let merged = super::merge_settings(carried, &loomfox);
+        assert_eq!(merged["hooks"], json!({"Stop": []}));
+        assert_eq!(merged["autoMode"], json!({"environment": ["x"]}));
+        assert_eq!(merged["permissions"]["defaultMode"], "auto");
+        assert_eq!(merged["permissions"]["deny"], json!(["Bash(rm:*)", "Read(.env)"]), "both deny lists");
+        assert_eq!(merged["permissions"]["allow"], json!(["Bash(ls)", "Bash(loomfox:*)"]), "an allowed rule that is denied is dropped");
+    }
+
+    #[test]
+    fn a_clean_workers_settings_arg_is_folded_into_the_hooks_settings() {
+        let mut agent = loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "claude").unwrap();
+        agent.args =
+            vec!["--settings".into(), r#"{"permissions":{"deny":["Bash(rm:*)"],"defaultMode":"auto"}}"#.into(), "--model".into(), "haiku".into()];
+        let command = super::agent_command(&agent, Some(Path::new("/tmp/s.jsonl")));
+        assert_eq!(command.matches("--settings").count(), 1, "{command}");
+        assert!(command.contains("Bash(rm:*)") && command.contains("\"hooks\"") && command.contains("'--model' 'haiku'"), "{command}");
+    }
     use super::*;
 
     #[test]

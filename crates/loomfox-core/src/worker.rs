@@ -338,15 +338,55 @@ pub fn set_use_user_setup(company: &Path, id: &str, on: bool) -> Result<(), Stri
     set_top_level_value(&fox_dir(company, id)?.join("fox.toml"), "use_user_setup", toml::Value::Boolean(on))
 }
 
-/// The permission mode in your own Claude Code settings (`permissions.defaultMode` in
-/// `~/.claude/settings.json`), if it names one. A clean session doesn't load your settings, so
-/// it is given this mode to ask no more, and no less, than your sessions do. Only that key is read.
-pub fn user_permission_mode(home: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(home.join(".claude/settings.json")).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let mode = value.get("permissions")?.get("defaultMode")?.as_str()?;
-    const MODES: [&str; 6] = ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypassPermissions"];
-    MODES.contains(&mode).then(|| mode.to_string())
+/// What a clean Claude Code session carries over from your own settings
+/// (`~/.claude/settings.json`, only read): your whole `permissions` block and `autoMode`, as
+/// `--settings`, so a clean worker asks no more and no less than your sessions do, and your deny
+/// and ask rules still hold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carried {
+    /// `{"permissions": {...}, "autoMode": {...}}`, only the keys you have.
+    pub settings: serde_json::Value,
+    /// The permission mode it starts in.
+    pub mode: String,
+    /// Your settings file is there but couldn't be read or parsed: nothing was carried and it
+    /// starts in `default`.
+    pub unreadable: bool,
+}
+
+/// The modes Claude Code knows, less `bypassPermissions`, which never carries into a clean worker.
+const CARRIED_MODES: [&str; 5] = ["default", "acceptEdits", "plan", "auto", "dontAsk"];
+
+/// [`Carried`] from your settings under `home`. No file: nothing to carry, `default`.
+pub fn carried(home: &Path) -> Carried {
+    let nothing = |unreadable| Carried { settings: json!({}), mode: "default".into(), unreadable };
+    let path = home.join(".claude/settings.json");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return nothing(false),
+        Err(_) => return nothing(true),
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else { return nothing(true) };
+    let Some(value) = value.as_object() else { return nothing(true) };
+    let mut settings = serde_json::Map::new();
+    let mut mode = "default".to_string();
+    if let Some(permissions) = value.get("permissions").and_then(|p| p.as_object()) {
+        let mut kept = serde_json::Map::new();
+        for key in ["allow", "deny", "ask", "additionalDirectories"] {
+            if let Some(list) = permissions.get(key).filter(|v| v.is_array()) {
+                kept.insert(key.into(), list.clone());
+            }
+        }
+        // A permissive mode is never carried without its rules, and bypass never is.
+        if let Some(wanted) = permissions.get("defaultMode").and_then(|v| v.as_str()).filter(|m| CARRIED_MODES.contains(m)) {
+            mode = wanted.to_string();
+        }
+        kept.insert("defaultMode".into(), json!(mode));
+        settings.insert("permissions".into(), serde_json::Value::Object(kept));
+    }
+    if let Some(auto) = value.get("autoMode").filter(|v| v.is_object()) {
+        settings.insert("autoMode".into(), auto.clone());
+    }
+    Carried { settings: serde_json::Value::Object(settings), mode, unreadable: false }
 }
 
 /// The model its sessions start with (empty: the agent's default).
@@ -574,10 +614,16 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             // servers); the project's and Loomfox's own (skills, connectors, hooks) still load.
             if !settings.use_user_setup {
                 args.extend(["--setting-sources".to_string(), "project,local".to_string(), "--strict-mcp-config".to_string()]);
+                // Unit tests never read the real home's settings.
                 let user_home = if cfg!(test) { None } else { std::env::var_os("HOME").map(PathBuf::from) };
-                if let Some(mode) = user_home.as_deref().and_then(user_permission_mode) {
-                    args.extend(["--permission-mode".to_string(), mode]);
-                }
+                let carried = user_home.as_deref().map(carried).unwrap_or_else(|| Carried {
+                    settings: json!({}),
+                    mode: "default".into(),
+                    unreadable: false,
+                });
+                args.extend(["--permission-mode".to_string(), carried.mode]);
+                // The host merges Loomfox's hooks into this one --settings (deny wins).
+                args.extend(["--settings".to_string(), carried.settings.to_string()]);
             }
             // Claude Code loads the skills as a plugin (below), so its prompt has no index.
             let prompt = with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, ""));
@@ -681,7 +727,10 @@ mod tests {
         set_use_user_setup(&co, "fern", true).unwrap();
         assert!(std::fs::read_to_string(co.join("foxes/fern/fox.toml")).unwrap().contains("use_user_setup = true"));
         let args = session_args(&co, "fern", "claude", &out, None).unwrap();
-        assert!(!args.iter().any(|a| a == "--setting-sources" || a == "--strict-mcp-config" || a == "--permission-mode"), "{args:?}");
+        assert!(
+            !args.iter().any(|a| a == "--setting-sources" || a == "--strict-mcp-config" || a == "--permission-mode" || a == "--settings"),
+            "{args:?}"
+        );
         // Codex is never touched by it.
         set_use_user_setup(&co, "fern", false).unwrap();
         let codex = session_args(&co, "fern", "codex", &out, None).unwrap();
@@ -689,17 +738,29 @@ mod tests {
     }
 
     #[test]
-    fn a_clean_session_keeps_your_permission_mode_and_nothing_else() {
+    fn a_clean_session_carries_your_permissions_and_auto_mode_but_never_bypass() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(user_permission_mode(home.path()), None, "no settings: none");
+        let nothing = carried(home.path());
+        assert_eq!((nothing.mode.as_str(), nothing.unreadable, nothing.settings.clone()), ("default", false, json!({})), "no settings file");
         std::fs::create_dir_all(home.path().join(".claude")).unwrap();
         let write = |text: &str| std::fs::write(home.path().join(".claude/settings.json"), text).unwrap();
-        write(r#"{"theme":"dark","permissions":{"defaultMode":"acceptEdits","allow":["Bash(ls)"]}}"#);
-        assert_eq!(user_permission_mode(home.path()).as_deref(), Some("acceptEdits"));
-        write(r#"{"permissions":{"defaultMode":"whatever"}}"#);
-        assert_eq!(user_permission_mode(home.path()), None, "not a mode Claude Code knows");
+        write(r#"{"theme":"dark","hooks":{"Stop":[]},"autoMode":{"environment":["a"]},
+            "permissions":{"defaultMode":"auto","allow":["Bash(ls)"],"deny":["Bash(rm:*)"],"ask":["Bash(git push:*)"]}}"#);
+        let got = carried(home.path());
+        assert_eq!(got.mode, "auto");
+        assert_eq!(got.settings["permissions"]["deny"], json!(["Bash(rm:*)"]), "deny rules carried");
+        assert_eq!(got.settings["permissions"]["ask"], json!(["Bash(git push:*)"]));
+        assert_eq!(got.settings["permissions"]["allow"], json!(["Bash(ls)"]));
+        assert_eq!(got.settings["autoMode"], json!({"environment": ["a"]}));
+        assert!(got.settings.get("hooks").is_none() && got.settings.get("theme").is_none(), "nothing else");
+        assert!(got.settings["permissions"].get("additionalDirectories").is_none(), "only what you have");
+        write(r#"{"permissions":{"defaultMode":"bypassPermissions","deny":["Read(.env)"]}}"#);
+        let bypass = carried(home.path());
+        assert_eq!((bypass.mode.as_str(), &bypass.settings["permissions"]["defaultMode"]), ("default", &json!("default")), "bypass never carries");
+        assert_eq!(bypass.settings["permissions"]["deny"], json!(["Read(.env)"]));
         write("not json");
-        assert_eq!(user_permission_mode(home.path()), None);
+        let broken = carried(home.path());
+        assert_eq!((broken.mode.as_str(), broken.unreadable, broken.settings), ("default", true, json!({})), "unreadable: default");
     }
 
     #[test]
@@ -819,7 +880,8 @@ mod tests {
         assert!(worker_connectors(&co, "fern").is_empty());
         // Nothing of its own: only what every worker is told, in a clean session.
         let args = session_args(&co, "fern", "claude", &out, None).unwrap();
-        let expected: Vec<String> = ["--setting-sources", "project,local", "--strict-mcp-config", "--append-system-prompt"]
+        let expected: Vec<String> =
+            ["--setting-sources", "project,local", "--strict-mcp-config", "--permission-mode", "default", "--settings", "{}", "--append-system-prompt"]
             .into_iter()
             .map(str::to_string)
             .chain([preamble("fern", "your company")])

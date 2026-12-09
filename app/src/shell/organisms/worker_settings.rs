@@ -808,6 +808,9 @@ impl Shell {
                     .current_company()
                     .and_then(|c| worker::settings(&c.path, &fox.id).ok())
                     .is_some_and(|settings| settings.use_user_setup);
+                // Clean, and your settings can't be read: nothing of yours carries over.
+                let unreadable = !on
+                    && std::env::var_os("HOME").is_some_and(|home| worker::carried(std::path::Path::new(&home)).unreadable);
                 this.child(crate::shell::pages::hire_page::user_setup_toggle(
                     "ws-user-setup",
                     on,
@@ -817,6 +820,15 @@ impl Shell {
                         this.ws_save("whether it uses your Claude Code setup", cx, move |co, worker| worker::set_use_user_setup(co, worker, on));
                     }),
                 ))
+                .when(unreadable, |this| {
+                    this.child(probed(
+                        "ws-settings-unreadable",
+                        div()
+                            .text_xs()
+                            .text_color(brand::fox_orange())
+                            .child("Your ~/.claude/settings.json couldn't be read, so its sessions start in default mode, asking before each change."),
+                    ))
+                })
             })
             .into_any_element()
     }
