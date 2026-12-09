@@ -448,6 +448,7 @@ mod tests {
         assert_eq!(plan(&project), Plan::Changed);
     }
 
+    #[cfg(unix)]
     #[test]
     fn copies_ignored_regular_files_only() {
         let (_dir, company, project, work) = fixture();
@@ -477,6 +478,7 @@ mod tests {
         assert_eq!(review(&project).iter().find(|(entry, _)| entry == "notes.txt").unwrap().1, Copy::NotIgnored);
     }
 
+    #[cfg(unix)]
     #[test]
     fn nothing_is_copied_through_a_linked_folder_or_without_approval() {
         let (dir, company, project, work) = fixture();
@@ -503,6 +505,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(outside.join(".env")).unwrap(), "outside\n");
     }
 
+    #[cfg(unix)]
     #[test]
     fn handles_never_lead_outside_the_root() {
         let dir = tempfile::tempdir().unwrap();
