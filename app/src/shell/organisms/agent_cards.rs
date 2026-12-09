@@ -472,11 +472,16 @@ impl Shell {
                 let fronts =
                     cx.background_executor().spawn(async move { crate::foreground::agents_in_front(&pids, &specs_now) }).await;
                 let _ = this.update(cx, |_, cx| {
+                    let mut moved = false;
                     for (pid, view) in shells {
                         let front = fronts.get(&pid).cloned();
                         if view.update(cx, |view, _| view.set_front_agent(front)) {
                             view.update(cx, |_, cx| cx.notify());
+                            moved = true;
                         }
+                    }
+                    if moved {
+                        cx.notify();
                     }
                 });
             }
@@ -519,17 +524,7 @@ impl Shell {
             Launch::Shell => front.clone(),
         };
         let folder = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        let title = match &shown_agent {
-            Some(spec) => agent_title(
-                task_title.as_deref(),
-                named,
-                view.program_title(),
-                &[spec.name.as_str(), spec.command.as_str(), spec.id.as_str()],
-                prompt_arg(&spec.args),
-                &folder,
-            ),
-            None => shell_title(named, view.program_title(), path),
-        };
+        let title = session_title(view, task_title.as_deref(), named, path);
         let place_key = format!("{project}-{k}-{i}");
         let selected = self.selected.as_deref() == Some(path)
             && self.tab_sets.get(path).is_some_and(|layout| layout.focused == agent.pane && layout.focused().active == agent.ix);
@@ -792,10 +787,7 @@ fn status_word(status: SessionStatus) -> &'static str {
     }
 }
 
-/// A title with the marks agents put before it (Claude Code's ✳, spinners, bullets) taken off.
-fn clean_title(title: &str) -> &str {
-    title.trim_start_matches(|c: char| !(c.is_alphanumeric() || "\"'`([{#@~/.".contains(c))).trim()
-}
+use crate::foreground::{clean_title, is_agent_name};
 
 /// The prompt an agent was started with, when its last argument is one: not an option, and not
 /// an option's value.
@@ -833,6 +825,44 @@ fn agent_title(
         .to_string()
 }
 
+impl Shell {
+    /// What a tab reads as in the tab bar: the name it was given; a terminal by
+    /// [`session_title`], as its sidebar row; anything else by its own title.
+    pub(in crate::shell) fn tab_bar_title(&self, tab: &OpenTab, path: &Path, cx: &App) -> String {
+        let Some(terminal) = tab.terminal().filter(|_| tab.name.is_none()) else { return tab.title(cx) };
+        let view = terminal.read(cx);
+        let task = view
+            .session_path()
+            .and_then(|session| self.company_view()?.runs.get(session))
+            .and_then(|run| run.title.as_deref());
+        session_title(view, task, None, path)
+    }
+}
+
+/// What a terminal reads as, in its sidebar row and its tab alike: an agent (or a shell with
+/// one in front) by [`agent_title`], a plain shell by [`shell_title`].
+pub(in crate::shell) fn session_title(view: &crate::shell::organisms::terminal_view::TerminalView, task: Option<&str>, named: Option<&str>, path: &Path) -> String {
+    let front = view.front_agent();
+    let agent = match view.launch() {
+        Launch::Agent(spec) => Some(spec),
+        Launch::Shell => front,
+    };
+    match agent {
+        Some(spec) => {
+            let folder = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+            agent_title(
+                task,
+                named,
+                view.program_title(),
+                &[spec.name.as_str(), spec.command.as_str(), spec.id.as_str()],
+                prompt_arg(&spec.args),
+                &folder,
+            )
+        }
+        None => shell_title(named, view.program_title(), path),
+    }
+}
+
 /// What a shell's row reads: the name you gave it, else the title its program set (a path's
 /// last folder: shells set their folder as the title), else the folder it opened in.
 fn shell_title(named: Option<&str>, program: Option<&str>, folder: &Path) -> String {
@@ -841,12 +871,7 @@ fn shell_title(named: Option<&str>, program: Option<&str>, folder: &Path) -> Str
     }
     let folder_name = || folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     // An agent's own name left as the title after it quit says nothing a row needs.
-    let agent_name = |title: &str| {
-        loomfox_agents::catalog::builtins()
-            .iter()
-            .any(|spec| [&spec.name, &spec.command, &spec.id].iter().any(|name| title.eq_ignore_ascii_case(name)))
-    };
-    let Some(title) = program.map(clean_title).filter(|title| !title.is_empty() && !agent_name(title)) else {
+    let Some(title) = program.map(clean_title).filter(|title| !title.is_empty() && !is_agent_name(title)) else {
         return folder_name();
     };
     if !title.contains('/') && !title.contains('~') {

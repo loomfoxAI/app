@@ -613,7 +613,7 @@ impl Shell {
     ) -> AnyElement {
         let view = &pane.tabs[ix];
         let selected = ix == pane.active;
-        let (title, status, mark, fox) = (view.title(cx), view.status(cx), view.mark(cx), view.fox.clone());
+        let (title, status, mark, fox) = (self.tab_bar_title(view, path, cx), view.status(cx), view.mark(cx), view.fox.clone());
         let waiting = view.terminal().map_or(0, |terminal| terminal.read(cx).waiting_mail());
         let letter = self.file_letter(view, cx);
         let bar = matches!(target, Some(Target::Strip(pane, at)) if pane == id && at == ix);

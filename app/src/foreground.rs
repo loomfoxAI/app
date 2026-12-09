@@ -57,6 +57,25 @@ pub fn agent_of(args: &str, specs: &[AgentSpec]) -> Option<AgentSpec> {
     found.first().map(|spec| (*spec).clone())
 }
 
+/// A title with the marks agents put before it (Claude Code's ✳, spinners, bullets) taken off.
+pub fn clean_title(title: &str) -> &str {
+    title.trim_start_matches(|c: char| !(c.is_alphanumeric() || "\"'`([{#@~/.".contains(c))).trim()
+}
+
+/// Whether `title` is only an agent's own name ("Claude Code", "codex"): the logo says that.
+pub fn is_agent_name(title: &str) -> bool {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        loomfox_agents::catalog::builtins()
+            .iter()
+            .flat_map(|spec| [spec.name.to_lowercase(), spec.command.to_lowercase(), spec.id.to_lowercase()])
+            .filter(|name| !name.is_empty())
+            .collect()
+    });
+    let title = clean_title(title).to_lowercase();
+    names.contains(&title)
+}
+
 fn ps(args: &[&str]) -> Option<String> {
     let output = std::process::Command::new("/bin/ps").args(args).output().ok()?;
     // `ps -p` exits non-zero when some pid is gone; what it printed still holds.

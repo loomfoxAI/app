@@ -108,7 +108,27 @@ pub struct TerminalView {
     opened: u64,
     /// For a shell: the agent the user started in it, while it runs in front.
     front: Option<AgentSpec>,
+    /// When the program last printed other than the echo of a key, and when a key was last
+    /// typed: a shell's front agent counts as working while it prints.
+    printed: Option<Instant>,
+    typed: Option<Instant>,
+    /// What the front agent looked like at the last look ([`Self::look_at_front`]).
+    front_state: FrontState,
 }
+
+/// How an agent run from a shell looks from its screen, without hooks to report it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum FrontState {
+    #[default]
+    Quiet,
+    Printing,
+    Asking,
+}
+
+/// Output this soon after a key is taken as its echo, not the agent at work.
+const ECHO: Duration = Duration::from_millis(400);
+/// An agent that printed this recently is working.
+const PRINTING: Duration = Duration::from_millis(2500);
 
 impl EventEmitter<Exited> for TerminalView {}
 
@@ -255,6 +275,11 @@ impl TerminalView {
                         batch.push(event);
                     }
                     let applied = this.update(cx, |view, cx| {
+                        if batch.iter().any(|event| matches!(event, TermEvent::Wakeup))
+                            && view.typed.is_none_or(|at| at.elapsed() >= ECHO)
+                        {
+                            view.printed = Some(Instant::now());
+                        }
                         if let Some(terminal) = view.terminal.as_mut() {
                             batch.iter().for_each(|event| terminal.apply(event));
                         }
@@ -305,6 +330,9 @@ impl TerminalView {
             drop_notice: None,
             one_off: false,
             front: None,
+            printed: None,
+            typed: None,
+            front_state: FrontState::Quiet,
             opened: loomfox_core::time::now_secs(),
         }
     }
@@ -464,11 +492,19 @@ impl TerminalView {
         self.front.as_ref()
     }
 
-    /// Sets [`Self::front_agent`]; true when it changed.
+    /// Sets [`Self::front_agent`] and looks at what it is doing: printing (working), a choice
+    /// on screen (needs you) or quiet; true when any of that changed.
     pub fn set_front_agent(&mut self, front: Option<AgentSpec>) -> bool {
         let changed = self.front.as_ref().map(|spec| &spec.id) != front.as_ref().map(|spec| &spec.id);
         self.front = front;
-        changed
+        let state = match (&self.front, &self.terminal) {
+            (Some(_), Some(terminal)) if crate::host::wake::shows_choice(&terminal.snapshot().text()) => FrontState::Asking,
+            (Some(_), Some(_)) if self.printed.is_some_and(|at| at.elapsed() < PRINTING) => FrontState::Printing,
+            _ => FrontState::Quiet,
+        };
+        let moved = state != self.front_state;
+        self.front_state = state;
+        changed || moved
     }
 
     /// The program's own title (OSC 0/2), if it set one.
@@ -498,7 +534,16 @@ impl TerminalView {
             return SessionStatus::NeedsYou;
         };
         let reported = self.session.as_ref().and_then(|session| session.reported);
-        SessionStatus::effective(self.launch == Launch::Shell && !self.one_off, reported, terminal.exit())
+        let shell = self.launch == Launch::Shell && !self.one_off;
+        // An agent started in a shell has no hooks reporting; its screen stands in for them.
+        if shell && reported.is_none() && terminal.exit().is_none() && self.front.is_some() {
+            return match self.front_state {
+                FrontState::Asking => SessionStatus::NeedsYou,
+                FrontState::Printing => SessionStatus::Working,
+                FrontState::Quiet => SessionStatus::Idle,
+            };
+        }
+        SessionStatus::effective(shell, reported, terminal.exit())
     }
 
     /// How the program ended: `None` while it runs, `Some(code)` after (`code` is `None` for a
@@ -524,6 +569,7 @@ impl TerminalView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.typed = Some(Instant::now());
         let Some(terminal) = &self.terminal else {
             return;
         };

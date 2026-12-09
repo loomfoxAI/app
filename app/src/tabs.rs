@@ -78,7 +78,11 @@ impl OpenTab {
     pub fn mark(&self, cx: &App) -> Mark {
         match &self.tab {
             Tab::Terminal(view) => match view.read(cx).launch() {
-                Launch::Shell => Mark::Shell,
+                // A shell the user started an agent in shows that agent while it runs.
+                Launch::Shell => match view.read(cx).front_agent() {
+                    Some(agent) => Mark::Agent { id: agent.id.clone(), name: agent.name.clone() },
+                    None => Mark::Shell,
+                },
                 Launch::Agent(agent) => Mark::Agent { id: agent.id.clone(), name: agent.name.clone() },
             },
             Tab::Markdown(_) => Mark::Markdown,

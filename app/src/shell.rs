@@ -1227,7 +1227,7 @@ impl Shell {
              new_project={} merge={} discard={} status_menu={} row={} active={} tabs={:?} activity={} options={} \
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
-             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
+             setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
              assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} {}",
             self.menu.open,
             self.menu.submenu,
@@ -1288,7 +1288,27 @@ impl Shell {
                     set.tabs
                         .iter()
                         .filter_map(|tab| tab.terminal())
-                        .filter_map(|view| view.read(cx).front_agent().map(|spec| spec.id.clone()))
+                        .filter_map(|view| {
+                            let view = view.read(cx);
+                            view.front_agent().map(|spec| (spec.id.clone(), view.status().label()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            // The tab bar of the selected worktree: each tab's title and the agent its mark shows.
+            self.selected
+                .as_deref()
+                .zip(self.active_set())
+                .map(|(path, set)| {
+                    set.tabs
+                        .iter()
+                        .map(|tab| {
+                            let mark = match tab.mark(cx) {
+                                crate::tabs::Mark::Agent { id, .. } => id,
+                                other => format!("{other:?}").to_lowercase(),
+                            };
+                            (self.tab_bar_title(tab, path, cx), mark)
+                        })
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default(),
