@@ -137,7 +137,7 @@ pub fn applicable(home: &Path, detected: impl Fn(&str) -> bool) -> Vec<Target> {
 }
 
 /// FNV-1a, 32 bits, as hex: enough to tell texts apart, and the same on every build.
-fn hash(text: &str) -> String {
+pub(crate) fn hash(text: &str) -> String {
     let mut value: u32 = 0x811c_9dc5;
     for byte in text.bytes() {
         value ^= u32::from(byte);
@@ -177,7 +177,7 @@ fn split_front_matter(text: &str) -> (&str, &str) {
 }
 
 /// The text without its stamp line, and the stamp's version and sha.
-fn unstamp(text: &str) -> (String, Option<(String, String)>) {
+pub(crate) fn unstamp(text: &str) -> (String, Option<(String, String)>) {
     let mut stamp = None;
     let mut rest = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {

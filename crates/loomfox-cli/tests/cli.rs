@@ -133,7 +133,18 @@ fn git(dir: &Path, args: &[&str]) -> String {
 /// Loomfox hook like the real one, then waits.
 const CLAUDE: &str = r#"
 "$LOOMFOX_TEST_CLI" hook --session "$LOOMFOX_SESSION" --status working
-printf 'Claude Code (stub)\n> %s\n' "$(printf '%s' "$1" | head -1)"
+# The task's prompt is the first argument that isn't one of Loomfox's flags or their values
+# (every worker gets at least a system prompt).
+prompt= skip=
+for arg; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$arg" in
+    --append-system-prompt|--settings|--plugin-dir|--model|--mcp-config) skip=1 ;;
+    -*) ;;
+    *) [ -z "$prompt" ] && prompt=$arg ;;
+  esac
+done
+printf 'Claude Code (stub)\n> %s\n' "$(printf '%s' "$prompt" | head -1)"
 printf 'export const reminder = "Your booking is in an hour.";\n' > reminders.js
 git add reminders.js && git -c user.name=Claude -c user.email=claude@loomfox.local commit -qm "Add the reminder text"
 echo "Added reminders.js."

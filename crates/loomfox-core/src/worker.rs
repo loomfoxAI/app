@@ -478,6 +478,44 @@ pub fn codex_default_model(company: &Path) -> Option<String> {
     crate::agents::AgentsFile::load(&crate::agents::AgentsFile::path(globe)).ok()?.worker_model("codex")
 }
 
+/// What every worker session is told before its soul: that it is a Loomfox worker, and that its
+/// coworkers are reached only through `loomfox`, never stood in for by the agent's own helpers.
+pub fn preamble(name: &str, company: &str) -> String {
+    format!(
+        "You are {name}, a worker in {company}, run by Loomfox. Your coworkers are Loomfox workers. \
+Reach them only with the `loomfox` command (the loomfox-cli and loomfox-orchestration skills say how): \
+hand work out with `loomfox task create --worker <id> --start --agent <agent>`, ask with `loomfox ask`, \
+and finish your task with `loomfox done --report`. Never use your own subagents, teammates or teams to \
+stand in for a coworker. Replies arrive as messages: don't poll or wait for them."
+    )
+}
+
+/// Loomfox's own skills a session adds for `agent`: each one whose copy in the user's folder for
+/// that agent (under `home`; none, nothing is added) is missing or an older build's. A current copy loads from there
+/// already, and an edited one (or a link) is the user's: neither is added twice. The added ones
+/// are written under `dir`, whose `SKILL.md` files the plugin links or the index names.
+pub fn bundled_skills(home: Option<&Path>, agent: &str, dir: &Path, have: &[crate::resolve::SkillEntry]) -> Result<Vec<crate::resolve::SkillEntry>, String> {
+    use crate::agent_skill::{SKILLS, State, Target, skill_state};
+    let Some(target) = Target::by_agent(agent) else { return Ok(Vec::new()) };
+    let mut out = Vec::new();
+    for skill in SKILLS {
+        if have.iter().any(|entry| entry.name == skill.name) {
+            continue;
+        }
+        // No home to look in: nothing is added (the user's copies can't be checked).
+        let Some(home) = home else { return Ok(out) };
+        if !matches!(skill_state(home, target, skill), State::Missing | State::Outdated(_)) {
+            continue;
+        }
+        let folder = dir.join("loomfox-skills").join(skill.name);
+        std::fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+        let file = folder.join("SKILL.md");
+        crate::write_atomic(&file, skill.source.as_bytes()).map_err(|error| format!("{}: {error}", file.display()))?;
+        out.push(crate::resolve::SkillEntry { name: skill.name.to_string(), level: crate::resolve::Level::Globe, path: file });
+    }
+    Ok(out)
+}
+
 /// What a session for worker `id` running agent `agent` starts with, before its own arguments:
 /// the worker's model, its instructions (with its connectors' access levels), its connectors'
 /// servers and its skills ([`crate::session_skills`]). Claude Code gets `--model`,
@@ -487,7 +525,15 @@ pub fn codex_default_model(company: &Path) -> Option<String> {
 /// skills as `developer_instructions`. Other agents get nothing.
 pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: Option<(&Path, &str)>) -> Result<Vec<String>, String> {
     let settings = settings(company, id)?;
-    let skills = crate::session_skills::of_worker(company, id);
+    let mut skills = crate::session_skills::of_worker(company, id);
+    // Unit tests never look at the real home's skills.
+    let home = if cfg!(test) { None } else { crate::skills::home() };
+    let bundled = bundled_skills(home.as_deref(), agent, dir, &skills)?;
+    skills.extend(bundled);
+    let opened = crate::Company::open(company);
+    let name = opened.as_ref().and_then(|co| co.foxes().into_iter().find(|fox| fox.id == id)).map(|fox| fox.name).unwrap_or_else(|| id.to_string());
+    let preamble = preamble(&name, opened.as_ref().map(|co| co.name.as_str()).unwrap_or("your company"));
+    let with_preamble = |prompt: String| if prompt.is_empty() { preamble.clone() } else { format!("{preamble}\n\n{prompt}") };
     let connectors = worker_connectors(company, id);
     let read_only: Vec<&str> =
         connectors.iter().filter(|(_, read_only)| *read_only).map(|(c, _)| c.name.as_str()).collect();
@@ -504,11 +550,9 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                 args.extend(["--model".to_string(), model.clone()]);
             }
             // Claude Code loads the skills as a plugin (below), so its prompt has no index.
-            let prompt = system_prompt(&settings.soul, &settings.instructions, &read_only, "");
-            if !prompt.is_empty() {
-                args.push("--append-system-prompt".into());
-                args.push(prompt);
-            }
+            let prompt = with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, ""));
+            args.push("--append-system-prompt".into());
+            args.push(prompt);
             let servers: serde_json::Map<String, serde_json::Value> = connectors
                 .iter()
                 .filter_map(|(connector, read_only)| {
@@ -552,10 +596,8 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             // Codex has no flag for a system prompt or for skills: both go in as its
             // developer instructions.
             let instructions =
-                system_prompt(&settings.soul, &settings.instructions, &read_only, &crate::session_skills::index(&skills));
-            if !instructions.is_empty() {
-                args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
-            }
+                with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, &crate::session_skills::index(&skills)));
+            args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
             for (connector, read_only) in &connectors {
                 let key = format!("mcp_servers.{}", connector.id);
                 match connector.server() {
@@ -710,7 +752,9 @@ mod tests {
         remove_connector(&co, "linear").unwrap();
         remove_connector(&co, "github").unwrap();
         assert!(worker_connectors(&co, "fern").is_empty());
-        assert!(session_args(&co, "fern", "claude", &out, None).unwrap().is_empty());
+        // Nothing of its own: only what every worker is told.
+        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        assert_eq!(args, ["--append-system-prompt".to_string(), preamble("fern", "your company")]);
     }
 
     #[test]
@@ -728,7 +772,8 @@ mod tests {
         set_instructions(&co, "fern", "Write tests first.").unwrap();
         let args = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
-        assert!(prompt.starts_with("# Fern\n\nCalm.\n\nWrite tests first."), "{prompt}");
+        // Loomfox's preamble, then who it is, then how it works.
+        assert!(prompt.starts_with(&format!("{}\n\n# Fern\n\nCalm.\n\nWrite tests first.", preamble("fern", "your company"))), "{prompt}");
         let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
         assert!(codex.iter().any(|a| a.starts_with("developer_instructions=") && a.contains("# Fern\n\nCalm.\n\nWrite tests first.")), "{codex:?}");
         set_soul(&co, "fern", " ").unwrap();
@@ -760,7 +805,7 @@ mod tests {
         add_connector(&co, Connector { name: "Linear".into(), url: "https://mcp.linear.app/sse".into(), ..Connector::default() }).unwrap();
         set_connector(&co, "fern", "linear", true).unwrap();
         set_access(&co, "fern", "linear", true).unwrap();
-        let want = system_prompt("", tricky, &["Linear"], "");
+        let want = format!("{}\n\n{}", preamble("fern", "your company"), system_prompt("", tricky, &["Linear"], ""));
         assert!(want.contains("C:\\tmp\\new") && want.contains("\"\"\""), "{want}");
         let claude = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         assert_eq!(claude[claude.iter().position(|a| a == "--append-system-prompt").unwrap() + 1], want);
@@ -802,6 +847,44 @@ mod tests {
         std::fs::write(bare.join("company.toml"), "name = \"Acme\"\n").unwrap();
         let args = session_args(&bare, "fern", "claude", &out, Some((&scratch, "s3"))).unwrap();
         assert!(!args.iter().any(|a| a == "--plugin-dir") && !scratch.join("skills-fern-s3").exists());
-        assert!(!session_args(&bare, "fern", "codex", &out, None).unwrap().iter().any(|a| a.starts_with("developer_instructions=")));
+        let codex = session_args(&bare, "fern", "codex", &out, None).unwrap();
+        let instructions = codex.iter().find_map(|a| a.strip_prefix("developer_instructions=")).unwrap();
+        assert!(instructions.contains("a worker in Acme") && !instructions.contains("Your skills."), "only the preamble: {instructions}");
+    }
+
+    #[test]
+    fn loomfox_skills_are_added_only_where_the_users_copy_is_missing_or_older() {
+        use crate::agent_skill::{SKILLS, Target, install};
+        let dir = tempfile::tempdir().unwrap();
+        let (home, out) = (dir.path().join("home"), dir.path().join("out"));
+        std::fs::create_dir_all(&home).unwrap();
+        let names = |entries: Vec<crate::resolve::SkillEntry>| entries.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let all: Vec<String> = SKILLS.iter().map(|s| s.name.to_string()).collect();
+        // Missing: both, written as this build's text.
+        let added = bundled_skills(Some(&home), "claude", &out, &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&added[0].path).unwrap(), SKILLS[0].source);
+        assert_eq!(names(added), all);
+        // Current: loaded from the user's folder already, so none added.
+        install(&home, Target::by_agent("claude").unwrap(), false).unwrap();
+        assert!(bundled_skills(Some(&home), "claude", &out, &[]).unwrap().is_empty());
+        // Codex reads another folder, where nothing is installed yet.
+        assert_eq!(names(bundled_skills(Some(&home), "codex", &out, &[]).unwrap()), all);
+        // Older (stamped by another build, untouched): this build's is added.
+        let file = Target::by_agent("claude").unwrap().file_of(&home, SKILLS[1]);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let (body, _) = crate::agent_skill::unstamp(&text);
+        let old = body.replace("## ", "### ");
+        let stamp = format!("<!-- loomfox-skill version=0.0.1 sha={} -->\n", crate::agent_skill::hash(&old));
+        let (head, rest) = old.split_once("\n---\n").unwrap();
+        std::fs::write(&file, format!("{head}\n---\n{stamp}{rest}")).unwrap();
+        assert_eq!(names(bundled_skills(Some(&home), "claude", &out, &[]).unwrap()), [SKILLS[1].name]);
+        // Edited by the user: theirs, so not added.
+        std::fs::write(&file, format!("{text}\nAlways use tables.\n")).unwrap();
+        assert!(bundled_skills(Some(&home), "claude", &out, &[]).unwrap().is_empty());
+        // A worker skill of the same name wins; no home: nothing is added.
+        let own = crate::resolve::SkillEntry { name: SKILLS[0].name.into(), level: crate::resolve::Level::Fox, path: out.join("x") };
+        assert_eq!(names(bundled_skills(Some(&home), "codex", &out, &[own]).unwrap()), [SKILLS[1].name]);
+        assert!(bundled_skills(None, "claude", &out, &[]).unwrap().is_empty());
+        assert!(bundled_skills(Some(&home), "gemini", &out, &[]).unwrap().is_empty());
     }
 }
