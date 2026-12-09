@@ -192,7 +192,11 @@ pub fn one_shot_args(agent: &str, model: &str, system: &str) -> Result<Vec<Strin
     let mut args: Vec<String> = Vec::new();
     match agent {
         "claude" | "claude-teams" => {
-            args.extend(["-p", "--output-format", "text", "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config"].map(String::from));
+            // Not saved as a Claude Code session: one-shot calls stay out of the user's history.
+            args.extend(
+                ["-p", "--no-session-persistence", "--output-format", "text", "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config"]
+                    .map(String::from),
+            );
             args.extend(["--settings".to_string(), r#"{"disableAllHooks":true}"#.to_string()]);
             if !model.is_empty() {
                 args.extend(["--model".to_string(), model.to_string()]);
@@ -339,6 +343,7 @@ mod tests {
     fn one_shot_arguments_use_no_tools_and_carry_the_ceos_setup() {
         let claude = one_shot_args("claude", "sonnet", "Be brief.").unwrap();
         assert!(claude.windows(2).any(|w| w == ["--tools", ""]));
+        assert_eq!(claude[..2], ["-p", "--no-session-persistence"]);
         assert!(claude.windows(2).any(|w| w == ["--model", "sonnet"]));
         assert!(claude.windows(2).any(|w| w == ["--append-system-prompt", "Be brief."]));
         let codex = one_shot_args("codex", "", "Be brief.").unwrap();

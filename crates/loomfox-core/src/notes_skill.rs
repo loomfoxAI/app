@@ -62,7 +62,8 @@ pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, Str
     }
     let company = company.to_str().filter(|path| path.starts_with('/')).ok_or("The company's folder has no usable path.")?;
     let mut args: Vec<String> =
-        ["-p", "--output-format", "json", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", ""]
+        // Not saved as a Claude Code session: these calls stay out of the user's history.
+        ["-p", "--no-session-persistence", "--output-format", "json", "--permission-mode", "dontAsk", "--strict-mcp-config", "--setting-sources", ""]
             .map(String::from)
             .to_vec();
     // --tools takes every other tool away; each allowed one reads only under the company (a
