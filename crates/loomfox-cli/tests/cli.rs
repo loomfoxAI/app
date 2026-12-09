@@ -1001,7 +1001,12 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     let n = held["approval"].as_u64().unwrap().to_string();
     let approved = env.ok(&["approval", "approve", &n]);
     assert!(approved.contains("running session"), "{approved}");
-    assert!(std::fs::read_dir(env.company().join("mail/dispatch-2/new")).unwrap().count() >= 1);
+    // Waiting in new/, or already typed in and moved to cur/ when the session was idle long enough.
+    let reached: usize = ["new", "cur"]
+        .iter()
+        .map(|dir| std::fs::read_dir(env.company().join("mail/dispatch-2").join(dir)).map(|d| d.count()).unwrap_or(0))
+        .sum();
+    assert!(reached >= 1, "the approved message reached sora's run");
 
     // A session Loomfox has no dispatch for (unknown, or a file that isn't one) never speaks as
     // you: @company from it is held, and what it may send you is marked as an unknown agent.
