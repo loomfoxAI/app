@@ -131,10 +131,21 @@ pub struct InstallMethod {
     pub installs_to: &'static str,
 }
 
+/// How Loomfox installs a built-in on this computer: [`posix_install_method`] on macOS and
+/// Linux. None on Windows, whose agents' cards keep only "How to install": those commands are
+/// POSIX shell (`curl … | bash`, Homebrew), which PowerShell can't run and which would install
+/// into WSL if its bash came first.
+pub fn install_method(id: &str) -> Option<InstallMethod> {
+    if cfg!(windows) {
+        return None;
+    }
+    posix_install_method(id)
+}
+
 /// Each built-in's install method for macOS, copied from the page in `source` (checked
 /// 2026-12-05): the vendor's own installer where it has one, else Homebrew. Cursor Agent has
 /// none: its CLI page now only shows xAI's Grok installer, so it keeps "How to install" only.
-pub fn install_method(id: &str) -> Option<InstallMethod> {
+fn posix_install_method(id: &str) -> Option<InstallMethod> {
     const PRINTS: &str = "The folder its installer picks; it prints where.";
     const BREW: &str = "Homebrew's bin folder (/opt/homebrew/bin on Apple silicon).";
     let method = |command, source, installs_to| InstallMethod { command, source, needs: None, installs_to };
@@ -269,7 +280,8 @@ pub fn find_on_path(command: &str, path: &str) -> Option<PathBuf> {
 /// Where each built-in agent's own docs say how to install it, for "How to install" links: the
 /// page its install command comes from, else its docs (from Orca's agent catalog, `homepageUrl`).
 pub fn docs_url(id: &str) -> Option<&'static str> {
-    if let Some(method) = install_method(id).filter(|_| id != "claude-teams") {
+    // The docs page an install command was copied from, on every system.
+    if let Some(method) = posix_install_method(id).filter(|_| id != "claude-teams") {
         return Some(method.source);
     }
     Some(match id {
@@ -396,14 +408,18 @@ mod tests {
         assert_eq!(specs.iter().find(|spec| spec.id == "kiro").map(|spec| spec.command.as_str()), Some("kiro-cli"));
         // Every built-in but Cursor Agent (no confirmed command) installs from its docs' own page.
         for spec in &specs {
-            let method = install_method(&spec.id);
+            let method = posix_install_method(&spec.id);
             assert_eq!(method.is_none(), spec.id == "cursor-agent", "{}", spec.id);
-            assert_eq!(spec.install.as_deref(), method.map(|method| method.command));
+            // Windows offers no install command, only the docs link.
+            let offered = if cfg!(windows) { None } else { method.map(|method| method.command) };
+            assert_eq!(spec.install.as_deref(), offered);
+            assert_eq!(install_method(&spec.id).is_some(), offered.is_some());
             if spec.id != "claude-teams" {
                 assert_eq!(docs_url(&spec.id), method.map(|method| method.source).or(docs_url(&spec.id)));
+                assert!(docs_url(&spec.id).is_some(), "{}", spec.id);
             }
         }
-        assert_eq!(install_method("crush").and_then(|method| method.needs), Some(Needs::Homebrew));
+        assert_eq!(posix_install_method("crush").and_then(|method| method.needs), Some(Needs::Homebrew));
     }
 
     #[test]
