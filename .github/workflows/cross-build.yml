@@ -131,6 +131,8 @@ jobs:
         continue-on-error: ${{ runner.os != 'Windows' }}
         env:
           CARGO_BUILD_JOBS: ${{ matrix.app_jobs }}
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
           RUSTFLAGS: ${{ matrix.app_rustflags }}
         run: cargo test --locked --no-fail-fast --workspace --exclude loomfox -- --test-threads=2
 

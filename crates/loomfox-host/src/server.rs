@@ -689,7 +689,9 @@ mod choice_tests {
         use loomfox_term::SpawnSpec;
         use serde_json::json;
 
-        let tmp = tempfile::Builder::new().prefix("lfc").tempdir_in("/tmp").unwrap();
+        // Socket paths are limited to about 100 bytes: `/tmp` on Unix, the temp folder on Windows.
+        let short_tmp = if cfg!(unix) { std::path::PathBuf::from("/tmp") } else { std::env::temp_dir() };
+        let tmp = tempfile::Builder::new().prefix("lfc").tempdir_in(short_tmp).unwrap();
         let host_dir = tmp.path().join("h");
         let run_dir = host_dir.clone();
         std::thread::spawn(move || super::run(&run_dir).unwrap());
