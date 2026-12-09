@@ -2694,13 +2694,13 @@ impl Shell {
             let generation = run.map_or(0, |run| run.generation);
             // The icon: dim while waiting, the spinner while its write plays, then the result.
             let (word, lead): (&str, AnyElement) = match &phase {
-                Some(RowPhase::Pending) => ("pending", crate::shell::status_icon(loomfox_agents::SessionStatus::Idle, format!("skill-{id}"))),
-                Some(RowPhase::Installing) => ("installing", crate::shell::status_icon(loomfox_agents::SessionStatus::Working, format!("skill-{id}"))),
+                Some(RowPhase::Pending) => ("pending", crate::shell::status_icon(loomfox_agents::SessionStatus::Idle, format!("skill-{id}"), cx)),
+                Some(RowPhase::Installing) => ("installing", crate::shell::status_icon(loomfox_agents::SessionStatus::Working, format!("skill-{id}"), cx)),
                 Some(RowPhase::Done(Ok(_))) => ("installed", appear_check(format!("skill-done-{id}-{generation}"), reduced)),
-                Some(RowPhase::Done(Err(_))) => ("failed", crate::shell::status_icon(loomfox_agents::SessionStatus::Failed, format!("skill-{id}"))),
+                Some(RowPhase::Done(Err(_))) => ("failed", crate::shell::status_icon(loomfox_agents::SessionStatus::Failed, format!("skill-{id}"), cx)),
                 None => match &row.state {
                     SkillState::Current | SkillState::Linked => ("current", icon(CIRCLE_CHECK).size(px(14.0)).text_color(brand::ready()).into_any_element()),
-                    _ => ("waiting", crate::shell::status_icon(loomfox_agents::SessionStatus::Idle, format!("skill-{id}"))),
+                    _ => ("waiting", crate::shell::status_icon(loomfox_agents::SessionStatus::Idle, format!("skill-{id}"), cx)),
                 },
             };
             let (text, failed): (String, bool) = match &phase {

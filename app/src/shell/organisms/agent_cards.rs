@@ -472,7 +472,7 @@ impl Shell {
                 this.select_worktree(Some(target.clone()), window, cx);
                 this.activate_in(pane, ix, window, cx);
             }))
-            .child(probed(format!("agent-status-{place}-{}", status_word(status)), crate::shell::status_icon(status, format!("row-{place}"))))
+            .child(probed(format!("agent-status-{place}-{}", status_word(status)), crate::shell::status_icon(status, format!("row-{place}"), cx)))
             // Whose it is, for the checks, in the logo's box: the worker shows on the card.
             .child(
                 div()
@@ -543,7 +543,7 @@ impl Shell {
                         .gap(px(7.0))
                         .py(px(2.0))
                         // Only jobs still running are listed: they spin like a working agent.
-                        .child(crate::shell::status_icon(SessionStatus::Working, format!("job-{place}-{j}")))
+                        .child(crate::shell::status_icon(SessionStatus::Working, format!("job-{place}-{j}"), cx))
                         .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme.foreground.opacity(0.8)).child(job.label.clone()))
                         .children(started.map(|started| div().flex_none().text_size(px(11.0)).text_color(theme.muted_foreground).child(started))),
                 ));
@@ -742,5 +742,18 @@ mod tests {
         assert_eq!(crate::shell::status_color(NeedsYou), brand::fox_orange());
         assert_eq!(crate::shell::status_color(Idle), brand::idle());
         assert_ne!(brand::working(), brand::ready(), "green means done, not working");
+    }
+
+    #[test]
+    fn spinners_turn_only_where_they_can_be_seen() {
+        use gpui::{Bounds, point, px, size};
+        let rect = |y: f32, h: f32| Bounds::new(point(px(0.0), px(y)), size(px(200.0), px(h)));
+        let screen = rect(0.0, 800.0);
+        let list = rect(100.0, 300.0);
+        assert!(crate::shell::spin_visible(true, list, screen, rect(150.0, 12.0)));
+        // Scrolled out of its list, past the window's edge, or in a window in the background.
+        assert!(!crate::shell::spin_visible(true, list, screen, rect(500.0, 12.0)));
+        assert!(!crate::shell::spin_visible(true, screen, screen, rect(900.0, 12.0)));
+        assert!(!crate::shell::spin_visible(false, list, screen, rect(150.0, 12.0)));
     }
 }

@@ -667,7 +667,7 @@ impl Shell {
             )
             .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
             .tooltip(move |_, cx| cx.new(|_| card.clone()).into())
-            .when_some(status, |this, status| this.child(status_icon(status, format!("tab-{id}-{ix}"))))
+            .when_some(status, |this, status| this.child(status_icon(status, format!("tab-{id}-{ix}"), cx)))
             .child(tab_mark(&mark, theme))
             .when_some(fox, |this, fox| {
                 let profile = self.current_company().and_then(|company| company.profile(&fox));

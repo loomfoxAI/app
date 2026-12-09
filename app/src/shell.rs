@@ -23,7 +23,9 @@ use molecules::foxes::NewFoxForm;
 use organisms::menu::{AgentSettings, Agents, Menu};
 use templates::code_mode::{empty_state, placeholder_mode};
 
-use gpui::{AnyElement, App, Context, Div, Hsla, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Bounds, Context, Div, Hsla, Pixels, SharedString, Subscription, Window, div, point, prelude::*, px};
+
+use crate::ui::motion;
 use loomfox_agents::SessionStatus;
 use loomfox_agents::session::SessionFile;
 use loomfox_core::git::GitStatus;
@@ -1472,30 +1474,78 @@ fn status_color(status: SessionStatus) -> Hsla {
     }
 }
 
+thread_local! {
+    /// Spinners by id: whether each was on screen in a focused window at the last frame. Only
+    /// those turn; the rest draw a still ring until they are seen again.
+    static SPIN_SEEN: std::cell::RefCell<HashMap<SharedString, bool>> = std::cell::RefCell::default();
+}
+
+/// Whether a spinner turns: on screen at the last frame (in no clipped-away scroll row or
+/// collapsed card), its window focused, and motion allowed. A spinner never drawn yet turns.
+fn spins(id: &SharedString, cx: &App) -> bool {
+    !motion::reduced(cx) && SPIN_SEEN.with(|seen| seen.borrow().get(id).copied().unwrap_or(true))
+}
+
+/// Records where spinner `id` was drawn; a change redraws the window so it starts or stops.
+fn spin_seen(id: SharedString, bounds: Bounds<Pixels>, window: &mut Window) {
+    let screen = Bounds::new(point(px(0.0), px(0.0)), window.viewport_size());
+    // Screenshot windows are never focused; their spinners turn as a focused one's would.
+    let active = cfg!(feature = "screenshot") || window.is_window_active();
+    let seen = spin_visible(active, window.content_mask().bounds, screen, bounds);
+    let changed = SPIN_SEEN.with(|map| map.borrow_mut().insert(id, seen) != Some(seen));
+    if changed {
+        window.refresh();
+    }
+}
+
+/// Whether a spinner at `bounds` can be seen: its window focused, and inside both the clip of
+/// what holds it (a scrolled list, a closed card) and the window.
+fn spin_visible(active: bool, mask: Bounds<Pixels>, screen: Bounds<Pixels>, bounds: Bounds<Pixels>) -> bool {
+    active && mask.intersects(&bounds) && screen.intersects(&bounds)
+}
+
 /// A session's status as the tabs and the sidebar draw it: a spinning ring while working, a
 /// check circle when done, a question when it needs you, a red dot when it failed, a dim dot
-/// when idle. `id` names the spinner's animation, so give each one its own.
-fn status_icon(status: SessionStatus, id: impl Into<SharedString>) -> AnyElement {
+/// when idle. `id` names the spinner's animation, so give each one its own. Under Reduce
+/// Motion, off screen or in a window in the background the ring holds still.
+fn status_icon(status: SessionStatus, id: impl Into<SharedString>, cx: &App) -> AnyElement {
     const SIZE: f32 = 12.0;
+    let id: SharedString = id.into();
     let color = status_color(status);
     let glyph = |name| icon(name).size(px(SIZE)).text_color(color);
     let dot = |size: f32| {
         div().flex_none().size(px(SIZE)).flex().items_center().justify_center().child(div().size(px(size)).rounded_full().bg(color))
     };
     let shape = match status {
-        SessionStatus::Working => gpui::AnimationExt::with_animation(
+        SessionStatus::Working if spins(&id, cx) => gpui::AnimationExt::with_animation(
                 glyph(LOADER_CIRCLE),
-                gpui::ElementId::Name(format!("status-spin-{}", id.into()).into()),
+                gpui::ElementId::Name(format!("status-spin-{id}").into()),
                 gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
                 |glyph, delta| glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
             )
             .into_any_element(),
+        SessionStatus::Working => glyph(LOADER_CIRCLE).into_any_element(),
         SessionStatus::Ready => glyph(CIRCLE_CHECK).into_any_element(),
         SessionStatus::NeedsYou => glyph(CIRCLE_HELP).into_any_element(),
         SessionStatus::Failed => dot(7.0).into_any_element(),
         SessionStatus::Idle => dot(6.0).opacity(0.7).into_any_element(),
     };
-    div().flex_none().size(px(SIZE)).flex().items_center().justify_center().child(shape).into_any_element()
+    let working = status == SessionStatus::Working;
+    div()
+        .flex_none()
+        .size(px(SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(working, |this| {
+            this.on_children_prepainted(move |bounds, window, _| {
+                if let Some(bounds) = bounds.first() {
+                    spin_seen(id.clone(), *bounds, window);
+                }
+            })
+        })
+        .child(shape)
+        .into_any_element()
 }
 
 /// The tab's mark: an icon for its kind, the agent's letter tile for agents.
