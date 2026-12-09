@@ -532,7 +532,7 @@ pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_
         .join("\n\n")
 }
 
-/// Codex's `-c projects."<dir>".trust_level="trusted"` for a session in `folder`, so it starts
+/// Codex's `-c projects={ "<dir>" = { trust_level = "trusted" } }` for a session in `folder`, so it starts
 /// without its trust prompt, only when Loomfox made the folder: the project's own `repo/` (made
 /// by init or clone) or a task worktree directly under its `work/`. Both are compared as
 /// canonical paths, so a symlink out of the project never counts. A worktree also trusts the
@@ -556,13 +556,17 @@ pub fn codex_trust_args(project: &crate::Project, folder: &Path) -> Vec<String> 
         trusted.push(folder);
         trusted.extend(own_repo);
     }
-    trusted
+    if trusted.is_empty() {
+        return Vec::new();
+    }
+    // One inline table: Codex splits a -c key on every dot, quoted or not, so a path with a
+    // dot in it (`~/.claude/…`) can't be a key there. It stands in for ~/.codex's `projects`
+    // for this session only, which only matters for folders this session never opens.
+    let entries: Vec<String> = trusted
         .iter()
-        .flat_map(|dir| {
-            let key = toml::Value::String(dir.to_string_lossy().into_owned()).to_string();
-            ["-c".to_string(), format!("projects.{key}.trust_level=\"trusted\"")]
-        })
-        .collect()
+        .map(|dir| format!("{} = {{ trust_level = \"trusted\" }}", toml::Value::String(dir.to_string_lossy().into_owned())))
+        .collect();
+    vec!["-c".to_string(), format!("projects={{ {} }}", entries.join(", "))]
 }
 
 /// Settings › Agents' "Default model for Codex workers", from the company's globe agents.toml.
@@ -1063,19 +1067,28 @@ mod tests {
         std::fs::create_dir_all(made.join("work/kts-1-readme")).unwrap();
         std::os::unix::fs::symlink(&outside, made.join("work/escape")).unwrap();
         let project = crate::Project::open(&made);
-        let trusted = |folder: &Path| -> Vec<String> {
-            codex_trust_args(&project, folder)
-                .chunks(2)
-                .map(|pair| pair[1].trim_start_matches("projects.").trim_end_matches(".trust_level=\"trusted\"").trim_matches('"').to_string())
-                .collect()
+        // The folders the one `-c projects={…}` trusts, read back as Codex would.
+        let read = |args: Vec<String>| -> Vec<String> {
+            if args.is_empty() {
+                return Vec::new();
+            }
+            assert_eq!(args.len(), 2);
+            assert_eq!(args[0], "-c");
+            let value = args[1].strip_prefix("projects=").unwrap();
+            let table: toml::Table = toml::from_str(&format!("p = {value}")).unwrap();
+            let projects = table["p"].as_table().unwrap();
+            assert!(projects.values().all(|entry| entry["trust_level"].as_str() == Some("trusted")));
+            let order: Vec<String> = projects.keys().cloned().collect();
+            // Keys come back sorted; the args keep the folder first.
+            let mut written: Vec<(usize, String)> = order.iter().map(|key| (args[1].find(key.as_str()).unwrap(), key.clone())).collect();
+            written.sort();
+            written.into_iter().map(|(_, key)| key).collect()
         };
+        let trusted = |folder: &Path| -> Vec<String> { read(codex_trust_args(&project, folder)) };
         let real = |path: PathBuf| path.canonicalize().unwrap().to_string_lossy().into_owned();
         // Its own repo, and a task worktree (with the repo Codex looks up for it).
         assert_eq!(trusted(&made.join("repo")), [real(made.join("repo"))]);
         assert_eq!(trusted(&made.join("work/kts-1-readme")), [real(made.join("work/kts-1-readme")), real(made.join("repo"))]);
-        let args = codex_trust_args(&project, &made.join("repo"));
-        assert_eq!(args[0], "-c");
-        assert!(args[1].starts_with("projects.\"") && args[1].ends_with("\".trust_level=\"trusted\""), "{args:?}");
         // A symlink out of the project, the project folder itself, and anywhere else: nothing.
         assert!(trusted(&made.join("work/escape")).is_empty());
         assert!(trusted(&made).is_empty());
@@ -1087,7 +1100,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, linked.join("repo")).unwrap();
         let project = crate::Project::open(&linked);
         assert!(codex_trust_args(&project, &linked.join("repo")).is_empty());
-        assert_eq!(codex_trust_args(&project, &linked.join("work/kts-2")).len(), 2, "the worktree only, not the linked repo");
+        assert_eq!(read(codex_trust_args(&project, &linked.join("work/kts-2"))), [real(linked.join("work/kts-2"))], "not the linked repo");
         // A project added with --path: its repo is the user's, so Codex asks.
         let external = dir.path().join("external");
         std::fs::create_dir_all(external.join("work/kts-3")).unwrap();

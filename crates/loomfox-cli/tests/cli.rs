@@ -1081,10 +1081,13 @@ fn codex_skips_its_trust_prompt_only_in_folders_loomfox_made() {
     // A task worktree Loomfox made: it and the project's repo are trusted for this session.
     let made = args_of("booking", "Readme line");
     let project = env.company().join("projects/booking").canonicalize().unwrap();
-    let trusted: Vec<&str> = made.lines().filter(|line| line.ends_with(".trust_level=\"trusted\"")).collect();
-    assert_eq!(trusted.len(), 2, "{made}");
-    assert!(trusted[0].starts_with(&format!("projects.\"{}/work/", project.display())), "{made}");
-    assert_eq!(trusted[1], format!("projects.\"{}/repo\".trust_level=\"trusted\"", project.display()));
+    let trusted: Vec<&str> = made.lines().filter(|line| line.starts_with("projects=")).collect();
+    assert_eq!(trusted.len(), 1, "{made}");
+    let table: toml::Table = toml::from_str(&format!("p = {}", trusted[0].strip_prefix("projects=").unwrap())).unwrap();
+    let dirs: Vec<&String> = table["p"].as_table().unwrap().keys().collect();
+    assert_eq!(dirs.len(), 2, "{made}");
+    assert!(dirs.iter().any(|dir| **dir == format!("{}/repo", project.display())), "{made}");
+    assert!(dirs.iter().any(|dir| dir.starts_with(&format!("{}/work/", project.display()))), "{made}");
     // A project added with --path is the user's own folder: Codex asks.
     let outside = env.home.join("site");
     std::fs::create_dir_all(&outside).unwrap();
@@ -1092,7 +1095,7 @@ fn codex_skips_its_trust_prompt_only_in_folders_loomfox_made() {
     git(&outside, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init"]);
     env.ok(&["project", "create", "--name", "Site", "--path", outside.to_str().unwrap()]);
     let theirs = args_of("site", "Readme line");
-    assert!(!theirs.contains("trust_level"), "{theirs}");
+    assert!(!theirs.contains("trust_level") && !theirs.contains("projects="), "{theirs}");
     // Nothing went to Codex's own config.
     assert!(!env.home.join(".codex").exists());
 }
