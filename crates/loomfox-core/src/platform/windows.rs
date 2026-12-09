@@ -63,13 +63,26 @@ pub fn kill_group(pid: u32) {
 }
 
 pub fn link_or_copy(target: &Path, link: &Path) -> io::Result<()> {
-    let linked = if target.is_dir() {
+    // Symlinks need Developer Mode or admin rights: a copy does instead.
+    make_link(target, link).or_else(|_| crate::fs::copy_fresh(target, link))
+}
+
+pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    make_link(target, link).map_err(|error| match error.raw_os_error() {
+        Some(ERROR_PRIVILEGE_NOT_HELD) => io::Error::other("Can't copy a link on Windows without Developer Mode"),
+        _ => error,
+    })
+}
+
+/// A file or folder link, by what `target` is (a relative target is read from `link`'s folder).
+fn make_link(target: &Path, link: &Path) -> io::Result<()> {
+    let resolved = link.parent().map_or_else(|| target.to_path_buf(), |dir| dir.join(target));
+    if resolved.is_dir() {
         std::os::windows::fs::symlink_dir(target, link)
     } else {
         std::os::windows::fs::symlink_file(target, link)
-    };
-    // Symlinks need Developer Mode or admin rights: a copy does instead.
-    linked.or_else(|_| crate::fs::copy_fresh(target, link))
+    }
 }
 
 pub fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {

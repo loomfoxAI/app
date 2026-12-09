@@ -357,7 +357,8 @@ pub fn duplicate(path: &Path) -> Result<PathBuf, String> {
 fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = std::fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
-        loomfox_core::platform::link_or_copy(&std::fs::read_link(from)?, to)
+        // Only ever a link: a copy of what it points at could bring in files from outside.
+        loomfox_core::platform::symlink(&std::fs::read_link(from)?, to)
     } else if meta.is_dir() {
         std::fs::create_dir(to)?;
         for entry in std::fs::read_dir(from)? {
@@ -787,6 +788,27 @@ mod tests {
         assert!(std::fs::symlink_metadata(&copy).unwrap().file_type().is_symlink());
         assert!(trash(root, root).is_err());
         assert!(trash(Path::new("/etc/hosts"), root).is_err());
+    }
+
+    /// Duplicating a link to a file outside the project makes another link, never a copy of
+    /// that file: where links can't be made, it fails.
+    #[test]
+    fn duplicating_a_link_never_copies_what_it_points_at() {
+        let dir = tree();
+        let root = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "not yours").unwrap();
+        let made = loomfox_core::platform::symlink(&secret, &root.join("outside"));
+        if let Err(error) = made {
+            // Windows without Developer Mode: no link to duplicate, and the same refusal.
+            assert!(cfg!(windows) && error.to_string().contains("Developer Mode"), "{error}");
+            return;
+        }
+        let copy = duplicate(&root.join("outside")).unwrap();
+        let meta = std::fs::symlink_metadata(&copy).unwrap();
+        assert!(meta.file_type().is_symlink(), "a copy of the file was made");
+        assert_eq!(std::fs::read_link(&copy).unwrap(), secret);
     }
 
     #[test]

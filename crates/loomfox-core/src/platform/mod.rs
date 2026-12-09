@@ -59,6 +59,12 @@ pub fn link_or_copy(target: &Path, link: &Path) -> io::Result<()> {
     sys::link_or_copy(target, link)
 }
 
+/// Makes `link` a symbolic link to `target`, and never a copy: on Windows, without Developer
+/// Mode or admin rights, this fails ("Can't copy a link on Windows without Developer Mode").
+pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
+    sys::symlink(target, link)
+}
+
 /// Sets `path`'s Unix mode bits (`0o755`, `0o600`, …). Windows has none: nothing to do.
 pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     sys::set_mode(path, mode)
