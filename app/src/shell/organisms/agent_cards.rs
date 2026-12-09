@@ -41,6 +41,10 @@ const LOGO: f32 = 13.0;
 const INDENT: f32 = 42.0;
 /// The title keeps this much before the agent's name gives way.
 const TITLE_MIN: f32 = 110.0;
+/// The face of whose session it is, the logo's height and a little more.
+const ROW_FACE: f32 = 14.0;
+/// Where the face sits: right after the logo, or at the end before the age.
+const FACE_AFTER_LOGO: bool = false;
 
 /// A session as last read off the UI thread: when its row's age counts from (its last
 /// finished turn, else its start; Unix seconds) and, for a running Claude Code session, the
@@ -494,8 +498,9 @@ impl Shell {
 
     /// An agent in a card, one line after Orca's compact row: its status, its agent's logo (a
     /// terminal for a shell, unless an agent runs in front of it), what it is on (never the
-    /// agent's own name), mail waiting for it or its jobs' fold, whose it is (a worker's name or
-    /// You) and how long ago it last finished a turn; hovering says whose, which agent, where.
+    /// agent's own name), mail waiting for it or its jobs' fold, whose it is (a worker's portrait
+    /// or letter, or your avatar) and how long ago it last finished a turn; hovering says whose
+    /// by name, which agent, where.
     /// Under it where it came from, and its background jobs (folded with its chevron).
     #[allow(clippy::too_many_arguments)]
     fn card_agent_row(
@@ -553,7 +558,25 @@ impl Shell {
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let agent_name = Some(who);
+        // Whose it is, as a face: the worker's portrait (else their letter), or yours.
+        let face = {
+            let face = match &worker {
+                Some(fox) => {
+                    let profile = company.profile(fox);
+                    crate::shell::molecules::foxes::fox_badge(
+                        &crate::shell::molecules::foxes::display(profile, fox),
+                        profile.and_then(|p| p.portrait.as_ref()),
+                        ROW_FACE,
+                    )
+                },
+                None => self.user_avatar(ROW_FACE, theme),
+            };
+            probed(format!("agent-face-{place_key}-{}", worker.as_deref().unwrap_or("you")), div().flex_none().child(face))
+        };
+        // Mail waiting takes the face's place: beside the badge the title would drop under its
+        // least width.
+        let face = (mail == 0).then_some(face);
+        let (face_early, face_late) = if FACE_AFTER_LOGO { (face, None) } else { (None, face) };
         let wants_jobs = matches!(&launch, Launch::Agent(spec) if running && spec.id.starts_with("claude"));
         let seen = session.as_deref().map(|session| self.session_seen(session, wants_jobs)).unwrap_or_default();
         let jobs = seen.jobs;
@@ -622,8 +645,11 @@ impl Shell {
                     .flex()
                     .items_center()
                     .child(logo)
-                    .child(probed(format!("agent-by-{place}-{}", worker.as_deref().unwrap_or("you")), div().size_0())),
+                    .child(probed(format!("agent-by-{place}-{}", worker.as_deref().unwrap_or("you")), div().size_0()))
+                    // The tooltip's words, for the checks.
+                    .child(probed(format!("agent-tip-{place}-{tip}"), div().size_0())),
             )
+            .children(face_early)
             .child({
                 let name = format!("agent-title-{place}");
                 div()
@@ -647,18 +673,15 @@ impl Shell {
             })
             .when(mail > 0, |row| row.child(self.row_mail(&watch_key, mail, mail_arrived, &place, cx)))
             .children(chevron)
-            // Mail waiting takes the name's place; the tooltip still says whose it is.
-            .children(agent_name.filter(|_| mail == 0).map(|name| {
-                probed(
-                    format!("agent-name-{place}-{name}"),
-                    div().flex_shrink(1.0).min_w_0().max_w(px(72.0)).truncate().text_size(px(11.0)).text_color(muted).child(name),
-                )
-            }))
+            // Whose it is as a face; the tooltip says the name.
+            .children(face_late)
             .child(probed(
                 format!("agent-age-{place}"),
                 div().flex_none().font_family(self.mono.clone()).text_size(px(10.5)).text_color(muted).child(when),
             ));
-        let row = Tooltip::new(SharedString::from(format!("agent-tip-{place}")), tip).trigger(row);
+        // GPUI's own tooltip, on the row itself: the Tooltip atom's wrapper would size the row
+        // to its content, so a long title pushed the mail and age out of the card.
+        let row = row.tooltip(move |_, cx| cx.new(|_| RowTip(tip.clone())).into());
         let mut out = vec![wide(format!("agent-{place}"), row)];
         if let Some(origin) = origin {
             out.push(wide(
@@ -883,6 +906,27 @@ fn shell_title(named: Option<&str>, program: Option<&str>, folder: &Path) -> Str
     match title.rsplit(['/', ':', ' ']).next().map(str::trim) {
         Some(last) if !last.is_empty() && last != "~" => last.to_string(),
         _ => folder_name(),
+    }
+}
+
+/// An agent row's hover label (whose it is, which agent, which folder), drawn as the Tooltip
+/// atom draws its label.
+struct RowTip(String);
+
+impl Render for RowTip {
+    fn render(&mut self, _: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let app: &App = cx;
+        let theme = crate::tokens::theme::ActiveTheme::theme(app).clone();
+        div()
+            .max_w(px(320.0))
+            .px_3()
+            .py(px(6.0))
+            .rounded(theme.radius_md())
+            .bg(theme.foreground)
+            .text_color(theme.background)
+            .text_xs()
+            .line_height(px(16.0))
+            .child(self.0.clone())
     }
 }
 
