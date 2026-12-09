@@ -1,12 +1,12 @@
 [package]
-name = "loomfox"
+name = "loomfox-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# The app is `loomfox-app`; `loomfox` is the command-line tool (crates/loomfox-cli).
+# The app; `loomfox` is the command-line tool (crates/loomfox-cli).
 [[bin]]
 name = "loomfox-app"
 path = "src/main.rs"
@@ -41,7 +41,7 @@ sha2 = "0.10"
 
 [features]
 # Dev only, for checking the layout without Screen Recording permission:
-# `LOOMFOX_SCREENSHOT=out.png cargo run -p loomfox --features screenshot` draws the window
+# `LOOMFOX_SCREENSHOT=out.png cargo run -p loomfox-app --features screenshot` draws the window
 # offscreen through GPUI's test-support `render_to_image`, saves the PNG and quits.
 screenshot = ["gpui/test-support", "gpui_platform/test-support"]
 

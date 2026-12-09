@@ -36,14 +36,14 @@ status() { python3 scripts/update-status.py write "$STATUS" "$1" "$2" "$3" "$4" 
 first_error() { grep -m1 -E '^error' "$LOG" 2>/dev/null || echo "The build failed."; }
 trap 'status failed 0 0 "$(first_error)"' ERR
 
-VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="loomfox"))')
+VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="loomfox-app"))')
 SHA=$(git rev-parse --short=7 HEAD)
 DIRTY=$([[ -n "$(git status --porcelain --untracked-files=no)" ]] && echo .dirty || true)
 export LOOMFOX_BUILD_ID="${VERSION}+${SHA}${DIRTY}"
 BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 : > "$LOG" && chmod 600 "$LOG"
 status building 0 0 ""
-cargo build --release -p loomfox -p loomfox-cli --message-format=json-render-diagnostics 2>>"$LOG" \
+cargo build --release -p loomfox-app -p loomfox --message-format=json-render-diagnostics 2>>"$LOG" \
   | python3 scripts/update-status.py cargo "$STATUS" "$LOG" "$LOOMFOX_BUILD_ID" "$TARGET"
 
 status bundling 0 0 ""

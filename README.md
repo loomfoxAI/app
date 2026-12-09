@@ -139,8 +139,8 @@ Add `--json` to any command. The full reference is in [docs/DEVELOPING.md](docs/
 ## Developing
 
 ```sh
-cargo run -p loomfox                         # the app
-cargo run -p loomfox-cli -- status           # the command
+cargo run -p loomfox-app                     # the app
+cargo run -p loomfox -- status               # the command
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```

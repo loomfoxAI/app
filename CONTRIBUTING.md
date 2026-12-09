@@ -13,8 +13,8 @@ every size are welcome: bug reports, fixes, docs, new agent integrations and fea
 ## Building
 
 ```sh
-cargo run -p loomfox                         # the app (macOS today; Windows and Linux are in progress)
-cargo run -p loomfox-cli -- status           # the loomfox command
+cargo run -p loomfox-app                     # the app (macOS today; Windows and Linux are in progress)
+cargo run -p loomfox -- status               # the loomfox command
 cargo test --workspace
 cargo clippy --workspace --all-targets       # must show 0 warnings
 ```

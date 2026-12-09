@@ -12,7 +12,7 @@ A Cargo workspace: one app, one command-line tool, and the crates both are built
 ```
 Cargo.toml              workspace; pins GPUI to the Zed commit hyuskui is tested against
 rust-toolchain.toml     Rust 1.100.0, the version that Zed commit builds with
-app/                    package `loomfox`, binary `loomfox-app`: the GPUI window
+app/                    package and binary `loomfox-app`: the GPUI window
   src/main.rs           opens the window (1440x900, transparent titlebar)
   src/shell.rs          Shell state, actions and the render dispatch (see "The window" below)
   src/shell/            the UI by atomic design, one folder per layer:
@@ -42,7 +42,7 @@ crates/loomfox-core     no UI: the ~/loomfox folder as data
 crates/loomfox-agents   session types, the sessions/*.jsonl format, and `loomfox hook`
 crates/loomfox-term     terminals: a PTY and screen state (alacritty_terminal), key and color helpers
 crates/loomfox-host     the session host (`session-host`), its client, and how agents are launched
-crates/loomfox-cli      binary `loomfox`: the command line (see "The `loomfox` command")
+crates/loomfox-cli      package and binary `loomfox`: the command line (see "The `loomfox` command")
 skills/loomfox-cli/     the agent skill `loomfox skills install` writes
 scripts/                bundle-macos.sh builds and installs the app and the command
 ```
@@ -445,7 +445,7 @@ These work with a terminal focused: the terminal passes ⌘-keys it doesn't use 
 ## Run
 
 ```sh
-cargo run -p loomfox          # opens the window (macOS)
+cargo run -p loomfox-app      # opens the window (macOS)
 cargo test                    # core, agents and term unit tests
 cargo clippy --workspace --all-targets
 ```
@@ -456,10 +456,10 @@ You can check the layout without Screen Recording permission. This renders the w
 through GPUI's test-support, saves a PNG and quits:
 
 ```sh
-LOOMFOX_SCREENSHOT=/tmp/loomfox.png cargo run -p loomfox --features screenshot
+LOOMFOX_SCREENSHOT=/tmp/loomfox.png cargo run -p loomfox-app --features screenshot
 # Also type into the active tab first; each \n is Enter:
 LOOMFOX_SCREENSHOT=/tmp/loomfox.png LOOMFOX_SCREENSHOT_TYPE='ls\necho loomfox\n' \
-  cargo run -p loomfox --features screenshot
+  cargo run -p loomfox-app --features screenshot
 ```
 
 The screenshot run also understands these variables:
@@ -595,7 +595,7 @@ address and title).
 bundle ships it at `Loomfox.app/Contents/Resources/bin/loomfox`; first-run setup in the app (or
 `loomfox setup cli`, which `scripts/bundle-macos.sh --install` runs) links it as
 `~/.local/bin/loomfox` (`LOOMFOX_BIN_DIR`). A stale link is repaired; a file there that isn't a
-link is never replaced. In this repo: `cargo run -p loomfox-cli -- <command>`.
+link is never replaced. In this repo: `cargo run -p loomfox -- <command>`.
 
 ```sh
 loomfox status                                   # folder, company, session host
@@ -668,7 +668,7 @@ loomfox usage [--month 2026-12]                   # API-equivalent dollars per w
   companies; not the code) and asks the host for new sessions every 1.5 s, so CLI changes show up
   without a restart.
 
-The tests (`cargo test -p loomfox-cli`) run the binary in a temporary HOME, Loomfox folder and
+The tests (`cargo test -p loomfox`) run the binary in a temporary HOME, Loomfox folder and
 session host, with stub agents.
 
 ## Build the macOS app

@@ -3505,6 +3505,31 @@ dependencies = [
 name = "loomfox"
 version = "0.1.0"
 dependencies = [
+ "assert_cmd",
+ "clap",
+ "loomfox-agents",
+ "loomfox-core",
+ "loomfox-host",
+ "loomfox-term",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "loomfox-agents"
+version = "0.1.0"
+dependencies = [
+ "loomfox-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "loomfox-app"
+version = "0.1.0"
+dependencies = [
  "gpui",
  "gpui_platform",
  "grep-matcher",
@@ -3528,31 +3553,6 @@ dependencies = [
  "trash",
  "url",
  "wry",
-]
-
-[[package]]
-name = "loomfox-agents"
-version = "0.1.0"
-dependencies = [
- "loomfox-core",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "loomfox-cli"
-version = "0.1.0"
-dependencies = [
- "assert_cmd",
- "clap",
- "loomfox-agents",
- "loomfox-core",
- "loomfox-host",
- "loomfox-term",
- "serde_json",
- "tempfile",
- "toml 0.8.23",
 ]
 
 [[package]]
