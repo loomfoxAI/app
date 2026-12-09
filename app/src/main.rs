@@ -71,6 +71,10 @@ fn main() {
         return;
     }
     let app = gpui_platform::application();
+    // An offscreen screenshot run starts as an accessory app (no Dock icon, no menu bar), so a
+    // sweep of them never takes focus from what the user is doing. Its window still draws.
+    #[cfg(target_os = "macos")]
+    let app = if screenshot_run() { app.with_windowing(gpui::WindowingRequest::Headless) } else { app };
     // Closing the window only hides Loomfox (see `open_main_window`), so clicking the Dock icon
     // shows it again. With no window at all, a new one picks up the session host's tabs.
     app.on_reopen(|cx| {
