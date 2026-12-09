@@ -1161,6 +1161,7 @@ fn a_launch_naming_no_agent_starts_the_workers_own() {
     assert_eq!(launched["agent"], "claude", "{launched}");
 }
 
+#[cfg(unix)]
 #[test]
 fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
     let env = Env::new();
