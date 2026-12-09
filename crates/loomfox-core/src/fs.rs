@@ -190,7 +190,6 @@ mod tests {
         assert_eq!(names, [("z".into(), true), ("a.txt".into(), false), ("b.txt".into(), false)]);
     }
 
-    #[cfg(unix)]
     /// A program holding the file open without sharing deletes, as a virus scanner does for a
     /// moment: the write waits for it instead of failing with "Access is denied".
     #[cfg(windows)]
@@ -214,6 +213,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_atomic_replaces_a_symlink_instead_of_following_it() {
         let dir = tempfile::tempdir().unwrap();
