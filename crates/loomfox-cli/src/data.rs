@@ -535,6 +535,7 @@ pub fn task_json(here: &Here, task: &Task) -> Value {
         "created": task.created,
         "updated": task.updated,
         "merged_commit": task.merged_commit,
+        "pr": task.pr,
         "legacy": task.legacy,
         "blocked": task.blocked.as_ref().map(|blocked| json!({ "by": blocked.by, "reason": blocked.reason })),
         "body": task.body,
@@ -872,6 +873,31 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
                 ),
                 task_json(&here, &merged),
             ))
+        },
+        TaskCommand::Pr { task, project } => {
+            let (project, item) = find_task(&here, project.as_deref(), &task)?;
+            let pr_json = |pr: &loomfox_core::pr::Pr| {
+                json!({
+                    "number": pr.number,
+                    "url": pr.url,
+                    "state": pr.state.label(),
+                    "checks": { "passed": pr.checks.passed, "failed": pr.checks.failed, "pending": pr.checks.pending },
+                    "merge_commit": pr.merge_commit,
+                })
+            };
+            if item.pr.is_none() {
+                let (item, pr) = loomfox_core::pr::open(&project, &item)?;
+                let mut value = task_json(&here, &item);
+                value["pull_request"] = pr_json(&pr);
+                return Ok(Out::new(format!("Opened pull request #{} for task {}: {}", pr.number, item.key, pr.url), value));
+            }
+            let was = item.status;
+            let (item, pr) = loomfox_core::pr::sync(&project, &item)?;
+            let pr = pr.ok_or("The task has no pull request.")?;
+            let mut value = task_json(&here, &item);
+            value["pull_request"] = pr_json(&pr);
+            let done = if was != item.status { format!("\nIt merged on GitHub: task {} is Done.", item.key) } else { String::new() };
+            Ok(Out::new(format!("Task {}: {}\n{}{done}", item.key, pr.summary(), pr.url), value))
         },
         TaskCommand::Discard { task, force, project } => {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;

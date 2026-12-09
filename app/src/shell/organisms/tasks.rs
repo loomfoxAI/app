@@ -2153,6 +2153,7 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
         created: String::new(),
         updated: String::new(),
         merged_commit: None,
+        pr: info.pr,
         body: info.body.clone(),
         dir: row.path.clone(),
         file: None,

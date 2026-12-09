@@ -681,6 +681,17 @@ fn run(dir: &Path, args: &[&str], hooks: Hooks) -> Result<String, String> {
     }
 }
 
+/// The URL of `repo`'s `origin` remote, if it has one.
+pub fn origin_url(repo: &Path) -> Option<String> {
+    git(repo, &["remote", "get-url", "origin"]).ok().map(|url| url.trim().to_string()).filter(|url| !url.is_empty())
+}
+
+/// Pushes `branch` from `dir` to `origin`, tracking it there. The user's own credentials and,
+/// in a trusted repository, its pre-push hook.
+pub fn push_branch(dir: &Path, branch: &str) -> Result<(), String> {
+    git_user(dir, &["push", "-u", "origin", branch]).map(|_| ())
+}
+
 /// The worktrees of the repository at `repo`, the main checkout first.
 pub fn list_worktrees(repo: &Path) -> Result<Vec<GitWorktree>, String> {
     git(repo, &["worktree", "list", "--porcelain"]).map(|text| parse_worktree_list(&text))

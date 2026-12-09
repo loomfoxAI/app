@@ -794,6 +794,7 @@ mod tests {
                 ahead: None,
                 legacy: false,
                 updated: String::new(),
+                pr: None,
             }),
         }
     }

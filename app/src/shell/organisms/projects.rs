@@ -1028,6 +1028,7 @@ mod tests {
                 ahead: None,
                 legacy: false,
                 updated: updated.into(),
+                pr: None,
             }),
         }
     }

@@ -549,6 +549,7 @@ mod tests {
             ahead: None,
             legacy: false,
             updated: String::new(),
+            pr: None,
         };
         company.rows.push(WorktreeRow {
             project: 0,

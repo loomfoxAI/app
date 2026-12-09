@@ -290,6 +290,8 @@ pub struct TaskRow {
     pub legacy: bool,
     /// When the task last changed (RFC 3339, so it sorts as text); empty if unknown.
     pub updated: String,
+    /// Its pull request on GitHub, by number.
+    pub pr: Option<u32>,
 }
 
 impl CompanyView {
@@ -437,6 +439,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                         ahead,
                         legacy: item.legacy,
                         updated: item.updated,
+                        pr: item.pr,
                     }),
                 });
             }

@@ -12,6 +12,7 @@
 //! created = "2026-12-04T09:12:00Z"
 //! updated = "2026-12-04T09:40:13Z"
 //! merged_commit = "…"         # once merged
+//! pr = 12                    # its pull request, once opened
 //! goal = 1                    # the company goal it serves
 //! parent = "KTS-1"            # the task it was split from
 //! deps = ["KTS-2"]            # tasks it waits for (blocked by)
@@ -108,6 +109,9 @@ struct Meta {
     updated: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     merged_commit: Option<String>,
+    /// Its pull request on GitHub, by number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pr: Option<u32>,
     /// The only folders its worktree checks out (a sparse checkout); empty for all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sparse: Vec<String>,
@@ -176,6 +180,8 @@ pub struct Task {
     pub created: String,
     pub updated: String,
     pub merged_commit: Option<String>,
+    /// Its pull request on GitHub, by number ([`crate::pr`]).
+    pub pr: Option<u32>,
     /// The description.
     pub body: String,
     /// The folder the task runs in (it may not exist yet, or any more).
@@ -311,6 +317,7 @@ fn task_from(project: &Project, n: u32, stem: String, meta: Meta, body: String, 
         created: meta.created,
         updated: meta.updated,
         merged_commit: meta.merged_commit,
+        pr: meta.pr,
         body,
         dir,
         file: Some(file),
@@ -369,6 +376,7 @@ pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> Stri
             created: String::new(),
             updated: String::new(),
             merged_commit: None,
+            pr: None,
             body: String::new(),
             dir: tree.path.clone(),
             file: None,
@@ -620,6 +628,22 @@ pub fn set_status(project: &Project, task: &Task, status: TaskStatus) -> Result<
     update(project, task, |meta| meta.status = status)
 }
 
+/// Records the task's pull request number.
+pub fn set_pr(project: &Project, task: &Task, pr: u32) -> Result<Task, String> {
+    update(project, task, |meta| meta.pr = Some(pr))
+}
+
+/// Marks the task Done because its pull request was merged on GitHub as `commit`. Its folder
+/// and branch stay: the cleanup rules clear the folder as for any merged task.
+pub fn merged_on_github(project: &Project, task: &Task, commit: Option<&str>) -> Result<Task, String> {
+    update(project, task, |meta| {
+        meta.status = TaskStatus::Done;
+        if meta.merged_commit.is_none() {
+            meta.merged_commit = commit.map(str::to_string);
+        }
+    })
+}
+
 /// Gives the task to fox `fox` (an id), or to nobody.
 pub fn assign(project: &Project, task: &Task, fox: Option<&str>) -> Result<Task, String> {
     update(project, task, |meta| meta.fox = fox.map(str::to_string).filter(|fox| !fox.is_empty()))
@@ -764,7 +788,7 @@ pub fn diff(project: &Project, task: &Task) -> Result<Vec<git::FileDiff>, String
     git::diff_from(&task.dir, &base)
 }
 
-fn git_parts(project: &Project, task: &Task) -> Result<(PathBuf, String, String), String> {
+pub(crate) fn git_parts(project: &Project, task: &Task) -> Result<(PathBuf, String, String), String> {
     let repo = project.repo().ok_or_else(|| format!("{} has no repository.", project.name))?;
     let base = task.base.clone().or_else(|| git::current_branch(&repo)).ok_or("The task has no base branch.")?;
     let branch = task.branch.clone().ok_or("The task has no branch of its own.")?;
@@ -833,11 +857,11 @@ pub fn discard(project: &Project, task: &Task, force: bool) -> Result<Task, Task
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::project::{NewProject, Source, create_project};
 
-    fn setup() -> (tempfile::TempDir, Project) {
+    pub(crate) fn setup() -> (tempfile::TempDir, Project) {
         let (dir, company) = crate::project::tests::company();
         let new = NewProject {
             name: "Booking".into(),

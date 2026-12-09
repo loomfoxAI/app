@@ -2046,6 +2046,7 @@ mod tests {
             created: String::new(),
             updated: String::new(),
             merged_commit: None,
+            pr: None,
             body: String::new(),
             dir: PathBuf::new(),
             file: None,

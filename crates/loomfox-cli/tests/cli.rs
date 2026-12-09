@@ -61,6 +61,8 @@ impl Env {
             .env("LOOMFOX_ROOT", &self.root)
             .env("LOOMFOX_HOST_DIR", &self.host)
             .env("LOOMFOX_AGENT_PATH", &self.stubs)
+            // Never the real gh: a stand-in when a test makes one, else nothing to run.
+            .env("LOOMFOX_GH", self.stubs.join("gh"))
             // Never the user's Trash.
             .env("LOOMFOX_TRASH_DIR", self.home.join("Trash"))
             .env("LOOMFOX_TEST_CLI", assert_cmd::cargo::cargo_bin("loomfox"))
@@ -219,6 +221,7 @@ fn agent_context_is_json_covering_every_command() {
         "cleanup scan",
         "cleanup run",
         "task ready",
+        "task pr",
         "goal list",
         "goal create",
         "goal done",
@@ -234,7 +237,7 @@ fn agent_context_is_json_covering_every_command() {
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 65, "a command was added: list it above too");
+    assert_eq!(commands.len(), 66, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -569,6 +572,48 @@ fn tasks_from_creation_to_merge_and_discard() {
     assert_eq!(env.json(&["task", "discard", "2", "--force"])["status"], "discarded");
     assert!(!second.exists());
     assert_eq!(git(&repo, &["branch", "--list", "task/*"]), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn task_pr_opens_a_pull_request_through_gh_and_follows_it_to_done() {
+    let env = Env::new();
+    env.booking();
+    env.ok(&["task", "create", "--project", "booking", "--title", "Add terms page", "--start"]);
+    let folder = PathBuf::from(env.json(&["task", "show", "1"])["folder"].as_str().unwrap().to_string());
+    std::fs::write(folder.join("terms.md"), "# Terms\n").unwrap();
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "Terms"]);
+    let origin = env.home.join("origin.git");
+    git(&env.home, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    let repo = env.company().join("projects/booking/repo");
+    git(&repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+
+    // No gh: how to set it up, and nothing pushed.
+    assert!(env.fails(&["task", "pr", "1"], 1).contains("gh auth login"));
+    assert!(git(&origin, &["branch", "--list"]).is_empty());
+
+    let state = env.home.join("pr-state");
+    std::fs::write(&state, "OPEN").unwrap();
+    env.stub(
+        "gh",
+        &format!(
+            r#"case "$1 $2" in
+  "auth status") exit 0;;
+  "pr create") echo "https://github.com/kitsune/booking/pull/7";;
+  "pr view") printf '{{"number":7,"url":"https://github.com/kitsune/booking/pull/7","state":"%s","isDraft":false,"mergeCommit":{{"oid":"abc123"}},"statusCheckRollup":[{{"status":"COMPLETED","conclusion":"SUCCESS"}}]}}' "$(cat {state})";;
+esac"#,
+            state = state.display()
+        ),
+    );
+    let opened = env.json(&["task", "pr", "1"]);
+    assert_eq!((opened["pr"].as_u64(), opened["pull_request"]["state"].as_str()), (Some(7), Some("open")));
+    assert!(git(&origin, &["branch", "--list"]).contains("task/1-add-terms-page"));
+    assert!(env.ok(&["task", "pr", "1"]).contains("PR #7 · open · checks 1/1 passed"));
+    std::fs::write(&state, "MERGED").unwrap();
+    assert!(env.ok(&["task", "pr", "1"]).contains("It merged on GitHub: task 1 is Done."));
+    let done = env.json(&["task", "show", "1"]);
+    assert_eq!((done["status"].as_str(), done["merged_commit"].as_str()), (Some("done"), Some("abc123")));
 }
 
 #[test]

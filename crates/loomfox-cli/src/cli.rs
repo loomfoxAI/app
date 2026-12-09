@@ -537,6 +537,14 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
+    /// The task's pull request on GitHub: opens it (pushes the branch, then `gh pr create`
+    /// with the task's title and description) when it has none, else shows its state and
+    /// checks, and marks the task Done once it merged. Uses your own `gh` and its sign-in.
+    Pr {
+        task: String,
+        #[arg(long)]
+        project: Option<String>,
+    },
     /// Drop the task: its folder and branch are deleted.
     Discard {
         task: String,
