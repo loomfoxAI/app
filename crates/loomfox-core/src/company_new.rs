@@ -435,6 +435,7 @@ mod tests {
         assert!(crate::subdirs(&globe.join("companies")).is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn copying_brings_settings_but_never_work() {
         let (dir, globe) = globe();

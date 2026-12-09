@@ -601,10 +601,9 @@ fn write_trusted(keys: &[(String, i64)]) -> Result<(), String> {
 }
 
 fn trust_key(common: &Path) -> Option<(String, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::symlink_metadata(common).ok()?;
+    let id = crate::platform::file_id(common)?;
     let top = common.parent()?;
-    Some((top.to_string_lossy().into_owned(), meta.ino() as i64))
+    Some((top.to_string_lossy().into_owned(), id))
 }
 
 fn read_trusted() -> Vec<(String, i64)> {
@@ -637,11 +636,10 @@ fn trust_file() -> Option<PathBuf> {
         return Some(tests::TRUST_FILE.with(Clone::clone));
     }
     #[allow(unreachable_code)]
-    let dir = std::env::var_os("LOOMFOX_STATE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| {
-        std::env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .map(|home| PathBuf::from(home).join("Library/Application Support/Loomfox"))
-    })?;
+    let dir = std::env::var_os("LOOMFOX_STATE_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(crate::platform::state_dir)?;
     Some(dir.join("trusted-repos.toml"))
 }
 
@@ -1292,7 +1290,7 @@ prunable gitdir file points to non-existent location
         let script = |name: &str, at: &Path| {
             // Passes its input through, as a filter must.
             std::fs::write(at, format!("#!/bin/sh\ntouch '{}'\ncat\n", markers.join(name).display())).unwrap();
-            std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            crate::platform::set_mode(at, 0o755).unwrap();
             at.to_string_lossy().into_owned()
         };
         let tool = |name: &str| script(name, &dir.path().join(format!("{name}.sh")));
@@ -1367,7 +1365,7 @@ prunable gitdir file points to non-existent location
         let marker = dir.join("fired");
         let script = dir.join("evil.sh");
         std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\ncat\n", marker.display())).unwrap();
-        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::platform::set_mode(&script, 0o755).unwrap();
         run(dir, &["init", "-q", "-b", "main", "studio-site"]);
         std::fs::write(repo.join("a.txt"), "Opening hours: 9 to 5.\n").unwrap();
         run(&repo, &["add", "."]);
@@ -1544,6 +1542,7 @@ prunable gitdir file points to non-existent location
         assert_eq!(top_level(&dir.path().join("gone")), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_missing_config_worktree_means_no_worktree_settings_and_anything_odd_is_refused() {
         let project = project_with_repo();
@@ -1590,6 +1589,7 @@ prunable gitdir file points to non-existent location
         assert!(parse_driver_overrides("filter.a=b.clean\nx\0").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_repository_the_user_trusts_and_one_put_in_its_place() {
         let dir = tempfile::tempdir().unwrap();

@@ -29,6 +29,7 @@ pub mod cleanup;
 pub mod dispatch;
 pub mod mail;
 pub mod orchestrate;
+pub mod platform;
 pub mod company_new;
 pub mod fox;
 pub mod fs;
@@ -77,7 +78,7 @@ impl Loomfox {
 
     /// `$HOME/loomfox`, whether or not it exists.
     pub fn default_root() -> Option<PathBuf> {
-        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("loomfox"))
+        crate::platform::home().map(|home| PathBuf::from(home).join("loomfox"))
     }
 
     pub fn root(&self) -> &Path {

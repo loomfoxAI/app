@@ -239,17 +239,17 @@ pub fn run(program: &Path, args: &[String], prompt: &str, path: &str, scratch: &
 
 /// [`run`], in `cwd` itself.
 fn run_in(program: &Path, args: &[String], prompt: &str, path: &str, cwd: &Path, timeout: Duration) -> Result<String, String> {
-    use std::os::unix::process::CommandExt;
     let agent = program.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         .current_dir(cwd)
         .env("PATH", path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Its own process group, so a timeout ends what it started too.
-        .process_group(0)
+        .stderr(Stdio::piped());
+    // Its own process group, so a timeout ends what it started too.
+    let mut child = crate::platform::own_group(&mut command)
         .spawn()
         .map_err(|error| format!("Couldn't start {agent}: {error}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -276,7 +276,7 @@ fn run_in(program: &Path, args: &[String], prompt: &str, path: &str, cwd: &Path,
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if start.elapsed() > timeout => {
-                let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+                crate::platform::kill_group(child.id());
                 let _ = child.wait();
                 return Err(format!("{agent} took longer than {}s. Try again.", timeout.as_secs()));
             },
@@ -354,6 +354,7 @@ mod tests {
         assert!(one_shot_args("gemini", "", "").is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_run_returns_its_output_or_a_plain_error() {
         let dir = tempfile::tempdir().unwrap();

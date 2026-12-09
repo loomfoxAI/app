@@ -684,7 +684,7 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             if !settings.use_user_setup {
                 args.extend(["--setting-sources".to_string(), "project,local".to_string(), "--strict-mcp-config".to_string()]);
                 // Unit tests never read the real home's settings.
-                let user_home = if cfg!(test) { None } else { std::env::var_os("HOME").map(PathBuf::from) };
+                let user_home = if cfg!(test) { None } else { crate::platform::home().map(PathBuf::from) };
                 let carried = user_home.as_deref().map(carried).unwrap_or_else(|| Carried {
                     settings: json!({}),
                     mode: "default".into(),
@@ -981,6 +981,7 @@ mod tests {
         assert!(!co.join("foxes/fern/SOUL.md").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_soul_that_is_a_link_is_refused() {
         let (dir, co) = company();

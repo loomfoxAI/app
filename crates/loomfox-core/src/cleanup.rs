@@ -672,7 +672,7 @@ impl Places {
     pub fn from_env() -> Self {
         Places {
             trash: crate::project::trash_dir(),
-            home: std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from),
+            home: crate::platform::home().filter(|home| !home.is_empty()).map(PathBuf::from),
         }
     }
 }
@@ -1075,6 +1075,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_worktree_cannot_send_a_delete_outside_the_project() {
         let (dir, loomfox, project) = setup();
@@ -1099,6 +1100,7 @@ mod tests {
         assert!(inside_project(&project.path, &project.path.join("worktrees/linked"), &project.repo().unwrap()).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn history_is_deleted_only_for_the_exact_folder() {
         let dir = tempfile::tempdir().unwrap();

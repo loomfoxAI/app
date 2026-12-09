@@ -1,0 +1,95 @@
+//! Windows.
+
+use std::ffi::OsString;
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+};
+use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+
+pub fn home() -> Option<OsString> {
+    std::env::var_os("HOME").filter(|home| !home.is_empty()).or_else(|| std::env::var_os("USERPROFILE"))
+}
+
+pub fn state_dir() -> Option<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home().filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join("AppData").join("Local")))?;
+    Some(local.join("Loomfox"))
+}
+
+pub fn local_offset(at: u64) -> i64 {
+    use chrono::{Offset, TimeZone};
+    let Ok(at) = i64::try_from(at) else { return 0 };
+    chrono::Local.timestamp_opt(at, 0).single().map_or(0, |time| i64::from(time.offset().fix().local_minus_utc()))
+}
+
+pub fn file_id(path: &Path) -> Option<i64> {
+    // Opened for no access at all, only to ask what it is; a folder needs BACKUP_SEMANTICS and
+    // a link is asked about itself (OPEN_REPARSE_POINT), as `symlink_metadata` would.
+    let file = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    // SAFETY: the handle is open for the call; the struct is plain data written by it.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some((index ^ (u64::from(info.dwVolumeSerialNumber) << 32)) as i64)
+}
+
+/// Its own process group, and no console window flashing up when the app starts it.
+pub fn own_group(command: &mut Command) -> &mut Command {
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+}
+
+pub fn kill_group(pid: u32) {
+    let _ = Command::new("taskkill")
+        .args(["/F", "/T", "/PID", &pid.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
+pub fn link_or_copy(target: &Path, link: &Path) -> io::Result<()> {
+    let linked = if target.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    };
+    // Symlinks need Developer Mode or admin rights: a copy does instead.
+    linked.or_else(|_| crate::fs::copy_fresh(target, link))
+}
+
+pub fn set_mode(_path: &Path, _mode: u32) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn runnable(_meta: &std::fs::Metadata) -> bool {
+    true
+}
+
+pub fn executable_names(command: &str) -> Vec<String> {
+    if Path::new(command).extension().is_some() {
+        return vec![command.to_string()];
+    }
+    let pathext = std::env::var("PATHEXT").ok().filter(|value| !value.is_empty());
+    pathext
+        .as_deref()
+        .unwrap_or(".COM;.EXE;.BAT;.CMD")
+        .split(';')
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| format!("{command}{}", ext.to_ascii_lowercase()))
+        .collect()
+}

@@ -42,9 +42,15 @@ pub enum CliLink {
 }
 
 pub fn cli_link(bin: &Path, target: &Path) -> CliLink {
-    let link = bin.join("loomfox");
+    let link = cli_path(bin);
     let Ok(meta) = std::fs::symlink_metadata(&link) else { return CliLink::Missing };
     if !meta.file_type().is_symlink() {
+        // Windows copies when it can't link (see `platform::link_or_copy`): a copy of `target`
+        // is ours, and another copy is an older one to replace.
+        if cfg!(windows) && meta.is_file() {
+            let same = std::fs::read(&link).ok().is_some_and(|bytes| std::fs::read(target).ok() == Some(bytes));
+            return if same { CliLink::Linked } else { CliLink::Stale(link) };
+        }
         return CliLink::Blocked;
     }
     let points = std::fs::read_link(&link).unwrap_or_default();
@@ -56,7 +62,7 @@ pub fn cli_link(bin: &Path, target: &Path) -> CliLink {
 /// temporary name and renamed over the old one, so there is never a moment without a command.
 /// Refuses when something other than a symlink is there.
 pub fn link_cli(bin: &Path, target: &Path) -> Result<PathBuf, String> {
-    let link = bin.join("loomfox");
+    let link = cli_path(bin);
     if cli_link(bin, target) == CliLink::Blocked {
         return Err(format!("{} is a file, not a link. Remove it to use the bundled command.", link.display()));
     }
@@ -66,13 +72,18 @@ pub fn link_cli(bin: &Path, target: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(bin).map_err(|error| format!("Could not make {}: {error}", bin.display()))?;
     let temporary = bin.join(format!(".loomfox-link-{}", std::process::id()));
     let _ = std::fs::remove_file(&temporary);
-    std::os::unix::fs::symlink(target, &temporary)
+    crate::platform::link_or_copy(target, &temporary)
         .map_err(|error| format!("Could not link {}: {error}", link.display()))?;
     std::fs::rename(&temporary, &link).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
         format!("Could not link {}: {error}", link.display())
     })?;
     Ok(link)
+}
+
+/// `{bin}/loomfox` (`loomfox.exe` on Windows).
+fn cli_path(bin: &Path) -> PathBuf {
+    bin.join(crate::platform::exe_name("loomfox"))
 }
 
 /// The kind of login shell `shell` (a path like `/bin/zsh`) is, for its rc file and PATH line.
@@ -140,16 +151,10 @@ const MARK: &str = "__LOOMFOX_OUT__";
 /// program the startup files leave running with the same stdout can't hold it up.
 pub fn run_login(shell: &str, script: &str, timeout: Duration) -> Option<String> {
     use std::io::Read;
-    use std::os::unix::process::CommandExt;
     let wrapped = format!("printf '{MARK}'; {script}; printf '{MARK}'");
-    let mut child = Command::new(shell)
-        .args(["-lic", &wrapped])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .ok()?;
+    let mut command = Command::new(shell);
+    command.args(["-lic", &wrapped]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = crate::platform::own_group(&mut command).spawn().ok()?;
     let mut stdout = child.stdout.take()?;
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -176,7 +181,7 @@ pub fn run_login(shell: &str, script: &str, timeout: Duration) -> Option<String>
     });
     if out.is_none() {
         // The group is the shell's own (process_group(0)): its pid.
-        let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+        crate::platform::kill_group(child.id());
     }
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -186,14 +191,18 @@ pub fn run_login(shell: &str, script: &str, timeout: Duration) -> Option<String>
 
 /// The login shell's PATH.
 pub fn login_path(shell: &str, timeout: Duration) -> Option<String> {
+    // Windows has no login shell: a new terminal gets the user's PATH as this process has it.
+    if cfg!(windows) {
+        return std::env::var("PATH").ok();
+    }
     run_login(shell, "printf %s \"$PATH\"", timeout)
 }
 
 /// Whether `dir` is one of `path`'s entries (compared as written and canonically).
 pub fn path_has(path: &str, dir: &Path) -> bool {
     let canonical = dir.canonicalize().ok();
-    path.split(':').filter(|entry| !entry.is_empty()).any(|entry| {
-        let entry = Path::new(entry);
+    std::env::split_paths(path).filter(|entry| !entry.as_os_str().is_empty()).any(|entry| {
+        let entry = entry.as_path();
         entry == dir || (canonical.is_some() && entry.canonicalize().ok() == canonical)
     })
 }
@@ -261,7 +270,7 @@ fn parse_verified(out: &str) -> Option<Verified> {
 /// Removes `{bin}/loomfox` when it is Loomfox's own link to `target`. Returns `false` when there
 /// is none. A link elsewhere or a file of someone else's is left, saying why.
 pub fn unlink_cli(bin: &Path, target: &Path) -> Result<bool, String> {
-    let link = bin.join("loomfox");
+    let link = cli_path(bin);
     match cli_link(bin, target) {
         CliLink::Missing => Ok(false),
         CliLink::Linked => {
@@ -300,6 +309,7 @@ pub fn remove_rc_block(rc: &Path, line: &str) -> Result<bool, String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn the_command_is_linked_repaired_and_never_over_a_file() {
         let dir = tempfile::tempdir().unwrap();
@@ -338,6 +348,7 @@ mod tests {
         assert!(path_has("/usr/bin:/Users/mina/.local/bin", &bin) && !path_has("/usr/bin", &bin));
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_rc_block_is_added_once_and_through_a_symlink() {
         let dir = tempfile::tempdir().unwrap();
@@ -372,6 +383,7 @@ mod tests {
         assert_eq!(parse_verified(""), None);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_login_shell_is_asked_and_given_up_on() {
         let dir = tempfile::tempdir().unwrap();
@@ -390,6 +402,7 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(3));
     }
 
+    #[cfg(unix)]
     #[test]
     fn undo_removes_only_loomfoxs_own_link_and_block() {
         let dir = tempfile::tempdir().unwrap();

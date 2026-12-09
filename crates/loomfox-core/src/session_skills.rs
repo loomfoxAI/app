@@ -67,12 +67,12 @@ pub fn plugin(scratch: &Path, worker: &str, session: &str, skills: &[SkillEntry]
         let link = links.join(&skill.name);
         if skill.path.file_name().is_some_and(|name| name == "SKILL.md") {
             let folder = skill.path.parent().unwrap_or(&skill.path);
-            std::os::unix::fs::symlink(folder, &link).map_err(|error| err(&link, error))?;
+            crate::platform::link_or_copy(folder, &link).map_err(|error| err(&link, error))?;
         } else {
             // A loose `skills/{name}.md`: a folder of its own whose SKILL.md is that file.
             std::fs::create_dir_all(&link).map_err(|error| err(&link, error))?;
             let file = link.join("SKILL.md");
-            std::os::unix::fs::symlink(&skill.path, &file).map_err(|error| err(&file, error))?;
+            crate::platform::link_or_copy(&skill.path, &file).map_err(|error| err(&file, error))?;
         }
     }
     Ok(Some(dir))
@@ -181,6 +181,7 @@ mod tests {
         assert!(!scratch.join("skills-kit-s3").exists() && scratch.join("keep").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn broken_or_unfinished_skills_are_left_out() {
         let tmp = tempfile::tempdir().unwrap();

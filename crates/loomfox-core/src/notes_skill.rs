@@ -158,7 +158,8 @@ pub fn run(company: &Path, globe: &Path, note: &Post, agent: &Agent, scratch: &P
     Ok(answer)
 }
 
-#[cfg(test)]
+// The stand-in agents are shell scripts.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;

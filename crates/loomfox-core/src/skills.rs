@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 /// The user's home folder: `LOOMFOX_SKILLS_HOME` (for tests and screenshots) or `HOME`. The
 /// library is `{home}/.agents`, Loomfox's own folder `{home}/.loomfox`.
 pub fn home() -> Option<PathBuf> {
-    std::env::var_os("LOOMFOX_SKILLS_HOME").or_else(|| std::env::var_os("HOME")).map(PathBuf::from)
+    std::env::var_os("LOOMFOX_SKILLS_HOME").or_else(crate::platform::home).map(PathBuf::from)
 }
 
 /// `{home}/.agents`: the skills.sh store, whose `skills/` is the library.
@@ -211,18 +211,8 @@ pub fn add_skill(level: &Path, source: &Path, mode: Mode) -> Result<PathBuf, Str
     Ok(target)
 }
 
-#[cfg(unix)]
 fn symlink(source: &Path, target: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::symlink(source, target)
-}
-
-#[cfg(not(unix))]
-fn symlink(source: &Path, target: &Path) -> std::io::Result<()> {
-    if source.is_dir() {
-        std::os::windows::fs::symlink_dir(source, target)
-    } else {
-        std::os::windows::fs::symlink_file(source, target)
-    }
+    crate::platform::link_or_copy(source, target)
 }
 
 /// Writes a new skill `level/skills/{name}/SKILL.md` with front matter. Returns its path.

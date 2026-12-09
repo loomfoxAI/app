@@ -430,6 +430,7 @@ mod tests {
         assert_eq!(state(home, CLAUDE), State::Outdated("unversioned".into()));
     }
 
+    #[cfg(unix)]
     #[test]
     fn links_are_never_written_through() {
         let home = tempfile::tempdir().unwrap();

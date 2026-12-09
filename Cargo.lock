@@ -3601,11 +3601,13 @@ dependencies = [
 name = "loomfox-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "serde",
  "serde_json",
  "tempfile",
  "toml 0.8.23",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

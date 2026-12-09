@@ -94,15 +94,7 @@ pub struct Local {
 
 /// The local clock's offset from UTC at `at`, in seconds.
 pub fn local_offset(at: u64) -> i64 {
-    let Ok(time) = libc::time_t::try_from(at) else { return 0 };
-    // SAFETY: localtime_r writes only into `tm`, which lives on this stack frame.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&time, &mut tm).is_null() {
-            return 0;
-        }
-        tm.tm_gmtoff
-    }
+    crate::platform::local_offset(at)
 }
 
 /// `secs` on the local clock.

@@ -525,6 +525,7 @@ mod tests {
         assert_eq!(waiting(dir.path(), &Mailbox::Dispatch(4))[0].body, "later");
     }
 
+    #[cfg(unix)]
     /// An old delivered message written by hand, with `id`, in `mailbox`'s cur/.
     fn old_mail(company: &Path, mailbox: &str, id: &str) -> PathBuf {
         let cur = company.join("mail").join(mailbox).join("cur");
@@ -543,6 +544,7 @@ mod tests {
         assert!(find(Path::new("/nonexistent"), "../x").is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn trimming_never_follows_an_id_or_a_link_out_of_the_box() {
         let dir = tempfile::tempdir().unwrap();

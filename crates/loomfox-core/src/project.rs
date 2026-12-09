@@ -383,7 +383,7 @@ pub fn remove(company: &Path, id: &str, trash: Option<&Path>) -> Result<Removed,
 /// The Trash folder: `LOOMFOX_TRASH_DIR` if set (tests), else `~/.Trash`.
 pub fn trash_dir() -> Option<PathBuf> {
     std::env::var_os("LOOMFOX_TRASH_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).or_else(|| {
-        std::env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join(".Trash"))
+        crate::platform::home().filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join(".Trash"))
     })
 }
 

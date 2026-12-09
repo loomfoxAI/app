@@ -737,6 +737,7 @@ mod tests {
         assert_eq!(parse_dry_run("no", 3).unwrap_err(), "the reply wasn't a step-by-step report");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_dry_run_reads_only_and_writes_nothing() {
         use std::os::unix::fs::PermissionsExt;
