@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds the Mac releases: Loomfox.app for Apple Silicon and for Intel, each zipped as
-# target/dist/Loomfox-<version>-macos-<arch>.zip, and prints their sha256. It uploads nothing;
-# attach the zips to a GitHub release yourself.
+# target/dist/Loomfox-<version>-macos-<arch>.zip, and the command alone (the app's own signed and
+# notarized copy) as target/dist/loomfox-cli-<version>-macos-<arch>.tar.gz for Homebrew's
+# loomfox-cli formula. It writes target/dist/SHA256SUMS and uploads nothing; attach the files to
+# a GitHub release yourself, then bump the tap (loomfoxAI/homebrew-tap, scripts/bump.py; its bump workflow does it hourly).
 # Usage: scripts/release-macos.sh   (LOOMFOX_RELEASE_ARCHS="arm64" builds only one; the default is
 # "arm64 x86_64". The Intel build is cross-compiled and needs
 # `rustup target add x86_64-apple-darwin` for the pinned toolchain.)
@@ -98,8 +100,14 @@ release() {
   fi
   ditto -c -k --keepParent "$app" "$zip"
   echo "Zipped $zip"
+  # The command by itself: the same file as in the app, so Apple's ticket for the app covers it.
+  local cli="$DIST/loomfox-cli-$VERSION-macos-$arch.tar.gz"
+  COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname wheel -czf "$cli" -C "$app/Contents/Resources/bin" loomfox
+  echo "Packed $cli"
 }
 
 for arch in $ARCHS; do release "$arch"; done
 echo
-for arch in $ARCHS; do shasum -a 256 "$DIST/Loomfox-$VERSION-macos-$arch.zip"; ls -lh "$DIST/Loomfox-$VERSION-macos-$arch.zip" | awk '{print "  " $5}'; done
+files=()
+for arch in $ARCHS; do files+=("Loomfox-$VERSION-macos-$arch.zip" "loomfox-cli-$VERSION-macos-$arch.tar.gz"); done
+(cd "$DIST" && shasum -a 256 "${files[@]}" > SHA256SUMS && cat SHA256SUMS && ls -lh "${files[@]}" | awk '{print "  " $5 "  " $9}')
