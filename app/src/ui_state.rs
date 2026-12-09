@@ -96,6 +96,8 @@ pub struct AppView {
     pub sidebar: bool,
     pub files_panel: bool,
     pub status_bar: bool,
+    /// The fox in the macOS menu bar (View › Show in Menu Bar).
+    pub menu_bar_icon: bool,
     /// UI zoom: 1.0 is actual size.
     pub zoom: f32,
     /// Project folders, newest first.
@@ -104,7 +106,7 @@ pub struct AppView {
 
 impl Default for AppView {
     fn default() -> Self {
-        Self { sidebar: true, files_panel: true, status_bar: true, zoom: 1.0, recent: Vec::new() }
+        Self { sidebar: true, files_panel: true, status_bar: true, menu_bar_icon: true, zoom: 1.0, recent: Vec::new() }
     }
 }
 

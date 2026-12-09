@@ -729,6 +729,18 @@ While Loomfox runs from `/Applications`, run `scripts/bundle-macos.sh --install`
 - **×** hides the card for that build. While it is still building, a small *Updating 57%* chip in
   the footer opens it again.
 
+### The fox in the menu bar
+
+`app/src/status_item.rs` puts the fox in the macOS menu bar (an `NSStatusItem`, through the
+`tray-icon` crate; macOS only for now). Its menu: **Open Loomfox**, the Needs you count (also the
+title beside the icon when it isn't 0), **Settings…**, **Check for Updates…**, **Quit
+Completely…** and **Quit**. Every item but Open and Quit shows the window and dispatches the same
+action as the app menu, so the Shell's menu handlers do the work. **Quit** leaves the session host
+running (agents keep working); **Quit Completely…** (also in the Loomfox menu) asks, ends every tab
+in the host, stops the host and quits. The icon is `app/assets/icon/MenuBarTemplate@2x.png`, the
+brandbook's fox glyph as a black template image that macOS tints for the bar. View › Show in Menu
+Bar hides it (`view.menu_bar_icon` in `ui.json`).
+
 ### Sessions survive quitting and updates
 
 Tabs' programs run in a background process, `loomfox session-host`, which the app starts the

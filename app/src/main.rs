@@ -12,6 +12,8 @@ mod plan_usage;
 mod probe;
 mod search;
 mod shell;
+#[cfg(target_os = "macos")]
+mod status_item;
 mod tabs;
 mod tokens;
 mod host;
@@ -78,6 +80,11 @@ fn main() {
         tokens::fonts::load(cx);
         shell::bind_keys(cx);
         app_menu::bind_keys(cx);
+        // The fox in the menu bar, unless this is an offscreen screenshot run.
+        #[cfg(target_os = "macos")]
+        if !screenshot_run() {
+            status_item::install(ui_state::UiState::load().view.menu_bar_icon, |cx| open_main_window(cx).into(), cx);
+        }
         let window = open_main_window(cx);
         if !screenshot_run() {
             cx.activate(true);

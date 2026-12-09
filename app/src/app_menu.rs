@@ -24,6 +24,7 @@ gpui::actions!(
         HideApp,
         HideOthers,
         QuitApp,
+        QuitCompletely,
         NewTask,
         NewProject,
         AddFolder,
@@ -45,6 +46,7 @@ gpui::actions!(
         ToggleSidebar,
         ToggleFilesPanel,
         ToggleStatusBar,
+        ToggleMenuBarIcon,
         ZoomIn,
         ZoomOut,
         ActualSize,
@@ -112,6 +114,8 @@ pub struct MenuState {
     pub sidebar: bool,
     pub files_panel: bool,
     pub status_bar: bool,
+    /// View › Show in Menu Bar: the fox in the macOS menu bar.
+    pub menu_bar_icon: bool,
     pub full_screen: bool,
     /// Tabs in the focused pane, for Window › Go to Tab.
     pub tabs: usize,
@@ -199,6 +203,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             item("Hide Others", HideOthers),
             MenuItem::separator(),
             item("Quit Loomfox", QuitApp),
+            item("Quit Completely…", QuitCompletely),
         ]),
         Menu::new("File").items([
             item("New Task…", NewTask),
@@ -236,6 +241,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             item("Show Sidebar", ToggleSidebar).checked(state.sidebar),
             item("Show Files Panel", ToggleFilesPanel).checked(state.files_panel),
             item("Show Status Bar", ToggleStatusBar).checked(state.status_bar),
+            item("Show in Menu Bar", ToggleMenuBarIcon).checked(state.menu_bar_icon),
             MenuItem::separator(),
             item("Zoom In", ZoomIn),
             item("Zoom Out", ZoomOut),

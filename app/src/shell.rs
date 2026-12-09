@@ -1329,6 +1329,17 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Focuses the Shell when nothing in the window is, so an action dispatched from outside
+    /// the window (the menu bar's fox) reaches the Shell's handlers.
+    pub fn focus_if_unfocused(shell: &gpui::Entity<Self>, window: &mut Window, cx: &mut App) {
+        if window.focused(cx).is_none() {
+            let root = shell.read(cx).root_focus.clone();
+            window.focus(&root, cx);
+        }
+    }
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -1343,11 +1354,11 @@ impl Render for Shell {
                 window.focus(&self.root_focus, cx);
             }
         }
-        // A tab focused in Code mode isn't drawn in the other modes, and a focus outside the drawn
-        // tree leaves every menu item without a handler.
-        if self.mode != CODE_MODE
-            && (window.focused(cx).is_none()
-                || self.tab_sets.values().flat_map(|set| set.tabs()).any(|tab| tab.focus_handle(cx).is_focused(window)))
+        // With nothing focused, or a Code tab focused while another mode is drawn, every menu
+        // item would be left without a handler (the window's root is above the Shell's).
+        if window.focused(cx).is_none()
+            || (self.mode != CODE_MODE
+                && self.tab_sets.values().flat_map(|set| set.tabs()).any(|tab| tab.focus_handle(cx).is_focused(window)))
         {
             window.focus(&self.root_focus, cx);
         }

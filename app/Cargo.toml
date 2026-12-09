@@ -47,3 +47,8 @@ screenshot = ["gpui/test-support", "gpui_platform/test-support"]
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# The fox in the menu bar (status_item.rs); its clicks reach the app through a channel.
+tray-icon = "0.28.0"
+async-channel = "2"
