@@ -152,8 +152,9 @@ session host that keeps agents running) and `loomfox-cli`. Architecture, build n
 
 ## Contributing
 
-Issues and pull requests are welcome. For anything larger than a fix, open an issue first so we can agree on
-the shape. Please run the tests and clippy before sending a change.
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first; for anything larger
+than a fix, open an issue so we can agree on the shape. Report security problems privately, as
+[SECURITY.md](SECURITY.md) describes.
 
 ## License
 

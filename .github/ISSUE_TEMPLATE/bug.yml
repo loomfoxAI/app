@@ -1,0 +1,31 @@
+name: Bug report
+description: Something in Loomfox doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+  - type: input
+    attributes:
+      label: Version
+      description: The output of `loomfox --version`.
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: OS
+      placeholder: macOS 26.2
+  - type: input
+    attributes:
+      label: Agent
+      description: Which agent the worker runs, if it's involved.
+      placeholder: Claude Code 2.1 / Codex 0.174
+  - type: markdown
+    attributes:
+      value: Please remove home-folder paths, keys and anything private from logs before posting.

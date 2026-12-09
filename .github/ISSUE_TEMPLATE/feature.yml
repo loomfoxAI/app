@@ -1,0 +1,13 @@
+name: Feature idea
+description: Something Loomfox should do
+labels: [idea]
+body:
+  - type: textarea
+    attributes:
+      label: What you want to do
+      description: The job you're trying to get done, not only the feature.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How you do it today
