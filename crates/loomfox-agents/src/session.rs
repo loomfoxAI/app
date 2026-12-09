@@ -154,6 +154,35 @@ impl Tail {
     }
 }
 
+/// When a session's age counts from: the last time it finished a turn (it reported ready, or
+/// its program exited), else when it started. Feed it the session's records in order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnClock {
+    started: Option<u64>,
+    finished: Option<u64>,
+}
+
+impl TurnClock {
+    pub fn feed(&mut self, record: &Record) {
+        let Some(at) = loomfox_core::time::parse_rfc3339(&record.ts) else { return };
+        match &record.event {
+            SessionEvent::Start { .. } => {
+                self.started.get_or_insert(at);
+            },
+            // Codex reports every finished turn as ready, with nothing in between.
+            SessionEvent::Status { status: SessionStatus::Ready, .. } | SessionEvent::Exit { .. } => {
+                self.finished = Some(at);
+            },
+            SessionEvent::Status { .. } | SessionEvent::Transcript { .. } => {},
+        }
+    }
+
+    /// Unix seconds, or None before the start record is read.
+    pub fn since(&self) -> Option<u64> {
+        self.finished.or(self.started)
+    }
+}
+
 use loomfox_core::time::civil;
 pub use loomfox_core::time::rfc3339;
 
@@ -184,6 +213,29 @@ mod tests {
             task: None,
             cmd: "claude".into(),
         }
+    }
+
+    #[test]
+    fn the_clock_counts_from_the_last_finished_turn_else_the_start() {
+        let at = |ts: &str, event| Record { ts: ts.into(), event };
+        let status = |status| SessionEvent::Status { status, detail: None };
+        let mut clock = TurnClock::default();
+        assert_eq!(clock.since(), None);
+        clock.feed(&at("2026-12-03T14:05:09Z", start()));
+        let started = loomfox_core::time::parse_rfc3339("2026-12-03T14:05:09Z");
+        assert_eq!(clock.since(), started);
+        clock.feed(&at("2026-12-03T14:05:12Z", status(SessionStatus::Working)));
+        clock.feed(&at("2026-12-03T14:06:40Z", status(SessionStatus::NeedsYou)));
+        assert_eq!(clock.since(), started, "asking isn't finishing");
+        clock.feed(&at("2026-12-03T14:07:00Z", status(SessionStatus::Ready)));
+        assert_eq!(clock.since(), loomfox_core::time::parse_rfc3339("2026-12-03T14:07:00Z"));
+        clock.feed(&at("2026-12-03T14:08:00Z", status(SessionStatus::Working)));
+        clock.feed(&at("2026-12-03T14:09:00Z", status(SessionStatus::Ready)));
+        assert_eq!(clock.since(), loomfox_core::time::parse_rfc3339("2026-12-03T14:09:00Z"));
+        clock.feed(&at("2026-12-03T14:10:00Z", SessionEvent::Exit { code: Some(1) }));
+        assert_eq!(clock.since(), loomfox_core::time::parse_rfc3339("2026-12-03T14:10:00Z"));
+        clock.feed(&at("2026-12-03T14:11:00Z", start()));
+        assert_eq!(clock.since(), loomfox_core::time::parse_rfc3339("2026-12-03T14:10:00Z"), "only the first start counts");
     }
 
     #[test]

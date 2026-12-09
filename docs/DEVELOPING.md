@@ -272,6 +272,14 @@ Integration tests run `/bin/sh` and check:
     is a spinning amber ring, ready an emerald check circle, needs you an orange question, failed
     a red dot and idle a dim dot; the sidebar's agent rows draw the same (`status_icon`). Green
     only ever means done. On needs you, the header shows the agent's message.
+  - **Agent rows** in Code's sidebar cards (bell off) are one 24px line after Orca's compact row:
+    the status icon, the agent's logo (a terminal for a shell), the title, mail waiting or the
+    jobs' fold, the agent's command name in mono (not with mail waiting, nor for a shell) and an
+    age (`loomfox_core::time::short_age`: now, 5m, 3h, 6d, 1w, 1mo). The title is the task the
+    run is on, else the tab's name, else the conversation's name (the agent's OSC title without
+    its ✳ or spinner), else the prompt's first line; a shell reads as its tab's name, else the
+    folder in its title, else its worktree's folder. The age counts from the session's last
+    finished turn (ready, or the exit), else its start (`session::TurnClock`).
   - **× kills the process** and closes the tab.
   - **`+`** opens the new-tab menu (see "The + menu" below). Agents start through `$SHELL -lc`,
     so they are found on the user's PATH even when the app was opened from Finder. If one is

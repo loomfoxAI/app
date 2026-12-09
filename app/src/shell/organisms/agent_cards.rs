@@ -1,25 +1,28 @@
 //! Code's Projects with the bell off (the default), after Orca's worktree cards: each worktree
 //! of a project is a card (main first, marked "primary"), with its branch line and, folded or
-//! not, the agents working in it: their terminal tabs, each with its face, its tool's mark, what
-//! it is on, mail waiting for it, where it came from and the commands it left running. With the
-//! bell on, the flat task list stays, with your messages above it.
+//! not, the agents working in it: their terminal tabs, one line each (status, the agent's logo,
+//! what it is on, its name, how long ago), mail waiting for it, where it came from and the
+//! commands it left running. With the bell on, the flat task list stays, with your messages
+//! above it.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, prelude::*, px};
 use loomfox_agents::jobs::{self, Job, Scan};
+use loomfox_agents::SessionStatus;
+use loomfox_agents::session::{Tail, TurnClock};
 use loomfox_core::task::TaskStatus;
 
 use crate::shell::Shell;
 use crate::shell::templates::companies::{Need, NeedAction, NeedParts};
-use crate::shell::molecules::foxes::{self, fox_badge, you_avatar};
+use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::templates::companies::probed_wide as wide;
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
 use crate::data::WorktreeRow;
-use crate::tokens::icons::{BELL, BELL_FILLED, CHEVRON_DOWN, CHEVRON_RIGHT, MAIL, icon};
+use crate::tokens::icons::{BELL, BELL_FILLED, CHEVRON_DOWN, CHEVRON_RIGHT, MAIL, SQUARE_TERMINAL, icon};
 use crate::panes::PaneId;
 use crate::tabs::OpenTab;
 use crate::shell::organisms::terminal_view::Launch;
@@ -30,19 +33,27 @@ use crate::ui::tooltip::Tooltip;
 /// How often the shown sessions' logs are looked at again, off the UI thread.
 const JOBS_EVERY: Duration = Duration::from_secs(2);
 const FACE: f32 = 22.0;
-const MARK: f32 = 15.0;
+/// An agent row: its height and its logo's size; the lines under it start under its title.
+const ROW: f32 = 24.0;
+const LOGO: f32 = 13.0;
+const INDENT: f32 = 42.0;
+/// The title keeps this much before the agent's name gives way.
+const TITLE_MIN: f32 = 110.0;
 
-/// A session as last read off the UI thread: when its log last changed and, for a running
-/// Claude Code session, the commands it left running. Render only reads this.
+/// A session as last read off the UI thread: when its row's age counts from (its last
+/// finished turn, else its start; Unix seconds) and, for a running Claude Code session, the
+/// commands it left running. Render only reads this.
 #[derive(Clone, Default, PartialEq)]
 pub(in crate::shell) struct JobsSeen {
-    changed: Option<SystemTime>,
+    since: Option<u64>,
     jobs: Vec<Job>,
 }
 
-/// Where the poll keeps reading a session: its transcript's scan and the log's length.
-#[derive(Default)]
+/// Where the poll keeps reading a session: its records so far, its transcript's scan and the
+/// log's length.
 struct Reading {
+    tail: Tail,
+    clock: TurnClock,
     scan: Option<Scan>,
     session_len: u64,
 }
@@ -54,23 +65,24 @@ struct AgentTab {
     tab: OpenTab,
 }
 
-/// How long since `at`, as [`loomfox_core::time::short_age`].
-fn changed_ago(at: SystemTime) -> String {
-    loomfox_core::time::short_age(at.elapsed().map(|elapsed| elapsed.as_secs()).unwrap_or(0))
-}
-
-/// Reads each of `wanted`'s sessions (with its jobs when asked): the log's time and, if it
-/// grew, the new part of its transcript. Runs off the UI thread.
+/// Reads each of `wanted`'s sessions (with its jobs when asked): its new records, for when it
+/// last finished a turn, and, if it grew, the new part of its transcript. Runs off the UI thread.
 fn read_sessions(wanted: &HashMap<PathBuf, bool>, readings: &mut HashMap<PathBuf, Reading>) -> HashMap<PathBuf, JobsSeen> {
-    readings.retain(|session, _| wanted.get(session) == Some(&true));
+    readings.retain(|session, _| wanted.contains_key(session));
     let mut seen = HashMap::new();
     for (session, &wants_jobs) in wanted {
-        let meta = std::fs::metadata(session).ok();
-        let changed = meta.as_ref().and_then(|meta| meta.modified().ok());
+        let reading = readings.entry(session.clone()).or_insert_with(|| Reading {
+            tail: Tail::new(session),
+            clock: TurnClock::default(),
+            scan: None,
+            session_len: 0,
+        });
+        for record in reading.tail.poll() {
+            reading.clock.feed(&record);
+        }
         let mut jobs = Vec::new();
         if wants_jobs {
-            let reading = readings.entry(session.clone()).or_default();
-            let len = meta.map_or(0, |meta| meta.len());
+            let len = std::fs::metadata(session).map_or(0, |meta| meta.len());
             if reading.scan.is_none() || len != reading.session_len {
                 reading.session_len = len;
                 if let Some(transcript) = jobs::transcript(session)
@@ -83,7 +95,7 @@ fn read_sessions(wanted: &HashMap<PathBuf, bool>, readings: &mut HashMap<PathBuf
                 jobs = scan.update().to_vec();
             }
         }
-        seen.insert(session.clone(), JobsSeen { changed, jobs });
+        seen.insert(session.clone(), JobsSeen { since: reading.clock.since(), jobs });
     }
     seen
 }
@@ -364,8 +376,10 @@ impl Shell {
             .into_any_element()
     }
 
-    /// An agent in a card: status, face, tool mark, title, mail or its tool, how long ago; under
-    /// it where it came from, and its background jobs (folded with its chevron).
+    /// An agent in a card, one line after Orca's compact row: its status, its agent's logo (a
+    /// terminal for a shell), what it is on, mail waiting for it or its jobs' fold, the agent's
+    /// name and how long ago it last finished a turn. Under it where it came from, and its
+    /// background jobs (folded with its chevron). The worker shows on the card, not the row.
     #[allow(clippy::too_many_arguments)]
     fn card_agent_row(
         &self,
@@ -385,51 +399,39 @@ impl Shell {
         let mail = view.waiting_mail();
         let running = view.exit().is_none();
         let session: Option<PathBuf> = view.session_path().map(Path::to_path_buf);
-        // A run's session is its worker's and reads as its task; a shell is yours (or the
-        // worker's it was opened as), unless you named the tab.
         let run = session.as_ref().and_then(|session| company.runs.get(session));
-        let run_title = run.and_then(|run| run.title.clone()).filter(|_| agent.tab.name.is_none());
-        let has_run_title = run_title.is_some();
-        let title = match (view.launch(), &agent.tab.name, agent.tab.fox.as_deref()) {
-            _ if has_run_title => run_title.unwrap_or_default(),
-            (Launch::Shell, None, None) => "Your shell".to_string(),
-            (Launch::Shell, None, Some(fox)) => format!("{}'s shell", company.fox_name(fox)),
-            _ => agent.tab.title(cx),
+        let task_title = run.and_then(|run| run.title.clone());
+        let has_run_title = task_title.is_some();
+        let named = agent.tab.name.as_deref();
+        let title = match &launch {
+            Launch::Agent(spec) => agent_title(
+                task_title.as_deref(),
+                named,
+                view.program_title(),
+                &[spec.name.as_str(), spec.command.as_str(), spec.id.as_str()],
+                prompt_arg(&spec.args),
+            ),
+            Launch::Shell => shell_title(named, view.program_title(), path),
         };
         let selected = self.selected.as_deref() == Some(path)
             && self.tab_sets.get(path).is_some_and(|layout| layout.focused == agent.pane && layout.focused().active == agent.ix);
         let worker = run.and_then(|run| run.worker.clone()).or_else(|| agent.tab.fox.clone());
-        let face = match worker.as_deref() {
-            Some(fox) => {
-                let profile = company.profile(fox);
-                fox_badge(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), FACE)
-            },
-            None => you_avatar(FACE, theme),
-        };
-        // An agent's tool shows as its mark; only a shell says what it is.
-        let (mark, tool) = match &launch {
-            Launch::Agent(spec) => (Some(crate::shell::atoms::logos::agent_mark(&spec.id, &spec.name, MARK)), None),
-            Launch::Shell => (None, Some("shell")),
+        let (logo, agent_name) = match &launch {
+            Launch::Agent(spec) => (
+                crate::shell::atoms::logos::agent_mark(&spec.id, &spec.name, LOGO).into_any_element(),
+                Some(command_name(&spec.command)),
+            ),
+            Launch::Shell => (icon(SQUARE_TERMINAL).size(px(LOGO)).text_color(theme.muted_foreground).into_any_element(), None),
         };
         let wants_jobs = matches!(&launch, Launch::Agent(spec) if running && spec.id.starts_with("claude"));
         let seen = session.as_deref().map(|session| self.session_seen(session, wants_jobs)).unwrap_or_default();
         let jobs = seen.jobs;
+        let now = loomfox_core::time::now_secs();
+        let when = loomfox_core::time::age(seen.since.or(session.is_none().then(|| view.opened())).unwrap_or(now), now);
         let key = session.clone().unwrap_or_default();
         let folded = self.tasks.jobs_folded.contains(&key);
         let place = format!("{project}-{k}-{i}");
-        let right: Option<AnyElement> = if mail > 0 {
-            Some(mail_badge(mail, format!("agent-mail-{place}")))
-        } else {
-            tool.map(|tool| {
-                div().flex_none().font_family(self.mono.clone()).text_size(px(11.0)).text_color(theme.muted_foreground).child(tool).into_any_element()
-            })
-        };
-        let when = seen.changed.map(changed_ago);
-        // The title gets the room: the time sits on the line under the row when it has one,
-        // else on the row unless mail waits there.
         let origin = session.as_ref().and_then(|session| company.origins.get(session));
-        let (row_when, line_when) = if origin.is_some() { (None, when) } else if mail == 0 { (when, None) } else { (None, None) };
-        // The jobs' fold sits with the time, on the line under the row when there is one.
         let mut chevron = (!jobs.is_empty()).then(|| {
             let key = key.clone();
             probed(
@@ -448,53 +450,72 @@ impl Shell {
                     .child(icon(if folded { CHEVRON_RIGHT } else { CHEVRON_DOWN }).size(px(12.0)).text_color(theme.muted_foreground)),
             )
         });
-        let (pane, ix, target) = (agent.pane, agent.ix, path.to_path_buf());
+        // With a line under the row, the jobs' fold sits there and leaves the title its room.
         let line_chevron = if origin.is_some() { chevron.take() } else { None };
+        let muted = if selected { theme.foreground.opacity(0.8) } else { theme.muted_foreground };
+        let (pane, ix, target) = (agent.pane, agent.ix, path.to_path_buf());
         let row = div()
             .id(SharedString::from(format!("agent-{place}")))
             .w_full()
             .min_w_0()
+            .h(px(ROW))
             .flex()
             .items_center()
             .gap(px(6.0))
             .px(px(5.0))
-            .py(px(4.0))
-            .rounded(px(7.0))
+            .rounded(px(6.0))
             .cursor_pointer()
+            .text_size(px(12.0))
             .when(selected, |this| this.bg(theme.accent))
             .hover(|style| style.bg(theme.accent))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.select_worktree(Some(target.clone()), window, cx);
                 this.activate_in(pane, ix, window, cx);
             }))
-            .child(div().flex_none().size(px(7.0)).rounded_full().bg(crate::shell::status_color(status)))
-            .child(div().flex_none().child(probed(format!("agent-by-{place}-{}", worker.as_deref().unwrap_or("you")), face)))
-            .children(mark.map(|mark| mark.flex_none()))
+            .child(probed(format!("agent-status-{place}-{}", status_word(status)), crate::shell::status_icon(status, format!("row-{place}"))))
+            // Whose it is, for the checks, in the logo's box: the worker shows on the card.
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(logo)
+                    .child(probed(format!("agent-by-{place}-{}", worker.as_deref().unwrap_or("you")), div().size_0())),
+            )
             .child({
                 let name = format!("agent-title-{place}");
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(TITLE_MIN))
                     .on_children_prepainted(move |bounds, _, _| {
                         if let Some(bounds) = bounds.first() {
                             crate::probe::record(name.clone(), *bounds);
                         }
                     })
-                    .child(div().w_full().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(title))
+                    .child(div().w_full().truncate().text_color(theme.foreground.opacity(if selected { 1.0 } else { 0.9 })).child(title))
+                    // Marks that the row reads as its run's task.
+                    .when(has_run_title, |title| title.child(probed(format!("agent-task-{place}"), div().size_0())))
             })
-            // Marks that the row reads as its run's task.
-            .when(has_run_title, |row| row.child(probed(format!("agent-task-{place}"), div().size_0())))
-            .children(right)
-            .children(row_when.map(|when| div().flex_none().text_size(px(11.0)).text_color(theme.muted_foreground).child(when)))
-            .children(chevron.take());
+            .when(mail > 0, |row| row.child(mail_badge(mail, format!("agent-mail-{place}"))))
+            .children(chevron)
+            // Mail waiting takes the agent's name's place: the logo still says which agent it is.
+            .children(agent_name.filter(|_| mail == 0).map(|name| {
+                probed(
+                    format!("agent-name-{place}"),
+                    div().flex_shrink(1.0).min_w_0().max_w(px(72.0)).truncate().font_family(self.mono.clone()).text_size(px(10.5)).text_color(muted).child(name),
+                )
+            }))
+            .child(probed(
+                format!("agent-age-{place}"),
+                div().flex_none().font_family(self.mono.clone()).text_size(px(10.5)).text_color(muted).child(when),
+            ));
         let mut out = vec![wide(format!("agent-{place}"), row)];
-        let now = loomfox_core::time::now_secs();
         if let Some(origin) = origin {
             out.push(wide(
                 format!("agent-origin-{place}"),
                 div()
                     .w_full()
-                    .pl(px(52.0))
+                    .pl(px(INDENT))
                     .pr_2()
                     .flex()
                     .gap(px(6.0))
@@ -505,7 +526,6 @@ impl Shell {
                         crate::data::Origin::HandedOff { by, .. } if has_run_title => format!("↳ handed off by {by}"),
                         _ => origin.line(now),
                     }))
-                    .children(line_when.map(|when| div().flex_none().child(when)))
                     .children(line_chevron),
             ));
         }
@@ -516,7 +536,7 @@ impl Shell {
                     format!("job-{place}-{j}"),
                     div()
                         .w_full()
-                        .pl(px(48.0))
+                        .pl(px(INDENT))
                         .pr(px(9.0))
                         .flex()
                         .items_center()
@@ -606,4 +626,120 @@ impl Shell {
 
 pub(in crate::shell) fn task_unread_dot() -> gpui::Div {
     unread_dot()
+}
+
+/// A status as one word, for the checks' probe names.
+fn status_word(status: SessionStatus) -> &'static str {
+    match status {
+        SessionStatus::NeedsYou => "needs-you",
+        SessionStatus::Failed => "failed",
+        SessionStatus::Working => "working",
+        SessionStatus::Ready => "ready",
+        SessionStatus::Idle => "idle",
+    }
+}
+
+/// A title with the marks agents put before it (Claude Code's ✳, spinners, bullets) taken off.
+fn clean_title(title: &str) -> &str {
+    title.trim_start_matches(|c: char| !(c.is_alphanumeric() || "\"'`([{#@~/.".contains(c))).trim()
+}
+
+/// The program as the row names it: `claude`, `codex`, without its folder.
+fn command_name(command: &str) -> String {
+    Path::new(command).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| command.to_string())
+}
+
+/// The prompt an agent was started with, when its last argument is one: not an option, and not
+/// an option's value.
+fn prompt_arg(args: &[String]) -> Option<&str> {
+    let prompt = match args {
+        [] => None,
+        [only] => Some(only),
+        [.., before, last] => (!before.starts_with('-')).then_some(last),
+    }?;
+    (!prompt.starts_with('-') && !prompt.trim().is_empty()).then_some(prompt.as_str())
+}
+
+/// What an agent's row reads: the task it's on, else the name you gave its tab, else its
+/// conversation's name (the title the agent sets, unless that's only its own name), else the
+/// first line of its prompt, else the agent's name (`names[0]`).
+fn agent_title(task: Option<&str>, named: Option<&str>, program: Option<&str>, names: &[&str], prompt: Option<&str>) -> String {
+    let conversation = program.map(clean_title).filter(|title| {
+        !title.is_empty() && !names.iter().any(|name| title.eq_ignore_ascii_case(name))
+    });
+    let prompt = prompt.and_then(|prompt| prompt.lines().map(str::trim).find(|line| !line.is_empty()));
+    [task, named, conversation, prompt]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|title| !title.is_empty())
+        .unwrap_or(names.first().copied().unwrap_or_default())
+        .to_string()
+}
+
+/// What a shell's row reads: the name you gave it, else the title its program set (a path's
+/// last folder: shells set their folder as the title), else the folder it opened in.
+fn shell_title(named: Option<&str>, program: Option<&str>, folder: &Path) -> String {
+    if let Some(named) = named.map(str::trim).filter(|named| !named.is_empty()) {
+        return named.to_string();
+    }
+    let folder_name = || folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let Some(title) = program.map(clean_title).filter(|title| !title.is_empty()) else { return folder_name() };
+    if !title.contains('/') && !title.contains('~') {
+        return title.to_string();
+    }
+    match title.rsplit(['/', ':', ' ']).next().map(str::trim) {
+        Some(last) if !last.is_empty() && last != "~" => last.to_string(),
+        _ => folder_name(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_read_as_the_task_then_the_tab_then_the_conversation_then_the_prompt() {
+        let names = ["Claude Code", "claude", "claude"];
+        assert_eq!(agent_title(Some("Add SMS reminders"), Some("mine"), Some("✳ Fixing auth"), &names, Some("hi")), "Add SMS reminders");
+        assert_eq!(agent_title(None, Some("mine"), Some("✳ Fixing auth"), &names, Some("hi")), "mine");
+        assert_eq!(agent_title(None, None, Some("✳ Fixing auth"), &names, Some("hi")), "Fixing auth");
+        assert_eq!(agent_title(None, None, Some("⠂ Claude Code"), &names, Some("\n  Look at the login page\nthen more")), "Look at the login page");
+        assert_eq!(agent_title(None, None, None, &names, None), "Claude Code");
+        assert_eq!(clean_title("✳ \"Quoted\" title"), "\"Quoted\" title");
+    }
+
+    #[test]
+    fn shells_read_as_their_folder_never_as_shell() {
+        let folder = Path::new("/w/work/4-sms");
+        assert_eq!(shell_title(Some("server"), Some("zsh"), folder), "server");
+        assert_eq!(shell_title(None, None, folder), "4-sms");
+        assert_eq!(shell_title(None, Some("~/code/booking"), folder), "booking");
+        assert_eq!(shell_title(None, Some("mina@mac: ~/code/booking"), folder), "booking");
+        assert_eq!(shell_title(None, Some("mina@mac:~"), folder), "4-sms");
+        assert_eq!(shell_title(None, Some("npm run dev"), folder), "npm run dev");
+    }
+
+    #[test]
+    fn a_prompt_is_the_last_argument_only_when_no_option_takes_it() {
+        let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+        assert_eq!(prompt_arg(&args(&["Fix the login"])), Some("Fix the login"));
+        assert_eq!(prompt_arg(&args(&["-c", "projects={}", "Fix the login"])), Some("Fix the login"));
+        assert_eq!(prompt_arg(&args(&["--model", "opus"])), None);
+        assert_eq!(prompt_arg(&args(&["--yolo"])), None);
+        assert_eq!(prompt_arg(&[]), None);
+        assert_eq!(command_name("/opt/bin/codex"), "codex");
+    }
+
+    #[test]
+    fn status_icons_map_each_state() {
+        use SessionStatus::*;
+        assert_eq!([NeedsYou, Failed, Working, Ready, Idle].map(status_word), ["needs-you", "failed", "working", "ready", "idle"]);
+        assert_eq!(crate::shell::status_color(Working), brand::working());
+        assert_eq!(crate::shell::status_color(Ready), brand::ready());
+        assert_eq!(crate::shell::status_color(Failed), brand::failed());
+        assert_eq!(crate::shell::status_color(NeedsYou), brand::fox_orange());
+        assert_eq!(crate::shell::status_color(Idle), brand::idle());
+        assert_ne!(brand::working(), brand::ready(), "green means done, not working");
+    }
 }

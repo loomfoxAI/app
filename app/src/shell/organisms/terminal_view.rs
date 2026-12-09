@@ -104,6 +104,8 @@ pub struct TerminalView {
     drop_notice: Option<String>,
     /// A one-off command (an installer), not a tab: its end isn't followed by tab advice.
     one_off: bool,
+    /// When this tab was opened (Unix seconds): a row's age without a session file.
+    opened: u64,
 }
 
 impl EventEmitter<Exited> for TerminalView {}
@@ -294,6 +296,7 @@ impl TerminalView {
             recent_images: Vec::new(),
             drop_notice: None,
             one_off: false,
+            opened: loomfox_core::time::now_secs(),
         }
     }
 
@@ -428,6 +431,16 @@ impl TerminalView {
 
     pub fn launch(&self) -> &Launch {
         &self.launch
+    }
+
+    /// The program's own title (OSC 0/2), if it set one.
+    pub fn program_title(&self) -> Option<&str> {
+        self.terminal.as_ref().and_then(|terminal| terminal.program_title()).filter(|title| !title.trim().is_empty())
+    }
+
+    /// When this tab was opened, in Unix seconds.
+    pub fn opened(&self) -> u64 {
+        self.opened
     }
 
     /// The program's own title (OSC 0/2), else the program name.
