@@ -200,8 +200,7 @@ mod sys {
     /// Windows PowerShell by its full path, so a `powershell.exe` planted in the working folder
     /// or on PATH is never the one run.
     pub fn shell() -> String {
-        let root = std::env::var_os("SystemRoot").filter(|root| !root.is_empty()).unwrap_or_else(|| r"C:\Windows".into());
-        PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe").to_string_lossy().into_owned()
+        loomfox_core::platform::system_program(r"WindowsPowerShell\v1.0\powershell.exe").to_string_lossy().into_owned()
     }
 
     pub fn script_command(script: String) -> (String, Vec<String>) {
@@ -235,6 +234,11 @@ mod sys {
         let extension = program.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         match extension.as_str() {
             "exe" | "com" => (program.to_string_lossy().into_owned(), args),
+            // cmd.exe reads the launcher's own path too: one with its special characters is
+            // never started.
+            "cmd" | "bat" if program.to_string_lossy().contains(['&', '|', '<', '>', '^', '%', '!', '"', '(', ')']) => {
+                explain(&format!("`{shown}` is a .{extension} launcher in a folder whose name cmd.exe would misread."))
+            },
             "cmd" | "bat" => match npm_script(&program, path) {
                 Some((node, script)) => {
                     args.insert(0, script.to_string_lossy().into_owned());
@@ -428,6 +432,13 @@ mod tests {
         let plain = AgentSpec { args: vec!["--version".into()], ..agent };
         let (program, args) = sys::command_on(&plain, None, &bin.to_string_lossy());
         assert_eq!((PathBuf::from(program), args), (bin.join("claude.cmd"), vec!["--version".to_string()]));
+        // A launcher in a folder whose name cmd.exe would read as commands isn't started at all.
+        let odd = bin.join("a&calc");
+        std::fs::create_dir(&odd).unwrap();
+        std::fs::write(odd.join("claude.cmd"), "@echo off\r\n").unwrap();
+        let (program, args) = sys::command_on(&plain, None, &odd.to_string_lossy());
+        assert!(program.to_lowercase().ends_with("powershell.exe"), "{program}");
+        assert!(args.last().unwrap().contains("misread"), "{args:?}");
     }
 
     /// A relative or empty PATH entry is never searched: a program planted in the working

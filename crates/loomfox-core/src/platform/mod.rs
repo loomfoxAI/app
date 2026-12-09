@@ -17,6 +17,8 @@ use unix as sys;
 mod windows;
 #[cfg(windows)]
 use windows as sys;
+#[cfg(windows)]
+pub use windows::system_program;
 
 /// The home folder as the environment gives it: `HOME`; on Windows `HOME` when set, else
 /// `USERPROFILE`. Callers filter out an empty value as before.

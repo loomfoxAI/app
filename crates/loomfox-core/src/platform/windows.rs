@@ -53,8 +53,16 @@ pub fn own_group(command: &mut Command) -> &mut Command {
     command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
 }
 
+/// A program in System32 by its full path (`%SystemRoot%\\System32\\name`): a bare name would
+/// be looked up in this program's own folder and the working folder first, where anyone
+/// could have put one.
+pub fn system_program(name: &str) -> PathBuf {
+    let root = std::env::var_os("SystemRoot").filter(|root| !root.is_empty()).unwrap_or_else(|| r"C:\Windows".into());
+    PathBuf::from(root).join("System32").join(name)
+}
+
 pub fn kill_group(pid: u32) {
-    let _ = Command::new("taskkill")
+    let _ = Command::new(system_program("taskkill.exe"))
         .args(["/F", "/T", "/PID", &pid.to_string()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
