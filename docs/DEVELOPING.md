@@ -689,15 +689,24 @@ session host, with stub agents.
 ```sh
 scripts/bundle-macos.sh            # builds target/release/Loomfox.app
 scripts/bundle-macos.sh --install  # also copies it to /Applications
-scripts/release-macos.sh           # the release zip, target/dist/Loomfox-<version>-macos-arm64.zip
+scripts/release-macos.sh           # the release zips, target/dist/Loomfox-<version>-macos-{arm64,x86_64}.zip
 ```
 
 `release-macos.sh` builds from a clean tree in `target/dist-build`, with your home folder and the
-checkout's path remapped out of the binaries and no `LoomfoxSourceDir` in `Info.plist`, zips the
-app with `ditto -c -k --keepParent` and prints its sha256. It uploads nothing. The zip is ad hoc
-signed, not notarized, so people open it the first time with right-click > Open.
+checkout's path remapped out of the binaries and no `LoomfoxSourceDir` in `Info.plist`. It builds
+for Apple Silicon and, cross-compiled, for Intel (`rustup target add x86_64-apple-darwin` once;
+`LOOMFOX_RELEASE_ARCHS=arm64` builds one). It zips each app with `ditto -c -k --keepParent` and
+prints the sha256s. It uploads nothing.
 
-The bundle holds the app (`Contents/MacOS/loomfox-app`), the command (`Contents/Resources/bin/loomfox`), `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; sharing it with others needs a Developer ID signature and notarization. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
+With a "Developer ID Application" identity in the keychain, each app is signed with it, with the
+hardened runtime and a timestamp, then notarized through the notarytool keychain profile
+`loomfox-notary` (`LOOMFOX_NOTARY_PROFILE`) and stapled, so it opens without a warning. Store the
+profile once, with an App Store Connect API key:
+`xcrun notarytool store-credentials loomfox-notary --key AuthKey_<id>.p8 --key-id <id> --issuer <issuer id>`.
+Without an identity the apps are signed ad hoc and not notarized, and people open them the first
+time through System Settings > Privacy & Security > Open Anyway.
+
+The bundle holds the app (`Contents/MacOS/loomfox-app`), the command (`Contents/Resources/bin/loomfox`), `Info.plist` (bundle id `si.loomfox.app`) and the icon from `app/assets/icon/AppIcon.icns`. Fonts are compiled into the binary. It is signed ad hoc so it runs on this Mac; `LOOMFOX_SIGN_IDENTITY` signs it with a Developer ID instead, as `release-macos.sh` does. Set `LOOMFOX_ROOT` to open a folder other than `~/loomfox` (with Finder: `open --env LOOMFOX_ROOT=/path Loomfox.app`).
 
 ### Updating a running app
 
