@@ -151,7 +151,7 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The Companies sidebar's line under the company name: "2 agents · 1 working", leaving out
+/// The Companies sidebar's line under the company name: "2 bots · 1 working", leaving out
 /// the zeros (None for a company with no workers).
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
     let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
@@ -159,8 +159,8 @@ pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<Stri
     counts(&[(states.len(), "bot", "bots"), (working, "working", "working")])
 }
 
-/// Counts joined with " · ", leaving out the zero ones: "2 agents · 1 working", never
-/// "0 agents". None when every count is zero, so the label is left out whole.
+/// Counts joined with " · ", leaving out the zero ones: "2 bots · 1 working", never
+/// "0 bots". None when every count is zero, so the label is left out whole.
 pub(in crate::shell) fn counts(parts: &[(usize, &str, &str)]) -> Option<String> {
     let shown: Vec<String> =
         parts.iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(*n, one, many)).collect();

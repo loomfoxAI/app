@@ -161,7 +161,7 @@ impl Shell {
         let tabs = Tabs::new("project-tabs", tab as usize)
             .tab("Overview")
             .tab(format!("Tasks {}", tasks.len()))
-            .tab(format!("Agents {}", agents.len()))
+            .tab(format!("Bots {}", agents.len()))
             .tab("Runs")
             .tab("Spend")
             .on_select(cx.listener(|this, ix: &usize, _, cx| {
@@ -317,7 +317,7 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .when(!agents.is_empty(), |this| {
-                        this.child(faces).child(div().text_sm().text_color(theme.muted_foreground).child(plural(agents.len(), "agent", "agents")))
+                        this.child(faces).child(div().text_sm().text_color(theme.muted_foreground).child(plural(agents.len(), "bot", "bots")))
                     })
                     .children(channel)
                     .child(probed(
@@ -370,8 +370,8 @@ impl Shell {
             .py_2()
             .child(head("ID").w(px(ID_W)).flex_none())
             .child(head("TASK").flex_1().min_w_0())
-            .child(head("AGENT").w(px(AGENT_W)).flex_none())
-            .child(head("RUNTIME").w(px(RUNTIME_W)).flex_none())
+            .child(head("BOT").w(px(AGENT_W)).flex_none())
+            .child(head("AGENT").w(px(RUNTIME_W)).flex_none())
             .child(head("STATUS").w(px(STATUS_W)).flex_none())
             .child(head("SPEND").w(px(SPEND_W)).flex_none().flex().justify_end());
         let empty = lines.is_empty();
@@ -605,8 +605,8 @@ impl Shell {
                 )
             })
             .collect();
-        let body = if rows.is_empty() { vec![quiet("No agent is on it yet.", theme)] } else { rows };
-        panel(heading(format!("Agents on {}", project.name)), body, theme)
+        let body = if rows.is_empty() { vec![quiet("No bot is on it yet.", theme)] } else { rows };
+        panel(heading(format!("Bots on {}", project.name)), body, theme)
     }
 
     /// Each ask with its answer beside it: the action (Approve, Answer…) runs from here, and an
