@@ -212,8 +212,11 @@ impl Shell {
                 theme,
             ),
         };
+        let onboard = (section == SettingsSection::Hire).then(|| self.hire_onboard(theme, cx)).flatten();
+        let dialog = onboard.is_some();
         div()
             .id("settings-page")
+            .relative()
             .flex_1()
             .min_h_0()
             .flex()
@@ -253,8 +256,9 @@ impl Shell {
                                     .child(page),
                             ),
                     )
-                    .when(section == SettingsSection::Hire, |this| this.child(self.hire_footer(theme, cx))),
+                    .when(section == SettingsSection::Hire && !dialog, |this| this.child(self.hire_footer(theme, cx))),
             )
+            .children(onboard)
             .into_any_element()
     }
 

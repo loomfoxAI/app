@@ -1271,6 +1271,30 @@ impl Shell {
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
         match kind {
             "task" => self.open_task_id(arg, window, cx),
+            // Hire a bot; on a first hire its dialog opens on its own. `hire-goal:<template>`
+            // opens the dialog with that template picked, `hire-face:<template>` goes on to Make
+            // it yours, and `hire-page:<template>` fills the page from it.
+            "hire" | "hire-goal" | "hire-face" | "hire-page" => {
+                self.open_hire(None, window, cx);
+                if kind == "hire" {
+                    return;
+                }
+                let pick = (!arg.is_empty()).then(|| arg.to_string());
+                if kind == "hire-page" {
+                    self.hire_apply_template(pick.as_deref(), window, cx);
+                    self.hire.onboard.step = None;
+                    return;
+                }
+                self.open_onboard(window, cx);
+                self.hire.onboard.pick = pick;
+                if kind == "hire-face" {
+                    self.onboard_continue(window, cx);
+                    // LOOMFOX_SCREENSHOT_TINT: a tint by number.
+                    if let Some(tint) = std::env::var("LOOMFOX_SCREENSHOT_TINT").ok().and_then(|t| t.parse().ok()) {
+                        self.hire.onboard.tint = tint;
+                    }
+                }
+            },
             "project" => {
                 let id = self.current_company().and_then(|company| {
                     company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())

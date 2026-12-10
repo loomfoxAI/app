@@ -6,6 +6,7 @@ pub(super) mod companies_pages;
 pub(super) mod connectors;
 pub(super) mod direct;
 pub(super) mod company_home;
+pub(super) mod hire_onboard;
 pub(super) mod hire_page;
 pub(super) mod new_company;
 pub(super) mod globe_settings;

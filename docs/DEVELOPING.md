@@ -650,7 +650,10 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
   `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
-  project's page).
+  project's page). `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  hire); `hire-goal:<template id>` opens the dialog with that template picked,
+  `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
+  page from the template.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
@@ -732,7 +735,7 @@ address and title).
     have a folder) are not shown.
   - A fox with a `{fox}/…` branch can't get a `{fox}` branch. Git's message is shown, and no
     other name is picked automatically.
-  - **Portraits**: New fox starts with a Portrait row: a large preview, seven sample foxes
+  - **Portraits**: New fox starts with a Portrait row: a large preview, fifteen sample foxes
     (bundled from `crates/loomfox-core/assets/portraits/`, the brand's own art), **Upload…** (PNG, JPEG or
     WebP, checked by content and decoded, up to 5 MB) and Shuffle. A random sample is
     preselected, preferring one no other fox in the company wears. The image is saved as
