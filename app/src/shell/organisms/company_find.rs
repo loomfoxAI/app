@@ -408,7 +408,12 @@ impl Shell {
         let text = self.company_find_text(cx);
         self.close_company_find(cx);
         self.go(Page::Home, cx);
-        self.home.text.update(cx, |input, cx| input.prefill(text, cx));
+        // An unsent draft stays; what was typed goes after it.
+        self.home.text.update(cx, |input, cx| {
+            let draft = input.text().trim_end().to_string();
+            let text = if draft.is_empty() { text } else { format!("{draft}\n{text}") };
+            input.prefill(text, cx)
+        });
         self.refocus = false;
         let handle = self.home.text.read(cx).focus_handle(cx);
         window.focus(&handle, cx);
