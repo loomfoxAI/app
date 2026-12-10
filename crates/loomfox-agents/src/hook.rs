@@ -150,8 +150,33 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
         {
             return Ok(output);
         }
-        let detail = message.map(str::to_string).unwrap_or(event);
-        SessionEvent::Status { status, detail: Some(detail) }
+        // Claude Code's own "needs your permission" notice after PermissionRequest (or a question)
+        // already said what: keep that.
+        if event == "Notification"
+            && payload.get("notification_type").and_then(Value::as_str) == Some("permission_prompt")
+            && session::read(Path::new(&session)).ok().as_deref().and_then(session::latest_status) == Some(SessionStatus::NeedsYou)
+        {
+            return Ok(output);
+        }
+        // A question for the person (Claude Code's AskUserQuestion) waits on them, though its
+        // tool call is about to run; a permission prompt says for which tool and on what.
+        let tool = payload.get("tool_name").and_then(Value::as_str);
+        let input = payload.get("tool_input").unwrap_or(&Value::Null);
+        if tool == Some("AskUserQuestion") && matches!(event.as_str(), "PreToolUse" | "PermissionRequest") {
+            let detail = question(input).unwrap_or_else(|| "A question for you".into());
+            SessionEvent::Status { status: SessionStatus::NeedsYou, detail: Some(detail) }
+        } else if event == "PermissionRequest"
+            && let Some(tool) = tool
+        {
+            let detail = match tool_preview(input) {
+                Some(what) => format!("Allow {tool}: {what}?"),
+                None => format!("Allow {tool}?"),
+            };
+            SessionEvent::Status { status, detail: Some(detail) }
+        } else {
+            let detail = message.map(str::to_string).unwrap_or(event);
+            SessionEvent::Status { status, detail: Some(detail) }
+        }
     } else if let Some(payload) = codex {
         let payload: Value = serde_json::from_str(&payload).map_err(|error| format!("codex payload: {error}"))?;
         // Codex documents only `agent-turn-complete` so far.
@@ -175,6 +200,35 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
     };
     session::append(Path::new(&session), event).map_err(|error| format!("{session}: {error}"))?;
     Ok(output)
+}
+
+/// AskUserQuestion's first question with its options: "Which database? (Postgres / SQLite)",
+/// and "+N more" when it asks several.
+fn question(input: &Value) -> Option<String> {
+    let questions = input.get("questions")?.as_array()?;
+    let first = questions.first()?;
+    let text = first.get("question").and_then(Value::as_str)?.trim();
+    let options: Vec<&str> = first
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|options| options.iter().filter_map(|option| option.get("label").and_then(Value::as_str)).collect())
+        .unwrap_or_default();
+    let mut out = text.to_string();
+    if !options.is_empty() {
+        out.push_str(&format!(" ({})", options.join(" / ")));
+    }
+    if questions.len() > 1 {
+        out.push_str(&format!(" +{} more", questions.len() - 1));
+    }
+    Some(truncate(&out, 200))
+}
+
+/// What a tool call is about, in a few words: its command, file, URL or pattern.
+fn tool_preview(input: &Value) -> Option<String> {
+    let text = ["command", "file_path", "path", "url", "pattern", "description"]
+        .iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()))?;
+    Some(truncate(text.lines().next().unwrap_or(text).trim(), 80))
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -237,6 +291,38 @@ mod tests {
         assert_eq!(output.print, None, "Loomfox never answers a permission prompt");
         run(&args(&["--session", session, "--claude", "StopFailure"]), "{}".as_bytes()).unwrap();
         assert_eq!(session::latest_status(&read(&file).unwrap()), Some(SessionStatus::Failed));
+    }
+
+    #[test]
+    fn a_question_or_a_permission_says_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let session = file.to_str().unwrap();
+        let last = || match &read(&file).unwrap().last().unwrap().event {
+            SessionEvent::Status { status, detail } => (*status, detail.clone().unwrap_or_default()),
+            other => panic!("{other:?}"),
+        };
+        let ask = r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[
+            {"question":"Which database?","header":"DB","multiSelect":false,"options":[{"label":"Postgres","description":"a"},{"label":"SQLite","description":"b"}]},
+            {"question":"Which port?","options":[]}]}}"#;
+        run(&args(&["--session", session, "--claude", "PreToolUse"]), ask.as_bytes()).unwrap();
+        assert_eq!(last(), (SessionStatus::NeedsYou, "Which database? (Postgres / SQLite) +1 more".into()));
+        // Answered: the tool ran.
+        run(&args(&["--session", session, "--claude", "PostToolUse"]), r#"{"tool_name":"AskUserQuestion"}"#.as_bytes()).unwrap();
+        assert_eq!(last().0, SessionStatus::Working);
+        let bash = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf build\necho done"}}"#;
+        let output = run(&args(&["--session", session, "--claude", "PermissionRequest"]), bash.as_bytes()).unwrap();
+        assert_eq!(last(), (SessionStatus::NeedsYou, "Allow Bash: rm -rf build?".into()));
+        assert_eq!(output.print, None, "Loomfox never answers a permission prompt");
+        let notice = r#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash","notification_type":"permission_prompt"}"#;
+        run(&args(&["--session", session, "--claude", "Notification"]), notice.as_bytes()).unwrap();
+        assert_eq!(last().1, "Allow Bash: rm -rf build?", "the generic notice doesn't replace it");
+        let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"src/main.rs"}}"#;
+        run(&args(&["--session", session, "--claude", "PermissionRequest"]), edit.as_bytes()).unwrap();
+        assert_eq!(last().1, "Allow Edit: src/main.rs?");
+        // Another tool's PreToolUse is still work.
+        run(&args(&["--session", session, "--claude", "PreToolUse"]), r#"{"tool_name":"Bash","tool_input":{"command":"ls"}}"#.as_bytes()).unwrap();
+        assert_eq!(last().0, SessionStatus::Working);
     }
 
     #[test]
