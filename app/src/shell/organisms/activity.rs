@@ -24,7 +24,7 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
 use crate::ui::input::TextInput;
 use crate::ui::popover::{Align, Side};
 use crate::ui::tooltip::Tooltip;
-use crate::ui_state::ActivityGroup;
+use crate::ui_state::{ActivityGroup, ActivityOptions};
 
 pub(in crate::shell) struct ActivityUi {
     /// The sidebar shows Activity instead of the projects.
@@ -446,7 +446,7 @@ impl Shell {
         let completed = threads
             .iter()
             .any(|thread| activity::completed(thread) && !self.activity.log.is_cleared(&thread.key, thread.at));
-        let mut menu = DropdownMenu::new("activity-options", self.activity.options_open)
+        let menu = DropdownMenu::new("activity-options", self.activity.options_open)
             .side(Side::Bottom)
             .align(Align::Start)
             .width(px(240.0))
@@ -459,44 +459,6 @@ impl Shell {
             .item(MenuItem::new("Show unread only").checked(options.unread_only).close_on_select(false).on_select(
                 cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.activity.unread_only = !ui.activity.unread_only, cx)),
             ));
-        if let Some(company) = self.current_company() {
-            let shown = match options.projects.len() {
-                0 => "All".to_string(),
-                1 => company
-                    .projects
-                    .iter()
-                    .find(|project| project.id == options.projects[0])
-                    .map(|project| project.name.clone())
-                    .unwrap_or_else(|| "1 project".into()),
-                n => format!("{n} projects"),
-            };
-            let mut projects = Submenu::new(format!("Projects · {shown}")).width(px(220.0));
-            for project in company.projects.iter().filter(|project| !project.hidden) {
-                let id = project.id.clone();
-                let picked = options.projects.contains(&id);
-                projects = projects.item(MenuItem::new(project.name.clone()).checked(picked).close_on_select(false).on_select(
-                    cx.listener(move |this, _, _, cx| {
-                        let id = id.clone();
-                        this.update_company_ui(
-                            move |ui| {
-                                if ui.activity.projects.contains(&id) {
-                                    ui.activity.projects.retain(|other| *other != id);
-                                } else {
-                                    ui.activity.projects.push(id);
-                                }
-                            },
-                            cx,
-                        )
-                    }),
-                ));
-            }
-            menu = menu.submenu(projects).item(
-                MenuItem::new("Show all projects")
-                    .checked(options.projects.is_empty())
-                    .close_on_select(false)
-                    .on_select(cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.activity.projects.clear(), cx))),
-            );
-        }
         let mut group = Submenu::new(format!("Group by · {}", options.group.label())).width(px(180.0));
         for choice in ActivityGroup::ALL {
             group = group.item(MenuItem::new(choice.label()).radio(options.group == choice).on_select(
@@ -536,20 +498,70 @@ impl Shell {
     pub(in crate::shell) fn activity_body(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let filter = self.activity.filter;
         let options = self.company_ui().activity;
-        let chips = div()
-            .flex()
-            .gap_1()
-            .px_1()
-            .pb_1()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("activity-filter-", &bounds))
-            .children(Filter::ALL.into_iter().map(|choice| {
-                let on = choice == filter;
+        let query_now = if options.show_search { self.activity.search.read(cx).text().to_string() } else { String::new() };
+        let threads = self.threads(true, cx);
+        // Project tabs: all, then each project with agents here; the one picked is underlined,
+        // one with anything needing you has an orange dot. Kept as the options' project.
+        let picked = options.projects.first().cloned();
+        let everywhere = ActivityOptions { projects: Vec::new(), ..options.clone() };
+        let in_any = activity::visible(&threads, Filter::All, &everywhere, &query_now, &self.activity.log);
+        let mut tabs: Vec<(Option<String>, String, usize, bool)> =
+            vec![(None, "All projects".to_string(), in_any.len(), in_any.iter().any(|thread| thread.status == SessionStatus::NeedsYou))];
+        if let Some(company) = self.current_company() {
+            for project in company.projects.iter().filter(|project| !project.hidden) {
+                let here: Vec<&Thread> = in_any.iter().filter(|thread| thread.project_id == project.id).collect();
+                if here.is_empty() && picked.as_deref() != Some(project.id.as_str()) {
+                    continue;
+                }
+                let needs = here.iter().any(|thread| thread.status == SessionStatus::NeedsYou);
+                tabs.push((Some(project.id.clone()), project.name.clone(), here.len(), needs));
+            }
+        }
+        let project_tabs = div().flex().flex_wrap().gap(px(12.0)).px_1().pb_1().children(tabs.into_iter().enumerate().map(
+            |(ix, (id, name, count, needs))| {
+                let on = id == picked;
+                let probe = format!("activity-project-{}{}", id.as_deref().unwrap_or("all"), if on { "-on" } else { "" });
+                crate::shell::pages::onboarding::probed(
+                    probe,
+                    div()
+                        .id(("activity-project", ix))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .pb(px(3.0))
+                        .border_b_2()
+                        .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                        .text_xs()
+                        .cursor_pointer()
+                        .text_color(if on { theme.foreground } else { theme.muted_foreground })
+                        .hover(|style| style.text_color(theme.foreground))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let id = id.clone();
+                            this.update_company_ui(move |ui| ui.activity.projects = id.into_iter().collect(), cx)
+                        }))
+                        .child(name)
+                        .child(div().font_family(self.mono.clone()).child(count.to_string()))
+                        .when(needs, |this| this.child(div().size(px(6.0)).rounded_full().bg(brand::fox_orange()))),
+                )
+            },
+        ));
+        // State chips, each with its state's shape and count; an empty one hides (All stays).
+        let chips = div().flex().flex_wrap().gap_1().px_1().pb_1().children(Filter::ALL.into_iter().filter_map(|choice| {
+            let count = activity::visible(&threads, choice, &options, &query_now, &self.activity.log).len();
+            if count == 0 && choice != Filter::All {
+                return None;
+            }
+            let on = choice == filter;
+            let glyph = crate::shell::atoms::glyphs::Glyph::of_filter(choice);
+            Some(crate::shell::pages::onboarding::probed(
+                format!("activity-filter-{}", choice.label().to_lowercase().replace(' ', "-")),
                 div()
                     .id(("activity-filter", choice as usize))
                     .px_2()
                     .h(px(22.0))
                     .flex()
                     .items_center()
+                    .gap(px(5.0))
                     .rounded_full()
                     .text_xs()
                     .cursor_pointer()
@@ -562,9 +574,12 @@ impl Shell {
                         this.activity.filter = choice;
                         cx.notify();
                     }))
+                    .children(glyph.map(|glyph| crate::shell::glyph_mark(glyph, 12.0, format!("activity-chip-{}", choice as usize), theme, cx)))
                     .child(choice.label())
-            }));
-        let mut out = vec![chips.into_any_element()];
+                    .child(div().font_family(self.mono.clone()).child(count.to_string())),
+            ))
+        }));
+        let mut out = vec![project_tabs.into_any_element(), chips.into_any_element()];
         let query = if options.show_search {
             out.push(
                 div()
@@ -646,18 +661,33 @@ impl Shell {
         let menu_open = self.activity.menu.as_deref() == Some(thread.key.as_str());
         let open = thread.clone();
         let right = thread.key.clone();
-        // A task's session shows its task's state; a tab's status shows over it while it works or asks.
+        // Its pill: a task's session shows its task's state, a tab's status over it while it
+        // works or asks; the shape, then the word.
         let run = self
             .task_run(&thread.path)
             .filter(|run| run.file.to_string_lossy() == thread.key)
             .filter(|_| !matches!(thread.status, SessionStatus::Working | SessionStatus::NeedsYou));
-        let status = match run {
-            Some(run) => crate::shell::pages::onboarding::probed(
-                format!("activity-glyph-{n}-{}", crate::shell::atoms::glyphs::Glyph::of(&run.state).name()),
-                crate::shell::state_glyph(&run.state, 14.0, format!("activity-{n}"), theme, cx),
-            ),
-            None => crate::shell::status_icon(thread.status, format!("activity-{n}"), cx),
+        let glyph = match run {
+            Some(run) => Some(crate::shell::atoms::glyphs::Glyph::of(&run.state)),
+            None => crate::shell::atoms::glyphs::Glyph::of_status(thread.status),
         };
+        let pill = crate::shell::pages::onboarding::probed(
+            format!("activity-pill-{n}-{}", glyph.map_or("idle", |glyph| glyph.name())),
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(6.0))
+                .h(px(18.0))
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .text_size(px(11.0))
+                .text_color(glyph.map_or(theme.muted_foreground, |glyph| glyph.color(theme)))
+                .children(glyph.map(|glyph| crate::shell::glyph_mark(glyph, 12.0, format!("activity-{n}"), theme, cx)))
+                .child(glyph.map_or("idle", |glyph| glyph.word())),
+        );
         let logo = crate::shell::atoms::logos::agent_mark(&thread.agent_id, &thread.agent, 13.0);
         let title_color = if unread { theme.foreground } else { theme.foreground.opacity(0.85) };
         let first = div()
@@ -666,7 +696,6 @@ impl Shell {
             .items_center()
             .gap(px(6.0))
             .min_w_0()
-            .child(div().flex_none().child(status))
             .child(div().flex_none().child(logo))
             .child(
                 div()
@@ -678,6 +707,7 @@ impl Shell {
                     .text_color(title_color)
                     .child(if compact { format!("{} — {}", thread.title, thread.detail) } else { thread.title.clone() }),
             )
+            .child(pill)
             .when(unread, |this| {
                 this.child(crate::shell::pages::onboarding::probed(
                     format!("activity-unread-{n}"),
@@ -717,13 +747,13 @@ impl Shell {
             .when(!compact, |this| {
                 this.child(
                     div()
-                        .pl(px(37.0))
+                        .pl(px(19.0))
                         .text_xs()
                         .line_clamp(2)
                         .text_color(if unread { theme.foreground } else { theme.muted_foreground })
                         .child(thread.detail.clone()),
                 )
-                .child(div().pl(px(37.0)).truncate().text_xs().text_color(theme.muted_foreground).child(place))
+                .child(div().pl(px(19.0)).truncate().text_xs().text_color(theme.muted_foreground).child(place))
             });
         crate::shell::templates::companies::probed_wide(format!("activity-row-{n}"), row)
     }

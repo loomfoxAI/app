@@ -32,23 +32,25 @@ pub enum Kind {
     Failed,
 }
 
-/// The inbox's filter chips, as Orca's: All, Needs you, Done, Failed.
+/// The inbox's state chips: All, Needs you, Working, Failed, Done.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
     All,
     NeedsYou,
-    Done,
+    Working,
     Failed,
+    Done,
 }
 
 impl Filter {
-    pub const ALL: [Filter; 4] = [Filter::All, Filter::NeedsYou, Filter::Done, Filter::Failed];
+    pub const ALL: [Filter; 5] = [Filter::All, Filter::NeedsYou, Filter::Working, Filter::Failed, Filter::Done];
 
     pub fn label(self) -> &'static str {
         match self {
             Filter::All => "All",
             Filter::NeedsYou => "Needs you",
+            Filter::Working => "Working",
             Filter::Done => "Done",
             Filter::Failed => "Failed",
         }
@@ -59,6 +61,7 @@ impl Filter {
         match self {
             Filter::All => true,
             Filter::NeedsYou => status == SessionStatus::NeedsYou,
+            Filter::Working => status == SessionStatus::Working,
             Filter::Done => matches!(status, SessionStatus::Ready | SessionStatus::Idle),
             Filter::Failed => status == SessionStatus::Failed,
         }
@@ -448,6 +451,7 @@ mod tests {
         assert!(Filter::Failed.shows(SessionStatus::Failed) && !Filter::Failed.shows(SessionStatus::NeedsYou));
         assert!(Filter::NeedsYou.shows(SessionStatus::NeedsYou) && !Filter::NeedsYou.shows(SessionStatus::Working));
         assert!(Filter::All.shows(SessionStatus::Working));
+        assert!(Filter::Working.shows(SessionStatus::Working) && !Filter::Working.shows(SessionStatus::Ready));
         assert_eq!([ago(100, 130), ago(0, 300), ago(0, 7_200), ago(0, 172_800)], ["now", "5m", "2h", "2d"]);
     }
 

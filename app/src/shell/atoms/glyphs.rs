@@ -41,6 +41,46 @@ impl Glyph {
         }
     }
 
+    /// A session's status as a task state's shape (an idle one has none).
+    pub(crate) fn of_status(status: loomfox_agents::SessionStatus) -> Option<Glyph> {
+        use loomfox_agents::SessionStatus;
+        match status {
+            SessionStatus::Working => Some(Glyph::Working),
+            SessionStatus::NeedsYou => Some(Glyph::NeedsYou),
+            SessionStatus::Failed => Some(Glyph::Failed),
+            SessionStatus::Ready => Some(Glyph::Done),
+            SessionStatus::Idle => None,
+        }
+    }
+
+    /// An Activity chip's shape (All has none).
+    pub(crate) fn of_filter(filter: crate::activity::Filter) -> Option<Glyph> {
+        use crate::activity::Filter;
+        match filter {
+            Filter::All => None,
+            Filter::NeedsYou => Some(Glyph::NeedsYou),
+            Filter::Working => Some(Glyph::Working),
+            Filter::Failed => Some(Glyph::Failed),
+            Filter::Done => Some(Glyph::Done),
+        }
+    }
+
+    /// The word a row's pill says beside the shape.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Glyph::Queued => "queued",
+            Glyph::Working => "working",
+            Glyph::Monitoring => "monitoring",
+            Glyph::NoUpdate => "no update",
+            Glyph::AfterRestart => "after restart",
+            Glyph::NeedsYou | Glyph::Stopped => "needs you",
+            Glyph::Interrupted => "interrupted",
+            Glyph::Failed => "failed",
+            Glyph::Review => "in review",
+            Glyph::Done => "done",
+        }
+    }
+
     /// Amber at work, orange waiting on you, red failed, blue in review, cream done, grey quiet.
     pub(crate) fn color(self, theme: &Theme) -> Hsla {
         match self {
