@@ -278,9 +278,9 @@ pub fn kickoff_prompt(company: &str, goal: &str, taken: &[String]) -> String {
     let goal: String = goal.trim().chars().take(1_000).collect();
     let taken = if taken.is_empty() { String::new() } else { format!("\nNames already taken: {}.\n", taken.join(", ")) };
     format!(
-        "You are the CEO of {company}, a new company of AI agents. Its goal:\n<goal>\n{goal}\n</goal>\n{taken}\n\
-         Propose the first team (at most {KICKOFF_MAX} workers, each a first name and a role) and the first tasks \
-         (at most {KICKOFF_MAX}, each one line, small enough for one worker). The user approves each before \
+        "You are the CEO of {company}, a new company of AI bots. Its goal:\n<goal>\n{goal}\n</goal>\n{taken}\n\
+         Propose the first team (at most {KICKOFF_MAX} bots, each a first name and a role) and the first tasks \
+         (at most {KICKOFF_MAX}, each one line, small enough for one bot). The user approves each before \
          anything happens. Reply with JSON only:\n\
          {{\"hires\": [{{\"name\": \"…\", \"role\": \"…\", \"why\": \"one sentence\"}}], \
          \"tasks\": [{{\"title\": \"…\", \"who\": \"a hire's name\", \"why\": \"one sentence\"}}]}}"

@@ -355,8 +355,8 @@ impl Shell {
         let name = self.new_fox.name.read(cx).text().trim().to_string();
         let role = self.new_fox.role.read(cx).text().trim().to_string();
         let brief = self.hire.brief.read(cx).text().to_string();
-        let role = if role.is_empty() { "agent".to_string() } else { role };
-        let prompt = hire::instructions_prompt(if name.is_empty() { "the new agent" } else { &name }, &role, &brief);
+        let role = if role.is_empty() { "team member".to_string() } else { role };
+        let prompt = hire::instructions_prompt(if name.is_empty() { "the new bot" } else { &name }, &role, &brief);
         self.hire_ask("{who} is writing the instructions…".into(), prompt, window, cx, |this, reply, window, cx| {
             let text = reply.trim().to_string();
             if text.is_empty() {

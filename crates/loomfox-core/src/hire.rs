@@ -74,17 +74,17 @@ fn brief_text(brief: &str) -> String {
     brief.trim().chars().take(MAX_BRIEF).collect()
 }
 
-/// The prompt for "Generate worker".
+/// The prompt for "Generate bot".
 pub fn draft_prompt(brief: &str, offer: &Offer) -> String {
     let list = |items: Vec<String>| if items.is_empty() { "(none)".to_string() } else { items.join(", ") };
     let pairs = |items: &[(String, String)]| list(items.iter().map(|(id, name)| format!("{id} ({name})")).collect());
     format!(
-        "You are drafting a new worker (an AI agent with a role) for the company {company}.\n\
+        "You are drafting a new bot (an AI team member with a role) for the company {company}.\n\
          The user described who they need:\n\n<brief>\n{brief}\n</brief>\n\n\
          Reply with one JSON object and nothing else, with these keys:\n\
          - \"name\": a short first name, not one of: {taken}\n\
          - \"role\": the job in two to four words, lower case\n\
-         - \"instructions\": how this worker should work, as Markdown: what it owns, what to check, what to avoid (under 200 words)\n\
+         - \"instructions\": how this bot should work, as Markdown: what it owns, what to check, what to avoid (under 200 words)\n\
          - \"soul\": {soul}\n\
          - \"agent\": one of: {agents}\n\
          - \"skills\": a list chosen only from: {skills}\n\
@@ -102,7 +102,7 @@ pub fn draft_prompt(brief: &str, offer: &Offer) -> String {
 }
 
 /// What a soul covers, as asked of the agent.
-const SOUL_ASK: &str = "who this worker is, as Markdown beginning \"# \" and its name: its temperament, its voice, \
+const SOUL_ASK: &str = "who this bot is, as Markdown beginning \"# \" and its name: its temperament, its voice, \
                         what it cares about, and how it reports to the user (under 120 words, no instructions)";
 
 /// The prompt for Generate in an existing worker's empty Soul section: from its name, role and
@@ -115,7 +115,7 @@ pub fn soul_prompt(name: &str, role: &str, instructions: &str) -> String {
         format!("\nHow it works (its instructions):\n<instructions>\n{instructions}\n</instructions>\n")
     };
     format!(
-        "Write the soul of {name}, a {role} (an AI agent working for a small company): {SOUL_ASK}. \
+        "Write the soul of {name}, a {role} (an AI bot working for a small company): {SOUL_ASK}. \
          Begin with \"# {name}\".\n{instructions}\nReply with the Markdown only."
     )
 }
@@ -141,7 +141,7 @@ pub fn instructions_prompt(name: &str, role: &str, brief: &str) -> String {
     let brief = brief_text(brief);
     let brief = if brief.is_empty() { String::new() } else { format!("\nThe user's brief:\n<brief>\n{brief}\n</brief>\n") };
     format!(
-        "Write the working instructions for {name}, a {role} (an AI agent working for a small company).\n{brief}\n\
+        "Write the working instructions for {name}, a {role} (an AI bot working for a small company).\n{brief}\n\
          Markdown, under 200 words: what it owns, what to check before handing work back, and what to avoid. \
          Reply with the instructions only."
     )
@@ -324,7 +324,7 @@ mod tests {
         assert_eq!(draft.connectors, ["github"]);
         assert_eq!(draft.monthly_usd, Some(20));
         assert_eq!(draft.soul, "# Fern\n\nDry and exact.", "a soul always starts with its name");
-        assert!(draft_prompt("x", &offer()).contains("\"soul\": who this worker is"));
+        assert!(draft_prompt("x", &offer()).contains("\"soul\": who this bot is"));
         assert_eq!(parse_soul("```markdown\n# Fern\nCalm.\n```", "Fern").unwrap(), "# Fern\nCalm.");
         assert_eq!(parse_soul("Calm.", "Fern").unwrap(), "# Fern\n\nCalm.");
         assert!(parse_soul("  ", "Fern").is_err());

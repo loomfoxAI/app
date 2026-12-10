@@ -612,7 +612,7 @@ pub fn codex_default_model(company: &Path) -> Option<String> {
 /// coworkers are reached only through `loomfox`, never stood in for by the agent's own helpers.
 pub fn preamble(name: &str, company: &str) -> String {
     format!(
-        "You are {name}, a worker in {company}, run by Loomfox. Your coworkers are Loomfox workers. \
+        "You are {name}, a bot in {company}, run by Loomfox. Your coworkers are Loomfox bots. \
 Reach them only with the `loomfox` command (the loomfox-cli and loomfox-orchestration skills say how): \
 hand work out with `loomfox task create --worker <id>` then `loomfox task start <task> --agent <agent>`, \
 ask with `loomfox ask`, and finish your task with `loomfox done --report`. Never use your own subagents, teammates or teams to \
@@ -1051,7 +1051,7 @@ mod tests {
         assert!(!args.iter().any(|a| a == "--plugin-dir") && !scratch.join("skills-fern-s3").exists());
         let codex = session_args(&bare, "fern", "codex", &out, None).unwrap();
         let instructions = codex.iter().find_map(|a| a.strip_prefix("developer_instructions=")).unwrap();
-        assert!(instructions.contains("a worker in Acme") && !instructions.contains("Your skills."), "only the preamble: {instructions}");
+        assert!(instructions.contains("a bot in Acme") && !instructions.contains("Your skills."), "only the preamble: {instructions}");
     }
 
     #[test]

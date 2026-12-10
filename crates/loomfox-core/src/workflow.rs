@@ -359,7 +359,7 @@ pub fn draft_prompt(description: &str, files: &str, offer: &Offer) -> String {
     let description: String = description.trim().chars().take(MAX_DESCRIPTION).collect();
     let files = if files.is_empty() { String::new() } else { format!("Files the user attached:\n{files}\n") };
     format!(
-        "You are drafting a workflow (a routine run by AI workers, step by step) for the company {company}.\n\
+        "You are drafting a workflow (a routine run by AI bots, step by step) for the company {company}.\n\
          The user described it:\n\n<description>\n{description}\n</description>\n\n{files}\
          Reply with one JSON object and nothing else, with these keys:\n\
          - \"name\": a short name, a few words\n\

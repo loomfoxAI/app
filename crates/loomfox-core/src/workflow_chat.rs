@@ -141,7 +141,7 @@ pub fn prompt(offer: &Offer, name: &str, turns: &[Turn], draft: Option<&Workflow
         None => "There is no draft yet.\n\n".to_string(),
     };
     format!(
-        "You are {name}, helping the user set up a workflow (a routine run by AI workers, step by step) for the company {company}. \
+        "You are {name}, helping the user set up a workflow (a routine run by AI bots, step by step) for the company {company}. \
          You talk with the user and keep a draft of the workflow up to date as they answer.\n\n\
          The conversation:\n<conversation>\n{talk}\n</conversation>\n\n{current}\
          Reply with one JSON object and nothing else, with these keys:\n\
@@ -254,7 +254,7 @@ pub fn chat_prompt(company: &str, name: &str, turns: &[Turn]) -> String {
     }
     talk.extend(turns.iter().skip(skip).map(|turn| format!("{}: {}", if turn.yours() { "User" } else { name }, turn.text.trim())));
     format!(
-        "You are {name}, a worker in the company {company}, in a direct conversation with the user (who runs the company). \
+        "You are {name}, a bot in the company {company}, in a direct conversation with the user (who runs the company). \
          You have no tools here: you can't run anything, read files or change anything, so answer from what you know and \
          say plainly when something needs a task instead.\n\n\
          The conversation:\n<conversation>\n{}\n</conversation>\n\n\
