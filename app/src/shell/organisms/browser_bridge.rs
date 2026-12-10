@@ -432,7 +432,8 @@ async fn sign_in(
     let mut used = None;
     if rules.ask_each_password {
         let waiting = |n: u32| {
-            format!("Waiting for the user's approval #{n} to fill the saved password on {host}. Run `loomfox browser sign-in` again once it's approved.")
+            let again = account.map(|account| format!(" --as '{account}'")).unwrap_or_default();
+            format!("Waiting for the user's approval #{n} to fill the saved password on {host}. Run `loomfox browser sign-in{again}` again once it's approved.")
         };
         used = ask(request("password", format!("Fill the saved sign-in for {}", saved.username)), &waiting)?;
     }
