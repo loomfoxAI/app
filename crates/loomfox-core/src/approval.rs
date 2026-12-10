@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! +++
-//! kind = "publish"                    # publish, hire, budget or decision
+//! kind = "publish"                    # publish, hire, budget, decision or browser
 //! title = "Publish Episode 15 to YouTube"
 //! summary = "Eight-minute episode, three acts."
 //! on_approval = "Bram uploads it as public and posts the link."
@@ -29,6 +29,14 @@
 //! connectors = ["Google Drive (read)"]
 //! budget_usd = 40
 //! why = "Episodes 16–20 need Japanese and Korean subtitles."
+//!
+//! [browser]                           # kind = "browser" only: a step in the Loomfox browser
+//! fox = "rae"                         # the worker that wants to take it
+//! action = "send"                     # a `browser::ACTIONS` key
+//! host = "kilnsupply.example.com"
+//! url = "https://kilnsupply.example.com/quote"
+//! detail = "Click “Request a quote”"
+//! used = false                        # an approved step, once taken
 //! +++
 //!
 //! Anything else the fox wants you to read, in markdown.
@@ -57,10 +65,12 @@ pub enum Kind {
     Budget,
     #[default]
     Decision,
+    /// A step in the Loomfox browser that a worker's browser rules say to ask about.
+    Browser,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Self::Publish, Self::Hire, Self::Budget, Self::Decision];
+    pub const ALL: [Kind; 5] = [Self::Publish, Self::Hire, Self::Budget, Self::Decision, Self::Browser];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -68,6 +78,7 @@ impl Kind {
             Self::Hire => "hire",
             Self::Budget => "budget",
             Self::Decision => "decision",
+            Self::Browser => "browser",
         }
     }
 
@@ -78,6 +89,7 @@ impl Kind {
             Self::Hire => "Approve hire",
             Self::Budget => "Approve and raise",
             Self::Decision => "Approve",
+            Self::Browser => "Allow",
         }
     }
 
@@ -85,7 +97,7 @@ impl Kind {
         Self::ALL
             .into_iter()
             .find(|kind| kind.as_str() == text)
-            .ok_or_else(|| format!("An approval's kind is publish, hire, budget or decision, not {text}."))
+            .ok_or_else(|| format!("An approval's kind is publish, hire, budget, decision or browser, not {text}."))
     }
 }
 
@@ -145,6 +157,22 @@ pub struct Hire {
     pub budget_usd: Option<f64>,
     #[serde(default)]
     pub why: String,
+}
+
+/// The browser step a browser approval asks about. Approving it lets the worker take that one
+/// step; see `browser::gate`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserStep {
+    pub fox: String,
+    pub action: String,
+    pub host: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub detail: String,
+    /// Approved and taken.
+    #[serde(default)]
+    pub used: bool,
 }
 
 /// A message from an agent held until you approve it: one that reaches past its goal, goes to
@@ -225,6 +253,8 @@ struct Meta {
     /// A workflow run waiting on it: `{workflow}/{run}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    browser: Option<BrowserStep>,
 }
 
 /// An approval, read from its file.
@@ -254,6 +284,7 @@ pub struct Approval {
     pub mail: Option<HeldMail>,
     /// A workflow run waiting on it: `{workflow}/{run}`. Its Request changes is "Send back".
     pub workflow: Option<String>,
+    pub browser: Option<BrowserStep>,
     pub body: String,
     pub file: PathBuf,
 }
@@ -293,6 +324,7 @@ pub struct NewApproval {
     pub mail: Option<HeldMail>,
     /// A workflow run waiting on it: `{workflow}/{run}`. Its Request changes is "Send back".
     pub workflow: Option<String>,
+    pub browser: Option<BrowserStep>,
     pub body: String,
 }
 
@@ -345,6 +377,7 @@ fn from(n: u32, stem: String, meta: Meta, body: String, file: PathBuf) -> Approv
         hire: meta.hire,
         mail: meta.mail,
         workflow: meta.workflow,
+        browser: meta.browser,
         body,
         file,
     }
@@ -402,6 +435,9 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
     if new.kind == Kind::Hire && new.hire.is_none() {
         return Err("A hire approval needs the proposed bot.".into());
     }
+    if new.kind == Kind::Browser && new.browser.is_none() {
+        return Err("A browser approval needs the step it asks about.".into());
+    }
     let dir = dir(company);
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let clean = |text: &str| text.trim().to_string();
@@ -423,6 +459,7 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
         hire: new.hire.clone(),
         mail: new.mail.clone(),
         workflow: some(&new.workflow),
+        browser: new.browser.clone(),
         ..Meta::default()
     };
     let text = render(&meta, &new.body)?;
@@ -501,6 +538,23 @@ pub fn decide(
         meta.decided_at = Some(time::now());
         meta.snoozed_until = None;
     })
+}
+
+/// Marks an approved browser step as taken, so the approval can't be used for another.
+pub fn mark_used(approval: &Approval) -> Result<Approval, String> {
+    let mut taken = false;
+    let marked = update(approval, |meta| {
+        if let (Status::Approved, Some(step)) = (meta.status, meta.browser.as_mut())
+            && !step.used
+        {
+            step.used = true;
+            taken = true;
+        }
+    })?;
+    if !taken {
+        return Err(format!("Approval {} isn't an approved browser step that's still unused.", approval.n));
+    }
+    Ok(marked)
 }
 
 /// Puts the approval aside until `until` (RFC 3339); it comes back by itself then.

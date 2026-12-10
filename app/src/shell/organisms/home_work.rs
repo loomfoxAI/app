@@ -582,6 +582,7 @@ impl Shell {
             (by_kind(Kind::Hire), "hire", "hires"),
             (by_kind(Kind::Publish), "post", "posts"),
             (by_kind(Kind::Decision), "decision", "decisions"),
+            (by_kind(Kind::Browser), "browser step", "browser steps"),
             (by_kind(Kind::Budget) + needs.iter().filter(|need| matches!(need, Need::Budget(_))).count(), "budget", "budgets"),
             (questions, "question", "questions"),
         ]);
