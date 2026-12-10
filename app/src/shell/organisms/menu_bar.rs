@@ -385,6 +385,7 @@ impl Shell {
         })
         .on_action(cx.listener(|this, _: &NewCompany, window, cx| this.open_new_company(window, cx)))
         .on_action(cx.listener(|this, _: &NewGlobe, window, cx| this.open_new_globe(window, cx)))
+        .on_action(cx.listener(|this, _: &FindCompany, window, cx| this.open_company_search(window, cx)))
         .on_action(cx.listener(|this, _: &ShowGlobesInFinder, _, cx| this.show_globes_in_finder(cx)))
         .on_action(cx.listener(|this, action: &SwitchGlobe, window, cx| this.switch_globe_at(action.ix, window, cx)))
         .on_action(cx.listener(|this, action: &OpenRecent, window, cx| this.open_recent(&action.path, window, cx)))

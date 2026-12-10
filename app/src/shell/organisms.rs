@@ -6,6 +6,7 @@ pub(super) mod agent_cards;
 pub(super) mod agent_install;
 pub(crate) mod browser;
 pub(super) mod commands_menu;
+pub(super) mod company_search;
 pub(crate) mod diff_view;
 pub(crate) mod files_panel;
 pub(super) mod globes;

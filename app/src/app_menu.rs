@@ -94,6 +94,14 @@ pub struct SwitchGlobe {
     pub ix: usize,
 }
 
+/// View › Find Company…: the rail's company search.
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = loomfox, no_json)]
+pub struct FindCompany;
+
+/// View › Find Company…. ⌘F and ⇧⌘F are Find's and Find in Files'.
+pub const FIND_COMPANY_KEYS: &str = "alt-cmd-f";
+
 /// File › New Globe…. ⇧⌘N is New Project's already.
 pub const NEW_GLOBE_KEYS: &str = "alt-cmd-n";
 
@@ -181,6 +189,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-/", KeyboardShortcuts, None),
         KeyBinding::new(NEW_GLOBE_KEYS, NewGlobe, None),
+        KeyBinding::new(FIND_COMPANY_KEYS, FindCompany, None),
     ]);
     cx.bind_keys(
         (0..9).filter_map(|ix| switch_globe_keys(ix).map(|keys| KeyBinding::new(keys, SwitchGlobe { ix }, None))),
@@ -273,6 +282,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::submenu(Menu::new("Globes").items(globes).disabled(state.globes.len() < 2)),
             MenuItem::separator(),
             item("Search", Search),
+            item("Find Company…", FindCompany),
             MenuItem::separator(),
             item("Show Sidebar", ToggleSidebar).checked(state.sidebar),
             item("Show Files Panel", ToggleFilesPanel).checked(state.files_panel),
@@ -394,6 +404,7 @@ mod tests {
             "Company › Switch Company › Den Labs",
             "View › Globes › Client work",
             "File › New Globe…",
+            "View › Find Company…",
             "Window › Go to Tab › Tab 2",
             "Window › Go to Tab › Last Tab",
             "Help › Keyboard Shortcuts",
@@ -442,6 +453,7 @@ mod tests {
         assert_eq!(shortcut_text("ctrl-shift-tab"), "⌃⇧⇥");
         assert_eq!(shortcut_text("alt-cmd-h"), "⌥⌘H");
         assert_eq!(shortcut_text(NEW_GLOBE_KEYS), "⌥⌘N");
+        assert_eq!(shortcut_text(FIND_COMPANY_KEYS), "⌥⌘F");
         assert_eq!(switch_globe_keys(0).map(shortcut_text).as_deref(), Some("⌥⌘1"));
         assert_eq!(switch_globe_keys(9), None);
     }

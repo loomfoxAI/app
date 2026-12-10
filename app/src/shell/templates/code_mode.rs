@@ -133,7 +133,16 @@ impl Shell {
             .border_color(theme.border)
             .child(self.globe_button(theme, cx))
             .child(crate::shell::organisms::globes::rail_divider(theme))
-            .children(buttons)
+            .when(!self.companies.is_empty(), |this| this.child(self.company_search_button(theme, cx)))
+            // The tiles scroll when there are more than fit; the search and + stay put.
+            .child(
+                ScrollArea::new("rail-companies")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .scrollbar(false)
+                    .child(div().w_full().flex().flex_col().items_center().gap_2().children(buttons)),
+            )
             .child(
                 Tooltip::new("add-company-tip", "New company").trigger(
                     Button::new("add-company", "")

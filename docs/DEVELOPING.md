@@ -241,7 +241,10 @@ Integration tests run `/bin/sh` and check:
 - **Rail** (64px): the globe switcher at the top, a divider, then one avatar per company of the
   active globe, with a tooltip and a `+` button. With no globes at all, the window says where it
   looked; an empty globe shows the rail and "{globe} has no companies yet." At launch it selects
-  the first company that has a code project. See "Globes" below.
+  the first company that has a code project. Under the switcher, a search button (⌥⌘F, View ›
+  Find Company…) opens a 360px popover that filters the globe's companies by name (any case):
+  ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
+  search button and `+` stay put. See "Globes" below.
 - **Sidebar** (260px): the company name and a "N code projects · N workers" line, then two
   sections.
   - **Workers ⌄** (foldable; sliders for Show idle workers, Sort by status or name, Show budget;
@@ -534,6 +537,7 @@ The format is defined in `crates/loomfox-core/src/agents.rs`.
   Claude Code.
 - ⌘W: close the current tab.
 - ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
+- ⌥⌘F: find a company in the rail.
 - ⌥⌘N: New globe. ⌥⌘1–⌥⌘9: switch to that globe (in folder order). ⇧⌘N is already New project
   and ⌃⌘1–3 switch modes, so globes use ⌥⌘. The bindings are in `app_menu.rs`.
 
@@ -596,7 +600,8 @@ The screenshot run also understands these variables:
   For globes: `globe-button`, `globe-row-N`, `globe-new` and `globe-finder` in the switcher;
   `ng-name`, `ng-hue-N`, `ng-contents-N`, `ng-continue`, `ng-create`, `ng-back`, `ng-cancel`,
   `ng-start-company`, `ng-open-project` and `ng-done` in New globe; `setup-you-hue-N` and
-  `setup-globe-name` in setup's first step. `state` prints `globe=`, `globe_menu=` and
+  `setup-globe-name` in setup's first step; `company-search` and `company-find-row-N` for the
+  rail's company search (`state` prints `company_search=` as `row:"query"`, or `closed`). `state` prints `globe=`, `globe_menu=` and
   `new_globe=` (the step, or None).
 - `LOOMFOX_SCREENSHOT_NEW_GLOBE=<name>` opens New globe with that name typed in.
 
