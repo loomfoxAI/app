@@ -518,14 +518,13 @@ impl Shell {
                         ),
                     )
                 });
-                let mark = item.run.map(|run| {
-                    let tone = run.state.face(now).tone;
-                    let live = tone == Tone::Live;
-                    probed(
-                        format!("home-taskmark-{ix}-{}", if live { "spin" } else { "dot" }),
-                        div().flex_none().child(crate::shell::tone_mark(tone, 10.0, format!("home-task-{ix}"), theme, cx)),
-                    )
-                });
+                // Where it stands as a shape: its session's state, else its status's.
+                let state = item.run.map(|run| run.state.clone()).unwrap_or_else(|| loomfox_core::task_state::derive(item.task.status, &[], 0, now));
+                let glyph = crate::shell::atoms::glyphs::Glyph::of(&state);
+                let mark = Some(probed(
+                    format!("home-taskmark-{ix}-{}", glyph.name()),
+                    crate::shell::glyph_mark(glyph, 14.0, format!("home-task-{ix}"), theme, cx),
+                ));
                 let row = div()
                     .id(("home-taskrow", ix))
                     .w_full()
@@ -988,7 +987,18 @@ impl Shell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(probed(
+                                            format!("home-need-{ix}-glyph-{}", crate::shell::atoms::glyphs::Glyph::of(&run.state).name()),
+                                            crate::shell::state_glyph(&run.state, 14.0, format!("home-need-{ix}"), theme, cx),
+                                        ))
+                                        .child(div().min_w_0().child(head)),
+                                )
                                 .child(div().text_sm().when(!question, |this| this.text_color(theme.muted_foreground)).child(ask))
                                 .children(id.map(|id| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id)))
                                 // A question keeps its buttons at the right; the others put theirs

@@ -528,8 +528,9 @@ impl Shell {
                     let face = run.state.face(now);
                     let live = face.tone == loomfox_core::task_state::Tone::Live;
                     let word = face.badge.map(|badge| badge.word()).unwrap_or(if live { "working" } else { "no update" });
+                    let glyph = crate::shell::atoms::glyphs::Glyph::of(&run.state);
                     list_row(
-                        mark_label(live, crate::shell::tone_color(face.tone, theme), word, format!("profile-run-{n}"), cx),
+                        mark_label(Some(glyph), glyph.color(theme), word, format!("profile-run-{n}"), theme, cx),
                         &format!("{} · {}", run.agent, face.label),
                         &run_line(run, now),
                         theme,

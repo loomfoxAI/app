@@ -107,27 +107,37 @@ pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
     fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
 }
 
-/// The status component: a dot and its word, in the state's color; a working worker's dot is
-/// the spinner. `id` names the spinner.
+/// The status component: a mark and its word, in the state's color. Working and needs you take
+/// the task states' shapes (the spinner, the question); the rest a dot. `id` names the spinner.
 pub(in crate::shell) fn status_label(state: WorkerState, id: impl Into<SharedString>, theme: &Theme, cx: &App) -> AnyElement {
-    mark_label(state == WorkerState::Working, state.color(theme), state.label(), id, cx)
+    use crate::shell::atoms::glyphs::Glyph;
+    let glyph = match state {
+        WorkerState::Working => Some(Glyph::Working),
+        WorkerState::NeedsYou => Some(Glyph::NeedsYou),
+        _ => None,
+    };
+    mark_label(glyph, state.color(theme), state.label(), id, theme, cx)
 }
 
-/// A mark ([`live_mark`](crate::shell::live_mark): the spinner while `live`, else a dot) and a word.
-pub(in crate::shell) fn mark_label(live: bool, color: Hsla, word: &str, id: impl Into<SharedString>, cx: &App) -> AnyElement {
+/// A mark (a task state's [`Glyph`](crate::shell::atoms::glyphs::Glyph), else a dot in `color`)
+/// and a word.
+pub(in crate::shell) fn mark_label(
+    glyph: Option<crate::shell::atoms::glyphs::Glyph>,
+    color: Hsla,
+    word: &str,
+    id: impl Into<SharedString>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
     let id: SharedString = id.into();
-    div()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_xs()
-        .text_color(color)
-        .child(crate::shell::pages::onboarding::probed(
-            format!("mark-{id}-{}", if live { "spin" } else { "dot" }),
-            crate::shell::live_mark(live, color, if live { 10.0 } else { 8.0 }, id.clone(), cx),
-        ))
-        .child(word.to_string())
-        .into_any_element()
+    let mark = match glyph {
+        Some(glyph) => crate::shell::pages::onboarding::probed(
+            format!("mark-{id}-{}", glyph.name()),
+            crate::shell::glyph_mark(glyph, 14.0, id.clone(), theme, cx),
+        ),
+        None => div().flex_none().size(px(6.0)).rounded_full().bg(color).into_any_element(),
+    };
+    div().flex().items_center().gap_1p5().text_xs().text_color(color).child(mark).child(word.to_string()).into_any_element()
 }
 
 /// "$184", or "$0.38" under ten dollars.
@@ -879,6 +889,14 @@ impl Shell {
             .hover(|this| this.bg(theme.accent))
             .child(
                 list_row(fox_badge(&who, portrait.as_ref(), 28.0), &title, &line, theme)
+                    // A session's question shows its state's shape by its button.
+                    .children(match need {
+                        Need::Question(run) => Some(probed(
+                            format!("{place}-glyph-{ix}-{}", crate::shell::atoms::glyphs::Glyph::of(&run.state).name()),
+                            crate::shell::state_glyph(&run.state, 14.0, format!("{place}-need-{ix}"), theme, cx),
+                        )),
+                        _ => None,
+                    })
                     .child(probed(format!("{place}-act-{ix}"), button)),
             )
             .on_click(cx.listener(move |this, _, window, cx| match &open_action {
@@ -931,6 +949,7 @@ impl Shell {
                 &run_line(run, now),
                 theme,
             )
+            .child(crate::shell::state_glyph(&run.state, 14.0, format!("home-run-{ix}"), theme, cx))
             .child(probed(format!("run-stop-{ix}"), stop)),
         )
     }

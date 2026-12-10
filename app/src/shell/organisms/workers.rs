@@ -74,6 +74,8 @@ struct Worker {
     portrait: Option<PathBuf>,
     budget: Option<Budget>,
     status: SessionStatus,
+    /// Its busiest row's task-state shape, shown before how busy it is.
+    glyph: Option<crate::shell::atoms::glyphs::Glyph>,
     /// Something runs in one of its rows.
     active: bool,
     live: String,
@@ -192,6 +194,21 @@ impl Shell {
                         rank(*a_status).cmp(&rank(*b_status)).then_with(|| updated(b).cmp(&updated(a)))
                     });
                 let paused = self.workers.paused.contains(&id);
+                // Its busiest row's shape: a tab at work or asking, else that row's task state.
+                let glyph = lead.and_then(|(row, status)| {
+                    use crate::shell::atoms::glyphs::Glyph;
+                    let tab = |wanted| self.has_tab_status(&row.path, wanted, cx);
+                    match status {
+                        SessionStatus::Working if tab(SessionStatus::Working) => Some(Glyph::Working),
+                        SessionStatus::NeedsYou if tab(SessionStatus::NeedsYou) => Some(Glyph::NeedsYou),
+                        _ => self.task_run(&row.path).map(|run| Glyph::of(&run.state)).or(match status {
+                            SessionStatus::Working => Some(Glyph::Working),
+                            SessionStatus::NeedsYou => Some(Glyph::NeedsYou),
+                            SessionStatus::Failed => Some(Glyph::Failed),
+                            _ => None,
+                        }),
+                    }
+                });
                 let (status, live) = match lead {
                     Some((row, status)) => {
                         let agent = self
@@ -230,6 +247,7 @@ impl Shell {
                     portrait,
                     budget,
                     status,
+                    glyph,
                     active: lead.is_some(),
                     live,
                     doing,
@@ -482,8 +500,8 @@ impl Shell {
                     )
                     .children(budget)
                     .children(summary.map(|line| {
-                        // A worker with an agent at work: the spinner before how busy it is.
-                        let live = !needs && (worker.status == SessionStatus::Working || worker.running > 0);
+                        // Its busiest row's shape before how busy it is.
+                        let glyph = if self.workers.paused.contains(&worker.id) { None } else { worker.glyph };
                         div()
                             .flex_none()
                             .flex()
@@ -492,10 +510,10 @@ impl Shell {
                             .font_family(self.mono.clone())
                             .text_size(px(11.0))
                             .text_color(summary_color)
-                            .when(live, |this| {
+                            .when_some(glyph, |this, glyph| {
                                 this.child(crate::shell::pages::onboarding::probed(
-                                    format!("worker-spin-{}", if you { "you" } else { worker.id.as_str() }),
-                                    crate::shell::live_mark(true, summary_color, 10.0, format!("worker-{ix}"), cx),
+                                    format!("worker-glyph-{}-{}", if you { "you" } else { worker.id.as_str() }, glyph.name()),
+                                    crate::shell::glyph_mark(glyph, 14.0, format!("worker-{ix}"), theme, cx),
                                 ))
                             })
                             .child(line)

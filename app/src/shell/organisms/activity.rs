@@ -646,7 +646,18 @@ impl Shell {
         let menu_open = self.activity.menu.as_deref() == Some(thread.key.as_str());
         let open = thread.clone();
         let right = thread.key.clone();
-        let status = crate::shell::status_icon(thread.status, format!("activity-{n}"), cx);
+        // A task's session shows its task's state; a tab's status shows over it while it works or asks.
+        let run = self
+            .task_run(&thread.path)
+            .filter(|run| run.file.to_string_lossy() == thread.key)
+            .filter(|_| !matches!(thread.status, SessionStatus::Working | SessionStatus::NeedsYou));
+        let status = match run {
+            Some(run) => crate::shell::pages::onboarding::probed(
+                format!("activity-glyph-{n}-{}", crate::shell::atoms::glyphs::Glyph::of(&run.state).name()),
+                crate::shell::state_glyph(&run.state, 14.0, format!("activity-{n}"), theme, cx),
+            ),
+            None => crate::shell::status_icon(thread.status, format!("activity-{n}"), cx),
+        };
         let logo = crate::shell::atoms::logos::agent_mark(&thread.agent_id, &thread.agent, 13.0);
         let title_color = if unread { theme.foreground } else { theme.foreground.opacity(0.85) };
         let first = div()

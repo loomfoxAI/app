@@ -594,10 +594,12 @@ impl Shell {
                                 } else {
                                     theme.muted_foreground
                                 })
-                                .when(state == WorkerState::Working, |this| {
+                                .when(matches!(state, WorkerState::Working | WorkerState::NeedsYou), |this| {
+                                    use crate::shell::atoms::glyphs::Glyph;
+                                    let glyph = if state == WorkerState::Working { Glyph::Working } else { Glyph::NeedsYou };
                                     this.child(probed(
-                                        format!("home-team-spin-{ix}"),
-                                        crate::shell::live_mark(true, brand::working(), 10.0, format!("home-team-{ix}"), cx),
+                                        format!("home-team-glyph-{ix}-{}", glyph.name()),
+                                        crate::shell::glyph_mark(glyph, 14.0, format!("home-team-{ix}"), theme, cx),
                                     ))
                                 })
                                 .child(status),

@@ -256,9 +256,26 @@ impl Shell {
         let path = row.path.clone();
         let selected = self.selected.as_ref() == Some(&path);
         let status = self.worktree_status(&path, cx);
-        // A tab working, or its task's agent monitoring jobs no tab shows: the dot spins.
-        let live = status == SessionStatus::Working
-            || self.task_run(&path).is_some_and(|run| run.state.face(loomfox_core::time::now_secs()).tone == loomfox_core::task_state::Tone::Live);
+        // Its mark: a tab at work or asking says so first, then its task's state, then its
+        // status; a card of no task with nothing on keeps its plain dot.
+        let glyph = {
+            use crate::shell::atoms::glyphs::Glyph;
+            let now = loomfox_core::time::now_secs();
+            match status {
+                SessionStatus::Working if self.has_tab_status(&path, SessionStatus::Working, cx) => Some(Glyph::Working),
+                SessionStatus::NeedsYou if self.has_tab_status(&path, SessionStatus::NeedsYou, cx) => Some(Glyph::NeedsYou),
+                _ => self
+                    .task_run(&path)
+                    .map(|run| Glyph::of(&run.state))
+                    .or_else(|| row.task.as_ref().map(|task| Glyph::of(&loomfox_core::task_state::derive(task.status, &[], 0, now))))
+                    .or(match status {
+                        SessionStatus::Working => Some(Glyph::Working),
+                        SessionStatus::NeedsYou => Some(Glyph::NeedsYou),
+                        SessionStatus::Failed => Some(Glyph::Failed),
+                        _ => None,
+                    }),
+            }
+        };
         let main = row.task.is_none() && row.fox.is_none();
         let detached = company.projects.get(project).is_some_and(|view| view.detached.is_some());
         let name = match (&row.task, &row.fox) {
@@ -293,10 +310,22 @@ impl Shell {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
                 .child({
-                    wide(
-                        format!("card-mark-{project}-{k}-{}", if live { "spin" } else { "dot" }),
-                        crate::shell::live_mark(live, crate::shell::status_color(status), 10.0, format!("card-{project}-{k}"), cx),
-                    )
+                    match glyph {
+                        Some(glyph) => wide(
+                            format!("card-mark-{project}-{k}-{}", glyph.name()),
+                            crate::shell::glyph_mark(glyph, 14.0, format!("card-{project}-{k}"), theme, cx),
+                        ),
+                        None => wide(
+                            format!("card-mark-{project}-{k}-dot"),
+                            div()
+                                .flex_none()
+                                .size(px(14.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(div().size(px(8.0)).rounded_full().bg(crate::shell::status_color(status))),
+                        ),
+                    }
                 })
                 .child(div().flex_shrink(1.0).min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
                 .when(main && !detached, |this| {
@@ -413,7 +442,7 @@ impl Shell {
                                 .pl(px(19.0))
                                 .text_size(px(11.5))
                                 .text_color(crate::shell::tone_color(face.tone, theme))
-                                .child(crate::shell::tone_mark(face.tone, 10.0, format!("card-state-{project}-{k}"), theme, cx))
+                                .child(crate::shell::state_glyph(&run.state, 14.0, format!("card-state-{project}-{k}"), theme, cx))
                                 .child(div().min_w_0().truncate().child(face.label)),
                         )
                     })
