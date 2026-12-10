@@ -202,7 +202,22 @@ fn write_sites(company: &Path, id: &str, sites: &[Site]) -> Result<(), String> {
 /// `text` with a `sites = [` list in `[browser]` that spans several lines cut to its first line,
 /// so writing the new list replaces all of it.
 fn one_line_sites(text: &str) -> String {
-    let brackets = |line: &str| -> i32 { line.chars().map(|c| i32::from(c == '[') - i32::from(c == ']')).sum() };
+    // Brackets outside strings and comments.
+    let brackets = |line: &str| -> i32 {
+        let (mut depth, mut quote) = (0, None);
+        for c in line.chars() {
+            match (quote, c) {
+                (Some(q), _) if c == q => quote = None,
+                (Some(_), _) => {},
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '#') => break,
+                (None, '[') => depth += 1,
+                (None, ']') => depth -= 1,
+                _ => {},
+            }
+        }
+        depth
+    };
     let mut out = Vec::new();
     let (mut in_browser, mut depth) = (false, 0);
     for line in text.lines() {
@@ -337,7 +352,7 @@ mod tests {
         let (_dir, co) = company();
         let path = co.join("foxes/rae/fox.toml");
         let mut text = std::fs::read_to_string(&path).unwrap();
-        text.push_str("\n[browser]\nsites = [\n  { host = \"a.example.com\", access = \"own\" },\n  { host = \"b.example.com\", access = \"ask\" },\n]\nother_sites = \"never\"\n");
+        text.push_str("\n[browser]\nsites = [ # [sic\n  { host = \"a.example.com\", access = \"own\" }, # [old\n  { host = \"b.example.com\", access = \"ask\" },\n]\nother_sites = \"never\"\n");
         std::fs::write(&path, text).unwrap();
         set_site(&co, "rae", "c.example.com", Policy::Never).unwrap();
         let rules = browser(&co, "rae").unwrap();
