@@ -6,4 +6,5 @@ pub(super) mod illustrations;
 pub(crate) mod list_motion;
 pub(crate) mod lights;
 pub(crate) mod logos;
+pub(crate) mod starburst;
 pub(crate) mod waiting;

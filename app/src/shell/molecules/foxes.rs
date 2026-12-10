@@ -92,35 +92,13 @@ fn face(name: &str, portrait: Option<&PathBuf>, size: f32, radius: gpui::Pixels)
         .into_any_element()
 }
 
-/// You (GOD): the picture in the app's folder (`avatar.png`, `.jpg` or `.webp`, no picker yet),
-/// else the warm orb. Never a letter, which could be a worker's.
+/// You (GOD): the picture in the app's folder (`avatar.png`, `.jpg` or `.webp`), else the
+/// starburst in the active globe's hue. Never a letter, which could be a worker's.
 pub(in crate::shell) fn you_avatar(size: f32, _theme: &Theme) -> AnyElement {
-    let radius = px(size * 0.1875);
     if let Some(picture) = you_picture() {
-        return img(picture).flex_none().size(px(size)).rounded(radius).into_any_element();
+        return img(picture).flex_none().size(px(size)).rounded(px(size * 0.1875)).into_any_element();
     }
-    // A radial gradient, as rings from the dark rim in: cream to apricot to brown.
-    const STEPS: usize = 14;
-    let reach = size * std::f32::consts::FRAC_1_SQRT_2;
-    let rings = (0..STEPS).map(|step| {
-        let r = reach * 0.75 * (1.0 - step as f32 / STEPS as f32);
-        div()
-            .absolute()
-            .left(px(size / 2.0 - r))
-            .top(px(size / 2.0 - r))
-            .size(px(2.0 * r))
-            .rounded_full()
-            .bg(orb_color(r / reach))
-    });
-    div()
-        .flex_none()
-        .relative()
-        .overflow_hidden()
-        .size(px(size))
-        .rounded(radius)
-        .bg(orb_color(1.0))
-        .children(rings)
-        .into_any_element()
+    crate::shell::atoms::starburst::starburst(crate::data::active_hue(), size)
 }
 
 /// The picture formats `avatar.{ext}` may have.
@@ -157,27 +135,6 @@ pub(in crate::shell) fn set_you_picture(file: &std::path::Path) -> Result<(), St
     loomfox_core::write_atomic(&path, &portrait.bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     PICTURE.with(|picture| *picture.borrow_mut() = None);
     Ok(())
-}
-
-/// The orb's color at `t` of the way from its center to its corner.
-fn orb_color(t: f32) -> Hsla {
-    let stops = [(0.18, 0xfff5df), (0.40, 0xffc28c), (0.75, 0x3a2a1f)];
-    let rgb = |hex: u32| [(hex >> 16) as f32, ((hex >> 8) & 0xff) as f32, (hex & 0xff) as f32];
-    let mix = |a: u32, b: u32, f: f32| {
-        let (a, b) = (rgb(a), rgb(b));
-        let c: Vec<u32> = (0..3).map(|i| (a[i] + (b[i] - a[i]) * f).round() as u32).collect();
-        gpui::rgb((c[0] << 16) | (c[1] << 8) | c[2]).into()
-    };
-    if t <= stops[0].0 {
-        return gpui::rgb(stops[0].1).into();
-    }
-    for pair in stops.windows(2) {
-        let ((from, a), (to, b)) = (pair[0], pair[1]);
-        if t <= to {
-            return mix(a, b, (t - from) / (to - from));
-        }
-    }
-    gpui::rgb(stops[2].1).into()
 }
 
 /// Names a new worker starts with, so hiring never waits on naming: short and neutral.
