@@ -408,7 +408,7 @@ workers, memories and sign-ins. The window shows one globe at a time.
   `LOOMFOX_TRASH_DIR` is set. The list, the switcher and ⌥⌘1–9 follow at once; an "Always open"
   choice for the removed globe goes back to "last". Below, "When Loomfox opens" has the three
   launch choices, with a menu of globes for Always open. There is no app-menu entry: settings
-  pages have none (only Settings…). The page shows in an empty globe too.
+  pages have none (only Settings…). Settings, this page included, opens in an empty globe too.
   Probes: `settings-tab-globes`, `gs-new`, `gs-row-N`, `gs-rename-N`, `gs-finder-N`, `gs-more-N`
   (its menu's items are `dropdown-item-0` Open, `dropdown-item-2` Move to Trash…),
   `gs-rename-field`, `gs-rename-save`, `gs-rename-cancel`, `gs-trash-confirm`, `gs-trash-cancel`,

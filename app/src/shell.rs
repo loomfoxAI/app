@@ -1503,11 +1503,8 @@ impl Render for Shell {
             self.new_company_page(&theme, window, cx)
         } else if self.mode == MARKET_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
-        } else if self.agent_settings.open
-            && self.companies.is_empty()
-            && self.ws.page == Some(pages::settings_page::SettingsSection::Globes)
-        {
-            // Manage globes… reaches Settings › Globes from an empty globe too.
+        } else if self.agent_settings.open && self.companies.is_empty() {
+            // Settings (Manage globes… among the ways in) opens from an empty globe too.
             self.settings_page(&theme, cx)
         } else if self.companies.is_empty() {
             // The rail stays, so another globe is a click away.
