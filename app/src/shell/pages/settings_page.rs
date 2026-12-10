@@ -28,6 +28,8 @@ const EMOJI: [&str; 24] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(in crate::shell) enum SettingsSection {
     Agents,
+    /// Settings › Globes.
+    Globes,
     Setup,
     /// A project, by its index in the company.
     Project(usize),
@@ -61,6 +63,7 @@ impl Shell {
         self.ws_save_field("instructions", cx);
         self.ws.page = match section {
             SettingsSection::Worker
+            | SettingsSection::Globes
             | SettingsSection::Hire
             | SettingsSection::You
             | SettingsSection::Connectors
@@ -116,6 +119,7 @@ impl Shell {
             },
             SettingsSection::Worker => self.load_worker_settings(window, cx),
             SettingsSection::Storage => self.refresh_storage(cx),
+            SettingsSection::Globes => self.open_globe_settings(cx),
             SettingsSection::Agents
             | SettingsSection::Hire
             | SettingsSection::You
@@ -165,6 +169,7 @@ impl Shell {
                 self.agents_page(theme, cx),
                 theme,
             ),
+            SettingsSection::Globes => self.globes_page(theme, cx),
             SettingsSection::Setup => self.page_frame(
                 "Setup",
                 Some("The loomfox command, the Loomfox skills and the rest of first-run setup.".into()),
@@ -214,6 +219,7 @@ impl Shell {
             .flex()
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
                 match (event.keystroke.key.as_str(), event.keystroke.modifiers.platform) {
+                    ("escape", false) if this.globe_settings.renaming.is_some() => this.cancel_globe_rename(cx),
                     ("escape", false) => this.close_settings(cx),
                     ("enter", true) if this.settings_section() == SettingsSection::Hire => this.create_new_fox(window, cx),
                     ("f", true) => {
@@ -235,7 +241,7 @@ impl Shell {
                         ScrollArea::new("settings-page-scroll")
                             .track_scroll(&self.ws.scroll)
                             .flex_1()
-                            .child(div().w_full().max_w(px(720.0)).px_8().py_6().child(page)),
+                            .child(div().w_full().max_w(px(if section == SettingsSection::Globes { 960.0 } else { 720.0 })).px_8().py_6().child(page)),
                     )
                     .when(section == SettingsSection::Hire, |this| this.child(self.hire_footer(theme, cx))),
             )
@@ -310,6 +316,20 @@ impl Shell {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_settings_section(SettingsSection::Agents, window, cx)
                 })),
+            ));
+        }
+        if shown(&["globes", "globe", "account", "rename", "trash", "launch"]) {
+            loomfox.push(probed(
+                "settings-tab-globes",
+                nav_row(
+                    "settings-tab-globes".into(),
+                    section == SettingsSection::Globes,
+                    crate::shell::atoms::starburst::starburst(crate::data::active_hue(), 16.0),
+                    "Globes".into(),
+                    None,
+                )
+                .child(div().ml_auto().flex_none().text_xs().text_color(theme.muted_foreground).child(self.globes.len().to_string()))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Globes, window, cx))),
             ));
         }
         if shown(&["setup", "command", "skill", "path", "company"]) {

@@ -115,6 +115,7 @@ pub struct Shell {
     /// The globe switcher at the top of the rail.
     globe_menu: organisms::globes::GlobeMenu,
     company_search: organisms::company_search::CompanySearch,
+    globe_settings: pages::globe_settings::GlobeSettings,
     /// New globe, while it is open: a full page in place of the mode.
     new_globe: Option<pages::new_globe::NewGlobeUi>,
     git: HashMap<PathBuf, GitStatus>,
@@ -246,6 +247,12 @@ impl Shell {
                 cx.notify();
             }
         });
+        let globe_rename = cx.new(|cx| TextInput::new(cx).bare().placeholder("Globe name"));
+        let globe_rename_events = cx.subscribe(&globe_rename, |this: &mut Self, _, event: &InputEvent, cx| {
+            if let InputEvent::Submit(_) = event {
+                this.save_globe_rename(cx);
+            }
+        });
         let agent_name = cx.new(|cx| TextInput::new(cx).placeholder("My agent"));
         let agent_command = cx.new(|cx| TextInput::new(cx).placeholder("my-agent"));
         let agent_args = cx.new(|cx| TextInput::new(cx).placeholder("--flag"));
@@ -256,6 +263,7 @@ impl Shell {
             globes,
             globe_menu: Default::default(),
             company_search: organisms::company_search::CompanySearch::new(company_find),
+            globe_settings: pages::globe_settings::GlobeSettings::new(globe_rename),
             new_globe: None,
             git,
             mono,
@@ -316,7 +324,7 @@ impl Shell {
             pruned_once: false,
             seen_sessions: Default::default(),
             _watcher: None,
-            _subscriptions: vec![activation, search_events, company_find_events, file_events],
+            _subscriptions: vec![activation, search_events, company_find_events, globe_rename_events, file_events],
             window_save: None,
             root_focus: cx.focus_handle(),
             refocus: false,
@@ -1290,7 +1298,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             globe={:?} globe_menu={} company_search={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
+             globe={:?} globe_menu={} gs={:?} company_search={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1381,6 +1389,7 @@ impl Shell {
             self.tasks.assign_menu.is_some(),
             data::active_account(),
             self.globe_menu.open,
+            (&self.globe_settings.renaming, &self.globe_settings.trash, self.globes.len()),
             self.company_search.open.then(|| (self.company_search.highlight, self.company_search.input.read(cx).text().to_string())).map_or("closed".to_string(), |(row, query)| format!("{row}:{query:?}")),
             self.new_globe.as_ref().map(|new| new.step),
             self.tasks.assign_confirm.is_some(),
@@ -1494,6 +1503,12 @@ impl Render for Shell {
             self.new_company_page(&theme, window, cx)
         } else if self.mode == MARKET_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
+        } else if self.agent_settings.open
+            && self.companies.is_empty()
+            && self.ws.page == Some(pages::settings_page::SettingsSection::Globes)
+        {
+            // Manage globes… reaches Settings › Globes from an empty globe too.
+            self.settings_page(&theme, cx)
         } else if self.companies.is_empty() {
             // The rail stays, so another globe is a click away.
             let body = match self.active_globe() {

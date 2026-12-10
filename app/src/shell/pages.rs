@@ -7,6 +7,7 @@ pub(super) mod direct;
 pub(super) mod company_home;
 pub(super) mod hire_page;
 pub(super) mod new_company;
+pub(super) mod globe_settings;
 pub(super) mod new_globe;
 pub(super) mod onboarding;
 pub(super) mod org_chart;
