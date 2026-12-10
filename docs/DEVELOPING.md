@@ -1,6 +1,6 @@
 # Loomfox (desktop app)
 
-One desktop app with three modes: **Companies** (Slack-like AI companies of workers), **Code** (an
+One desktop app with three modes: **Companies** (Slack-like AI companies of bots), **Code** (an
 agent development environment, Orca-style) and **Market**. This repository is the skeleton, with
 the Code mode shell first. It is written in Rust with [GPUI](https://www.gpui.rs) and
 [hyuskui](https://ui.hyuskui.com) components.
@@ -23,7 +23,7 @@ app/                    package and binary `loomfox-app`: the GPUI window
     organisms/          parts with their own state: projects, agent cards, task rows (tasks.rs),
                         menus (menu.rs: the + menu and Agent settings), the terminal
                         (terminal_view.rs), diffs, files, viewers
-    molecules/          small shared pieces: a worker's badge and folders (foxes.rs), project
+    molecules/          small shared pieces: a bot's badge and folders (foxes.rs), project
                         tiles, portraits
     atoms/              Loomfox's own smallest pieces: status lights, illustrations, agent logos
     live.rs             changes made outside the app (the CLI, agents) show up live
@@ -85,7 +85,7 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
     shadow each other.
 
-  Both list files only. Reading them is the agent runtime's job.
+  Both list files only. Reading them is the agent's job.
 - `globe_new::create(root, &NewGlobe)` makes `globes/{slug}/` for a new globe: `globe.toml`
   (`name`, `account`, `[avatar] hue`) and `companies/`. `slug(name, taken)` lowercases the name,
   turns anything else into `-`, and adds `-2`, `-3` when taken. What goes inside is `Contents`:
@@ -252,26 +252,26 @@ Integration tests run `/bin/sh` and check:
   Find Company…) opens a 360px popover that filters the globe's companies by name (any case):
   ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
   search button and `+` stay put. See "Globes" below.
-- **Sidebar** (260px): the company name and a "N code projects · N workers" line, then two
+- **Sidebar** (260px): the company name and a "N code projects · N bots" line, then two
   sections.
-  - **Workers ⌄** (foldable; sliders for Show idle workers, Sort by status or name, Show budget;
-    + for New worker): You first, then every worker, each with its portrait, name and role, what it is
+  - **Bots ⌄** (foldable; sliders for Show idle bots, Sort by status or name, Show budget;
+    + for New bot): You first, then every bot, each with its portrait, name and role, what it is
     doing now ("Claude Code · working · Fix the booking calendar…", or "idle" / "no tasks"),
     "Doing N · Review N", the needs-you outline, and a warning at its soft alert (80% by default) of
     its monthly budget (`[budget] monthly_usd` in `fox.toml`, spend from `usage/{yyyy-mm}.jsonl`).
-    You own the tasks with no worker and the
-    project shells. Clicking a worker shows only its tasks under Projects ("Showing ren's
+    You own the tasks with no bot and the
+    project shells. Clicking a bot shows only its tasks under Projects ("Showing ren's
     tasks ×") and opens its latest task; clicking again or × clears it. Its menu (⋯ or
     right-click): New task for it, Edit profile, Skills & memory (its folder in Files), Pause or
     Resume all its agent sessions, Copy id; for You, New task for me and Open a shell. Dropping
-    a task row on a worker assigns the task to it. A new task is yours; hand it over from the
-    task's **Assign to** menu (⋯ on hover, right-click, or its "You" / worker chip): You, then
-    each worker, with a pending hire or a worker without a manager shown disabled and why. A
+    a task row on a bot assigns the task to it. A new task is yours; hand it over from the
+    task's **Assign to** menu (⋯ on hover, right-click, or its "You" / bot chip): You, then
+    each bot, with a pending hire or a bot without a manager shown disabled and why. A
     started task with a running agent asks first; its session keeps running until you stop it.
   - **Projects ⌄**: each code project (a project with `repo/`) has a section:
   - **The header**: the project's name and, muted after it, the main checkout's git summary
     ("↑1 · 2 changed"; nothing when clean). Clicking the name opens or focuses your shell in
-    `repo/` (there is no separate "You" row; Workers › You covers your own shells).
+    `repo/` (there is no separate "You" row; Bots › You covers your own shells).
     Its ⋯ menu: Rename, Reveal in Finder, Open in an editor, Copy path, Move up / down, Allow
     repository hooks… (only for a repository not trusted yet, after a confirm), Hide from
     Sidebar, Remove Project…. Git runs in every project; a repository's own hooks and filters
@@ -292,7 +292,7 @@ Integration tests run `/bin/sh` and check:
     creates its folder (see loomfox-core) and opens a shell in it. If git refuses, its message
     shows under the project.
 
-  Below the projects is **+ New worker**, then PROJECTS. A company without code projects says "No
+  Below the projects is **+ New bot**, then PROJECTS. A company without code projects says "No
   code projects yet". Rows are read again:
   - off the UI thread every 5 seconds,
   - when the window comes to the front,
@@ -317,7 +317,7 @@ Integration tests run `/bin/sh` and check:
   - the agent's message when a tab needs you, and `IDE ▾`.
 
   For You it shows a placeholder avatar, "You · your shell", the project and `main`. No budget
-  meter is drawn for you; workers' budgets are in Companies mode.
+  meter is drawn for you; bots' budgets are in Companies mode.
   Each tab is a **live terminal**:
   - **Tab contents**: a status icon, a shell or agent mark, the fox's avatar (when the tab runs
     as a fox), the title and ×. The title is the program's OSC title, else the program name.
@@ -362,7 +362,7 @@ Integration tests run `/bin/sh` and check:
 ## Globes
 
 A globe is one account on this Mac: `~/loomfox/globes/{account}/` with its own companies,
-workers, memories and sign-ins. The window shows one globe at a time.
+bots, memories and sign-ins. The window shows one globe at a time.
 
 - **The active globe** is `view.globe` in `ui.json` (the folder name). At launch it follows
   `globes.launch` in `ui.json`: `"last"` (the default) opens the saved one, `{"always":
@@ -376,7 +376,7 @@ workers, memories and sign-ins. The window shows one globe at a time.
   selects the first and opens its Home page. Sessions of the other globe keep running; their tabs
   are kept by folder and come back when you switch back.
 - **The switcher** is the GOD's light at the top of the rail. It opens "Globes on this Mac": one
-  row per globe with its light, name, "N companies · M workers" (or "Empty"), its shortcut and a
+  row per globe with its light, name, "N companies · M bots" (or "Empty"), its shortcut and a
   check on the active one; then New globe… (⌥⌘N), Manage globes… (Settings › Globes), Show
   globes in Finder, and the globes folder.
   File has New Globe… and Show Globes in Finder too.
@@ -387,7 +387,7 @@ workers, memories and sign-ins. The window shows one globe at a time.
 - **New globe** fills the window in three steps, with a preview on the right (its row in the
   switcher and its folder on disk):
   1. **Name**: the name and its light. Continue needs a name.
-  2. **Contents**: Nothing yet, Skills and workers from the current globe, or An existing globe
+  2. **Contents**: Nothing yet, Skills and bots from the current globe, or An existing globe
      folder… (a folder picker). Create globe runs `globe_new::create` and switches to it.
   3. **Ready**: Start a company, Open a code project (in an empty globe this makes a company
      named after the globe first), or Later. Skipped linked skills are listed here.
@@ -396,7 +396,7 @@ workers, memories and sign-ins. The window shows one globe at a time.
   Escape stays in the new globe.
 - **Settings › Globes** (`pages/globe_settings.rs`, the nav row after Agents; the page is 960px
   wide, the other pages 720px) has a New globe pill and a table: Globe (light, name, "Open now"
-  on the active one, "N companies · M workers" or "Empty"), Folder (`globes/{account}`), Size
+  on the active one, "N companies · M bots" or "Empty"), Folder (`globes/{account}`), Size
   (`cleanup::dir_size` on a background thread, which doesn't follow links; "…" until it is
   measured; it is measured again each time the page opens) and Last opened ("Today",
   "Yesterday", "N days ago" by local calendar day, or "Never"). Each row has Rename (inline;
@@ -755,7 +755,7 @@ link is never replaced. In this repo: `cargo run -p loomfox -- <command>`.
 ```sh
 loomfox status                                   # folder, company, session host
 loomfox open                                     # opens the app
-loomfox agent-context                            # every command and option, and the workers, as JSON
+loomfox agent-context                            # every command and option, and the bots, as JSON
 loomfox company list | show [ID]
 loomfox project list | show ID
 loomfox project create --name NAME [--kind code|folder] [--init | --clone URL | --path DIR] [--trust-hooks]
@@ -766,7 +766,7 @@ loomfox project remove ID [--trash]              # files stay; --trash only for 
 loomfox worker list | show ID                    # list: status, Doing / Review counts, current task
 loomfox worker create --name NAME [--role R] [--reports-to ID] [--portrait sample:N|PATH]
        [--skill NAME]... [--connector NAME]... [--budget-usd N] [--why TEXT]
-                                                 # from an agent: files a hire approval instead
+                                                 # from a bot: files a hire approval instead
 loomfox worker rename ID --name NAME
 loomfox worker set ID [--reports-to ID|GOD] [--monthly-usd N]   # you only
 loomfox task list [--project P] [--status S] [--worker W]
@@ -774,7 +774,7 @@ loomfox task show N | start N | diff N
 loomfox task create --project P --title T [--body B | --body-file F] [--worker W] [--agent A] [--start]
                                                  # without --worker the task is yours
 loomfox task move N --status todo|doing|review
-loomfox task assign N --worker ID | --you      # hand it to a worker, or take it back
+loomfox task assign N --worker ID | --you      # hand it to a bot, or take it back
 loomfox task merge N [--commit-all]
 loomfox task discard N [--force]
 loomfox agent installed
@@ -794,11 +794,13 @@ loomfox approval request --kind publish|budget|decision --title T [--summary S] 
 loomfox approval list [--all] | show N
 loomfox approval approve N [--note S] | request-changes N --note S | decline N [--note S]
 loomfox approval snooze N [--until TIME]          # deciding is refused inside an agent's session
-loomfox usage [--month 2026-12]                   # API-equivalent dollars per worker, from transcripts
+loomfox usage [--month 2026-12]                   # API-equivalent dollars per bot, from transcripts
 ```
 
-- **Words.** In the app and the CLI the AI agent is a **worker**; foxes are the art (portraits,
-  the brand mark). `loomfox fox …` and `--fox` still work as hidden aliases of `loomfox worker …`
+- **Words.** In the app and the CLI the AI staff member is a **bot**, and the coding tool it runs
+  on (Claude Code, Codex and the like) is an **agent**; foxes are the art (portraits, the brand
+  mark). The command names stay: `loomfox worker …` manages bots, `loomfox agent …` drives agent
+  sessions. `loomfox fox …` and `--fox` still work as hidden aliases of `loomfox worker …`
   and `--worker`. For one version, `--json` output carries `fox` / `fox_name` / `foxes` keys next
   to the new `worker` / `worker_name` / `workers` ones; scripts should move to the new keys. On
   disk nothing changed: `foxes/{id}/fox.toml`, `fox = …` in task files and session records.

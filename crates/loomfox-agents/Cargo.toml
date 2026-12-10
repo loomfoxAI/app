@@ -1,6 +1,6 @@
 [package]
 name = "loomfox-agents"
-description = "Loomfox's agent sessions: which worker runs which coding agent (Claude Code, Codex and others) in which worktree, and the hooks agents report through."
+description = "Loomfox's agent sessions: which bot runs which coding agent (Claude Code, Codex and others) in which worktree, and the hooks agents report through."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

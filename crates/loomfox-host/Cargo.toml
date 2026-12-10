@@ -1,6 +1,6 @@
 [package]
 name = "loomfox-host"
-description = "Loomfox's session host: a background process that keeps your workers' agent terminals running when the app quits or updates."
+description = "Loomfox's session host: a background process that keeps your bots' agent terminals running when the app quits or updates."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "loomfox-core"
-description = "Loomfox's data: companies, workers, projects, tasks, worktrees, skills and memories, as plain folders under ~/loomfox."
+description = "Loomfox's data: companies, bots, projects, tasks, worktrees, skills and memories, as plain folders under ~/loomfox."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
