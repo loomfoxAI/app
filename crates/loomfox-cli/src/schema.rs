@@ -58,6 +58,7 @@ pub fn schema() -> Value {
         "commands": list,
         "environment": {
             "LOOMFOX_ROOT": "The Loomfox folder (default ~/loomfox).",
+            "LOOMFOX_GLOBE": "Work only in this globe: its folder under globes/ or its name. Unset, commands see every globe's companies.",
             "LOOMFOX_HOST_DIR": "The session host's folder (default ~/Library/Application Support/Loomfox).",
             "LOOMFOX_AGENT_PATH": "Folders searched for agent commands before the login shell's PATH (for tests).",
             "LOOMFOX_TRASH_DIR": "Where `project remove --trash` moves folders (default ~/.Trash; for tests).",

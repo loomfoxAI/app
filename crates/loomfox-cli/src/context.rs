@@ -110,12 +110,23 @@ impl Here {
     }
 }
 
-/// Every company in every globe, with its globe.
+/// Every company in every globe, with its globe; only one globe's when `LOOMFOX_GLOBE` names it.
 pub fn companies(root: &Path) -> Vec<Here> {
+    companies_in(root, std::env::var("LOOMFOX_GLOBE").ok().as_deref().filter(|globe| !globe.is_empty()))
+}
+
+/// The companies of the globe `wanted` names (folder or name, ignoring case), or of every globe.
+fn companies_in(root: &Path, wanted: Option<&str>) -> Vec<Here> {
     let Ok(loomfox) = Loomfox::open(root) else { return Vec::new() };
     loomfox
         .globes()
         .into_iter()
+        .filter(|globe| {
+            wanted.is_none_or(|wanted| {
+                globe.path.file_name().is_some_and(|folder| folder.to_string_lossy().eq_ignore_ascii_case(wanted))
+                    || globe.name().eq_ignore_ascii_case(wanted)
+            })
+        })
         .flat_map(|globe| globe.companies().into_iter().map(move |company| Here { company, globe: globe.path.clone() }))
         .collect()
 }
@@ -371,5 +382,29 @@ pub fn setup(command: SetupCommand) -> Result<Out> {
                 json!({ "bin": bin, "link": link, "shell": shell, "on_path": on_path, "skills": skills }),
             ))
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_named_globe_keeps_only_its_companies() {
+        let dir = tempfile::tempdir().unwrap();
+        for (globe, company) in [("client-work", "acme"), ("personal", "kitsune")] {
+            let path = dir.path().join("globes").join(globe).join("companies").join(company);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("company.toml"), format!("name = \"{company}\"\n")).unwrap();
+        }
+        std::fs::write(dir.path().join("globes/personal/globe.toml"), "name = \"Mina's globe\"\n").unwrap();
+        let names = |wanted: Option<&str>| -> Vec<String> {
+            let mut names: Vec<String> =
+                super::companies_in(dir.path(), wanted).into_iter().map(|here| here.company.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(None), ["acme", "kitsune"]);
+        assert_eq!(names(Some("Client-Work")), ["acme"]);
+        assert_eq!(names(Some("mina's globe")), ["kitsune"]);
+        assert!(names(Some("gone")).is_empty());
     }
 }
