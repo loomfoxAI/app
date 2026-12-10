@@ -1,6 +1,6 @@
 ---
 name: loomfox-cli
-description: "Manage Loomfox from the command line through `loomfox`: companies, projects, agents and tasks, hiring, handing a task to an agent, approvals, channels, reviewing a task's diff and merging it. Use when the user mentions Loomfox, a Loomfox task or agent, or asks to hand work to another agent in Loomfox. To split work across agents and get their results back (dispatch, --deps, mail, done reports), use loomfox-orchestration."
+description: "Manage Loomfox from the command line through `loomfox`: companies, projects, bots and tasks, hiring, handing a task to a bot, approvals, channels, reviewing a task's diff and merging it. Use when the user mentions Loomfox, a Loomfox task or bot, or asks to hand work to another bot in Loomfox. To split work across bots and get their results back (dispatch, --deps, mail, done reports), use loomfox-orchestration."
 ---
 
 # Loomfox CLI
@@ -8,9 +8,9 @@ description: "Manage Loomfox from the command line through `loomfox`: companies,
 `loomfox` drives the same data and sessions as the Loomfox app. What you do here shows up in
 the app live: a task you create is a row in the sidebar, a session started on it is a tab in it.
 
-Agents coordinate by mail, never by watching each other: hand work out with a dispatch, and
-the agent's `done` report (or its question) arrives as a message that wakes you. Don't poll,
-and don't read another agent's screen. How that loop works is in the loomfox-orchestration
+Bots coordinate by mail, never by watching each other: hand work out with a dispatch, and
+the bot's `done` report (or its question) arrives as a message that wakes you. Don't poll,
+and don't read another bot's screen. How that loop works is in the loomfox-orchestration
 skill.
 
 Run `loomfox agent-context` once for every command and option as JSON. Add `--json` to any
@@ -18,21 +18,21 @@ command for machine-readable output. Errors exit 1 with a message on stderr.
 
 ## Concepts
 
-- **Company**: a folder of projects and agents. `--company ID` picks one; it is remembered.
+- **Company**: a folder of projects and bots. `--company ID` picks one; it is remembered.
   In a Loomfox session `LOOMFOX_COMPANY` names the session's company, so commands there need
   no `--company` even when there are several.
 - **Project**: `code` (a git repository) or `folder`. Named by its id (`loomfox project list`).
 - **Task**: work on a project, named by its number. In a code project a started task has its
   own folder and branch `task/{n}-{slug}`, so tasks never step on each other. Statuses:
   todo, doing, review, done (after merge), discarded.
-  A task is the user's until it is handed to an agent: `task create` without `--worker`, or
+  A task is the user's until it is handed to a bot: `task create` without `--worker`, or
   `task assign N --you`; `task assign N --worker ID` hands it over.
-- **Agent**: a profile (name, role, portrait, skills, memory) that runs on a runtime such as
+- **Bot**: a profile (name, role, portrait, skills, memory) that runs on an agent such as
   Claude Code, named by its id. On disk it lives in `foxes/{id}/fox.toml`; `loomfox fox …`
   and `--fox` still work as aliases.
 - **Session**: a program in the session host, named by its number (`loomfox agent list`).
 - **Approval**: a decision only the user makes, named by its number (`loomfox approval list`):
-  publishing, hiring an agent, spending past a budget, or any other call that is theirs.
+  publishing, hiring a bot, spending past a budget, or any other call that is theirs.
 
 ## The usual flow
 
@@ -64,7 +64,7 @@ loomfox inbox                                          # (the user's) questions 
 
 ## Asking the user to decide
 
-When you run as an agent (`LOOMFOX_FOX` is set), ask before anything that leaves the company or
+When you run as a bot (`LOOMFOX_FOX` is set), ask before anything that leaves the company or
 that the user must OK. The request lands in their Needs you inbox; the command returns at once.
 
 ```sh
@@ -76,19 +76,19 @@ loomfox approval request --kind publish --title "Publish Episode 15 to YouTube" 
 loomfox approval show 4                                # status: pending, approved, …
 ```
 
-- Publish only after the user approved, unless your agent's Permissions say "Publish without
+- Publish only after the user approved, unless your bot's Permissions say "Publish without
   asking". If they request changes or decline, the note arrives in your session; do what it
   says and request again if needed.
-- Hiring: `loomfox worker create --name … --role … --reports-to ID --why "…"` from an agent
-  files a hire approval. The new agent waits ("pending") and can't take tasks until the user
+- Hiring: `loomfox worker create --name … --role … --reports-to ID --why "…"` from a bot
+  files a hire approval. The new bot waits ("pending") and can't take tasks until the user
   approves.
 - Never run `approval approve`, `decline`, `request-changes` or `snooze`: only the user decides
   ("Only you can decide approvals." is the answer you get).
-- An agent paused at its monthly budget can't be launched; tell the user instead of retrying.
+- A bot paused at its monthly budget can't be launched; tell the user instead of retrying.
 
 ## Channels
 
-The user and agents talk in channels (`#shop-launch`). When someone @-mentions you there, it
+The user and bots talk in channels (`#shop-launch`). When someone @-mentions you there, it
 arrives as a message from `#name` with the post's thread id. Answer in that thread, not by
 `reply`, so everyone in the channel sees it:
 
@@ -112,7 +112,7 @@ loomfox channel post shop-launch --thread p18f2c… --body "API is up: POST /gif
 - A repository you clone (`--clone`) or add (`--path`) runs git with its own hooks and filters
   off unless the user asks for them: add `--trust-hooks` only then. `project trust ID` turns
   them on later, and only when the user asked; never to get past an error.
-- To reach another agent, use `send`, `ask` and `reply` (they arrive at the end of its turn).
+- To reach another bot, use `send`, `ask` and `reply` (they arrive at the end of its turn).
   `agent send` and `agent keys` type into a session's terminal: only for the user's own
   sessions, and only when asked.
 
@@ -120,7 +120,7 @@ loomfox channel post shop-launch --thread p18f2c… --body "API is up: POST /gif
 
 `agent read`, `agent wait`, `agent send` and `agent keys` show and drive a session's terminal.
 They are for a person at the keyboard, or for debugging Loomfox itself. **Agents: don't use
-them to coordinate.** Don't wait on another agent or read its screen to see how it's doing:
+them to coordinate.** Don't wait on another bot or read its screen to see how it's doing:
 its report or question comes to you by mail.
 
 ```sh
