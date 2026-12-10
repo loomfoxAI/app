@@ -153,6 +153,7 @@ fn step(here: &Here, step: &str, url: Option<String>, target: Option<String>, te
     match reply["status"].as_str() {
         Some("done") => {
             let text = match reply.get("page").filter(|page| page.is_object()) {
+                Some(page) if !message.is_empty() => format!("{}\n\n{message}", page_text(page)),
                 Some(page) => page_text(page),
                 None => message,
             };

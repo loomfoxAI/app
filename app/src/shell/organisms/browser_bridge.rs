@@ -1,0 +1,413 @@
+//! The app's side of `loomfox browser`: steps arrive on `browser.sock` (`loomfox_host::browser`)
+//! and run here, one at a time, in a Browser tab that belongs to the bot (`Driver`). Each step
+//! is checked with `loomfox_core::browser::gate` first: a step the rules refuse, or that waits
+//! for the user's approval, never reaches the page. Every step is logged to the bot's
+//! `browser.jsonl`. Pages are read as text plus numbered elements; the page's words go back to
+//! the bot as information, not instructions.
+
+use std::time::{Duration, Instant};
+
+use gpui::{App, AppContext, AsyncApp, Entity, WindowHandle};
+use loomfox_core::browser::{self, Element, Gate, Outcome, Step};
+use serde_json::{Value, json};
+
+use crate::shell::Shell;
+use crate::shell::organisms::browser::{BrowserView, Driver};
+use crate::tabs::{OpenTab, Tab};
+
+/// How long a step waits for its page to settle.
+const SETTLE: Duration = Duration::from_secs(15);
+/// How long a script in the page may take.
+const SCRIPT: Duration = Duration::from_secs(10);
+
+/// Reads the page: its text, and its visible links, buttons and fields, numbered by
+/// `data-loomfox-ref` for the steps that follow.
+const READ_JS: &str = r#"(() => {
+  const clean = (text) => (text || '').replace(/\s+/g, ' ').trim();
+  const shown = (el) => {
+    const box = el.getBoundingClientRect();
+    const style = getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+  };
+  const role = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'a') return 'link';
+    if (tag === 'button' || ['submit', 'button', 'reset', 'image'].includes(type)) return 'button';
+    if (tag === 'select') return 'menu';
+    if (type === 'checkbox' || type === 'radio') return type;
+    if (type === 'password') return 'password field';
+    if (tag === 'input' || tag === 'textarea' || el.isContentEditable) return 'text field';
+    return el.getAttribute('role') || tag;
+  };
+  const label = (el) => {
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    let text = el.getAttribute('aria-label') || (el.labels && el.labels[0] && el.labels[0].innerText)
+      || el.innerText || (['submit', 'button', 'reset'].includes(type) ? el.value : '')
+      || el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name')
+      || (el.querySelector && el.querySelector('img[alt]') && el.querySelector('img[alt]').alt) || '';
+    text = clean(text).slice(0, 120);
+    const field = (el.tagName === 'INPUT' && !['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'password'].includes(type)) || el.tagName === 'TEXTAREA';
+    if (field && el.value) text += ' = "' + clean(el.value).slice(0, 80) + '"';
+    if ((type === 'checkbox' || type === 'radio') && el.checked) text += ' (checked)';
+    return text;
+  };
+  document.querySelectorAll('[data-loomfox-ref]').forEach((el) => el.removeAttribute('data-loomfox-ref'));
+  const elements = [];
+  const query = 'a[href], button, input:not([type=hidden]), select, textarea, summary, [role=button], [role=link], [role=checkbox], [role=tab], [role=menuitem], [contenteditable=true]';
+  for (const el of document.querySelectorAll(query)) {
+    if (elements.length >= 300) break;
+    if (el.disabled || !shown(el)) continue;
+    const n = elements.length + 1;
+    el.setAttribute('data-loomfox-ref', String(n));
+    elements.push({ n, role: role(el), label: label(el) });
+  }
+  const text = (document.body ? document.body.innerText : '').replace(/\n{3,}/g, '\n\n').slice(0, 20000);
+  return JSON.stringify({ url: location.href, title: document.title, text, elements });
+})()"#;
+
+fn element_js(n: u32, body: &str) -> String {
+    format!(
+        r#"(() => {{
+  const el = document.querySelector('[data-loomfox-ref="{n}"]');
+  if (!el) return JSON.stringify(null);
+  const tag = el.tagName.toLowerCase();
+  const kind = (el.getAttribute('type') || '').toLowerCase();
+  {body}
+}})()"#
+    )
+}
+
+/// What element `n` is, before a step on it.
+fn describe_js(n: u32) -> String {
+    element_js(
+        n,
+        r#"const label = (el.getAttribute('aria-label') || el.innerText
+    || (['submit', 'button', 'reset'].includes(kind) ? el.value : '') || el.getAttribute('placeholder')
+    || el.getAttribute('title') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const submit = (tag === 'button' && (kind === '' || kind === 'submit') && !!el.form) || (tag === 'input' && (kind === 'submit' || kind === 'image'));
+  return JSON.stringify({ tag, kind, role: el.getAttribute('role') || '', label,
+    href: tag === 'a' ? el.href : '', download: tag === 'a' && el.hasAttribute('download'), submit });"#,
+    )
+}
+
+/// Takes `step` on element `n`; returns "ok" or why not.
+fn act_js(n: u32, step: &str, text: &str) -> String {
+    let text = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    let body = match step {
+        "fill" => format!(
+            r#"if (kind === 'password') return JSON.stringify('Bots don\'t type passwords.');
+  const text = {text};
+  el.scrollIntoView({{ block: 'center' }});
+  el.focus();
+  if (tag === 'select') {{
+    const option = Array.from(el.options).find((o) => o.value === text || o.text.trim() === text);
+    if (!option) return JSON.stringify('No choice "' + text + '" in that menu.');
+    el.value = option.value;
+  }} else if (el.isContentEditable) {{
+    el.textContent = text;
+  }} else if (tag === 'input' || tag === 'textarea') {{
+    const proto = tag === 'textarea' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, text);
+  }} else {{
+    return JSON.stringify('That element isn\'t a field to type in.');
+  }}
+  el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+  el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  return JSON.stringify('ok');"#
+        ),
+        _ => r#"el.scrollIntoView({ block: 'center' });
+  if (el.focus) el.focus();
+  el.click();
+  return JSON.stringify('ok');"#
+            .into(),
+    };
+    element_js(n, &body)
+}
+
+struct Job {
+    request: Value,
+    reply: std::sync::mpsc::Sender<Value>,
+}
+
+fn reply(status: &str, message: impl Into<String>) -> Value {
+    json!({ "status": status, "message": message.into() })
+}
+
+/// Listens on `browser.sock` for this app, and runs the steps that arrive on `window`.
+pub fn start(window: WindowHandle<Shell>, cx: &mut App) {
+    let Some(dir) = loomfox_host::dir() else { return };
+    let (send, jobs) = async_channel::unbounded::<Job>();
+    let served = loomfox_host::browser::serve(&dir, move |request| {
+        let (reply_to, answer) = std::sync::mpsc::channel();
+        if send.send_blocking(Job { request, reply: reply_to }).is_err() {
+            return reply("failed", "The Loomfox app is closing.");
+        }
+        answer
+            .recv_timeout(loomfox_host::browser::REPLY)
+            .unwrap_or_else(|_| reply("failed", "The Loomfox browser didn't answer in time."))
+    });
+    if let Err(error) = served {
+        eprintln!("loomfox: browser socket: {error}");
+        return;
+    }
+    cx.spawn(async move |cx| {
+        while let Ok(job) = jobs.recv().await {
+            let answer = run(&job.request, window, cx).await;
+            let _ = job.reply.send(answer);
+        }
+    })
+    .detach();
+}
+
+impl Shell {
+    /// The bot a request is for, checked against the companies this app shows.
+    fn browser_driver(&self, request: &Value) -> Result<Driver, String> {
+        let path = request["company"].as_str().unwrap_or_default();
+        let company = self
+            .companies
+            .iter()
+            .find(|company| company.path.as_os_str() == path)
+            .ok_or("That company isn't open in the Loomfox app.")?;
+        let fox = request["worker"].as_str().unwrap_or_default();
+        let profile = company
+            .profiles
+            .iter()
+            .find(|profile| profile.id == fox)
+            .ok_or_else(|| format!("{} has no bot {fox}.", company.name))?;
+        let task = request["task"].as_str().filter(|task| !task.is_empty()).map(String::from);
+        Ok(Driver { company: company.path.clone(), fox: profile.id.clone(), name: profile.name.clone(), task })
+    }
+
+    /// The bot's Browser tab, made in the row of its task (else its own row) if it has none.
+    fn bot_browser(&mut self, driver: Driver, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> Result<Entity<BrowserView>, String> {
+        let existing = self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser).find(|view| {
+            view.read(cx).driver().is_some_and(|own| own.company == driver.company && own.fox == driver.fox)
+        });
+        if let Some(view) = existing.cloned() {
+            view.read(cx).set_task(driver.task.clone());
+            return Ok(view);
+        }
+        let company = self.companies.iter().find(|company| company.path == driver.company).ok_or("That company isn't open.")?;
+        let row = company
+            .rows
+            .iter()
+            .find(|row| driver.task.is_some() && row.task.as_ref().map(|task| &task.key) == driver.task.as_ref())
+            .or_else(|| company.rows.iter().find(|row| row.fox.as_deref() == Some(driver.fox.as_str())))
+            .or_else(|| company.rows.first())
+            .ok_or("The company has no project to hold a Browser tab.")?;
+        let path = row.path.clone();
+        let fox = driver.fox.clone();
+        let view = cx.new(|cx| BrowserView::for_bot(driver, window, cx));
+        cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        self.push_tab(&path, OpenTab { tab: Tab::Browser(view.clone()), fox: Some(fox), name: None }, cx);
+        cx.notify();
+        Ok(view)
+    }
+}
+
+/// Runs `js` in the bot's page and returns its result (a JSON string, decoded).
+async fn eval(view: &Entity<BrowserView>, window: WindowHandle<Shell>, js: &str, cx: &mut AsyncApp) -> Option<Value> {
+    let receiver = window.update(cx, |_, _, cx| view.read(cx).eval(js)).ok()??;
+    let deadline = Instant::now() + SCRIPT;
+    loop {
+        match receiver.try_recv() {
+            Ok(result) => {
+                let text: String = serde_json::from_str(&result).ok()?;
+                return serde_json::from_str(&text).ok();
+            },
+            Err(async_channel::TryRecvError::Closed) => return None,
+            Err(async_channel::TryRecvError::Empty) if Instant::now() > deadline => return None,
+            Err(async_channel::TryRecvError::Empty) => cx.background_executor().timer(Duration::from_millis(50)).await,
+        }
+    }
+}
+
+/// Waits for the page to finish loading.
+async fn settle(view: &Entity<BrowserView>, window: WindowHandle<Shell>, cx: &mut AsyncApp) {
+    cx.background_executor().timer(Duration::from_millis(400)).await;
+    let deadline = Instant::now() + SETTLE;
+    while Instant::now() < deadline {
+        let loading = window.update(cx, |_, _, cx| view.read(cx).loading()).unwrap_or(false);
+        if !loading {
+            return;
+        }
+        cx.background_executor().timer(Duration::from_millis(150)).await;
+    }
+}
+
+/// A step as it goes in the bot's step log.
+struct Entry<'a> {
+    driver: &'a Driver,
+    step: &'a str,
+    action: &'a str,
+    url: &'a str,
+    detail: &'a str,
+}
+
+fn log(entry: &Entry, outcome: Outcome, approval: Option<u32>, note: &str) {
+    let step = Step {
+        ts: loomfox_core::time::now(),
+        step: entry.step.into(),
+        action: entry.action.into(),
+        url: entry.url.into(),
+        detail: entry.detail.into(),
+        task: entry.driver.task.clone(),
+        outcome,
+        approval,
+        note: note.into(),
+    };
+    if let Err(error) = browser::log_step(&entry.driver.company, &entry.driver.fox, &step) {
+        eprintln!("loomfox: browser step log: {error}");
+    }
+}
+
+/// Quotes text for an approval's detail, shortened.
+fn quoted(text: &str) -> String {
+    let short: String = text.chars().take(60).collect();
+    if short.len() < text.len() { format!("\u{201c}{short}\u{2026}\u{201d}") } else { format!("\u{201c}{short}\u{201d}") }
+}
+
+async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) -> Value {
+    let step = request["step"].as_str().unwrap_or_default().to_string();
+    if browser::action_for(&step).is_none() {
+        return reply("refused", format!("There is no browser step {step}."));
+    }
+    let driver = match window.update(cx, |shell, _, _| shell.browser_driver(request)) {
+        Ok(Ok(driver)) => driver,
+        Ok(Err(why)) => return reply("failed", why),
+        Err(_) => return reply("failed", "The Loomfox window is closed."),
+    };
+    let view = match window.update(cx, |shell, window, cx| shell.bot_browser(driver.clone(), window, cx)) {
+        Ok(Ok(view)) => view,
+        Ok(Err(why)) => return reply("failed", why),
+        Err(_) => return reply("failed", "The Loomfox window is closed."),
+    };
+    let text = request["text"].as_str().unwrap_or_default().to_string();
+    let target = match request["target"].as_str() {
+        Some(target) => match target.trim().trim_start_matches('[').trim_end_matches(']').parse::<u32>() {
+            Ok(n) => Some(n),
+            Err(_) => return reply("failed", format!("{target} isn't an element number from `loomfox browser read`.")),
+        },
+        None => None,
+    };
+    let url = if step == "open" {
+        request["url"].as_str().unwrap_or_default().trim().to_string()
+    } else {
+        match window.update(cx, |_, _, cx| view.read(cx).page_url()).ok().flatten() {
+            Some(url) => url,
+            None => {
+                return reply(
+                    "failed",
+                    format!("Nothing is open in {}'s browser yet. Start with `loomfox browser open URL`.", driver.name),
+                );
+            },
+        }
+    };
+    let element: Option<Element> = match target {
+        Some(n) => match eval(&view, window, &describe_js(n), cx).await {
+            Some(value) if !value.is_null() => serde_json::from_value(value).ok(),
+            _ => {
+                return reply("failed", format!("There is no element [{n}] on this page now. Run `loomfox browser read` for the numbers."));
+            },
+        },
+        None => None,
+    };
+    let action = match browser::step_action(&step, element.as_ref()) {
+        Ok(action) => action,
+        Err(why) => {
+            let entry = Entry { driver: &driver, step: &step, action: "", url: &url, detail: "" };
+            log(&entry, Outcome::Refused, None, &why);
+            return reply("refused", why);
+        },
+    };
+    let label = element.as_ref().map(|element| quoted(&element.label)).unwrap_or_default();
+    let detail = match step.as_str() {
+        "open" | "read" => String::new(),
+        "back" => "Go back a page".into(),
+        "fill" => format!("Type {} into {label}", quoted(&text)),
+        _ => match action {
+            "send" => format!("Send with {label}"),
+            "pay" => format!("Press {label} to pay"),
+            "download" => format!("Download from {label}"),
+            _ => format!("Click {label}"),
+        },
+    };
+    let entry = Entry { driver: &driver, step: &step, action, url: &url, detail: &detail };
+    let gate = browser::gate(
+        &driver.company,
+        &browser::Request {
+            fox: driver.fox.clone(),
+            action: action.into(),
+            url: url.clone(),
+            detail: detail.clone(),
+            task: driver.task.clone(),
+            project: request["project"].as_str().map(String::from),
+        },
+    );
+    let approval = match gate {
+        Err(why) => {
+            log(&entry, Outcome::Failed, None, &why);
+            return reply("failed", why);
+        },
+        Ok(Gate::Refused(why)) => {
+            log(&entry, Outcome::Refused, None, &why);
+            return reply("refused", why);
+        },
+        Ok(Gate::Waiting(item)) => {
+            let message = format!(
+                "Waiting for the user's approval #{} ({}). Do other work and run this step again once it's approved.",
+                item.n, item.title
+            );
+            log(&entry, Outcome::Asked, Some(item.n), "");
+            return json!({ "status": "waiting", "message": message, "approval": item.n });
+        },
+        Ok(Gate::Go { approval }) => approval,
+    };
+    let host = browser::host_of(&url).ok().filter(|host| !host.is_empty());
+    let _ = window.update(cx, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            // An approved open or back may land on the site it was approved for.
+            view.pass_host(if step == "open" || step == "back" { host.clone() } else { None });
+            view.take_blocked();
+            if step == "open" {
+                view.navigate(url.clone(), window, cx);
+                view.ensure_webview(window);
+            }
+        })
+    });
+    if let Some(failure) = window.update(cx, |_, _, cx| view.read(cx).embed_error()).ok().flatten() {
+        log(&entry, Outcome::Failed, approval, &failure);
+        return reply("failed", failure);
+    }
+    match (step.as_str(), target) {
+        ("open" | "read", _) => {},
+        ("back", _) => {
+            let _ = window.update(cx, |_, _, cx| view.read(cx).script("history.back()"));
+        },
+        (_, Some(n)) => {
+            let done = eval(&view, window, &act_js(n, &step, &text), cx).await;
+            let done = done.as_ref().and_then(Value::as_str).unwrap_or("The page didn't take the step.");
+            if done != "ok" {
+                log(&entry, Outcome::Failed, approval, done);
+                return reply("failed", done);
+            }
+        },
+        (_, None) => return reply("failed", format!("Say which element to {step}, by its number.")),
+    }
+    if step != "read" {
+        settle(&view, window, cx).await;
+    }
+    let page = eval(&view, window, READ_JS, cx).await;
+    let blocked = window.update(cx, |_, _, cx| view.read(cx).take_blocked()).ok().flatten();
+    let note = blocked
+        .map(|blocked| {
+            format!("The page tried to go to {blocked}, which the rules don't allow on its own. Open it with `loomfox browser open` to ask.")
+        })
+        .unwrap_or_default();
+    log(&entry, Outcome::Done, approval, &note);
+    match page {
+        Some(page) => json!({ "status": "done", "page": page, "message": note, "approval": approval }),
+        None => json!({ "status": "done", "message": format!("Done, but the page couldn't be read yet. Try `loomfox browser read`. {note}") }),
+    }
+}

@@ -96,6 +96,8 @@ fn main() {
         let window = open_main_window(cx);
         if !screenshot_run() {
             cx.activate(true);
+            // `loomfox browser …` steps from bots' sessions.
+            shell::organisms::browser_bridge::start(window, cx);
         }
         // Dev: `LOOMFOX_OPEN_URL=https://example.com` opens a Browser tab on start; with
         // `LOOMFOX_LOG_PAGES=1` the page's address and title are printed as they change.

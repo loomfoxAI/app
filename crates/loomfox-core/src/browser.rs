@@ -236,6 +236,104 @@ fn decided_since(item: &Approval, since: u64) -> bool {
 /// opens a site that asks first for that task for [`GRANT_SECS`]. Without one it files an
 /// approval (or points at the one already waiting); a step you declined in the last
 /// [`GRANT_SECS`] is refused rather than asked again. Nothing here approves anything.
+/// The browser approvals for `fox`'s steps on `host` for `task`.
+fn browser_approvals(company: &Path, fox: &str, task: Option<&str>, host: &str) -> Vec<(Approval, BrowserStep)> {
+    approval::list(company)
+        .into_iter()
+        .filter(|item| item.kind == Kind::Browser && item.task.as_deref() == task)
+        .filter_map(|item| {
+            let step = item.browser.clone()?;
+            (step.fox == fox && step.host == host).then_some((item, step))
+        })
+        .collect()
+}
+
+/// Whether an approval decided since `since` opened the site.
+fn site_granted(mine: &[(Approval, BrowserStep)], since: u64) -> bool {
+    mine.iter().any(|(item, _)| item.status == Status::Approved && decided_since(item, since))
+}
+
+/// Whether a page in `fox`'s browser may go to `url` on its own (a link, a redirect, a form's
+/// answer) for `task`: in-page content (`about:`, `data:`, `blob:`) always may, and a web page
+/// when the site is allowed or an approval opened it, and reading pages doesn't ask. Asks for
+/// nothing: a page that may not go there stays where it is, and the bot opens the address
+/// itself to ask.
+pub fn may_go(company: &Path, fox: &str, task: Option<&str>, url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if ["about:", "data:", "blob:"].iter().any(|scheme| lower.starts_with(scheme)) {
+        return true;
+    }
+    let (Ok(rules), Ok(host)) = (browser(company, fox), host_of(url)) else { return false };
+    match rules.check(&host, "read") {
+        Verdict::Go => true,
+        Verdict::Refuse(_) | Verdict::Ask { action: true, .. } => false,
+        Verdict::Ask { .. } => {
+            let since = time::now_secs().saturating_sub(GRANT_SECS);
+            site_granted(&browser_approvals(company, fox, task, &host), since)
+        },
+    }
+}
+
+/// An element of a page, as the browser describes it before a step on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct Element {
+    /// Lowercase tag name: `a`, `button`, `input`…
+    pub tag: String,
+    /// An input's or button's `type`, lowercase.
+    pub kind: String,
+    pub role: String,
+    pub label: String,
+    pub href: String,
+    /// A link with a `download` attribute.
+    pub download: bool,
+    /// A button that sends its form.
+    pub submit: bool,
+}
+
+const PAY_WORDS: &[&str] =
+    &["pay", "buy", "purchase", "place order", "checkout", "check out", "subscribe", "donate", "confirm order"];
+const FILE_ENDINGS: &[&str] = &[
+    ".zip", ".dmg", ".pkg", ".exe", ".msi", ".pdf", ".tar", ".gz", ".tgz", ".7z", ".rar", ".iso", ".csv", ".xlsx",
+    ".docx", ".apk", ".deb", ".rpm",
+];
+
+/// The action a step on `element` follows: the step's own, or a stricter one the element shows
+/// it is. Clicking a form's submit button sends the form, a button that says "Pay" or "Buy"
+/// pays, and a link to a file downloads it. A password field is never filled by a bot.
+pub fn step_action(step: &str, element: Option<&Element>) -> Result<&'static str, String> {
+    let base = action_for(step).ok_or_else(|| format!("There is no browser step {step}."))?;
+    let Some(element) = element else { return Ok(base) };
+    if base == "fill" && element.tag == "input" && element.kind == "password" {
+        return Err("Bots don't type passwords. Saved sign-ins fill them, or the user does.".into());
+    }
+    if base == "read" || base == "fill" {
+        return Ok(base);
+    }
+    let words: Vec<String> =
+        element.label.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let spaced = format!(" {} ", words.join(" "));
+    let says = |phrase: &str| spaced.contains(&format!(" {phrase} "));
+    let rank = |action: &str| ["click", "send", "download", "pay"].iter().position(|known| *known == action).unwrap_or(0);
+    let mut action = base;
+    let mut raise = |to: &'static str| {
+        if rank(to) > rank(action) {
+            action = to;
+        }
+    };
+    if element.submit {
+        raise("send");
+    }
+    let path = element.href.split(['?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    if element.download || FILE_ENDINGS.iter().any(|ending| path.ends_with(ending)) {
+        raise("download");
+    }
+    if PAY_WORDS.iter().any(|word| says(word)) {
+        raise("pay");
+    }
+    Ok(action)
+}
+
 pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
     let rules = browser(company, &request.fox)?;
     let host = match host_of(&request.url) {
@@ -261,16 +359,8 @@ pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
     }
     let now = time::now_secs();
     let since = now.saturating_sub(GRANT_SECS);
-    let mine: Vec<(Approval, BrowserStep)> = approval::list(company)
-        .into_iter()
-        .filter(|item| item.kind == Kind::Browser && item.task == request.task)
-        .filter_map(|item| {
-            let step = item.browser.clone()?;
-            (step.fox == request.fox && step.host == host).then_some((item, step))
-        })
-        .collect();
-    let site_open = !site_asks
-        || mine.iter().any(|(item, _)| item.status == Status::Approved && decided_since(item, since));
+    let mine = browser_approvals(company, &request.fox, request.task.as_deref(), &host);
+    let site_open = !site_asks || site_granted(&mine, since);
     let grant = mine
         .iter()
         .find(|(item, step)| item.status == Status::Approved && !step.used && step.action == request.action);
@@ -824,5 +914,60 @@ mod tests {
         assert_eq!(steps(&co, "rae", None).len(), 2);
         assert_eq!(steps(&co, "rae", Some("4")), vec![step("4", Outcome::Refused)]);
         assert!(steps(&co, "nobody", None).is_empty());
+    }
+
+    #[test]
+    fn a_step_follows_what_its_element_does() {
+        let element = |tag: &str, kind: &str, label: &str, href: &str| Element {
+            tag: tag.into(),
+            kind: kind.into(),
+            label: label.into(),
+            href: href.into(),
+            ..Element::default()
+        };
+        let link = element("a", "", "Pricing", "https://example.com/pricing");
+        assert_eq!(step_action("click", Some(&link)), Ok("click"));
+        assert_eq!(step_action("click", None), Ok("click"));
+        let submit = Element { submit: true, ..element("button", "submit", "Request a quote", "") };
+        assert_eq!(step_action("click", Some(&submit)), Ok("send"));
+        assert_eq!(step_action("send", Some(&submit)), Ok("send"));
+        for label in ["Pay now", "Buy it", "Place order", "Checkout", "Complete purchase"] {
+            let button = Element { submit: true, ..element("button", "submit", label, "") };
+            assert_eq!(step_action("click", Some(&button)), Ok("pay"), "{label}");
+            assert_eq!(step_action("send", Some(&button)), Ok("pay"), "{label}");
+        }
+        assert_eq!(step_action("click", Some(&element("button", "", "PayPal help", ""))), Ok("click"));
+        assert_eq!(step_action("click", Some(&element("a", "", "Get the app", "https://x.example.com/app.dmg?v=2"))), Ok("download"));
+        let marked = Element { download: true, ..link.clone() };
+        assert_eq!(step_action("click", Some(&marked)), Ok("download"));
+        // A download that also says buy is still a payment.
+        assert_eq!(step_action("download", Some(&element("a", "", "Buy and download", "/a.zip"))), Ok("pay"));
+        let password = element("input", "password", "Password", "");
+        assert!(step_action("fill", Some(&password)).is_err());
+        assert_eq!(step_action("click", Some(&password)), Ok("click"));
+        assert_eq!(step_action("fill", Some(&element("input", "email", "Email", ""))), Ok("fill"));
+        assert!(step_action("teleport", None).is_err());
+    }
+
+    #[test]
+    fn a_page_goes_on_its_own_only_where_the_bot_may_read_without_asking() {
+        let (_dir, co) = company();
+        add_site(&co, "rae", "shop.example.com").unwrap();
+        set_site(&co, "rae", "blocked.example.com", Policy::Never).unwrap();
+        let task = Some("3");
+        assert!(may_go(&co, "rae", task, "https://shop.example.com/kilns"));
+        assert!(may_go(&co, "rae", task, "about:blank"));
+        assert!(may_go(&co, "rae", task, "data:text/html,hi"));
+        assert!(!may_go(&co, "rae", task, "https://blocked.example.com/"));
+        assert!(!may_go(&co, "rae", task, "file:///etc/passwd"));
+        assert!(!may_go(&co, "rae", task, "https://other.example.com/"));
+        // Once the user lets it open a site, links there work for that task.
+        let Gate::Waiting(asked) = gate(&co, &request("read", "https://other.example.com/")).unwrap() else { panic!() };
+        approval::decide(&co, &asked, Status::Approved, None, None).unwrap();
+        assert!(may_go(&co, "rae", task, "https://other.example.com/page"));
+        assert!(!may_go(&co, "rae", Some("4"), "https://other.example.com/page"));
+        // When reading itself asks, no page goes anywhere on its own.
+        set_action(&co, "rae", "read", Policy::Ask).unwrap();
+        assert!(!may_go(&co, "rae", task, "https://shop.example.com/kilns"));
     }
 }

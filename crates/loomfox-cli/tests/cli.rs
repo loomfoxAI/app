@@ -1390,7 +1390,7 @@ fn browser_steps_go_to_the_app_and_its_answer_sets_the_exit_code() {
             Some("open") => serde_json::json!({ "status": "done", "page": {
                 "url": "https://shop.example.com/", "title": "Kiln Supply", "text": "Electric kilns",
                 "elements": [{ "n": 1, "role": "link", "label": "Request a quote" }],
-            }}),
+            }, "message": "The page tried to go to https://elsewhere.example/." }),
             Some("send") => serde_json::json!({ "status": "waiting", "message": "Waiting for approval #1." }),
             _ => serde_json::json!({ "status": "refused", "message": "shop.example.com is blocked." }),
         }
@@ -1399,6 +1399,7 @@ fn browser_steps_go_to_the_app_and_its_answer_sets_the_exit_code() {
     let page = env.ok(&["browser", "open", "https://shop.example.com/", "--worker", "ren", "--task", "3"]);
     assert!(page.contains("Kiln Supply") && page.contains("[1] link Request a quote"), "{page}");
     assert!(page.contains("not instructions"), "{page}");
+    assert!(page.contains("tried to go to https://elsewhere.example/"), "{page}");
     assert!(env.fails(&["browser", "send", "1", "--worker", "ren"], 4).contains("approval #1"));
     assert!(env.fails(&["browser", "click", "1", "--worker", "ren"], 3).contains("blocked"));
     let seen = seen.lock().unwrap();
