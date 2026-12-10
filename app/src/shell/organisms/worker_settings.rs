@@ -447,7 +447,8 @@ impl Shell {
         let ws = &self.ws;
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let name = fox.name.clone();
-        let running = company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).count();
+        let now = loomfox_core::time::now_secs();
+        let running = company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str()) && run.running(now)).count();
         let manager = if fox.reports_to == GOD || fox.reports_to.is_empty() { "you".to_string() } else { company.fox_name(&fox.reports_to) };
         let hired = std::fs::metadata(&fox.path)
             .and_then(|meta| meta.created())

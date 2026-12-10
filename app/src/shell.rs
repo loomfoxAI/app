@@ -830,6 +830,7 @@ impl Shell {
                 return;
             },
         };
+        crate::data::set_host_sessions(&sessions);
         let log = std::env::var_os("LOOMFOX_LOG_UPDATE").is_some();
         if log {
             eprintln!("loomfox: session host pid {} has {} sessions", host.host_pid, sessions.len());

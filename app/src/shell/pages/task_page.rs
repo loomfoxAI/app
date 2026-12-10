@@ -1409,7 +1409,7 @@ impl Shell {
                 sum_usd(&all).map(dollars).unwrap_or_else(|| "—".into()),
                 if data.child_runs.is_empty() { "no sub-task runs".into() } else { crate::shell::templates::companies::plural(data.child_runs.len(), "run", "runs") },
             ));
-        let live = company.home.runs.iter().map(|run| run.file.clone()).collect::<Vec<_>>();
+        let live = company.home.runs.iter().filter(|run| run.running(now)).map(|run| run.file.clone()).collect::<Vec<_>>();
         let run_rows = runs.iter().enumerate().rev().map(|(n, run)| {
             let session = &run.session;
             let running = live.contains(&session.file) && session.status.as_deref() != Some("needs_you");

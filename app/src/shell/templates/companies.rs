@@ -84,7 +84,7 @@ pub(in crate::shell) fn worker_state(fox: &FoxView, home: &HomeView) -> WorkerSt
         WorkerState::NeedsYou
     } else if home.browsing.get(&fox.id).is_some_and(|&last| loomfox_core::time::now_secs().saturating_sub(last) < BROWSING_FRESH) {
         WorkerState::Browsing
-    } else if runs().next().is_some() {
+    } else if runs().any(|run| run.running(loomfox_core::time::now_secs())) {
         WorkerState::Working
     } else {
         WorkerState::Idle
@@ -769,9 +769,9 @@ impl Shell {
             },
             Need::Question(run) => {
                 let who = run.fox.as_deref().map(name_of).unwrap_or_else(|| run.agent.clone());
-                let ask = run.detail.clone().unwrap_or_else(|| "is waiting for your answer".into());
                 let portrait = run.fox.as_deref().and_then(portrait_of);
-                (who.clone(), portrait, format!("Answer {who}: {ask}"), run_line(run, now), "Answer")
+                let action = run_need_actions(run, now).first().map_or("Open", |(label, _)| *label);
+                (who.clone(), portrait, run_need_title(run, &who, now), run_line(run, now), action)
             },
             Need::Mail(mail) => {
                 let who = mail_sender(mail);
@@ -825,7 +825,10 @@ impl Shell {
         // What the row and its button do.
         let (open, act): (Page, NeedAction) = match need {
             Need::Approval(item) => (Page::Approval(item.n), NeedAction::Approve(item.n)),
-            Need::Question(run) => (Page::Home, NeedAction::Answer((*run).clone())),
+            Need::Question(run) => (
+                Page::Home,
+                run_need_actions(run, now).into_iter().next().map_or_else(|| NeedAction::Answer((*run).clone()), |(_, act)| act),
+            ),
             Need::Mail(mail) if mail.kind == MailKind::Done => (Page::Inbox, NeedAction::Read((*mail).clone())),
             Need::Mail(mail) => (Page::Inbox, NeedAction::Reply((*mail).clone())),
             Need::Memory(run) => {
@@ -961,6 +964,12 @@ impl Shell {
                     self.go(Page::Worker(worker), cx);
                 }
             },
+            NeedAction::Review(run) => {
+                if let Some(key) = run.task_key.clone() {
+                    self.open_task_page(&run.project, &key, window, cx);
+                }
+            },
+            NeedAction::MarkDone(run) => self.mark_run_done(&run, cx),
             NeedAction::OpenTab(path, pane, ix) => {
                 if self.mode != CODE_MODE {
                     // The tab is in Code. Companies shows the task or project it belongs to.
@@ -1011,6 +1020,40 @@ impl Shell {
             },
             Err(error) => self.co.error = Some(error),
         }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Finishes a session's task the way `loomfox done` does (the same report file, the task to
+    /// Review, its run ended, word to whoever handed it out), with the agent's last words as the
+    /// report: for a turn that ended without one.
+    pub(in crate::shell) fn mark_run_done(&mut self, run: &RunView, cx: &mut Context<Self>) {
+        let result = (|| {
+            let (company, mut dispatch) = loomfox_core::dispatch::by_session_file(&run.file)
+                .ok_or("This session wasn't started on a task, so there's no run to finish.")?;
+            if dispatch.ended.is_some() {
+                return Err("This run is already done.".to_string());
+            }
+            let view = loomfox_core::Company::open(&company).ok_or("The company is gone.")?;
+            let said = match &run.state {
+                loomfox_core::task_state::TaskState::StoppedNoReport { last_message: Some(text), .. } => text.clone(),
+                _ => String::new(),
+            };
+            let report = format!(
+                "Marked done by you: the agent's turn ended without a report.{}\n",
+                if said.is_empty() { String::new() } else { format!("\n\nIts last words:\n\n{said}") }
+            );
+            let file = std::env::temp_dir().join(format!("loomfox-report-{}-{}.md", std::process::id(), dispatch.n));
+            std::fs::write(&file, report).map_err(|error| error.to_string())?;
+            let done = loomfox_core::orchestrate::done(&view, &mut dispatch, Some(&file), &crate::shell::live_session_files());
+            let _ = std::fs::remove_file(&file);
+            done?;
+            if let Some(dir) = crate::host::dir() {
+                std::thread::spawn(move || crate::host::wake::deliver_all(&dir, &company, false));
+            }
+            Ok(())
+        })();
+        self.co.error = result.err();
         self.reload(cx);
         cx.notify();
     }
@@ -1370,6 +1413,51 @@ pub(in crate::shell) enum NeedAction {
     Settle(String),
     /// Show a tab: its worktree, pane and place.
     OpenTab(PathBuf, crate::panes::PaneId, usize),
+    /// Open the session's task on its page.
+    Review(RunView),
+    /// Finish the session's task as `loomfox done` would.
+    MarkDone(RunView),
+}
+
+/// What a session in Needs you is about, in a line: "Sam asks: …", "bright-heron stopped
+/// without reporting", "bright-heron was interrupted 5m ago", "bright-heron failed: …".
+pub(in crate::shell) fn run_need_title(run: &RunView, who: &str, now: u64) -> String {
+    use loomfox_core::task_state::TaskState;
+    let what = run.task.clone().unwrap_or_else(|| who.to_string());
+    match &run.state {
+        TaskState::NeedsYou { question, .. } if !question.is_empty() => format!("{who} asks: {question}"),
+        TaskState::NeedsYou { .. } => format!("{who} is waiting for your answer"),
+        TaskState::StoppedNoReport { .. } => format!("{what} stopped without reporting"),
+        TaskState::Interrupted { since } => format!("{what} was interrupted {}", loomfox_core::time::ago(*since, now)),
+        TaskState::Failed { why, .. } => format!("{what} failed: {why}"),
+        other => format!("{what}: {}", other.face(now).label),
+    }
+}
+
+/// The buttons a session in Needs you offers, from its state's actions: Reply only while its
+/// program runs to read it.
+pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'static str, NeedAction)> {
+    use loomfox_core::task_state::{Action, TaskState};
+    let alive = !matches!(run.state, TaskState::Interrupted { .. }) && run.state.face(now).running
+        || matches!(run.state, TaskState::StoppedNoReport { .. } | TaskState::Failed { .. }) && run.worktree.is_some();
+    run.state
+        .face(now)
+        .actions
+        .iter()
+        .filter_map(|action| {
+            let run = run.clone();
+            Some(match action {
+                Action::Answer => ("Answer", NeedAction::Answer(run)),
+                Action::Reply if alive => ("Reply", NeedAction::Answer(run)),
+                Action::Reply => return None,
+                Action::Review if run.task_key.is_some() => ("Review", NeedAction::Review(run)),
+                Action::Review => return None,
+                Action::MarkDone if run.task_key.is_some() => ("Mark done", NeedAction::MarkDone(run)),
+                Action::MarkDone => return None,
+                Action::OpenTerminal => ("Open terminal", NeedAction::Answer(run)),
+            })
+        })
+        .collect()
 }
 
 use loomfox_core::mail::Kind as MailKind;

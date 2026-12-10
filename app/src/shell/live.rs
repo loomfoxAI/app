@@ -70,7 +70,12 @@ impl Shell {
                 let Ok(sessions) = cx.background_executor().spawn(async move { host.list() }).await else { continue };
                 let gone = this
                     .update(cx, |this, cx| {
+                        // A program the host stopped running changes where its task stands.
+                        let changed = crate::data::set_host_sessions(&sessions);
                         let new = sessions.iter().any(|info| !this.seen_sessions.contains(&info.id));
+                        if changed && !new {
+                            this.refresh(cx);
+                        }
                         if new {
                             // Its task row may be new too.
                             this.refresh(cx);

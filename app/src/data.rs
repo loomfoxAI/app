@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use loomfox_core::approval::{self, Approval};
 use loomfox_core::git::{self, GitStatus};
 use loomfox_core::task::{self, TaskStatus};
+use loomfox_core::task_state::{self, Liveness, SessionFacts, TaskState};
 use loomfox_core::usage::{self, BudgetSettings};
 use loomfox_core::{Globe, Level, Loomfox, Scope, SkillEntry, WorktreeKind};
 
@@ -199,10 +200,59 @@ pub struct RunView {
     pub started: u64,
     /// When its hooks last reported (Unix seconds).
     pub last: u64,
+    /// Where it stands (its task's state, for a task's session): [`TaskState::face`] says what
+    /// to show, whether it needs you and whether it runs.
+    pub state: TaskState,
+    /// [`Face::needs_you`](loomfox_core::task_state::Face) of its state.
     pub needs_you: bool,
     /// What its hooks last said it was doing or asking.
     pub detail: Option<String>,
     pub usd: f64,
+}
+
+impl RunView {
+    /// An agent's program is on it: counted in "N running".
+    pub fn running(&self, now: u64) -> bool {
+        self.state.face(now).running
+    }
+}
+
+/// The session files whose programs the session host runs, as of its latest list; None before
+/// the host answered (or with no host).
+static HOST_SESSIONS: std::sync::RwLock<Option<std::collections::HashSet<PathBuf>>> = std::sync::RwLock::new(None);
+/// When this app started: session evidence from before it is told as such until confirmed.
+static APP_STARTED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+
+/// Records the session host's list: the session files of the programs it runs. Whether it
+/// changed what the host runs.
+pub fn set_host_sessions(sessions: &[loomfox_host::Info]) -> bool {
+    if stub_sessions() {
+        return false;
+    }
+    let files: std::collections::HashSet<PathBuf> = sessions
+        .iter()
+        .filter(|info| info.exited.is_none())
+        .filter_map(|info| info.meta["session"].as_str().map(PathBuf::from))
+        .collect();
+    let Ok(mut known) = HOST_SESSIONS.write() else { return false };
+    let changed = known.as_ref() != Some(&files);
+    *known = Some(files);
+    changed
+}
+
+/// Screenshot runs show session files no program stands behind (the fixtures' stand-in agents):
+/// the host can't speak for them, and they don't date from before the app. Unless
+/// `LOOMFOX_SCREENSHOT_LIVE_HOST` asks for the real thing.
+fn stub_sessions() -> bool {
+    cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_SCREENSHOT_LIVE_HOST").is_none()
+}
+
+fn liveness(file: &std::path::Path) -> Liveness {
+    match HOST_SESSIONS.read().ok().as_deref() {
+        Some(Some(files)) if files.contains(file) => Liveness::Alive,
+        Some(Some(_)) => Liveness::Gone,
+        _ => Liveness::Unknown,
+    }
 }
 
 #[derive(Clone, Default)]
@@ -566,7 +616,22 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             Some(((projects.get(row.project)?.id.clone(), task.key.clone()), task.title.clone()))
         })
         .collect();
-    let home = home(&company.path, &rows, &titles);
+    let statuses: HashMap<(String, String), TaskStatus> = rows
+        .iter()
+        .filter_map(|row| {
+            let task = row.task.as_ref().filter(|task| !task.archived)?;
+            Some(((projects.get(row.project)?.id.clone(), task.key.clone()), task.status))
+        })
+        .collect();
+    let home = home(&company.path, &rows, &titles, &statuses);
+    let ids: HashMap<(String, String), (Option<String>, String)> = rows
+        .iter()
+        .filter_map(|row| {
+            let task = row.task.as_ref()?;
+            Some(((projects.get(row.project)?.id.clone(), task.key.clone()), (task.id.clone(), task.title.clone())))
+        })
+        .collect();
+    note_task_states(&company.path, &home.runs, &ids);
     let name = |id: &str| profiles.iter().find(|fox| fox.id == id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
     let live: Vec<_> = loomfox_core::dispatch::list(&company).into_iter().filter(|run| run.ended.is_none()).collect();
     let origins = live.iter().filter_map(|run| Some((run.session_file.clone(), origin(&company.path, run, name)?))).collect();
@@ -612,41 +677,75 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     }
 }
 
-/// A session counts as live while it last reported within this long: working within minutes,
-/// a question for a day (the host may have gone away without saying so).
-const WORKING_FRESH: u64 = 30 * 60;
+/// A session without a task asks you for at most this long (the host may have gone away
+/// without saying so).
 const QUESTION_FRESH: u64 = 24 * 60 * 60;
 
-/// `titles`: each task's title by (project id, task key), for what a session works on.
-fn home(company: &std::path::Path, rows: &[WorktreeRow], titles: &HashMap<(String, String), String>) -> HomeView {
+/// `titles` and `statuses`: each task's title and status by (project id, task key), for what a
+/// session works on.
+fn home(
+    company: &std::path::Path,
+    rows: &[WorktreeRow],
+    titles: &HashMap<(String, String), String>,
+    statuses: &HashMap<(String, String), TaskStatus>,
+) -> HomeView {
     let month = usage::this_month();
     let spend_by_fox = usage::spend_by_fox(company, &month);
     let by_session = usage::spend_by_session(company, &month);
     let now = loomfox_core::time::now_secs();
-    let runs = usage::sessions(company)
-        .into_iter()
-        .filter(|session| !session.exited && session.agent != "shell")
+    let app_started = if stub_sessions() { 0 } else { *APP_STARTED.get_or_init(|| now) };
+    let sessions: Vec<usage::Session> = usage::sessions(company).into_iter().filter(|session| session.agent != "shell").collect();
+    // Each open task's latest session speaks for it; older ones and those of finished tasks are over.
+    let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
+    for session in &sessions {
+        let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
+        if statuses.get(&key).is_some_and(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) {
+            let slot = latest.entry(key).or_insert(session);
+            if (session.started, session.last) > (slot.started, slot.last) {
+                *slot = session;
+            }
+        }
+    }
+    let runs = sessions
+        .iter()
         .filter_map(|session| {
-            let needs_you = session.status.as_deref() == Some("needs_you");
-            let working = session.status.as_deref() == Some("working");
-            let age = now.saturating_sub(session.last);
-            let live = (needs_you && age < QUESTION_FRESH) || (working && age < WORKING_FRESH);
-            live.then(|| RunView {
-                file: session.file,
-                worktree: session.worktree,
+            let key = session.task.clone().map(|task| (session.project.clone(), task));
+            let task_status = match &key {
+                Some(key) if statuses.contains_key(key) => {
+                    // Only the task's latest session, and only while the task is open.
+                    if !latest.get(key).is_some_and(|latest| std::ptr::eq(*latest, session)) {
+                        return None;
+                    }
+                    statuses[key]
+                },
+                _ => TaskStatus::Doing,
+            };
+            if session.exited && key.as_ref().is_none_or(|key| !statuses.contains_key(key)) {
+                return None;
+            }
+            let state = task_state::derive(task_status, &[facts(session)], app_started, now);
+            let face = state.face(now);
+            let tasked = key.as_ref().is_some_and(|key| statuses.contains_key(key));
+            // A session of no task: only while it runs, or asks within a day.
+            let shown = if tasked {
+                face.running || face.needs_you
+            } else {
+                face.running && !matches!(state, TaskState::NeedsYou { since, .. } if now.saturating_sub(since) >= QUESTION_FRESH)
+            };
+            shown.then(|| RunView {
+                file: session.file.clone(),
+                worktree: session.worktree.clone(),
                 usd: by_session.get(&session.id).copied().unwrap_or(0.0),
-                fox: session.fox,
+                fox: session.fox.clone(),
                 task_key: session.task.clone(),
                 last: session.last,
-                task: session
-                    .task
-                    .map(|task| titles.get(&(session.project.clone(), task.clone())).cloned().unwrap_or(task)),
-                project: session.project,
-
-                agent: session.agent,
+                task: session.task.clone().map(|task| titles.get(&(session.project.clone(), task.clone())).cloned().unwrap_or(task)),
+                project: session.project.clone(),
+                agent: session.agent.clone(),
                 started: session.started,
-                needs_you,
-                detail: session.detail,
+                needs_you: face.needs_you,
+                state,
+                detail: session.detail.clone(),
             })
         })
         .collect();
@@ -684,6 +783,21 @@ fn home(company: &std::path::Path, rows: &[WorktreeRow], titles: &HashMap<(Strin
     }
 }
 
+/// What [`task_state::derive`] reads of a session: the host's word on its program, and the
+/// background jobs its agent left running once its turn ended.
+fn facts(session: &usage::Session) -> SessionFacts<'_> {
+    let liveness = liveness(&session.file);
+    let turn_ended = matches!(session.status.as_deref(), Some("ready") | Some("idle"));
+    let open_jobs = if turn_ended && !session.exited && liveness != Liveness::Gone {
+        loomfox_agents::jobs::transcript(&session.file)
+            .map(|transcript| loomfox_agents::jobs::Scan::new(&transcript).update().iter().map(|job| job.label.clone()).collect())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    SessionFacts { session, liveness, open_jobs }
+}
+
 /// Records new usage from the companies' agent transcripts into their month files, so spend and
 /// budgets are current. Reads transcripts, so runs off the UI thread; transcripts that haven't
 /// changed since the last call aren't read again.
@@ -697,6 +811,34 @@ pub fn scan_usage(root: Option<PathBuf>) {
             scanner.update(&company.path);
             note_budget_alerts(&company);
         }
+    }
+}
+
+/// Writes to the activity log when a task's agent asks, stops without reporting, is
+/// interrupted or fails: once per change (a later turn that ends the same way is written again).
+fn note_task_states(company: &std::path::Path, runs: &[RunView], ids: &HashMap<(String, String), (Option<String>, String)>) {
+    use loomfox_core::activity::{self, Event, verb};
+    for run in runs {
+        let Some((id, title)) = run.task_key.as_ref().and_then(|key| ids.get(&(run.project.clone(), key.clone()))) else { continue };
+        let (verb, since, detail) = match &run.state {
+            TaskState::NeedsYou { question, since } => (verb::ASKED, *since, Some(question.clone()).filter(|question| !question.is_empty())),
+            TaskState::StoppedNoReport { since, .. } => (verb::STOPPED, *since, None),
+            TaskState::Interrupted { since } => (verb::INTERRUPTED, *since, None),
+            TaskState::Failed { why, since } => (verb::FAILED, *since, Some(why.clone())),
+            _ => continue,
+        };
+        let task = id.clone().unwrap_or_else(|| title.clone());
+        let since = loomfox_core::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(since));
+        if activity::has_task_since(company, verb, &task, &since) {
+            continue;
+        }
+        let mut event = Event::new(verb).task(id.clone(), title).fox(run.fox.as_deref());
+        if let Some(detail) = detail {
+            event = event.detail(detail);
+        }
+        // Said by the worker, not by you.
+        let by = run.fox.clone().unwrap_or_else(|| event.by.clone());
+        activity::append(company, &Event { by, ..event });
     }
 }
 

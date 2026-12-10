@@ -130,7 +130,12 @@ pub(in crate::shell) fn waits_on(company: &CompanyView, task: &TaskRow, run: Opt
         return None;
     }
     if let Some(run) = run.filter(|run| run.needs_you) {
-        return Some(run.detail.clone().unwrap_or_else(|| "asking you something".into()));
+        let now = loomfox_core::time::now_secs();
+        return Some(match &run.state {
+            loomfox_core::task_state::TaskState::NeedsYou { question, .. } if !question.is_empty() => question.clone(),
+            loomfox_core::task_state::TaskState::NeedsYou { .. } => "asking you something".into(),
+            state => state.face(now).label,
+        });
     }
     if let Some(blocked) = &task.blocked {
         if !blocked.reason.is_empty() {
@@ -212,6 +217,11 @@ pub(in crate::shell) fn event_words(event: &Event, name_of: &dyn Fn(&str) -> Str
             Some(fox) => (String::new(), task, format!(" went to {fox}")),
             None => (String::new(), task, " has no one on it now".into()),
         },
+        verb::ASKED => (format!("{worker} asked on "), task, String::new()),
+        verb::STOPPED => (format!("{worker} stopped "), task, " without reporting".into()),
+        verb::INTERRUPTED => (format!("{worker}'s "), task, " was interrupted".into()),
+        verb::FAILED if detail.is_empty() => (format!("{worker} failed on "), task, String::new()),
+        verb::FAILED => (format!("{worker} failed ({detail}) on "), task, String::new()),
         verb::HIRE_PROPOSED => (format!("{by} proposed hiring {detail}"), None, String::new()),
         verb::HIRED => (format!("{by} hired {detail}"), None, String::new()),
         verb::REMOVED => (format!("{by} removed {worker} from the company"), None, String::new()),
@@ -438,8 +448,10 @@ impl Shell {
                 };
                 let action: Option<(&'static str, TaskAction)> = match item.flow {
                     _ if item.stale => Some(("Check in", TaskAction::Open)),
-                    Flow::Blocked => Some(match item.run.filter(|run| run.needs_you) {
-                        Some(run) => ("Answer", TaskAction::Answer(run.clone())),
+                    Flow::Blocked => Some(match item.run.filter(|run| run.needs_you).map(|run| (run, &run.state)) {
+                        Some((run, loomfox_core::task_state::TaskState::NeedsYou { .. })) => ("Answer", TaskAction::Answer(run.clone())),
+                        Some((run, loomfox_core::task_state::TaskState::Interrupted { .. })) => ("Open terminal", TaskAction::Answer(run.clone())),
+                        Some(_) => ("Review", TaskAction::Open),
                         None => ("Open", TaskAction::Open),
                     }),
                     Flow::Review => Some(("Review", TaskAction::Open)),
@@ -568,7 +580,7 @@ impl Shell {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let count = |state: WorkerState| states.iter().filter(|(_, s)| *s == state).count();
         let active = states.iter().filter(|(_, state)| !matches!(state, WorkerState::Pending)).count();
-        let running = home.runs.len();
+        let running = home.runs.iter().filter(|run| run.running(now)).count();
         let paused = count(WorkerState::Paused) + count(WorkerState::OverBudget);
         let tasks = home_tasks(company, now);
         let open = tasks.iter().filter(|item| item.flow != Flow::Done).count();
@@ -860,7 +872,24 @@ impl Shell {
                 },
                 Need::Question(run) => {
                     let who = run.fox.as_deref().map(name_of).unwrap_or_else(|| run.agent.clone());
-                    let ask = run.detail.clone().unwrap_or_else(|| "is waiting for your answer".into());
+                    let title = crate::shell::templates::companies::run_need_title(run, &who, now);
+                    let (head, ask) = match &run.state {
+                        loomfox_core::task_state::TaskState::NeedsYou { question, .. } => (
+                            format!("{who} asks:"),
+                            if question.is_empty() { "is waiting for your answer".to_string() } else { question.clone() },
+                        ),
+                        loomfox_core::task_state::TaskState::StoppedNoReport { since, .. } => {
+                            (title, format!("{who} · turn ended {}", loomfox_core::time::ago(*since, now)))
+                        },
+                        loomfox_core::task_state::TaskState::Interrupted { .. } => {
+                            (title, format!("{who} · its program is gone; start it again from its terminal"))
+                        },
+                        loomfox_core::task_state::TaskState::Failed { since, .. } => {
+                            (title, format!("{who} · {}", loomfox_core::time::ago(*since, now)))
+                        },
+                        _ => (title, crate::shell::templates::companies::run_line(run, now)),
+                    };
+                    let question = matches!(run.state, loomfox_core::task_state::TaskState::NeedsYou { .. });
                     let id = company
                         .rows
                         .iter()
@@ -870,11 +899,18 @@ impl Shell {
                                 && run.task_key.as_deref() == Some(task.key.as_str())
                         })
                         .and_then(|(_, task)| task.id.clone());
-                    let answer = (*run).clone();
-                    let reply = Button::new(("home-reply", ix), "Reply")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Xs)
-                        .on_click(cx.listener(move |this, _, window, cx| this.need_action(NeedAction::Answer(answer.clone()), window, cx)));
+                    let mut buttons: Vec<AnyElement> = crate::shell::templates::companies::run_need_actions(run, now)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, (label, act))| {
+                            let probe = format!("home-need-{ix}-{}", label.to_lowercase().replace(' ', "-"));
+                            let button = Button::new(SharedString::from(probe.clone()), label)
+                                .variant(if n == 0 { ButtonVariant::Outline } else { ButtonVariant::Ghost })
+                                .size(ButtonSize::Xs)
+                                .on_click(cx.listener(move |this, _, window, cx| this.need_action(act.clone(), window, cx)));
+                            probed(probe, button).into_any_element()
+                        })
+                        .collect();
                     div()
                         .flex()
                         .items_start()
@@ -891,11 +927,14 @@ impl Shell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{who} asks:")))
-                                .child(div().text_sm().child(ask))
-                                .children(id.map(|id| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id))),
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(head))
+                                .child(div().text_sm().when(!question, |this| this.text_color(theme.muted_foreground)).child(ask))
+                                .children(id.map(|id| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id)))
+                                // A question keeps its buttons at the right; the others put theirs
+                                // under the words, which need the width.
+                                .when(!question, |this| this.child(div().pt_2().flex().justify_end().gap_1().children(buttons.drain(..)))),
                         )
-                        .child(probed(format!("home-reply-{ix}"), reply))
+                        .when(question, |this| this.child(div().flex().gap_1().children(buttons)))
                         .into_any_element()
                 },
                 other => div().border_t_1().border_color(theme.border).child(self.need_row("home", ix, company, other, now, theme, cx)).into_any_element(),

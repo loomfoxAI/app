@@ -59,7 +59,8 @@ pub enum TaskState {
     Monitoring { commands: Vec<String> },
     /// The agent said its turn failed, or its program exited with an error.
     Failed { why: String, since: u64 },
-    /// Its program is gone mid-work: killed, crashed, or the app or host restarted.
+    /// Its program is gone mid-work: killed, crashed, or the app or host restarted. Nothing
+    /// resumes it yet: its terminal is where to start it again.
     Interrupted { since: u64 },
     /// Working evidence is old (`after_restart`: from before this app started, not heard from
     /// since). Only the last fact is told.
@@ -128,10 +129,8 @@ pub enum Action {
     Review,
     /// Finish the task as `loomfox done` would, with what there is.
     MarkDone,
-    /// Bring the session's terminal up.
+    /// Bring the session's terminal up (for an interrupted one: where to start it again).
     OpenTerminal,
-    /// Start the agent again on the same conversation.
-    Resume,
 }
 
 /// A state as every surface shows it.
@@ -192,7 +191,7 @@ impl TaskState {
                 Tone::Attention,
                 true,
                 false,
-                &[Resume, OpenTerminal],
+                &[OpenTerminal, Review],
             ),
             TaskState::Unverified { since, after_restart: true } => {
                 face(format!("Working {}, after restart", crate::time::ago(*since, now)), Tone::Quiet, false, true, &[OpenTerminal])
@@ -234,7 +233,11 @@ fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState 
     let session = facts.session;
     let since = session.last;
     let status = session.status.as_deref();
-    let detail = session.detail.clone().filter(|detail| !detail.is_empty());
+    // A hook with nothing to say writes its event's name ("Stop", "UserPromptSubmit"): no words.
+    let detail = session
+        .detail
+        .clone()
+        .filter(|detail| !detail.is_empty() && !detail.chars().all(|ch| ch.is_ascii_alphabetic()));
     let turn_ended = matches!(status, Some("ready") | Some("idle"));
     let failed = |why: Option<String>| TaskState::Failed { why: why.unwrap_or_else(|| "the agent's turn failed".into()), since };
     if session.exited {
@@ -340,6 +343,11 @@ mod tests {
         let quiet = session(Some("ready"), HOUR);
         let stopped = state(&quiet, Liveness::Alive);
         assert_eq!(stopped, TaskState::StoppedNoReport { since: NOW - HOUR, last_message: None });
+        let mut said = session(Some("ready"), HOUR);
+        said.detail = Some("Stop".into());
+        assert_eq!(state(&said, Liveness::Alive), stopped, "an event's name is no message");
+        said.detail = Some("The tests pass; the PR is open.".into());
+        assert!(matches!(state(&said, Liveness::Alive), TaskState::StoppedNoReport { last_message: Some(_), .. }));
         let face = stopped.face(NOW);
         assert!(face.needs_you && !face.running);
         assert_eq!(face.label, "Stopped without reporting");
@@ -376,7 +384,7 @@ mod tests {
         assert_eq!(state(&killed, Liveness::Unknown).kind(), Kind::Interrupted);
         let face = state(&killed, Liveness::Unknown).face(NOW);
         assert!(face.needs_you && !face.running);
-        assert_eq!(face.actions.first(), Some(&Action::Resume));
+        assert_eq!(face.actions, &[Action::OpenTerminal, Action::Review]);
     }
 
     #[test]

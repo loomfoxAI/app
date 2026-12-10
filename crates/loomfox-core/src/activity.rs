@@ -31,6 +31,14 @@ pub mod verb {
     /// A workflow's scheduled run came and went while Loomfox was closed (`task`: the
     /// workflow's id, `title`: its name, `detail`: the slot).
     pub const WORKFLOW_MISSED: &str = "workflow_missed";
+    /// A task's agent asks (`detail`: the question).
+    pub const ASKED: &str = "asked";
+    /// A task's agent ended its turn without `loomfox done`.
+    pub const STOPPED: &str = "stopped";
+    /// A task's agent program went away mid-work.
+    pub const INTERRUPTED: &str = "interrupted";
+    /// A task's agent failed (`detail`: why).
+    pub const FAILED: &str = "failed";
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +115,16 @@ pub fn has_since(company: &Path, verb: &str, fox: &str, since: &str) -> bool {
     )
 }
 
+/// Whether an event with `verb` about task `task` was written at or after `since` (RFC 3339).
+pub fn has_task_since(company: &Path, verb: &str, task: &str, since: &str) -> bool {
+    let text = crate::read_regular(&file(company)).unwrap_or_default();
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Event>(line).ok())
+        .take_while(|event| event.ts.as_str() >= since)
+        .any(|event| event.verb == verb && event.task.as_deref() == Some(task))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Write;
@@ -127,5 +145,8 @@ mod tests {
         assert!(has_since(dir.path(), verb::STARTED, "reed", "2000-01-01T00:00:00Z"));
         assert!(!has_since(dir.path(), verb::STARTED, "sam", "2000-01-01T00:00:00Z"));
         assert!(!has_since(dir.path(), verb::STARTED, "reed", "9999-01-01T00:00:00Z"));
+        assert!(has_task_since(dir.path(), verb::STARTED, "ALX-1", "2000-01-01T00:00:00Z"));
+        assert!(!has_task_since(dir.path(), verb::STARTED, "ALX-2", "2000-01-01T00:00:00Z"));
+        assert!(!has_task_since(dir.path(), verb::REVIEW, "ALX-1", "2000-01-01T00:00:00Z"));
     }
 }
