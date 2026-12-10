@@ -109,14 +109,15 @@ impl TaskPageUi {
 /// How many tasks "Same goal" lists before "+N more".
 const SAME_GOAL_SHOWN: usize = 5;
 
-fn status_flow(status: TaskStatus, fox: bool, blocked: bool) -> Flow {
-    match status {
-        TaskStatus::Done | TaskStatus::Discarded => Flow::Done,
-        TaskStatus::Review => Flow::Review,
-        _ if blocked => Flow::Blocked,
-        TaskStatus::Doing => Flow::Doing,
-        TaskStatus::Todo if fox => Flow::Todo,
-        TaskStatus::Todo => Flow::Backlog,
+/// `held`: what holds it up (see `home_work::held`).
+fn status_flow(status: TaskStatus, fox: bool, held: Option<Flow>) -> Flow {
+    match (status, held) {
+        (TaskStatus::Done | TaskStatus::Discarded, _) => Flow::Done,
+        (TaskStatus::Review, _) => Flow::Review,
+        (_, Some(held)) => held,
+        (TaskStatus::Doing, None) => Flow::Doing,
+        (TaskStatus::Todo, None) if fox => Flow::Todo,
+        (TaskStatus::Todo, None) => Flow::Backlog,
     }
 }
 
@@ -434,7 +435,8 @@ impl Shell {
         });
         let waits = row.and_then(|(_, info)| crate::shell::organisms::home_work::waits_on(company, info, run));
         let blocked = waits.is_some();
-        let flow = status_flow(task.status, task.fox.is_some(), blocked);
+        let held = row.and_then(|(_, info)| crate::shell::organisms::home_work::held(company, info, run, now));
+        let flow = status_flow(task.status, task.fox.is_some(), held);
         let name_of = |id: &str| -> String {
             if id == GOD {
                 "You".into()
@@ -716,7 +718,7 @@ impl Shell {
         );
         let sub_rows = children.iter().enumerate().map(|(ix, child)| {
             let target = child.id.clone().unwrap_or_default();
-            let child_flow = status_flow(child.status, true, false);
+            let child_flow = status_flow(child.status, true, None);
             probed(
                 format!("tp-sub-{ix}"),
                 div()
@@ -1211,7 +1213,7 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().truncate().child(format!("Sub-task {} {}", target, child.title)))
-                            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(status_flow(child.status, true, false).label())),
+                            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(status_flow(child.status, true, None).label())),
                     )
                     .child(probed(
                         format!("tp-sub-open-{ix}"),
@@ -1409,7 +1411,7 @@ impl Shell {
                 sum_usd(&all).map(dollars).unwrap_or_else(|| "—".into()),
                 if data.child_runs.is_empty() { "no sub-task runs".into() } else { crate::shell::templates::companies::plural(data.child_runs.len(), "run", "runs") },
             ));
-        let live = company.home.runs.iter().map(|run| run.file.clone()).collect::<Vec<_>>();
+        let live = company.home.runs.iter().filter(|run| run.running(now)).map(|run| run.file.clone()).collect::<Vec<_>>();
         let run_rows = runs.iter().enumerate().rev().map(|(n, run)| {
             let session = &run.session;
             let running = live.contains(&session.file) && session.status.as_deref() != Some("needs_you");
@@ -1658,7 +1660,7 @@ impl Shell {
                             .child(div().text_sm().truncate().child(task.title.clone()))
                             .children(line.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line))),
                     )
-                    .child(pill(status_flow(task.status, true, false), mono, theme))
+                    .child(pill(status_flow(task.status, true, None), mono, theme))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
             )
         };
@@ -1825,10 +1827,10 @@ impl Shell {
                 .font_family(mono.clone())
                 .child(value)
         };
-        let blocked = self
+        let held = self
             .shown_task_row(company)
-            .is_some_and(|(_, info)| crate::shell::organisms::home_work::waits_on(company, info, run).is_some());
-        let flow = status_flow(task.status, task.fox.is_some(), blocked);
+            .and_then(|(_, info)| crate::shell::organisms::home_work::held(company, info, run, loomfox_core::time::now_secs()));
+        let flow = status_flow(task.status, task.fox.is_some(), held);
 
         // Status picker.
         let status_trigger = div()

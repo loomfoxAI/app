@@ -481,9 +481,10 @@ pub struct ActivityOptions {
 }
 
 impl ActivityOptions {
-    /// How many filters narrow the list (the options button's dot and tooltip).
+    /// How many of the menu's filters narrow the list (its dot and tooltip). The project is
+    /// picked from Activity's own tabs, so it isn't one.
     pub fn filters(&self) -> usize {
-        usize::from(self.unread_only) + usize::from(!self.projects.is_empty())
+        usize::from(self.unread_only)
     }
 }
 
@@ -609,7 +610,8 @@ mod tests {
             compact: true,
             show_search: true,
         };
-        assert_eq!(activity.filters(), 2);
+        // The project is Activity's tab, not a menu filter: only unread counts.
+        assert_eq!(activity.filters(), 1);
         state.companies.insert("/l/c".into(), CompanyUi { activity: activity.clone(), notify: true, ..Default::default() });
         state.notifications.dock_badge = true;
         state.muted.insert("/l/c/projects/site/work/1-fix".into());

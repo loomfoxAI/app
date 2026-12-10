@@ -47,6 +47,7 @@ pub mod session_skills;
 pub mod setup;
 pub mod skills;
 pub mod task;
+pub mod task_state;
 pub mod time;
 pub mod unread;
 pub mod usage;

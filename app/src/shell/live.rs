@@ -15,6 +15,9 @@ use super::Shell;
 /// How often the app looks for folder changes (batched) and for new host sessions.
 const TICK: Duration = Duration::from_millis(500);
 const SESSIONS_EVERY: u32 = 3;
+/// How often task states are worked out again from the clock alone (every 60s), so one that
+/// goes quiet reads "No update in 1h" without a file changing.
+const REDERIVE_EVERY: u32 = 120;
 
 /// Whether a change at `path` can change what the app shows. The code in repositories and task
 /// folders, git's files and session logs change all the time and don't.
@@ -32,6 +35,15 @@ pub(super) fn relevant(root: &Path, path: &Path) -> bool {
 }
 
 impl Shell {
+    /// Task states again from the clock, without a reload; redrawn while any run is listed, as
+    /// its "No update in 1h" and "Interrupted 2h ago" read the clock too.
+    fn rederive(&mut self, cx: &mut Context<Self>) {
+        let changed = crate::data::rederive(&mut self.companies);
+        if changed || self.companies.iter().any(|company| !company.home.runs.is_empty()) {
+            cx.notify();
+        }
+    }
+
     pub(super) fn follow_changes(&mut self, cx: &mut Context<Self>) {
         let dirty = Arc::new(AtomicBool::new(false));
         if let Some(root) = self.root.clone() {
@@ -63,6 +75,9 @@ impl Shell {
                 if dirty.swap(false, Ordering::Relaxed) && this.update(cx, |this, cx| this.refresh(cx)).is_err() {
                     return;
                 }
+                if tick.is_multiple_of(REDERIVE_EVERY) && this.update(cx, |this, cx| this.rederive(cx)).is_err() {
+                    return;
+                }
                 if !tick.is_multiple_of(SESSIONS_EVERY) {
                     continue;
                 }
@@ -70,7 +85,12 @@ impl Shell {
                 let Ok(sessions) = cx.background_executor().spawn(async move { host.list() }).await else { continue };
                 let gone = this
                     .update(cx, |this, cx| {
+                        // A program the host stopped running changes where its task stands.
+                        let changed = crate::data::set_host_sessions(&sessions);
                         let new = sessions.iter().any(|info| !this.seen_sessions.contains(&info.id));
+                        if changed && !new {
+                            this.refresh(cx);
+                        }
                         if new {
                             // Its task row may be new too.
                             this.refresh(cx);

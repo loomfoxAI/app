@@ -584,12 +584,23 @@ impl Shell {
                         )
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
                                 .font_family(self.mono.clone())
                                 .text_size(px(12.0))
                                 .text_color(if matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou | WorkerState::Idle) {
                                     brand::apricot()
                                 } else {
                                     theme.muted_foreground
+                                })
+                                .when(matches!(state, WorkerState::Working | WorkerState::NeedsYou), |this| {
+                                    use crate::shell::atoms::glyphs::Glyph;
+                                    let glyph = if state == WorkerState::Working { Glyph::Working } else { Glyph::NeedsYou };
+                                    this.child(probed(
+                                        format!("home-team-glyph-{ix}-{}", glyph.name()),
+                                        crate::shell::glyph_mark(glyph, 14.0, format!("home-team-{ix}"), theme, cx),
+                                    ))
                                 })
                                 .child(status),
                         ),

@@ -84,7 +84,7 @@ pub(in crate::shell) fn worker_state(fox: &FoxView, home: &HomeView) -> WorkerSt
         WorkerState::NeedsYou
     } else if home.browsing.get(&fox.id).is_some_and(|&last| loomfox_core::time::now_secs().saturating_sub(last) < BROWSING_FRESH) {
         WorkerState::Browsing
-    } else if runs().next().is_some() {
+    } else if runs().any(|run| run.running(loomfox_core::time::now_secs())) {
         WorkerState::Working
     } else {
         WorkerState::Idle
@@ -107,18 +107,37 @@ pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
     fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
 }
 
-/// The status component: a dot and its word, in the state's color.
-pub(in crate::shell) fn status_label(state: WorkerState, theme: &Theme) -> AnyElement {
-    let color = state.color(theme);
-    div()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_xs()
-        .text_color(color)
-        .child(div().flex_none().size(px(6.0)).rounded_full().bg(color))
-        .child(state.label())
-        .into_any_element()
+/// The status component: a mark and its word, in the state's color. Working and needs you take
+/// the task states' shapes (the spinner, the question); the rest a dot. `id` names the spinner.
+pub(in crate::shell) fn status_label(state: WorkerState, id: impl Into<SharedString>, theme: &Theme, cx: &App) -> AnyElement {
+    use crate::shell::atoms::glyphs::Glyph;
+    let glyph = match state {
+        WorkerState::Working => Some(Glyph::Working),
+        WorkerState::NeedsYou => Some(Glyph::NeedsYou),
+        _ => None,
+    };
+    mark_label(glyph, state.color(theme), state.label(), id, theme, cx)
+}
+
+/// A mark (a task state's [`Glyph`](crate::shell::atoms::glyphs::Glyph), else a dot in `color`)
+/// and a word.
+pub(in crate::shell) fn mark_label(
+    glyph: Option<crate::shell::atoms::glyphs::Glyph>,
+    color: Hsla,
+    word: &str,
+    id: impl Into<SharedString>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let mark = match glyph {
+        Some(glyph) => crate::shell::pages::onboarding::probed(
+            format!("mark-{id}-{}", glyph.name()),
+            crate::shell::glyph_mark(glyph, 14.0, id.clone(), theme, cx),
+        ),
+        None => div().flex_none().size(px(6.0)).rounded_full().bg(color).into_any_element(),
+    };
+    div().flex().items_center().gap_1p5().text_xs().text_color(color).child(mark).child(word.to_string()).into_any_element()
 }
 
 /// "$184", or "$0.38" under ten dollars.
@@ -769,9 +788,9 @@ impl Shell {
             },
             Need::Question(run) => {
                 let who = run.fox.as_deref().map(name_of).unwrap_or_else(|| run.agent.clone());
-                let ask = run.detail.clone().unwrap_or_else(|| "is waiting for your answer".into());
                 let portrait = run.fox.as_deref().and_then(portrait_of);
-                (who.clone(), portrait, format!("Answer {who}: {ask}"), run_line(run, now), "Answer")
+                let action = run_need_actions(run, now).first().map_or("Open", |(label, _)| *label);
+                (who.clone(), portrait, run_need_title(run, &who, now), run_line(run, now), action)
             },
             Need::Mail(mail) => {
                 let who = mail_sender(mail);
@@ -825,7 +844,10 @@ impl Shell {
         // What the row and its button do.
         let (open, act): (Page, NeedAction) = match need {
             Need::Approval(item) => (Page::Approval(item.n), NeedAction::Approve(item.n)),
-            Need::Question(run) => (Page::Home, NeedAction::Answer((*run).clone())),
+            Need::Question(run) => (
+                Page::Home,
+                run_need_actions(run, now).into_iter().next().map_or_else(|| NeedAction::Answer((*run).clone()), |(_, act)| act),
+            ),
             Need::Mail(mail) if mail.kind == MailKind::Done => (Page::Inbox, NeedAction::Read((*mail).clone())),
             Need::Mail(mail) => (Page::Inbox, NeedAction::Reply((*mail).clone())),
             Need::Memory(run) => {
@@ -867,6 +889,14 @@ impl Shell {
             .hover(|this| this.bg(theme.accent))
             .child(
                 list_row(fox_badge(&who, portrait.as_ref(), 28.0), &title, &line, theme)
+                    // A session's question shows its state's shape by its button.
+                    .children(match need {
+                        Need::Question(run) => Some(probed(
+                            format!("{place}-glyph-{ix}-{}", crate::shell::atoms::glyphs::Glyph::of(&run.state).name()),
+                            crate::shell::state_glyph(&run.state, 14.0, format!("{place}-need-{ix}"), theme, cx),
+                        )),
+                        _ => None,
+                    })
                     .child(probed(format!("{place}-act-{ix}"), button)),
             )
             .on_click(cx.listener(move |this, _, window, cx| match &open_action {
@@ -919,6 +949,7 @@ impl Shell {
                 &run_line(run, now),
                 theme,
             )
+            .child(crate::shell::state_glyph(&run.state, 14.0, format!("home-run-{ix}"), theme, cx))
             .child(probed(format!("run-stop-{ix}"), stop)),
         )
     }
@@ -961,6 +992,12 @@ impl Shell {
                     self.go(Page::Worker(worker), cx);
                 }
             },
+            NeedAction::Review(run) => {
+                if let Some(key) = run.task_key.clone() {
+                    self.open_task_page(&run.project, &key, window, cx);
+                }
+            },
+            NeedAction::MarkDone(run) => self.mark_run_done(&run, cx),
             NeedAction::OpenTab(path, pane, ix) => {
                 if self.mode != CODE_MODE {
                     // The tab is in Code. Companies shows the task or project it belongs to.
@@ -1011,6 +1048,55 @@ impl Shell {
             },
             Err(error) => self.co.error = Some(error),
         }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Finishes a session's task the way `loomfox done` does (the same report file, the task to
+    /// Review, its run ended, word to whoever handed it out), with the agent's last words as the
+    /// report: for a turn that ended without one.
+    pub(in crate::shell) fn mark_run_done(&mut self, run: &RunView, cx: &mut Context<Self>) {
+        let result = (|| {
+            let (company, mut dispatch) = loomfox_core::dispatch::by_session_file(&run.file)
+                .ok_or("This session wasn't started on a task, so there's no run to finish.")?;
+            if dispatch.ended.is_some() {
+                return Err("This run is already done.".to_string());
+            }
+            let view = loomfox_core::Company::open(&company).ok_or("The company is gone.")?;
+            let said = match &run.state {
+                loomfox_core::task_state::TaskState::StoppedNoReport { last_message: Some(text), .. } => text.clone(),
+                _ => String::new(),
+            };
+            let report = format!(
+                "Marked done by you: the agent's turn ended without a report.{}\n",
+                if said.is_empty() { String::new() } else { format!("\n\nIts last words:\n\n{said}") }
+            );
+            // A fresh name opened exclusively and private to us: a shared temp dir may hold someone
+            // else's file or symlink at a guessable path.
+            let file = std::env::temp_dir().join(format!(
+                "loomfox-report-{}-{}-{:x}.md",
+                std::process::id(),
+                dispatch.n,
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
+            ));
+            {
+                use std::io::Write as _;
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                let mut out = options.open(&file).map_err(|error| error.to_string())?;
+                out.write_all(report.as_bytes()).map_err(|error| error.to_string())?;
+            }
+            let done = loomfox_core::orchestrate::done(&view, &mut dispatch, Some(&file), &crate::shell::live_session_files());
+            let _ = std::fs::remove_file(&file);
+            done?;
+            if let Some(dir) = crate::host::dir() {
+                std::thread::spawn(move || crate::host::wake::deliver_all(&dir, &company, false));
+            }
+            Ok(())
+        })();
+        self.co.error = result.err();
         self.reload(cx);
         cx.notify();
     }
@@ -1370,6 +1456,50 @@ pub(in crate::shell) enum NeedAction {
     Settle(String),
     /// Show a tab: its worktree, pane and place.
     OpenTab(PathBuf, crate::panes::PaneId, usize),
+    /// Open the session's task on its page.
+    Review(RunView),
+    /// Finish the session's task as `loomfox done` would.
+    MarkDone(RunView),
+}
+
+/// What a session in Needs you is about, in a line: "Sam asks: …", "bright-heron stopped
+/// without reporting", "bright-heron was interrupted 5m ago", "bright-heron failed: …".
+pub(in crate::shell) fn run_need_title(run: &RunView, who: &str, now: u64) -> String {
+    use loomfox_core::task_state::TaskState;
+    let what = run.task.clone().unwrap_or_else(|| who.to_string());
+    match &run.state {
+        TaskState::NeedsYou { question, .. } if !question.is_empty() => format!("{who} asks: {question}"),
+        TaskState::NeedsYou { .. } => format!("{who} is waiting for your answer"),
+        TaskState::StoppedNoReport { .. } => format!("{what} stopped without reporting"),
+        TaskState::Interrupted { since } => format!("{what} was interrupted {}", loomfox_core::time::ago(*since, now)),
+        TaskState::Failed { why, .. } => format!("{what} failed: {why}"),
+        other => format!("{what}: {}", other.face(now).label),
+    }
+}
+
+/// The buttons a session in Needs you offers, from its state's actions: Reply only while its
+/// program runs to read it.
+pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'static str, NeedAction)> {
+    use loomfox_core::task_state::{Action, TaskState};
+    let alive = run.reachable && !matches!(run.state, TaskState::Interrupted { .. });
+    run.state
+        .face(now)
+        .actions
+        .iter()
+        .filter_map(|action| {
+            let run = run.clone();
+            Some(match action {
+                Action::Answer => ("Answer", NeedAction::Answer(run)),
+                Action::Reply if alive => ("Reply", NeedAction::Answer(run)),
+                Action::Reply => return None,
+                Action::Review if run.task_key.is_some() => ("Review", NeedAction::Review(run)),
+                Action::Review => return None,
+                Action::MarkDone if run.task_key.is_some() => ("Mark done", NeedAction::MarkDone(run)),
+                Action::MarkDone => return None,
+                Action::OpenTerminal => ("Open terminal", NeedAction::Answer(run)),
+            })
+        })
+        .collect()
 }
 
 use loomfox_core::mail::Kind as MailKind;

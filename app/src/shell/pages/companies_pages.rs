@@ -9,7 +9,7 @@ use loomfox_core::fox::GOD;
 use loomfox_core::task::TaskStatus;
 
 use crate::shell::templates::companies::{
-    InboxFilter, Page, WorkerState, card, dollars, error_line, heading, limit_usd, list_row, manager_name, month_name,
+    InboxFilter, Page, card, dollars, error_line, heading, limit_usd, list_row, manager_name, mark_label, month_name,
     over_budget, page_scroll, probed_wide, quiet, run_line, status_label, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
@@ -453,7 +453,7 @@ impl Shell {
                         .hover(|this| this.bg(theme.accent))
                         .child(
                             list_row(fox_badge(&fox.name, fox.portrait.as_ref(), 32.0), &fox.name, &line, theme)
-                                .child(status_label(state, theme)),
+                                .child(status_label(state, format!("workers-{ix}"), theme, cx)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.co.worker_tab = 0;
@@ -508,7 +508,7 @@ impl Shell {
                         fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "no role".into()),
                         manager_name(company, fox)
                     )))
-                    .child(status_label(state, theme)),
+                    .child(status_label(state, format!("profile-{}", fox.id), theme, cx)),
             );
         let tabs = Tabs::new("worker-tabs", self.co.worker_tab).tab("Overview").tab("Budget").on_select(cx.listener(
             |this, ix: &usize, _, cx| {
@@ -522,11 +522,16 @@ impl Shell {
                 .runs
                 .iter()
                 .filter(|run| run.fox.as_deref() == Some(&fox.id))
-                .map(|run| {
-                    let what = if run.needs_you { "asks you" } else { "working" };
+                .enumerate()
+                .map(|(n, run)| {
+                    // Where its task stands, from the one mapping: the spinner while it works.
+                    let face = run.state.face(now);
+                    let live = face.tone == loomfox_core::task_state::Tone::Live;
+                    let word = face.badge.map(|badge| badge.word()).unwrap_or(if live { "working" } else { "no update" });
+                    let glyph = crate::shell::atoms::glyphs::Glyph::of(&run.state);
                     list_row(
-                        status_label(if run.needs_you { WorkerState::NeedsYou } else { WorkerState::Working }, theme),
-                        &format!("{} · {what}", run.agent),
+                        mark_label(Some(glyph), glyph.color(theme), word, format!("profile-run-{n}"), theme, cx),
+                        &format!("{} · {}", run.agent, face.label),
                         &run_line(run, now),
                         theme,
                     )

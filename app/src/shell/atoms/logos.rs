@@ -153,9 +153,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_builtin_but_crush_has_a_logo() {
+    fn every_builtin_but_crush_and_devin_has_a_logo() {
+        // Crush and Devin publish no mark we may use: they get the letter tile.
         for spec in loomfox_agents::catalog::builtins() {
-            assert_eq!(has_logo(&spec.id), spec.id != "crush", "{}", spec.id);
+            assert_eq!(has_logo(&spec.id), !matches!(spec.id.as_str(), "crush" | "devin"), "{}", spec.id);
         }
         assert!(!has_logo("my-custom-agent"));
     }

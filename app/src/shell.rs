@@ -23,7 +23,7 @@ use molecules::foxes::NewFoxForm;
 use organisms::menu::{AgentSettings, Agents, Menu};
 use templates::code_mode::{empty_state, placeholder_mode};
 
-use gpui::{AnyElement, App, Bounds, Context, Div, Hsla, Pixels, SharedString, Subscription, Window, div, point, prelude::*, px};
+use gpui::{AnyElement, App, Bounds, Context, Div, Hsla, Pixels, SharedString, Subscription, Window, div, point, prelude::*, px, svg};
 
 use crate::ui::motion;
 use loomfox_agents::SessionStatus;
@@ -40,7 +40,7 @@ use crate::tabs::{Mark, OpenTab, Tab};
 use crate::tokens::brand;
 use crate::tokens::fonts;
 use crate::tokens::icons::{
-    CIRCLE_CHECK, CIRCLE_HELP, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, LOADER_CIRCLE, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
+    CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, LOADER_CIRCLE, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
 };
 use crate::tokens::theme::{ActiveTheme, Theme};
 use crate::ui::input::{InputEvent, TextInput};
@@ -830,6 +830,7 @@ impl Shell {
                 return;
             },
         };
+        crate::data::set_host_sessions(&sessions);
         let log = std::env::var_os("LOOMFOX_LOG_UPDATE").is_some();
         if log {
             eprintln!("loomfox: session host pid {} has {} sessions", host.host_pid, sessions.len());
@@ -1074,9 +1075,36 @@ impl Shell {
         }
     }
 
+    /// A worktree's status: its tabs' most urgent, and its task's state where that is more
+    /// urgent (a turn that ended without a report, a program gone mid-work, an agent at work
+    /// with no tab open: no tab says so).
     fn worktree_status(&self, path: &Path, cx: &App) -> SessionStatus {
         let statuses = self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs().filter_map(|tab| tab.status(cx)));
-        SessionStatus::most_urgent(statuses)
+        let task = self.task_run(path).and_then(|run| {
+            let face = run.state.face(loomfox_core::time::now_secs());
+            match (&run.state, face.needs_you) {
+                (loomfox_core::task_state::TaskState::Failed { .. }, _) => Some(SessionStatus::Failed),
+                (_, true) => Some(SessionStatus::NeedsYou),
+                // Its agent at work where no tab shows it (a session the host runs, a job it watches).
+                _ if face.tone == loomfox_core::task_state::Tone::Live => Some(SessionStatus::Working),
+                _ => None,
+            }
+        });
+        SessionStatus::most_urgent(statuses.chain(task))
+    }
+
+    /// Whether one of the worktree's own tabs says `status` (not its task's state).
+    pub(in crate::shell) fn has_tab_status(&self, path: &Path, status: SessionStatus, cx: &App) -> bool {
+        self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs()).any(|tab| tab.status(cx) == Some(status))
+    }
+
+    /// The session that speaks for the task whose folder is `path`, with where it stands.
+    pub(in crate::shell) fn task_run(&self, path: &Path) -> Option<&crate::data::RunView> {
+        let company = self.current_company()?;
+        let row = company.rows.iter().find(|row| row.path == path)?;
+        let task = row.task.as_ref()?;
+        let project = &company.projects.get(row.project)?.id;
+        company.home.runs.iter().find(|run| &run.project == project && run.task_key.as_deref() == Some(task.key.as_str()))
     }
 
     /// The agent shown in a worktree's sidebar line: its first agent tab's, else the shell.
@@ -1710,6 +1738,110 @@ fn profile_target(
 }
 
 /// A session's color: amber working, emerald done, orange needs you, red failed, dim idle.
+/// The colour of a task state's tone ([`loomfox_core::task_state::Tone`]).
+pub(in crate::shell) fn tone_color(tone: loomfox_core::task_state::Tone, theme: &crate::tokens::theme::Theme) -> Hsla {
+    use loomfox_core::task_state::Tone;
+    match tone {
+        Tone::Live => brand::working(),
+        Tone::Attention => brand::fox_orange(),
+        Tone::Failed => brand::failed(),
+        Tone::Quiet => theme.muted_foreground,
+        Tone::Finished => brand::ready(),
+    }
+}
+
+/// A task state's shape ([`Glyph`](atoms::glyphs::Glyph)), `size` square, in its colour: the one
+/// mapping every surface calls. Working's ring turns and Monitoring's ring pulses, both still
+/// under Reduce Motion or where they can't be seen. `id` names the animation.
+pub(in crate::shell) fn state_glyph(
+    state: &loomfox_core::task_state::TaskState,
+    size: f32,
+    id: impl Into<SharedString>,
+    theme: &crate::tokens::theme::Theme,
+    cx: &App,
+) -> AnyElement {
+    glyph_mark(atoms::glyphs::Glyph::of(state), size, id, theme, cx)
+}
+
+/// [`state_glyph`] for a glyph already chosen (a worker's, a session's).
+pub(in crate::shell) fn glyph_mark(
+    glyph: atoms::glyphs::Glyph,
+    size: f32,
+    id: impl Into<SharedString>,
+    theme: &crate::tokens::theme::Theme,
+    cx: &App,
+) -> AnyElement {
+    use atoms::glyphs::Glyph;
+    let color = glyph.color(theme);
+    match glyph {
+        Glyph::Working => spinner(id.into(), size, color, cx),
+        Glyph::Monitoring => pulse(id.into(), size, color, cx),
+        still => div().flex_none().size(px(size)).child(svg().data(still.svg()).size(px(size)).text_color(color)).into_any_element(),
+    }
+}
+
+/// Monitoring: a dot, and a ring that grows from it and fades every 1.8s.
+fn pulse(id: SharedString, size: f32, color: Hsla, cx: &App) -> AnyElement {
+    use atoms::glyphs::{MONITOR_DOT, MONITOR_RING};
+    let ring = || svg().data(MONITOR_RING).absolute().top_0().left_0().size(px(size));
+    let ring = if spins(&id, cx) {
+        gpui::AnimationExt::with_animation(
+            ring(),
+            gpui::ElementId::Name(format!("status-pulse-{id}").into()),
+            gpui::Animation::new(std::time::Duration::from_millis(1800)).repeat().with_easing(gpui::ease_out_quint()),
+            move |ring, delta| {
+                let scale = 0.55 + 0.6 * delta;
+                ring.with_transformation(gpui::Transformation::scale(gpui::size(scale, scale))).text_color(color.opacity(1.0 - delta))
+            },
+        )
+        .into_any_element()
+    } else {
+        ring().text_color(color).into_any_element()
+    };
+    div()
+        .flex_none()
+        .relative()
+        .size(px(size))
+        .on_children_prepainted(move |bounds, window, _| {
+            if let Some(bounds) = bounds.first() {
+                spin_seen(id.clone(), *bounds, window);
+            }
+        })
+        .child(svg().data(MONITOR_DOT).size(px(size)).text_color(color))
+        .child(ring)
+        .into_any_element()
+}
+
+/// The turning ring: a quarter open, once every 0.9s, held still where it can't be seen (see
+/// [`spins`]).
+fn spinner(id: SharedString, size: f32, color: Hsla, cx: &App) -> AnyElement {
+    let glyph = || icon(LOADER_CIRCLE).size(px(size)).text_color(color);
+    let ring = if spins(&id, cx) {
+        gpui::AnimationExt::with_animation(
+            glyph(),
+            gpui::ElementId::Name(format!("status-spin-{id}").into()),
+            gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
+            |glyph, delta| glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
+        )
+        .into_any_element()
+    } else {
+        glyph().into_any_element()
+    };
+    div()
+        .flex_none()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .on_children_prepainted(move |bounds, window, _| {
+            if let Some(bounds) = bounds.first() {
+                spin_seen(id.clone(), *bounds, window);
+            }
+        })
+        .child(ring)
+        .into_any_element()
+}
+
 fn status_color(status: SessionStatus) -> Hsla {
     match status {
         SessionStatus::NeedsYou => brand::fox_orange(),
@@ -1763,35 +1895,14 @@ fn status_icon(status: SessionStatus, id: impl Into<SharedString>, cx: &App) -> 
         div().flex_none().size(px(SIZE)).flex().items_center().justify_center().child(div().size(px(size)).rounded_full().bg(color))
     };
     let shape = match status {
-        SessionStatus::Working if spins(&id, cx) => gpui::AnimationExt::with_animation(
-                glyph(LOADER_CIRCLE),
-                gpui::ElementId::Name(format!("status-spin-{id}").into()),
-                gpui::Animation::new(std::time::Duration::from_millis(900)).repeat(),
-                |glyph, delta| glyph.with_transformation(gpui::Transformation::rotate(gpui::percentage(delta))),
-            )
-            .into_any_element(),
-        SessionStatus::Working => glyph(LOADER_CIRCLE).into_any_element(),
+        // The task states' shapes where a session's status is one of them.
+        SessionStatus::Working => spinner(id, SIZE, color, cx),
+        SessionStatus::NeedsYou => svg().data(atoms::glyphs::Glyph::NeedsYou.svg()).size(px(SIZE)).text_color(color).into_any_element(),
+        SessionStatus::Failed => svg().data(atoms::glyphs::Glyph::Failed.svg()).size(px(SIZE)).text_color(color).into_any_element(),
         SessionStatus::Ready => glyph(CIRCLE_CHECK).into_any_element(),
-        SessionStatus::NeedsYou => glyph(CIRCLE_HELP).into_any_element(),
-        SessionStatus::Failed => dot(7.0).into_any_element(),
         SessionStatus::Idle => dot(6.0).opacity(0.7).into_any_element(),
     };
-    let working = status == SessionStatus::Working;
-    div()
-        .flex_none()
-        .size(px(SIZE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .when(working, |this| {
-            this.on_children_prepainted(move |bounds, window, _| {
-                if let Some(bounds) = bounds.first() {
-                    spin_seen(id.clone(), *bounds, window);
-                }
-            })
-        })
-        .child(shape)
-        .into_any_element()
+    div().flex_none().size(px(SIZE)).flex().items_center().justify_center().child(shape).into_any_element()
 }
 
 /// The tab's mark: an icon for its kind, the agent's letter tile for agents.
