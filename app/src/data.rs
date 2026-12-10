@@ -444,6 +444,8 @@ pub struct GlobeView {
     pub companies: usize,
     /// Workers in all its companies.
     pub workers: usize,
+    /// Approvals waiting on you in all its companies.
+    pub waiting: usize,
 }
 
 impl GlobeView {
@@ -459,11 +461,21 @@ impl GlobeView {
             workers => format!("{companies} · {workers} bots"),
         }
     }
+
+    /// "1 approval waiting", "3 approvals waiting", or None.
+    pub fn waiting_text(&self) -> Option<String> {
+        match self.waiting {
+            0 => None,
+            1 => Some("1 approval waiting".into()),
+            n => Some(format!("{n} approvals waiting")),
+        }
+    }
 }
 
 /// Every globe under `root`, with its name, hue and counts. Reads folders only (no git).
 pub fn globes(root: Option<&std::path::Path>) -> Vec<GlobeView> {
     let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else { return Vec::new() };
+    let now = loomfox_core::time::now_secs();
     loomfox
         .globes()
         .into_iter()
@@ -473,11 +485,16 @@ pub fn globes(root: Option<&std::path::Path>) -> Vec<GlobeView> {
                 .iter()
                 .map(|company| loomfox_core::list_dir(&company.path.join("foxes")).iter().filter(|e| e.is_dir).count())
                 .sum();
+            let waiting = companies
+                .iter()
+                .map(|company| approval::list(&company.path).iter().filter(|item| item.waiting(now)).count())
+                .sum();
             GlobeView {
                 name: globe.name(),
                 hue: globe.hue(),
                 companies: companies.len(),
                 workers,
+                waiting,
                 account: globe.account,
                 path: globe.path,
             }
@@ -968,6 +985,35 @@ mod tests {
         let metas: Vec<String> = globes.iter().map(super::GlobeView::meta).collect();
         assert_eq!(metas, ["1 company · 1 bot", "1 company · 1 bot"]);
         assert_eq!(super::GlobeView::default().meta(), "Empty");
+        assert_eq!(globes.iter().map(|globe| globe.waiting).collect::<Vec<_>>(), [0, 0]);
+    }
+
+    #[test]
+    fn a_globe_counts_the_approvals_waiting_in_every_company() {
+        use loomfox_core::approval::{self, Kind, NewApproval, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let company = |globe: &str, name: &str| {
+            let path = dir.path().join("globes").join(globe).join("companies").join(name);
+            std::fs::create_dir_all(path.join("foxes")).unwrap();
+            std::fs::write(path.join("company.toml"), format!("name = \"{name}\"\n")).unwrap();
+            path
+        };
+        let ask = |path: &Path, title: &str| {
+            let new = NewApproval { kind: Kind::Publish, title: title.into(), requested_by: "ren".into(), ..NewApproval::default() };
+            approval::create(path, &new).unwrap()
+        };
+        let acme = company("client-work", "acme");
+        let kiln = company("client-work", "kiln");
+        company("personal", "kitsune");
+        ask(&acme, "Post the launch note");
+        let done = ask(&acme, "Send the invoice");
+        approval::decide(&acme, &done, Status::Approved, None, None).unwrap();
+        ask(&kiln, "Open the booking page");
+        let globes = super::globes(Some(dir.path()));
+        let waiting: Vec<Option<String>> = globes.iter().map(super::GlobeView::waiting_text).collect();
+        assert_eq!(waiting, [Some("2 approvals waiting".to_string()), None]);
+        let one = super::GlobeView { waiting: 1, ..super::GlobeView::default() };
+        assert_eq!(one.waiting_text().as_deref(), Some("1 approval waiting"));
     }
 
     #[test]

@@ -444,6 +444,12 @@ bots, memories and sign-ins. The window shows one globe at a time.
   `gs-rename-field`, `gs-rename-save`, `gs-rename-cancel`, `gs-trash-confirm`, `gs-trash-cancel`,
   `gs-launch-last`, `gs-launch-always`, `gs-launch-pick`, `gs-launch-ask`, and `globe-manage` in
   the switcher. The state line has `gs=(renaming, trash, globe count)`.
+- **Approvals waiting in other globes**: `data::globes` counts each globe's waiting approvals
+  (`Approval::waiting`, every company) on each refresh. The switcher shows "N approvals waiting"
+  under a globe's counts, the rail's globe button gets an orange dot (its tooltip says how many)
+  when another globe has some, and Needs you lists each such globe above its tabs. Clicking one (or
+  its Switch, a Tab stop) switches to that globe and opens Needs you on its All tab, on the first
+  company with an approval waiting. Probes: `inbox-globe-N` (the Nth listed).
 - **The command line** sees every globe's companies. `LOOMFOX_GLOBE=<folder or name>` keeps it to
   one globe.
 
@@ -772,12 +778,12 @@ address and title).
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
 - **Globes**:
-  - Budgets, Needs you, notifications and Activity cover only the active globe; usage still scans
-    every globe.
+  - Budgets, notifications and Activity cover only the active globe; usage still scans every
+    globe. Needs you lists only the active globe's items; other globes show only how many
+    approvals wait there (not questions, mail or budgets).
   - Show globes in Finder and the folder picker in New globe were not run in the screenshot
     build (it has no Finder or open panel).
   - The spec asked for ⇧⌘N and ⌃⌘1–9; those were taken, so globes use ⌥⌘N and ⌥⌘1–9.
-  - Renaming or deleting a globe is not in the UI yet.
 - **Companies pages**:
   - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
     and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not

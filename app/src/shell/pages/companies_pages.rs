@@ -118,6 +118,7 @@ impl Shell {
                 .max_w(px(960.0))
                 .child(title("Needs you"))
                 .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
+                .children(self.other_globes_waiting(theme, cx))
                 .child(probed("inbox-tabs", tabs))
                 .child(body),
         )
