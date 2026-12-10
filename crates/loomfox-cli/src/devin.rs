@@ -112,6 +112,11 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     let prompt = devin_cloud::prompt(&task, repo.as_deref(), branch.as_deref());
     let title: String = task.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().chars().take(80).collect();
 
+    // A task's Devin work is merged on GitHub, and only gh tells Loomfox about its pull request.
+    if repo.is_some() && std::env::var("LOOMFOX_TASK").is_ok_and(|key| !key.is_empty()) {
+        loomfox_core::pr::ready()?;
+    }
+
     let client = Arc::new(connect(&api_key)?);
     // From here Stop (the tab closing, Ctrl-C) puts Devin's session to sleep rather than leaving it running.
     loomfox_core::platform::catch_stop();

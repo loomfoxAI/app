@@ -624,7 +624,9 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
   with the session link (Loomfox never approves anything in Devin); `finished` and `exit` are
   Ready; `suspended` for inactivity or on request is Idle (a message wakes it); `error` and any
   other suspension are Failed.
-- **Tasks:** when started for a dispatch, a pull request Devin opens on the project's GitHub repo
+- **Tasks:** on a task in a GitHub repository it needs `gh`, signed in (it says so and doesn't
+  start otherwise): the task merges on GitHub, and only `gh` shows its pull request and sees it
+  merge. When started for a dispatch, a pull request Devin opens on the project's GitHub repo
   is attached to the task (if it has none) and marked `merges_on_github`, and when the session finishes, Devin's last message,
   its pull requests and the link are the report, handed to the same step as `loomfox done`.
   Devin's commits are on its pull request's branch, not the task's, so such a task merges on

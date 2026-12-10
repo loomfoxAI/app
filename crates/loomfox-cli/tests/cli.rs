@@ -1433,3 +1433,27 @@ fn devin_hooks_record_the_state_and_print_nothing() {
     let text = std::fs::read_to_string(file).unwrap();
     assert!(text.contains("needs_you") && text.contains("Which port?"), "{text}");
 }
+
+#[test]
+fn devin_on_a_task_needs_gh_since_the_task_merges_on_github() {
+    let env = Env::new();
+    env.booking();
+    env.ok(&["task", "create", "--project", "booking", "--title", "Fix login", "--start"]);
+    let folder = PathBuf::from(env.json(&["task", "show", "1"])["folder"].as_str().unwrap().to_string());
+    let repo = env.company().join("projects/booking/repo");
+    git(&repo, &["remote", "add", "origin", "https://github.com/kitsune/booking.git"]);
+
+    let output = env
+        .cmd(&["devin", "run", "Fix the login bug"])
+        .current_dir(&folder)
+        .env("DEVIN_API_KEY", "cog_test")
+        .env("DEVIN_ORG_ID", "org-test")
+        // Nothing listens here: no session is made.
+        .env("LOOMFOX_DEVIN_API", "http://127.0.0.1:9")
+        .env("LOOMFOX_TASK", "1")
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && said.contains("gh auth login"), "{said}");
+}
