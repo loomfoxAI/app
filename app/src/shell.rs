@@ -1490,20 +1490,15 @@ impl Render for Shell {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
         } else if self.companies.is_empty() {
             // The rail stays, so another globe is a click away.
-            let line = match self.active_globe() {
-                Some(globe) => format!("{} has no companies yet. Make one with + in the rail.", globe.name),
+            let body = match self.active_globe() {
+                Some(globe) => self.empty_globe(&globe.name.clone(), globe.hue, &theme, cx),
                 None => {
                     let root = self.root.as_deref().map(display_path).unwrap_or_else(|| "~/loomfox".into());
-                    format!("Loomfox reads companies from {root}/globes/{{account}}/companies/.")
+                    let line = format!("Loomfox reads companies from {root}/globes/{{account}}/companies/.");
+                    empty_state("No companies yet", &line, &theme).into_any_element()
                 },
             };
-            div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .child(self.rail(&theme, cx))
-                .child(empty_state("No companies yet", &line, &theme))
-                .into_any_element()
+            div().flex_1().min_h_0().flex().child(self.rail(&theme, cx)).child(body).into_any_element()
         } else if self.mode == COMPANIES_MODE {
             self.companies_mode(&theme, window, cx)
         } else if self.agent_settings.open {

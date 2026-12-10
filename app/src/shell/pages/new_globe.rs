@@ -171,8 +171,14 @@ impl Shell {
 
     /// Ready › Open a code project: a company is made first (named for the globe) when the globe
     /// has none, since projects live in a company.
-    fn new_globe_open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.new_globe.as_ref().and_then(|new| new.made.clone()).unwrap_or_else(|| "My company".into());
+    /// Opens a code project; in a globe with no company yet, one named after the globe first.
+    pub(in crate::shell) fn new_globe_open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .new_globe
+            .as_ref()
+            .and_then(|new| new.made.clone())
+            .or_else(|| self.active_globe().map(|globe| globe.name.clone()))
+            .unwrap_or_else(|| "My company".into());
         self.close_new_globe(cx);
         if self.companies.is_empty() {
             match self.make_company(&name) {
@@ -190,6 +196,51 @@ impl Shell {
         }
         self.go_code(cx);
         self.browse_for_project(window, cx);
+    }
+
+    /// What an empty globe shows beside the rail: its light, and the two ways to start.
+    pub(in crate::shell) fn empty_globe(&self, name: &str, hue: u16, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .bg(theme.background)
+            .child(starburst(hue, 88.0))
+            .child(div().mt_6().text_size(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(format!("{name} is empty")))
+            .child(
+                div()
+                    .mt_3()
+                    .max_w(px(460.0))
+                    .text_center()
+                    .text_color(theme.muted_foreground)
+                    .child("A new globe starts with nothing from your other globes: no companies, workers, skills or memories."),
+            )
+            .child(
+                div()
+                    .mt_6()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(probed(
+                        "empty-start-company",
+                        pill_button(
+                            "empty-start-company",
+                            "Start a company".into(),
+                            false,
+                            |_, window, cx| window.dispatch_action(Box::new(app_menu::NewCompany), cx),
+                        ),
+                    ))
+                    .child(probed(
+                        "empty-open-project",
+                        Button::new("empty-open-project", "Open a code project")
+                            .variant(ButtonVariant::Outline)
+                            .on_click(cx.listener(|this, _, window, cx| this.new_globe_open_project(window, cx))),
+                    )),
+            )
+            .into_any_element()
     }
 
     fn new_globe_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {

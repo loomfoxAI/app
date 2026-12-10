@@ -240,7 +240,9 @@ Integration tests run `/bin/sh` and check:
   Market show a placeholder page.
 - **Rail** (64px): the globe switcher at the top, a divider, then one avatar per company of the
   active globe, with a tooltip and a `+` button. With no globes at all, the window says where it
-  looked; an empty globe shows the rail and "{globe} has no companies yet." At launch it selects
+  looked; an empty globe shows the rail beside its light at 88px, "{globe} is empty", a line saying a new
+  globe brings nothing from the others, and Start a company / Open a code project
+  (`empty-start-company`, `empty-open-project`). At launch it selects
   the first company that has a code project. Under the switcher, a search button (⌥⌘F, View ›
   Find Company…) opens a 360px popover that filters the globe's companies by name (any case):
   ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
