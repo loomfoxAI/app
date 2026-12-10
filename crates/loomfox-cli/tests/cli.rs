@@ -470,9 +470,9 @@ fn foxes_are_made_renamed_and_validated() {
     ]);
     assert_eq!((bram["id"].as_str(), bram["reports_to_name"].as_str()), (Some("bram-okafor"), Some("Ren")));
     assert!(PathBuf::from(bram["portrait"].as_str().unwrap()).exists());
-    assert!(env.fails(&["fox", "create", "--name", "ren"], 1).contains("already a worker called ren"));
+    assert!(env.fails(&["fox", "create", "--name", "ren"], 1).contains("already an agent called ren"));
     assert!(
-        env.fails(&["fox", "create", "--name", "Ada", "--reports-to", "nobody"], 1).contains("No worker \"nobody\"")
+        env.fails(&["fox", "create", "--name", "Ada", "--reports-to", "nobody"], 1).contains("No agent \"nobody\"")
     );
     assert!(
         env.fails(&["fox", "create", "--name", "Ada", "--portrait", "sample:9"], 1).contains("sample:0 to sample:6")
@@ -494,7 +494,7 @@ fn foxes_are_made_renamed_and_validated() {
     let task = env.json(&["task", "create", "--project", "booking", "--title", "Logo", "--worker", "kit"]);
     assert_eq!((task["worker"].as_str(), task["fox"].as_str()), (Some("kit"), Some("kit")));
     assert_eq!(task["worker_name"], "Kit Mori");
-    assert!(env.fails(&["fox", "show", "../kit"], 1).contains("isn't a worker id"));
+    assert!(env.fails(&["fox", "show", "../kit"], 1).contains("isn't an agent id"));
 }
 
 #[test]
@@ -532,7 +532,7 @@ fn tasks_from_creation_to_merge_and_discard() {
     ]);
     assert!(env.fails(&["task", "create", "--project", "booking", "--title", "  "], 1).contains("title"));
     assert!(
-        env.fails(&["task", "create", "--project", "booking", "--title", "X", "--fox", "zed"], 1).contains("No worker")
+        env.fails(&["task", "create", "--project", "booking", "--title", "X", "--fox", "zed"], 1).contains("No agent")
     );
 
     let started = env.json(&["task", "start", "1"]);
@@ -961,7 +961,7 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
             .contains("waiting for your approval")
     );
     let hire = env.json(&["approval", "show", "2"]);
-    assert_eq!((hire["kind"].as_str(), hire["title"].as_str()), (Some("hire"), Some("Hire a Translator worker")));
+    assert_eq!((hire["kind"].as_str(), hire["title"].as_str()), (Some("hire"), Some("Hire a Translator agent")));
     assert_eq!(hire["hire"]["budget_usd"], 40.0);
     assert!(env.ok(&["approval", "approve", "2"]).contains("is hired"));
     let hired = env.json(&["fox", "show", "translator"]);
@@ -971,7 +971,7 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
     // Declining a hire moves the waiting fox to the Trash.
     as_agent(&["fox", "create", "--name", "Narrator", "--reports-to", "kit"]);
     env.ok(&["approval", "decline", "3", "--note", "Not this month."]);
-    assert!(env.fails(&["fox", "show", "narrator"], 1).contains("No worker"));
+    assert!(env.fails(&["fox", "show", "narrator"], 1).contains("No agent"));
     assert!(env.home.join("Trash/fox-narrator").is_dir());
 
     // A broken reporting line blocks tasks until fixed; only you fix it.
@@ -1065,7 +1065,7 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     assert_eq!(stop(&sora_file, false), "");
     // A worker with nothing running: held for its next run.
     assert_eq!(env.json(&["send", "--to", "worker:kit", "--body", "Logo ideas?"])["to"], serde_json::json!(["worker:kit"]));
-    assert!(env.fails(&["send", "--to", "worker:nobody", "--body", "hi"], 1).contains("no worker"));
+    assert!(env.fails(&["send", "--to", "worker:nobody", "--body", "hi"], 1).contains("no agent"));
 
     // ask: sora was handed the work by you, so it comes to your inbox; your reply goes back.
     let asked = as_run(&sora_file, &["ask", "--subject", "Colours", "--body", "Brand orange or cream?"]);

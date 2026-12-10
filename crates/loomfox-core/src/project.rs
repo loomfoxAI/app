@@ -166,7 +166,7 @@ pub fn create_project(company: &Path, new: &NewProject, progress: &mut dyn FnMut
         return Err(format!("{} is already the project {}.", external.display(), taken.name));
     }
     let name = fox::validate_display_name(&new.name, &names)
-        .map_err(|error| error.replace("a worker called", "a project called"))?;
+        .map_err(|error| error.replace("an agent called", "a project called"))?;
     let id = unique_id(&fox::slug_or(&name, "project"), &ids);
     validate_name(&id, &ids)?;
     std::fs::create_dir_all(&projects).map_err(|error| format!("{}: {error}", projects.display()))?;
@@ -231,7 +231,7 @@ pub fn set_name(company: &Path, id: &str, name: &str) -> Result<Project, String>
         .map(|other| other.name)
         .collect();
     let name = fox::validate_display_name(name, &others)
-        .map_err(|error| error.replace("a worker called", "a project called"))?;
+        .map_err(|error| error.replace("an agent called", "a project called"))?;
     fox::set_top_level(&project.path.join("project.toml"), "name", &name)?;
     Ok(Project::open(project.path))
 }
@@ -399,7 +399,7 @@ pub fn create_company(globe: &Path, name: &str) -> Result<PathBuf, String> {
         .map(|(id, path)| crate::read_toml_str(&path.join("company.toml"), "name").unwrap_or_else(|| id.clone()))
         .collect();
     let name = fox::validate_display_name(name, &names)
-        .map_err(|error| error.replace("a worker called", "a company called"))?;
+        .map_err(|error| error.replace("an agent called", "a company called"))?;
     let id = unique_id(&fox::slug_or(&name, "company").replace('-', "_"), &ids);
     std::fs::create_dir_all(&companies).map_err(|error| error.to_string())?;
     let dir = companies.join(&id);
@@ -423,7 +423,7 @@ pub fn rename_company(dir: &Path, name: &str) -> Result<(), String> {
         .map(|(id, path)| crate::read_toml_str(&path.join("company.toml"), "name").unwrap_or(id))
         .collect();
     let name = fox::validate_display_name(name, &others)
-        .map_err(|error| error.replace("a worker called", "a company called"))?;
+        .map_err(|error| error.replace("an agent called", "a company called"))?;
     fox::set_top_level(&dir.join("company.toml"), "name", &name)
 }
 

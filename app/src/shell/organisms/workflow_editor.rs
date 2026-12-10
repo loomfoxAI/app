@@ -84,7 +84,7 @@ impl Shell {
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Steps"))
                 .child(probed(
                     "wf-no-step",
-                    div().text_sm().text_color(theme.muted_foreground).child("No step selected. Describe the workflow above, or click a worker on the chart to give them a step."),
+                    div().text_sm().text_color(theme.muted_foreground).child("No step selected. Describe the workflow above, or click an agent on the chart to give them a step."),
                 ))
                 .into_any_element();
         };

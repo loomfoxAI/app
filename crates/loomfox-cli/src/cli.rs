@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "loomfox",
     version,
-    about = "Loomfox from the command line: companies, projects, workers, tasks and agent sessions.",
+    about = "Loomfox from the command line: companies, projects, agents, tasks and sessions.",
     after_help = "Data lives in LOOMFOX_ROOT (default ~/loomfox); sessions run in the session host \
                   (LOOMFOX_HOST_DIR). Run `loomfox agent-context` for a JSON description of every command."
 )]
@@ -47,7 +47,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// Workers (agents with a profile) in the company. `fox` is the old name, still accepted.
+    /// Agents in the company. The command is `worker`; `fox` is its old name, still accepted.
     #[command(alias = "fox")]
     Worker {
         #[command(subcommand)]
@@ -58,12 +58,12 @@ pub enum Command {
         #[command(subcommand)]
         command: TaskCommand,
     },
-    /// Approvals: decisions workers ask you to make (publishing, hiring, budgets, other calls).
+    /// Approvals: decisions agents ask you to make (publishing, hiring, budgets, other calls).
     Approval {
         #[command(subcommand)]
         command: ApprovalCommand,
     },
-    /// What workers' agent sessions cost this month, from Claude Code's transcripts.
+    /// What agents' sessions cost this month, from Claude Code's transcripts.
     Usage {
         /// A month like 2026-12. Default: this month.
         #[arg(long)]
@@ -140,9 +140,9 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
     },
-    /// Messages to you (GOD) from workers: questions, reports and replies.
+    /// Messages to you (GOD) from agents: questions, reports and replies.
     Inbox,
-    /// Channels: where you and workers talk. An @-mention in a post (`@fern`, `@you`,
+    /// Channels: where you and agents talk. An @-mention in a post (`@fern`, `@you`,
     /// `@channel`) messages them, under the same rules as `send`.
     Channel {
         #[command(subcommand)]
@@ -172,7 +172,7 @@ pub enum CleanupCommand {
 pub enum CompanyCommand {
     /// List the companies.
     List,
-    /// A company's projects and workers.
+    /// A company's projects and agents.
     Show {
         /// Id or name; defaults to the current company.
         company: Option<String>,
@@ -256,64 +256,64 @@ pub enum ProjectCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum FoxCommand {
-    /// List the company's workers.
+    /// List the company's agents.
     List,
-    /// A worker's profile.
+    /// An agent's profile.
     Show {
-        /// The worker's id.
+        /// The agent's id.
         #[arg(value_name = "WORKER")]
         fox: String,
     },
-    /// Create a worker.
+    /// Create an agent.
     Create {
         /// Display name; the id is made from it.
         #[arg(long)]
         name: String,
         #[arg(long, default_value = "")]
         role: String,
-        /// A worker id, or GOD (you).
+        /// An agent id, or GOD (you).
         #[arg(long, value_name = "WORKER", default_value = "GOD")]
         reports_to: String,
         /// `sample:0` to `sample:6`, or a PNG, JPEG or WebP file.
         #[arg(long, value_name = "sample:N|PATH")]
         portrait: Option<String>,
         /// Why the company needs it. From an agent, `worker create` files a hire approval for the
-        /// user instead of making the worker; this is the reason the user reads.
+        /// user instead of making the agent; this is the reason the user reads.
         #[arg(long, default_value = "")]
         why: String,
-        /// A company or globe skill to copy into the worker (repeat for more).
+        /// A company or globe skill to copy into the agent (repeat for more).
         #[arg(long = "skill", value_name = "NAME")]
         skills: Vec<String>,
         /// A connector it may use, like "Google Drive (read)" (repeat for more).
         #[arg(long = "connector", value_name = "NAME")]
         connectors: Vec<String>,
-        /// The new worker's monthly budget in API-equivalent US dollars.
+        /// The new agent's monthly budget in API-equivalent US dollars.
         #[arg(long, value_name = "USD")]
         budget_usd: Option<u32>,
     },
-    /// Print a worker's soul (its SOUL.md: temperament, voice, values), or with --set write it.
+    /// Print an agent's soul (its SOUL.md: temperament, voice, values), or with --set write it.
     Soul {
-        /// The worker's id.
+        /// The agent's id.
         #[arg(value_name = "WORKER")]
         fox: String,
         /// A Markdown file to write as its SOUL.md (an empty file removes it). Only you can.
         #[arg(long, value_name = "FILE")]
         set: Option<PathBuf>,
     },
-    /// Change a worker's display name (its id, folder and branches stay).
+    /// Change an agent's display name (its id, folder and branches stay).
     Rename {
-        /// The worker's id.
+        /// The agent's id.
         #[arg(value_name = "WORKER")]
         fox: String,
         #[arg(long)]
         name: String,
     },
-    /// Change who a worker reports to, or its monthly budget.
+    /// Change who an agent reports to, or its monthly budget.
     Set {
-        /// The worker's id.
+        /// The agent's id.
         #[arg(value_name = "WORKER")]
         fox: String,
-        /// A worker id, or GOD (you).
+        /// An agent id, or GOD (you).
         #[arg(long, value_name = "WORKER")]
         reports_to: Option<String>,
         /// Its monthly budget in API-equivalent US dollars.
@@ -326,7 +326,7 @@ pub enum FoxCommand {
 pub enum ApprovalKindArg {
     /// Publishing something outside the company (a video, a post, a release).
     Publish,
-    /// A new worker (filed for you by `worker create` when an agent runs it).
+    /// A new agent (filed for you by `worker create` when an agent runs it).
     Hire,
     /// Spending more than a budget allows.
     Budget,
@@ -366,7 +366,7 @@ pub enum ApprovalCommand {
         /// A task number.
         #[arg(long)]
         task: Option<String>,
-        /// Who asks (a worker id). Default: the worker this session runs as.
+        /// Who asks (an agent id). Default: the agent this session runs as.
         #[arg(long = "from", value_name = "WORKER")]
         from: Option<String>,
     },
@@ -377,13 +377,13 @@ pub enum ApprovalCommand {
     },
     /// One approval.
     Show { approval: String },
-    /// Approve (the user only). Approving a hire makes the worker.
+    /// Approve (the user only). Approving a hire makes the agent.
     Approve {
         approval: String,
         #[arg(long)]
         note: Option<String>,
     },
-    /// Send it back with what to change (the user only). The note goes to the worker's session.
+    /// Send it back with what to change (the user only). The note goes to the agent's session.
     RequestChanges {
         approval: String,
         #[arg(long)]
@@ -421,7 +421,7 @@ pub enum TaskCommand {
         project: Option<String>,
         #[arg(long, value_enum)]
         status: Option<StatusArg>,
-        /// Only this worker's (an id).
+        /// Only this agent's (an id).
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
         /// Archived tasks too.
@@ -448,7 +448,7 @@ pub enum TaskCommand {
         /// Read the description from this file (`-` for stdin).
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
-        /// Assign it to this worker (an id). Without it the task is yours; hand it over later
+        /// Assign it to this agent (an id). Without it the task is yours; hand it over later
         /// with `task assign`.
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
@@ -476,7 +476,7 @@ pub enum TaskCommand {
         project: Option<String>,
     },
     /// Make the task's folder and branch, and move it to Doing. With --agent, also start a
-    /// session on it (a dispatch); with no worker on the task, the session is yours.
+    /// session on it (a dispatch); with no agent on the task, the session is yours.
     Start {
         task: String,
         #[arg(long)]
@@ -496,7 +496,7 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Hand the task to a worker (--worker ID), or take it back yourself (--you).
+    /// Hand the task to an agent (--worker ID), or take it back yourself (--you).
     #[command(group(clap::ArgGroup::new("to").required(true).args(["fox", "you"])))]
     Assign {
         task: String,
@@ -508,10 +508,10 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Mark the task blocked: what it waits on (you, a worker's id or another task) and why.
+    /// Mark the task blocked: what it waits on (you, an agent's id or another task) and why.
     Block {
         task: String,
-        /// `you`, a worker's id, or a task's id such as KTS-3.
+        /// `you`, an agent's id, or a task's id such as KTS-3.
         #[arg(long, default_value = "you")]
         by: String,
         #[arg(long, default_value = "")]
@@ -596,10 +596,10 @@ pub enum AgentCommand {
         task: Option<String>,
         #[arg(long)]
         project: String,
-        /// A catalog id. Default: the task's runtime, else the worker's own, else claude.
+        /// A catalog id. Default: the task's runtime, else the agent's own, else claude.
         #[arg(long)]
         agent: Option<String>,
-        /// Run as this worker (an id). Default: the task's worker.
+        /// Run as this agent (an id). Default: the task's agent.
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
         /// The first prompt. Default for a task: its title and description.

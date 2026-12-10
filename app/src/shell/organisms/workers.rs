@@ -267,7 +267,7 @@ impl Shell {
 
     fn workers_header(&self, collapsed: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let fold = div().flex_1().min_w_0().child(
-            Tooltip::new("workers-fold-tip", if collapsed { "Expand Workers" } else { "Collapse Workers" }).trigger(
+            Tooltip::new("workers-fold-tip", if collapsed { "Expand Agents" } else { "Collapse Agents" }).trigger(
                 div()
                     .on_children_prepainted(|bounds, _, _| {
                         if let Some(bounds) = bounds.first() {
@@ -293,7 +293,7 @@ impl Shell {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted_foreground)
-                                    .child("Workers"),
+                                    .child("Agents"),
                             )
                             .child(
                                 div()
@@ -319,7 +319,7 @@ impl Shell {
         let new_fox = div()
             .id("workers-new-fox")
             .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)))
-            .child(icon_button("workers-new-fox-button", "hdr-workers-new".into(), PLUS, "Hire worker".into(), theme));
+            .child(icon_button("workers-new-fox-button", "hdr-workers-new".into(), PLUS, "Hire agent".into(), theme));
         div()
             .flex()
             .items_center()
@@ -337,7 +337,7 @@ impl Shell {
             "workers-options-button",
             "hdr-workers-options".into(),
             SLIDERS_HORIZONTAL,
-            "Worker options".into(),
+            "Agent options".into(),
             theme,
         );
         let mut menu = DropdownMenu::new("worker-options", self.workers.options_open)
@@ -349,7 +349,7 @@ impl Shell {
                 this.workers.options_open = *open;
                 cx.notify();
             }))
-            .item(MenuItem::new("Show idle workers").checked(options.show_idle).on_select(cx.listener(
+            .item(MenuItem::new("Show idle agents").checked(options.show_idle).on_select(cx.listener(
                 |this, _, _, cx| this.update_company_ui(|ui| ui.workers.show_idle = !ui.workers.show_idle, cx),
             )))
             .separator()
@@ -584,7 +584,7 @@ impl Shell {
                     this.new_task_for(Some(id.clone()), window, cx);
                 }
             })))
-            .item(MenuItem::new("Manage worker…").on_select(cx.listener({
+            .item(MenuItem::new("Manage agent…").on_select(cx.listener({
                 let id = id.clone();
                 move |this, _, window, cx| {
                     close(this);

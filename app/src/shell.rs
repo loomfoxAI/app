@@ -1437,7 +1437,7 @@ impl Shell {
             .flatten()
             .collect();
         if !company.foxes.is_empty() {
-            labels.push(format!("All {} workers", company.foxes.len()));
+            labels.push(format!("All {} agents", company.foxes.len()));
         }
         labels.extend(self.worker_lines(cx));
         labels.extend(
@@ -1592,7 +1592,7 @@ impl Render for Shell {
 /// what there is none of (None for an empty company).
 fn code_sidebar_subtitle(company: &CompanyView) -> Option<String> {
     let projects = company.code_projects().filter(|(_, project)| !project.hidden).count();
-    templates::companies::counts(&[(projects, "code project", "code projects"), (company.foxes.len(), "worker", "workers")])
+    templates::companies::counts(&[(projects, "code project", "code projects"), (company.foxes.len(), "agent", "agents")])
 }
 
 /// A part of a sidebar row (the avatar or the name) that opens Edit profile for the row's fox

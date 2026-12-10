@@ -568,9 +568,9 @@ fn holds(project: &Path, dir: &Path, repo: &Path, live: Live) -> Option<String> 
     }
     let canonical = dir.real_path().ok()?;
     match live {
-        None => return Some("couldn't check for running workers".into()),
+        None => return Some("couldn't check for running agents".into()),
         Some(live) if live.iter().any(|path| path.real_path().is_ok_and(|path| path.starts_with(&canonical))) => {
-            return Some("a worker is running in it".into());
+            return Some("an agent is running in it".into());
         },
         _ => {},
     }
@@ -1067,7 +1067,7 @@ mod tests {
         assert_eq!(found.iter().find(|found| found.path == doing.dir).unwrap().rule, None, "in progress fits no rule");
         assert_eq!(keep(&dirty).as_deref(), Some("it has uncommitted changes"));
         assert_eq!(found.iter().find(|found| found.path == unmerged.dir).unwrap().rule, None, "Done but not merged isn't merged");
-        assert_eq!(keep(&live).as_deref(), Some("a worker is running in it"));
+        assert_eq!(keep(&live).as_deref(), Some("an agent is running in it"));
         let unknown = scan(&loomfox, &rules, None);
         assert!(unknown.iter().filter(|found| found.rule.is_some()).all(|found| found.keep.is_some()), "no evidence, no clearing");
         run(&loomfox, &rules, Some(std::slice::from_ref(&live.dir)), &Places { trash: None, home: None }, false);

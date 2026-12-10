@@ -255,7 +255,7 @@ pub fn validate_name(name: &str, existing: &[String]) -> Result<(), String> {
         return Err("Use lowercase letters, digits, - and _ only.".into());
     }
     if existing.iter().any(|fox| fox == name) {
-        return Err(format!("There is already a worker called {name}."));
+        return Err(format!("There is already an agent called {name}."));
     }
     Ok(())
 }
@@ -280,7 +280,7 @@ pub fn validate_display_name(name: &str, others: &[String]) -> Result<String, St
     }
     let lower = name.to_lowercase();
     if others.iter().any(|other| other.trim().to_lowercase() == lower) {
-        return Err(format!("There is already a worker called {name}."));
+        return Err(format!("There is already an agent called {name}."));
     }
     Ok(name.to_string())
 }
@@ -328,7 +328,7 @@ pub fn fox_toml(fox: &NewFox) -> String {
     let connectors: Vec<String> = fox.connectors.iter().map(|c| quote(c)).collect();
     let mut out = format!(
         "name = {}\nrole = {}\nreports_to = {}\nmodel = {}\n{}{}\
-         # Connectors this fox may use, from the company or the globe.\nconnectors = [{}]\n\n[portrait]\nfile = \"\"\n",
+         # Connectors it may use, from the company or the globe.\nconnectors = [{}]\n\n[portrait]\nfile = \"\"\n",
         quote(&fox.name),
         quote(&fox.role),
         quote(reports_to),
@@ -399,9 +399,9 @@ pub fn trash_pending(company: &Path, id: &str, trash: &Path) -> Result<(), Strin
 /// come back round to `id`.
 pub fn set_reports_to(company: &Path, id: &str, to: &str) -> Result<(), String> {
     if to != GOD {
-        fox_dir(company, to).map_err(|_| format!("There is no worker {to} to report to."))?;
+        fox_dir(company, to).map_err(|_| format!("There is no agent {to} to report to."))?;
         if to == id {
-            return Err("A worker can't report to itself.".into());
+            return Err("An agent can't report to itself.".into());
         }
         // Up from `to`: reaching `id` means `to` already reports to it.
         let mut at = to.to_string();

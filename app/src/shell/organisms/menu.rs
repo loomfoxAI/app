@@ -1236,10 +1236,10 @@ impl Shell {
             .pb_3()
             .border_b_1()
             .border_color(theme.border)
-            .child(div().font_weight(FontWeight::MEDIUM).child("Model for Codex workers"))
+            .child(div().font_weight(FontWeight::MEDIUM).child("Model for Codex agents"))
             .child(div().text_xs().text_color(theme.muted_foreground).child(match &saved {
-                Some(model) => format!("Codex workers with no model of their own run {model}."),
-                None => "Not set: Codex workers with no model of their own use your Codex default model.".to_string(),
+                Some(model) => format!("Codex agents with no model of their own run {model}."),
+                None => "Not set: Codex agents with no model of their own use your Codex default model.".to_string(),
             }))
             .child(
                 div()

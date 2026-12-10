@@ -151,7 +151,7 @@ impl Shell {
     /// Direct › a worker other than the lead: who it is, and the conversation.
     fn worker_dm_page(&self, company: &CompanyView, fox: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(worker) = company.profile(fox).filter(|worker| !worker.pending) else {
-            return quiet("This conversation is gone: the company has no worker by that name.", theme);
+            return quiet("This conversation is gone: the company has no agent by that name.", theme);
         };
         let header = div()
             .flex_none()

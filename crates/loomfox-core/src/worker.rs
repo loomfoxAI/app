@@ -329,7 +329,7 @@ pub fn soul_text(soul: &str) -> String {
 /// "Runs at most N tasks at once" (1 to 10).
 pub fn set_max_tasks(company: &Path, id: &str, n: u32) -> Result<(), String> {
     if !(1..=10).contains(&n) {
-        return Err("A worker runs 1 to 10 tasks at once.".into());
+        return Err("An agent runs 1 to 10 tasks at once.".into());
     }
     set_top_level_value(&fox_dir(company, id)?.join("fox.toml"), "max_tasks", toml::Value::Integer(n.into()))
 }

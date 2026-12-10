@@ -356,7 +356,7 @@ impl GroupBy {
         match self {
             GroupBy::None => "None",
             GroupBy::Status => "Status",
-            GroupBy::Fox => "Worker",
+            GroupBy::Fox => "Agent",
         }
     }
 }
@@ -462,7 +462,7 @@ impl ActivityGroup {
             ActivityGroup::Status => "Status",
             ActivityGroup::Project => "Project",
             ActivityGroup::Worktree => "Worktree",
-            ActivityGroup::Agent => "Agent",
+            ActivityGroup::Agent => "Runtime",
         }
     }
 }

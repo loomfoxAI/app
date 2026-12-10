@@ -179,9 +179,9 @@ impl Shell {
             SettingsSection::Project(ix) => self.project_page(ix, theme, cx),
             SettingsSection::Worker => self.worker_settings_page(theme, cx),
             SettingsSection::Hire => self.page_frame(
-                "Hire a worker",
+                "Hire an agent",
                 self.current_company().map(|company| {
-                    format!("A worker in {}, with its own skills, connectors and memory.", company.name)
+                    format!("An agent in {}, with its own skills, connectors and memory.", company.name)
                 }),
                 self.hire_page(theme, cx),
                 theme,
@@ -189,7 +189,7 @@ impl Shell {
             SettingsSection::You => self.page_frame("You", None, self.you_page(theme, cx), theme),
             SettingsSection::Connectors => self.page_frame(
                 "Connectors",
-                Some("MCP servers your workers can be given, for this company. Turn them on per worker in its settings.".into()),
+                Some("MCP servers your agents can be given, for this company. Turn them on per agent in its settings.".into()),
                 self.connectors_page(theme, cx),
                 theme,
             ),
@@ -207,7 +207,7 @@ impl Shell {
             ),
             SettingsSection::Library => self.page_frame(
                 "Skills library",
-                Some("Skills installed with skills.sh, in ~/.agents/skills. Give them to workers in their settings.".into()),
+                Some("Skills installed with skills.sh, in ~/.agents/skills. Give them to agents in their settings.".into()),
                 self.library_page(theme, cx),
                 theme,
             ),
@@ -425,7 +425,7 @@ impl Shell {
                 ));
             }
             for (ix, fox) in company.profiles.iter().enumerate().filter(|(_, fox)| !fox.pending) {
-                if !shown(&[fox.name.as_str(), fox.role.as_deref().unwrap_or_default(), "worker"]) {
+                if !shown(&[fox.name.as_str(), fox.role.as_deref().unwrap_or_default(), "agent", "worker"]) {
                     continue;
                 }
                 let id = fox.id.clone();
@@ -441,7 +441,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_worker_settings(id.clone(), window, cx))),
                 ));
             }
-            if shown(&["hire", "new worker"]) {
+            if shown(&["hire", "new agent"]) {
                 workers.push(probed(
                     "settings-hire",
                     div()
@@ -454,7 +454,7 @@ impl Shell {
                         .cursor_pointer()
                         .hover(|style| style.bg(brand::panel_raised()))
                         .when(section == SettingsSection::Hire, |this| this.bg(brand::panel_raised()))
-                        .child("+ Hire a worker")
+                        .child("+ Hire an agent")
                         .on_click(cx.listener(|this, _, window, cx| this.open_hire(None, window, cx))),
                 ));
             }
@@ -571,7 +571,7 @@ impl Shell {
                             this.child(div().flex().flex_col().gap_1().child(group_label("Loomfox")).children(loomfox))
                         })
                         .when(!workers.is_empty(), |this| {
-                            this.child(div().flex().flex_col().gap_1().child(group_label("Workers")).children(workers))
+                            this.child(div().flex().flex_col().gap_1().child(group_label("Agents")).children(workers))
                         })
                         .child(
                             div()

@@ -1221,7 +1221,7 @@ impl Shell {
         }
         items.sort_by_key(|(when, _)| *when);
         if items.is_empty() {
-            return quiet("No messages yet. Write below to give the worker a note.", theme);
+            return quiet("No messages yet. Write below to give the agent a note.", theme);
         }
         div().flex().flex_col().gap_4().children(items.into_iter().map(|(_, item)| item)).into_any_element()
     }

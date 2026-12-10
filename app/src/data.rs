@@ -389,8 +389,8 @@ impl GlobeView {
         let companies = if self.companies == 1 { "1 company".to_string() } else { format!("{} companies", self.companies) };
         match self.workers {
             0 => companies,
-            1 => format!("{companies} · 1 worker"),
-            workers => format!("{companies} · {workers} workers"),
+            1 => format!("{companies} · 1 agent"),
+            workers => format!("{companies} · {workers} agents"),
         }
     }
 }
@@ -757,7 +757,7 @@ mod tests {
         assert!(super::load_globe(Some(dir.path().join("nothing")), None).is_empty());
         let globes = super::globes(root.as_deref());
         let metas: Vec<String> = globes.iter().map(super::GlobeView::meta).collect();
-        assert_eq!(metas, ["1 company · 1 worker", "1 company · 1 worker"]);
+        assert_eq!(metas, ["1 company · 1 agent", "1 company · 1 agent"]);
         assert_eq!(super::GlobeView::default().meta(), "Empty");
     }
 

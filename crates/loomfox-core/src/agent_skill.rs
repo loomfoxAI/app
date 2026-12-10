@@ -37,7 +37,7 @@ pub const SKILLS: [Skill; 2] = [
     Skill {
         name: "loomfox-orchestration",
         source: include_str!("../skills/loomfox-orchestration/SKILL.md"),
-        about: "how your workers hand off work and report back",
+        about: "how your agents hand off work and report back",
     },
 ];
 

@@ -150,7 +150,7 @@ pub fn instructions_prompt(name: &str, role: &str, brief: &str) -> String {
 /// Reads an agent's reply as a draft: the first JSON object in it. Names outside `offer` are
 /// dropped, so a draft can't name an agent, skill or connector the company doesn't have.
 pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Draft, String> {
-    const UNREADABLE: &str = "The runtime's reply wasn't a worker. Try Generate again, or fill the form yourself.";
+    const UNREADABLE: &str = "The runtime's reply wasn't an agent. Try Generate again, or fill the form yourself.";
     let start = reply.find('{').ok_or(UNREADABLE)?;
     let end = reply.rfind('}').filter(|end| *end > start).ok_or(UNREADABLE)?;
     let raw: RawDraft = serde_json::from_str(&reply[start..=end]).map_err(|_| UNREADABLE.to_string())?;

@@ -139,7 +139,7 @@ pub struct Removed {
 pub fn remove(company: &Company, id: &str, keep: bool, trash: Option<&Path>) -> Result<Removed, String> {
     let dir = crate::fox::fox_dir(&company.path, id)?;
     let foxes = company.foxes();
-    let fox = foxes.iter().find(|fox| fox.id == id).ok_or_else(|| format!("There is no worker {id}."))?;
+    let fox = foxes.iter().find(|fox| fox.id == id).ok_or_else(|| format!("There is no agent {id}."))?;
     let up = fox.reports_to.trim();
     let manager = if up.is_empty() || up == id || (up != GOD && !foxes.iter().any(|other| other.id == up)) {
         GOD.to_string()

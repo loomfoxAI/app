@@ -46,7 +46,7 @@ impl NewFoxForm {
             name: cx.new(|cx| TextInput::new(cx).placeholder("Any name")),
             role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. writer, QA, designer")),
             model: cx.new(|cx| TextInput::new(cx).placeholder("default")),
-            memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this worker should always remember.")),
+            memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this agent should always remember.")),
             reports_to: GOD.into(),
             reports_open: false,
             agent: None,
@@ -148,7 +148,7 @@ pub(in crate::shell) fn suggested_name(taken: &[String]) -> String {
         .iter()
         .find(|name| free(name))
         .map(|name| name.to_string())
-        .unwrap_or_else(|| (2..).map(|n| format!("Worker {n}")).find(|name| free(name)).unwrap_or_default())
+        .unwrap_or_else(|| (2..).map(|n| format!("Agent {n}")).find(|name| free(name)).unwrap_or_default())
 }
 
 fn plural(count: usize, one: &str, many: &str) -> String {
@@ -471,6 +471,6 @@ mod tests {
         assert_eq!(suggested_name(&[]), "Reed");
         assert_eq!(suggested_name(&["reed".into(), "Riley".into()]), "Sage");
         let all: Vec<String> = super::SUGGESTED_NAMES.iter().map(|name| name.to_string()).collect();
-        assert_eq!(suggested_name(&all), "Worker 2");
+        assert_eq!(suggested_name(&all), "Agent 2");
     }
 }

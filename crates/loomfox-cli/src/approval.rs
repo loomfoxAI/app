@@ -141,7 +141,7 @@ pub fn request_hire(
     if let Ok(asker) = here.fox(&from)
         && !asker.may_propose_foxes
     {
-        return Err(format!("{} may not propose new workers (Permissions in its worker page).", asker.name).into());
+        return Err(format!("{} may not propose new agents (Permissions in its agent page).", asker.name).into());
     }
     if new.reports_to != fox::GOD {
         here.fox(&new.reports_to)?;
@@ -233,14 +233,14 @@ pub fn approval(global: &Global, command: ApprovalCommand) -> Result<Out> {
         } => {
             let kind = kind_of(kind);
             if kind == Kind::Hire {
-                return Err("Ask for a new worker with `loomfox worker create --name … --role … --why …`; \
+                return Err("Ask for a new agent with `loomfox worker create --name … --role … --why …`; \
                             from an agent it files the hire approval."
                     .into());
             }
             let from = from
                 .or_else(|| agent_session().and_then(|session| session.fox))
                 .or_else(|| std::env::var("LOOMFOX_FOX").ok().filter(|fox| !fox.is_empty()))
-                .ok_or("Say who asks: --from WORKER (agents running as a worker get it from LOOMFOX_FOX).")?;
+                .ok_or("Say who asks: --from WORKER (a session running as an agent gets it from LOOMFOX_FOX).")?;
             here.fox(&from)?;
             if let Some(project) = &project {
                 here.project(project)?;

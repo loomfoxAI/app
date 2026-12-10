@@ -184,7 +184,7 @@ impl Shell {
             .child(section(
                 heading("Working now", None, None),
                 working_rows,
-                "When a worker starts a task it shows here, with Stop.",
+                "When an agent starts a task it shows here, with Stop.",
                 theme,
             ))
             .child(self.this_month(company, theme, cx));
@@ -361,7 +361,7 @@ impl Shell {
         }
         let (lead, next) = match progress.worker {
             Some(worker) => (format!("{} is ready.", worker.name), format!("Next: give {} a first task.", worker.name)),
-            None => (format!("Welcome to {}.", company.name), "Next: hire your first worker.".to_string()),
+            None => (format!("Welcome to {}.", company.name), "Next: hire your first agent.".to_string()),
         };
         Some(probed(
             "home-setup",
@@ -695,7 +695,7 @@ impl Shell {
             (None, [(fox, limit)]) => (format!("{}’s budget: {} a month. {spent}", fox.name, dollars(*limit)), Some(*limit)),
             (None, many) => {
                 let total: f64 = many.iter().map(|(_, limit)| limit).sum();
-                (format!("Budgets: {} a month across {} workers. {spent}", dollars(total), many.len()), Some(total))
+                (format!("Budgets: {} a month across {} agents. {spent}", dollars(total), many.len()), Some(total))
             },
         };
         let share = budget.filter(|budget| *budget > 0.0).map(|budget| (home.spend / budget).clamp(0.0, 1.0)).unwrap_or(0.0);

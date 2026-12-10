@@ -87,10 +87,10 @@ impl HireUi {
         Self {
             brief: cx.new(|cx| Textarea::new(cx).placeholder("e.g. Someone to keep our docs up to date, who checks every claim against the code")),
             instructions: cx.new(|cx| {
-                Textarea::new(cx).placeholder("How this worker should work: what it owns, what to check, what to avoid.")
+                Textarea::new(cx).placeholder("How this agent should work: what it owns, what to check, what to avoid.")
             }),
             soul: cx.new(|cx| {
-                Textarea::new(cx).placeholder("Who this worker is: temperament, voice, what it cares about. Left empty, it starts with headings to fill in.")
+                Textarea::new(cx).placeholder("Who this agent is: temperament, voice, what it cares about. Left empty, it starts with headings to fill in.")
             }),
             monthly: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
             per_task: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
@@ -316,7 +316,7 @@ impl Shell {
         }
         let offer = self.hire_offer();
         let prompt = hire::draft_prompt(&brief, &offer);
-        self.hire_ask("{who} is drafting a worker…".into(), prompt, window, cx, move |this, reply, window, cx| {
+        self.hire_ask("{who} is drafting an agent…".into(), prompt, window, cx, move |this, reply, window, cx| {
             match hire::parse_draft(&reply, &offer) {
                 Ok(draft) => this.hire_apply(draft, window, cx),
                 Err(error) => this.hire.error = Some(error),
@@ -355,8 +355,8 @@ impl Shell {
         let name = self.new_fox.name.read(cx).text().trim().to_string();
         let role = self.new_fox.role.read(cx).text().trim().to_string();
         let brief = self.hire.brief.read(cx).text().to_string();
-        let role = if role.is_empty() { "worker".to_string() } else { role };
-        let prompt = hire::instructions_prompt(if name.is_empty() { "the new worker" } else { &name }, &role, &brief);
+        let role = if role.is_empty() { "agent".to_string() } else { role };
+        let prompt = hire::instructions_prompt(if name.is_empty() { "the new agent" } else { &name }, &role, &brief);
         self.hire_ask("{who} is writing the instructions…".into(), prompt, window, cx, |this, reply, window, cx| {
             let text = reply.trim().to_string();
             if text.is_empty() {
@@ -477,7 +477,7 @@ impl Shell {
                     .gap_3()
                     .child(probed(
                         "hire-generate",
-                        chalk_button("hire-generate", if busy { "Working…" } else { "Generate worker" }, {
+                        chalk_button("hire-generate", if busy { "Working…" } else { "Generate agent" }, {
                             let this = cx.entity().downgrade();
                             move |_, window, cx| {
                                 let _ = this.update(cx, |this, cx| {
@@ -871,7 +871,7 @@ impl Shell {
         });
         section("Connectors", Some(self.hire.connectors.len()), theme)
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Started with each of its sessions. Access is asked of the worker, not enforced by the server.",
+                "Started with each of its sessions. Access is asked of the agent, not enforced by the server.",
             ))
             .children(rows)
             .into_any_element()
@@ -929,7 +929,7 @@ impl Shell {
     pub(in crate::shell) fn hire_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else { return div().into_any_element() };
         let name = self.new_fox.name.read(cx).text().trim().to_string();
-        let shown = if name.is_empty() { "the worker".to_string() } else { name.clone() };
+        let shown = if name.is_empty() { "the agent".to_string() } else { name.clone() };
         let team = if self.new_fox.reports_to == GOD {
             "your team".to_string()
         } else {
@@ -947,7 +947,7 @@ impl Shell {
         if let Ok(Some(usd)) = dollars(&self.hire.monthly.read(cx).text()) {
             summary.push_str(&format!(" · ${usd} a month"));
         }
-        let label = if self.new_fox.busy { "Hiring…".to_string() } else { format!("Hire {} ⌘↵", if name.is_empty() { "worker" } else { &name }) };
+        let label = if self.new_fox.busy { "Hiring…".to_string() } else { format!("Hire {} ⌘↵", if name.is_empty() { "agent" } else { &name }) };
         div()
             .flex_none()
             .flex()
