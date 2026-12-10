@@ -229,6 +229,7 @@ impl Shell {
             Kind::Hire => "Hire",
             Kind::Budget => "Budget",
             Kind::Decision => "Decision",
+            Kind::Browser => "Browser",
         };
         let mut asked = vec![format!("Asked by {who}"), format!("{kind} approval")];
         if let Some(created) = item.created.get(..10) {

@@ -63,6 +63,13 @@ pub enum Command {
         #[command(subcommand)]
         command: ApprovalCommand,
     },
+    /// The Loomfox browser, for a bot: open pages, read them, click and fill in forms. Every
+    /// step follows the bot's browser rules (Settings › the bot › Browser): it goes ahead, waits
+    /// for the user's approval (exit 4), or is refused (exit 3). Needs the app open.
+    Browser {
+        #[command(subcommand)]
+        command: BrowserCommand,
+    },
     /// What bots' sessions cost this month, from Claude Code's transcripts.
     Usage {
         /// A month like 2026-12. Default: this month.
@@ -319,6 +326,85 @@ pub enum FoxCommand {
         /// Its monthly budget in API-equivalent US dollars.
         #[arg(long, value_name = "USD")]
         monthly_usd: Option<f64>,
+    },
+}
+
+/// Who browses and for which task; every browser step takes these.
+#[derive(clap::Args, Debug, Clone, Default)]
+pub struct BrowserWho {
+    /// The bot whose browser and rules to use. Default: the bot this session runs as; a bot
+    /// can't name another.
+    #[arg(long = "worker", value_name = "WORKER")]
+    pub worker: Option<String>,
+    /// The task the step is for (default: the session's task, `LOOMFOX_TASK`).
+    #[arg(long)]
+    pub task: Option<String>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BrowserCommand {
+    /// A bot's browser rules: sites, what it may do, and the password switches.
+    Rules {
+        #[arg(long = "worker", value_name = "WORKER")]
+        worker: Option<String>,
+    },
+    /// What the rules say about a step on a page (go, ask or never), without taking it or
+    /// asking the user.
+    Check {
+        /// open, read, back, click, fill, send, pay or download.
+        step: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long = "worker", value_name = "WORKER")]
+        worker: Option<String>,
+    },
+    /// Open a page in the bot's browser tab, and print it as text with numbered elements.
+    Open {
+        url: String,
+        #[command(flatten)]
+        who: BrowserWho,
+    },
+    /// The page the bot's browser tab shows now, as text with numbered elements.
+    Read {
+        #[command(flatten)]
+        who: BrowserWho,
+    },
+    /// Go back a page.
+    Back {
+        #[command(flatten)]
+        who: BrowserWho,
+    },
+    /// Click an element by its number from `read` (a link, a button, a search box).
+    Click {
+        target: String,
+        #[command(flatten)]
+        who: BrowserWho,
+    },
+    /// Type text into a form field by its number from `read`. Passwords aren't typed this way.
+    Fill {
+        target: String,
+        #[arg(long)]
+        text: String,
+        #[command(flatten)]
+        who: BrowserWho,
+    },
+    /// Send a form or a message: press its submit button by number.
+    Send {
+        target: String,
+        #[command(flatten)]
+        who: BrowserWho,
+    },
+    /// Pay or buy: press the button that pays, by number. Always asks the user first.
+    Pay {
+        target: String,
+        #[command(flatten)]
+        who: BrowserWho,
+    },
+    /// Download the file a link or button points to, by number.
+    Download {
+        target: String,
+        #[command(flatten)]
+        who: BrowserWho,
     },
 }
 

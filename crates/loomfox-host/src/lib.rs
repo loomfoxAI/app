@@ -16,6 +16,7 @@
 //! Frames are `u32 length | u8 kind | u64 session id | body`, the body JSON or raw bytes; the
 //! first exchange is `Hello`/`Welcome` with [`VERSION`].
 
+pub mod browser;
 pub mod client;
 pub mod launch;
 pub mod server;

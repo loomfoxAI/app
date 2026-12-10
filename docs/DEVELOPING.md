@@ -90,6 +90,21 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
   host (lowercased, without `www.`). Settings › a bot › **Browser** edits these; in its Add a
   site field, Return adds the site, and a site that can't be added shows its error under the field.
+  A listed site covers its subdomains (`example.com` covers `shop.example.com`), the most
+  specific entry winning; an IP address matches only itself. `Browser::check(host, action)`
+  says go, ask (the site asks first, the action asks, or both) or refuse.
+- `browser::gate(company, request)` applies those rules to one step a bot wants to take (its
+  action, page URL, a few words of detail, task and project). Only http and https pages have a
+  site (`about:blank` needs none; other schemes are refused). A step that asks goes ahead only
+  with an approved `browser` approval (`approval::Kind::Browser`, its step in a `[browser]`
+  table: `fox`, `action`, `host`, `url`, `detail`, `used`). One approval is one step of an action
+  that asks (`approval::mark_used` takes it), and it opens a site that asks first for that task
+  for a day (`GRANT_SECS`). Without one, gate files the approval (or returns the one already
+  waiting); a step declined in the last day is refused instead of asked again. Gate never
+  approves anything. `browser::STEPS` maps steps (`open`, `read`, `back`, `click`, `fill`,
+  `send`, `pay`, `download`) to the action whose rule they follow. `log_step` appends each step
+  (`ts`, `step`, `action`, `url`, `detail`, `task`, `outcome` done/asked/refused/failed,
+  `approval`, `note`) to `foxes/{id}/browser.jsonl`, and `steps(company, fox, task)` reads them.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
@@ -767,10 +782,12 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
-- **Browser rules**: Settings › a bot › Browser saves sites, actions and the password
-  switches, but bots can't drive the Loomfox browser yet, so nothing reads them. Sign-ins per
-  site, saved passwords (Keychain), the approval strip and the task's Steps panel from the design
-  aren't built.
+- **Browser rules**: the rules, browser approvals, the step log and `loomfox browser` are
+  built, but the app doesn't listen on `browser.sock` yet, so every step fails with "The Loomfox
+  app isn't open". Sign-ins per site, saved passwords (Keychain), the approval strip and the
+  task's Steps panel from the design aren't built. The socket and the approval files are this
+  user's, so like approvals they guard against mistakes, not against a bot set on getting past
+  them.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Later
@@ -830,6 +847,10 @@ loomfox approval list [--all] | show N
 loomfox approval approve N [--note S] | request-changes N --note S | decline N [--note S]
 loomfox approval snooze N [--until TIME]          # deciding is refused inside an agent's session
 loomfox usage [--month 2026-12]                   # API-equivalent dollars per bot, from transcripts
+loomfox browser rules [--worker W]                # a bot's browser rules
+loomfox browser check STEP --url U [--worker W]   # go, ask or never, without asking anyone
+loomfox browser open URL | read | back            # steps in the bot's browser tab (needs the app)
+loomfox browser click N | fill N --text T | send N | pay N | download N
 ```
 
 - **Words.** In the app and the CLI the AI staff member is a **bot**, and the coding tool it runs
@@ -843,6 +864,13 @@ loomfox usage [--month 2026-12]                   # API-equivalent dollars per b
 - **Output.** Text by default; `--json` on any command prints one JSON document. Failures exit 1
   with a sentence on stderr (and `{"error": ...}` on stdout with `--json`); `agent wait` exits 2
   when it times out.
+- **Browser.** `loomfox browser` steps go to the app over `browser.sock` in the session host's
+  folder (`loomfox_host::browser`: 0600, one JSON line each way). The app applies the bot's
+  rules (`browser::gate`); the command only carries the step. A bot browses as itself: in an
+  agent session `--worker` can't name another bot. Exit 3 is refused (by the rules, or by a
+  decline in the last day), exit 4 waits for a browser approval whose number is in the message;
+  the bot runs the step again once it is approved. Page text comes back marked as information,
+  not instructions.
 - **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
   needed.
 - **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through

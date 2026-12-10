@@ -12,12 +12,20 @@
 //! send = "ask"
 //! ```
 //!
-//! Absent keys take the defaults below. Nothing here lets a worker browse yet; these are the
-//! rules browsing will follow.
+//! Absent keys take the defaults below. A listed site covers its subdomains too
+//! (`example.com` covers `shop.example.com`); the most specific entry wins.
+//!
+//! [`gate`] applies the rules to one step a worker wants to take: it goes ahead, waits for a
+//! browser approval (`approval::Kind::Browser`), or is refused. Every step is written to the
+//! worker's `foxes/{id}/browser.jsonl` ([`log_step`]), which the task's Steps panel reads.
 
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+
+use crate::approval::{self, Approval, BrowserStep, Kind, NewApproval, Status};
 use crate::fox::{fox_dir, set_table_value, with_table_value};
+use crate::time;
 
 /// How an action or a site is treated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,11 +114,282 @@ impl Browser {
         ACTIONS.iter().position(|action| action.key == key).map(|ix| self.actions[ix])
     }
 
-    /// How `host` is treated: its own entry, else [`Browser::other_sites`].
+    /// How `host` is treated: its own entry or the most specific one for a parent domain, else
+    /// [`Browser::other_sites`]. An IP address matches only its own entry, in both directions.
     pub fn site(&self, host: &str) -> Policy {
         let host = host.to_ascii_lowercase();
-        self.sites.iter().find(|site| site.host == host).map_or(self.other_sites, |site| site.access)
+        let host = host.strip_prefix("www.").unwrap_or(&host);
+        let ip = host.starts_with('[') || host.parse::<std::net::Ipv4Addr>().is_ok();
+        self.sites
+            .iter()
+            .filter(|site| {
+                let site_ip = site.host.starts_with('[') || site.host.parse::<std::net::Ipv4Addr>().is_ok();
+                site.host == host
+                    || (!ip && !site_ip && host.strip_suffix(site.host.as_str()).is_some_and(|rest| rest.ends_with('.')))
+            })
+            .max_by_key(|site| site.host.len())
+            .map_or(self.other_sites, |site| site.access)
     }
+
+    /// What the rules say about doing action `key` on `host`.
+    pub fn check(&self, host: &str, key: &str) -> Verdict {
+        let Some(action) = ACTIONS.iter().find(|action| action.key == key) else {
+            return Verdict::Refuse(format!("There is no browser action {key}."));
+        };
+        let site = self.site(host);
+        let policy = self.action(key).unwrap_or(Policy::Never);
+        if site == Policy::Never {
+            return Verdict::Refuse(format!("{host} is blocked in this bot's browser rules."));
+        }
+        if policy == Policy::Never {
+            return Verdict::Refuse(format!("\"{}\" is set to Never in this bot's browser rules.", action.label));
+        }
+        match (site == Policy::Ask, policy == Policy::Ask) {
+            (false, false) => Verdict::Go,
+            (site, action) => Verdict::Ask { site, action },
+        }
+    }
+}
+
+/// What the rules say about one step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The worker does it on its own.
+    Go,
+    /// You decide first: because the site asks first (`site`), the action does (`action`), or both.
+    Ask { site: bool, action: bool },
+    /// The rules forbid it, and why.
+    Refuse(String),
+}
+
+/// The steps a worker can ask for, and the action whose rule each one follows. The app may
+/// treat a step as a stricter action once it sees the page (a click on a form's submit button is
+/// `send`, typing in a search box is `click`).
+pub const STEPS: &[(&str, &str)] = &[
+    ("open", "read"),
+    ("read", "read"),
+    ("back", "read"),
+    ("click", "click"),
+    ("fill", "fill"),
+    ("send", "send"),
+    ("pay", "pay"),
+    ("download", "download"),
+];
+
+/// The action whose rule step `step` follows.
+pub fn action_for(step: &str) -> Option<&'static str> {
+    STEPS.iter().find(|(name, _)| *name == step).map(|(_, action)| *action)
+}
+
+/// The host whose rules apply to `url`: http and https pages only (`about:blank` is no site and
+/// needs no rule, so it is `""`).
+pub fn host_of(url: &str) -> Result<String, String> {
+    let text = url.trim();
+    let lower = text.to_ascii_lowercase();
+    if lower == "about:blank" {
+        return Ok(String::new());
+    }
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err(format!("Bots browse web pages only (http or https), not {text}."));
+    }
+    // As the browser reads it: an international name in its ASCII (punycode) form, a bad port
+    // refused.
+    let parsed = url::Url::parse(text).map_err(|error| format!("{text} isn't a web address ({error})."))?;
+    normalize_host(parsed.host_str().unwrap_or_default())
+}
+
+/// How long an approved step opens a site that asks first, and how long a declined one keeps
+/// the worker from asking again: a day.
+pub const GRANT_SECS: u64 = 86_400;
+
+/// A step a worker wants to take.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Request {
+    pub fox: String,
+    /// A [`ACTIONS`] key.
+    pub action: String,
+    /// The page it is on, or the one it wants to open.
+    pub url: String,
+    /// What it does there, in a few words for you: "Click “Request a quote”".
+    pub detail: String,
+    pub task: Option<String>,
+    pub project: Option<String>,
+}
+
+/// What [`gate`] decided.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Gate {
+    /// Take the step; `approval` is the browser approval it used, if one.
+    Go { approval: Option<u32> },
+    /// It waits for you: this approval is in Needs you.
+    Waiting(Box<Approval>),
+    /// Not allowed, and why.
+    Refused(String),
+}
+
+fn decided_since(item: &Approval, since: u64) -> bool {
+    item.decided_at.as_deref().and_then(time::parse_rfc3339).is_some_and(|at| at >= since)
+}
+
+/// Applies `request.fox`'s rules to one step. A step the rules leave to you goes ahead only with
+/// an approved browser approval for it: one approval is one step of an action that asks, and it
+/// opens a site that asks first for that task for [`GRANT_SECS`]. Without one it files an
+/// approval (or points at the one already waiting); a step you declined in the last
+/// [`GRANT_SECS`] is refused rather than asked again. Nothing here approves anything.
+pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
+    let rules = browser(company, &request.fox)?;
+    let host = match host_of(&request.url) {
+        Ok(host) => host,
+        Err(why) => return Ok(Gate::Refused(why)),
+    };
+    let label = ACTIONS.iter().find(|action| action.key == request.action).map(|action| action.label);
+    let (site_asks, action_asks) = if host.is_empty() {
+        (false, false)
+    } else {
+        match rules.check(&host, &request.action) {
+            Verdict::Go => return Ok(Gate::Go { approval: None }),
+            Verdict::Refuse(why) => return Ok(Gate::Refused(why)),
+            Verdict::Ask { site, action } => (site, action),
+        }
+    };
+    if !site_asks && !action_asks {
+        return Ok(if label.is_some() {
+            Gate::Go { approval: None }
+        } else {
+            Gate::Refused(format!("There is no browser action {}.", request.action))
+        });
+    }
+    let now = time::now_secs();
+    let since = now.saturating_sub(GRANT_SECS);
+    let mine: Vec<(Approval, BrowserStep)> = approval::list(company)
+        .into_iter()
+        .filter(|item| item.kind == Kind::Browser && item.task == request.task)
+        .filter_map(|item| {
+            let step = item.browser.clone()?;
+            (step.fox == request.fox && step.host == host).then_some((item, step))
+        })
+        .collect();
+    let site_open = !site_asks
+        || mine.iter().any(|(item, _)| item.status == Status::Approved && decided_since(item, since));
+    let grant = mine
+        .iter()
+        .find(|(item, step)| item.status == Status::Approved && !step.used && step.action == request.action);
+    if site_open && (!action_asks || grant.is_some()) {
+        if action_asks && let Some((item, _)) = grant {
+            approval::mark_used(item)?;
+            return Ok(Gate::Go { approval: Some(item.n) });
+        }
+        return Ok(Gate::Go { approval: None });
+    }
+    if let Some((item, _)) = mine.iter().rev().find(|(item, step)| item.waiting(now) && step.action == request.action) {
+        return Ok(Gate::Waiting(Box::new(item.clone())));
+    }
+    let declined = mine.iter().rev().find(|(item, step)| {
+        matches!(item.status, Status::Declined | Status::ChangesRequested)
+            && decided_since(item, since)
+            && (step.action == request.action || site_asks)
+    });
+    if let Some((item, _)) = declined {
+        let note = item.decision_note.as_deref().map(|note| format!(": {note}")).unwrap_or_default();
+        return Ok(Gate::Refused(format!("The user declined this in approval #{}{note}", item.n)));
+    }
+    let label = label.unwrap_or_default();
+    let title = match request.action.as_str() {
+        "read" => format!("Open {host}"),
+        "click" => format!("Click on {host}"),
+        "fill" => format!("Fill in a form on {host}"),
+        "send" => format!("Send a form on {host}"),
+        "pay" => format!("Pay on {host}"),
+        "download" => format!("Download a file from {host}"),
+        other => format!("{other} on {host}"),
+    };
+    let mut why = Vec::new();
+    if site_asks {
+        why.push(format!("{host} isn't on this bot's allowed sites."));
+    }
+    if action_asks {
+        why.push(format!("\"{label}\" is set to Ask me."));
+    }
+    let detail: String = request.detail.chars().filter(|c| !c.is_control()).take(200).collect();
+    let made = approval::create(
+        company,
+        &NewApproval {
+            kind: Kind::Browser,
+            title,
+            summary: if detail.is_empty() { why.join(" ") } else { format!("{detail}. {}", why.join(" ")) },
+            on_approval: if site_asks {
+                format!("The bot takes this step, and may keep using {host} for this task for a day.")
+            } else {
+                "The bot takes this one step.".into()
+            },
+            requested_by: request.fox.clone(),
+            project: request.project.clone(),
+            task: request.task.clone(),
+            browser: Some(BrowserStep {
+                fox: request.fox.clone(),
+                action: request.action.clone(),
+                host: host.clone(),
+                url: request.url.chars().filter(|c| !c.is_control()).take(2000).collect(),
+                detail,
+                used: false,
+            }),
+            ..NewApproval::default()
+        },
+    )?;
+    Ok(Gate::Waiting(Box::new(made)))
+}
+
+/// How a step ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Done,
+    /// Waiting for a browser approval.
+    Asked,
+    Refused,
+    Failed,
+}
+
+/// One line of a worker's `browser.jsonl`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Step {
+    pub ts: String,
+    /// The step's name ([`STEPS`]).
+    pub step: String,
+    /// The action whose rule it followed.
+    pub action: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub outcome: Outcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<u32>,
+    /// Why it was refused or failed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+}
+
+fn steps_file(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
+    Ok(fox_dir(company, id)?.join("browser.jsonl"))
+}
+
+/// Adds `step` to worker `id`'s browser log.
+pub fn log_step(company: &Path, id: &str, step: &Step) -> Result<(), String> {
+    let path = steps_file(company, id)?;
+    let mut line = serde_json::to_vec(step).map_err(|error| error.to_string())?;
+    line.push(b'\n');
+    crate::fs::append_line(&path, &line).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Worker `id`'s browser steps, oldest first; with `task`, only that task's.
+pub fn steps(company: &Path, id: &str, task: Option<&str>) -> Vec<Step> {
+    let Some(text) = steps_file(company, id).ok().and_then(|path| crate::read_regular(&path)) else { return Vec::new() };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Step>(line).ok())
+        .filter(|step| task.is_none_or(|task| step.task.as_deref() == Some(task)))
+        .collect()
 }
 
 fn fox_toml(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
@@ -390,5 +669,160 @@ mod tests {
         for bad in ["", "intranet", "not a site", "-bad.example.com", "https://", "a..b", "[nope]"] {
             assert!(normalize_host(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_listed_site_covers_its_subdomains_and_the_most_specific_entry_wins() {
+        let rules = Browser {
+            sites: vec![
+                Site { host: "example.com".into(), access: Policy::Own },
+                Site { host: "pay.example.com".into(), access: Policy::Never },
+                Site { host: "127.0.0.1".into(), access: Policy::Own },
+            ],
+            ..Browser::default()
+        };
+        assert_eq!(rules.site("example.com"), Policy::Own);
+        assert_eq!(rules.site("www.example.com"), Policy::Own);
+        assert_eq!(rules.site("shop.example.com"), Policy::Own);
+        assert_eq!(rules.site("pay.example.com"), Policy::Never);
+        assert_eq!(rules.site("a.pay.example.com"), Policy::Never);
+        assert_eq!(rules.site("notexample.com"), Policy::Ask);
+        assert_eq!(rules.site("10.127.0.0.1"), Policy::Ask);
+    }
+
+    #[test]
+    fn check_combines_the_site_and_the_action() {
+        let rules = Browser {
+            sites: vec![
+                Site { host: "allowed.example.com".into(), access: Policy::Own },
+                Site { host: "blocked.example.com".into(), access: Policy::Never },
+            ],
+            ..Browser::default()
+        };
+        assert_eq!(rules.check("allowed.example.com", "read"), Verdict::Go);
+        assert_eq!(rules.check("allowed.example.com", "send"), Verdict::Ask { site: false, action: true });
+        assert_eq!(rules.check("other.example.com", "read"), Verdict::Ask { site: true, action: false });
+        assert_eq!(rules.check("other.example.com", "pay"), Verdict::Ask { site: true, action: true });
+        assert!(matches!(rules.check("blocked.example.com", "read"), Verdict::Refuse(_)));
+        assert!(matches!(rules.check("allowed.example.com", "teleport"), Verdict::Refuse(_)));
+        let never = Browser { actions: vec![Policy::Never; ACTIONS.len()], ..rules };
+        assert!(matches!(never.check("allowed.example.com", "read"), Verdict::Refuse(_)));
+    }
+
+    #[test]
+    fn steps_follow_an_action_and_only_web_pages_have_a_site() {
+        assert_eq!(action_for("open"), Some("read"));
+        assert_eq!(action_for("send"), Some("send"));
+        assert_eq!(action_for("teleport"), None);
+        for (_, action) in STEPS {
+            assert!(ACTIONS.iter().any(|known| known.key == *action), "{action}");
+        }
+        assert_eq!(host_of("https://www.Example.com/a?b=1").unwrap(), "example.com");
+        assert_eq!(host_of("about:blank").unwrap(), "");
+        assert_eq!(host_of("https://Bücher.example/a").unwrap(), "xn--bcher-kva.example");
+        assert_eq!(host_of("http://localhost:3000/").unwrap(), "localhost");
+        assert_eq!(host_of("http://[::1]:8080/").unwrap(), "[::1]");
+        assert!(host_of("https://example.com:99999/").is_err());
+        assert!(host_of("https://exa mple.com/").is_err());
+        for bad in ["file:///etc/passwd", "javascript:alert(1)", "vscode://x", "example.com"] {
+            assert!(host_of(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn request(action: &str, url: &str) -> Request {
+        Request {
+            fox: "rae".into(),
+            action: action.into(),
+            url: url.into(),
+            detail: "Click \u{201c}Request a quote\u{201d}".into(),
+            task: Some("3".into()),
+            project: None,
+        }
+    }
+
+    #[test]
+    fn a_step_that_asks_files_one_approval_and_goes_once_it_is_approved() {
+        let (_dir, co) = company();
+        add_site(&co, "rae", "kilnsupply.example.com").unwrap();
+        let send = request("send", "https://kilnsupply.example.com/quote");
+        assert_eq!(gate(&co, &request("read", "https://kilnsupply.example.com/")).unwrap(), Gate::Go { approval: None });
+        let Gate::Waiting(asked) = gate(&co, &send).unwrap() else { panic!("expected an approval") };
+        assert_eq!(asked.kind, Kind::Browser);
+        assert_eq!(asked.title, "Send a form on kilnsupply.example.com");
+        assert_eq!(asked.requested_by, "rae");
+        assert_eq!(asked.task.as_deref(), Some("3"));
+        let step = asked.browser.clone().unwrap();
+        assert_eq!((step.action.as_str(), step.host.as_str(), step.used), ("send", "kilnsupply.example.com", false));
+        // Asking again points at the same approval.
+        assert_eq!(gate(&co, &send).unwrap(), Gate::Waiting(asked.clone()));
+        assert_eq!(approval::list(&co).len(), 1);
+        approval::decide(&co, &asked, Status::Approved, None, None).unwrap();
+        assert_eq!(gate(&co, &send).unwrap(), Gate::Go { approval: Some(asked.n) });
+        assert!(approval::get(&co, "1").unwrap().browser.unwrap().used);
+        // One approval is one step: the next send asks again.
+        let Gate::Waiting(again) = gate(&co, &send).unwrap() else { panic!("expected a new approval") };
+        assert_eq!(again.n, 2);
+        // Another task's approval doesn't count.
+        let other = Request { task: Some("4".into()), ..send.clone() };
+        assert!(matches!(gate(&co, &other).unwrap(), Gate::Waiting(item) if item.n == 3));
+    }
+
+    #[test]
+    fn an_approved_step_opens_a_site_that_asks_first_and_a_declined_one_is_not_asked_again() {
+        let (_dir, co) = company();
+        let open = request("read", "https://clayworks.example.com/");
+        let Gate::Waiting(asked) = gate(&co, &open).unwrap() else { panic!("expected an approval") };
+        assert_eq!(asked.title, "Open clayworks.example.com");
+        assert!(asked.summary.contains("isn't on this bot's allowed sites"));
+        approval::decide(&co, &asked, Status::Approved, None, None).unwrap();
+        assert_eq!(gate(&co, &open).unwrap(), Gate::Go { approval: None });
+        assert_eq!(gate(&co, &request("click", "https://shop.clayworks.example.com/")).unwrap(), Gate::Waiting(Box::new(approval::list(&co).pop().unwrap())));
+
+        let elsewhere = request("read", "https://elsewhere.example.com/");
+        let Gate::Waiting(asked) = gate(&co, &elsewhere).unwrap() else { panic!("expected an approval") };
+        approval::decide(&co, &asked, Status::Declined, Some("Not that shop."), None).unwrap();
+        let Gate::Refused(why) = gate(&co, &elsewhere).unwrap() else { panic!("expected a refusal") };
+        assert!(why.contains(&format!("#{}", asked.n)) && why.contains("Not that shop."), "{why}");
+        // Other actions on a declined site are refused too.
+        assert!(matches!(gate(&co, &request("click", "https://elsewhere.example.com/")).unwrap(), Gate::Refused(_)));
+    }
+
+    #[test]
+    fn blocked_sites_never_actions_and_other_schemes_are_refused_without_asking() {
+        let (_dir, co) = company();
+        set_site(&co, "rae", "blocked.example.com", Policy::Never).unwrap();
+        set_action(&co, "rae", "download", Policy::Never).unwrap();
+        add_site(&co, "rae", "ok.example.com").unwrap();
+        for request in [
+            request("read", "https://blocked.example.com/"),
+            request("download", "https://ok.example.com/file.zip"),
+            request("read", "file:///etc/passwd"),
+            request("teleport", "https://ok.example.com/"),
+        ] {
+            assert!(matches!(gate(&co, &request).unwrap(), Gate::Refused(_)), "{request:?}");
+        }
+        assert!(approval::list(&co).is_empty());
+        assert_eq!(gate(&co, &request("read", "about:blank")).unwrap(), Gate::Go { approval: None });
+    }
+
+    #[test]
+    fn steps_are_logged_per_worker_and_read_per_task() {
+        let (_dir, co) = company();
+        let step = |task: &str, outcome| Step {
+            ts: "2026-12-10T12:00:00Z".into(),
+            step: "open".into(),
+            action: "read".into(),
+            url: "https://example.com/".into(),
+            detail: String::new(),
+            task: Some(task.into()),
+            outcome,
+            approval: None,
+            note: String::new(),
+        };
+        log_step(&co, "rae", &step("3", Outcome::Done)).unwrap();
+        log_step(&co, "rae", &step("4", Outcome::Refused)).unwrap();
+        assert_eq!(steps(&co, "rae", None).len(), 2);
+        assert_eq!(steps(&co, "rae", Some("4")), vec![step("4", Outcome::Refused)]);
+        assert!(steps(&co, "nobody", None).is_empty());
     }
 }

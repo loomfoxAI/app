@@ -11,6 +11,7 @@
 
 mod agent;
 mod approval;
+mod browser;
 mod cleanup;
 mod cli;
 mod context;
@@ -129,6 +130,7 @@ fn run(cli: Cli) -> Result<Out> {
         Command::Task { command } => data::task(&global, command),
         Command::Approval { command } => approval::approval(&global, command),
         Command::Usage { month } => approval::usage(&global, month),
+        Command::Browser { command } => browser::browser(&global, command),
         Command::Agent { command } => agent::agent(&global, command),
         Command::Skills { command } => context::skills(command),
         Command::Setup { command } => context::setup(command),
