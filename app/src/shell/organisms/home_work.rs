@@ -8,6 +8,7 @@ use loomfox_core::activity::{Event, verb};
 use loomfox_core::approval::{Kind, Status};
 use loomfox_core::fox::GOD;
 use loomfox_core::task::TaskStatus;
+use loomfox_core::task_state::{Badge, Tone};
 
 use crate::shell::templates::companies::{Need, NeedAction, Page, WorkerState, dollars, limit_usd, month_name, probed_wide, quiet};
 use crate::shell::pages::onboarding::probed;
@@ -24,10 +25,12 @@ const IN_PROGRESS: u32 = 0xFF9A4B;
 const IN_REVIEW: u32 = 0x8AB4FF;
 const BLOCKED: u32 = 0xF07A6A;
 
-/// Where a task stands on Home. Backlog and blocked aren't stored: backlog is To do with no
-/// one on it, blocked is a task whose session is asking you something.
+/// Where a task stands on Home. Backlog, held and blocked aren't stored: backlog is To do with
+/// no one on it, held is a task whose session needs you, failed or was cut off (its word comes
+/// from the task state's face), blocked is the task's own `blocked` flag or an open dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::shell) enum Flow {
+    Held(Badge),
     Blocked,
     Review,
     Doing,
@@ -37,7 +40,17 @@ pub(in crate::shell) enum Flow {
 }
 
 impl Flow {
-    pub(in crate::shell) const BAR: [Flow; 6] = [Flow::Backlog, Flow::Todo, Flow::Doing, Flow::Review, Flow::Blocked, Flow::Done];
+    pub(in crate::shell) const BAR: [Flow; 9] = [
+        Flow::Backlog,
+        Flow::Todo,
+        Flow::Doing,
+        Flow::Review,
+        Flow::Held(Badge::NeedsYou),
+        Flow::Held(Badge::Interrupted),
+        Flow::Held(Badge::Failed),
+        Flow::Blocked,
+        Flow::Done,
+    ];
 
     pub(in crate::shell) fn label(self) -> &'static str {
         match self {
@@ -45,6 +58,7 @@ impl Flow {
             Flow::Todo => "todo",
             Flow::Doing => "in progress",
             Flow::Review => "in review",
+            Flow::Held(badge) => badge.word(),
             Flow::Blocked => "blocked",
             Flow::Done => "done",
         }
@@ -56,8 +70,20 @@ impl Flow {
             Flow::Todo => gpui::rgb(0x6f6e72).into(),
             Flow::Doing => gpui::rgb(IN_PROGRESS).into(),
             Flow::Review => gpui::rgb(IN_REVIEW).into(),
+            Flow::Held(badge) => match badge.tone() {
+                Tone::Failed => brand::failed(),
+                _ => brand::fox_orange(),
+            },
             Flow::Blocked => gpui::rgb(BLOCKED).into(),
             Flow::Done => brand::cream(),
+        }
+    }
+
+    /// "3 todo", "2 need you".
+    pub(in crate::shell) fn counted(self, n: usize) -> String {
+        match self {
+            Flow::Held(badge) => badge.counted(n),
+            other => format!("{n} {}", other.label()),
         }
     }
 
@@ -107,13 +133,13 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
                 .iter()
                 .find(|run| run.project == project && run.task_key.as_deref() == Some(task.key.as_str()));
             let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0).max(run.map_or(0, |run| run.last));
-            let flow = match task.status {
-                TaskStatus::Done | TaskStatus::Discarded => Flow::Done,
-                TaskStatus::Review => Flow::Review,
-                _ if waits_on(company, task, run).is_some() => Flow::Blocked,
-                TaskStatus::Doing => Flow::Doing,
-                TaskStatus::Todo if row.fox.is_none() => Flow::Backlog,
-                TaskStatus::Todo => Flow::Todo,
+            let flow = match (task.status, held(company, task, run, now)) {
+                (TaskStatus::Done | TaskStatus::Discarded, _) => Flow::Done,
+                (TaskStatus::Review, _) => Flow::Review,
+                (_, Some(held)) => held,
+                (TaskStatus::Doing, None) => Flow::Doing,
+                (TaskStatus::Todo, None) if row.fox.is_none() => Flow::Backlog,
+                (TaskStatus::Todo, None) => Flow::Todo,
             };
             let stale = flow == Flow::Doing && updated > 0 && now.saturating_sub(updated) >= STALE;
             Some(HomeTask { row, task, flow, run, updated, stale })
@@ -121,6 +147,15 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
         .collect();
     out.sort_by_key(|item| (item.flow, !item.stale, std::cmp::Reverse(item.updated)));
     out
+}
+
+/// What holds an open task up, if anything: its session's badge (needs you, interrupted,
+/// failed) before its own blocked flag or dependencies.
+pub(in crate::shell) fn held(company: &CompanyView, task: &TaskRow, run: Option<&RunView>, now: u64) -> Option<Flow> {
+    if let Some(badge) = run.filter(|run| run.needs_you).and_then(|run| run.state.face(now).badge) {
+        return Some(Flow::Held(badge));
+    }
+    waits_on(company, task, run).is_some().then_some(Flow::Blocked)
 }
 
 /// What an open task waits on, in words, or None when nothing holds it: its session asking
@@ -376,7 +411,7 @@ impl Shell {
             Flow::BAR
                 .into_iter()
                 .filter(|flow| count(*flow) > 0)
-                .map(|flow| div().text_color(flow.text(theme)).child(format!("{} {}", count(flow), flow.label()))),
+                .map(|flow| div().text_color(flow.text(theme)).child(flow.counted(count(flow)))),
         );
         let name_of = |id: &str| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
         // Folders from before tasks have no id: one row per worker says how many there are.
@@ -437,7 +472,7 @@ impl Shell {
                 let when = (item.updated > 0).then(|| format!("updated {}", loomfox_core::time::ago(item.updated, now)));
                 let (line, warn) = match item.flow {
                     _ if item.stale => (format!("No update for {}h · may be stuck", now.saturating_sub(item.updated) / 3600), true),
-                    Flow::Blocked => (join(&[worker.clone(), waits_on(company, item.task, item.run)]), false),
+                    Flow::Held(_) | Flow::Blocked => (join(&[worker.clone(), waits_on(company, item.task, item.run)]), false),
                     Flow::Review => (join(&[worker.clone(), Some("waiting for your review".into())]), false),
                     Flow::Doing => {
                         let doing = item.run.and_then(|run| run.detail.clone());
@@ -448,7 +483,7 @@ impl Shell {
                 };
                 let action: Option<(&'static str, TaskAction)> = match item.flow {
                     _ if item.stale => Some(("Check in", TaskAction::Open)),
-                    Flow::Blocked => Some(match item.run.filter(|run| run.needs_you).map(|run| (run, &run.state)) {
+                    Flow::Held(_) | Flow::Blocked => Some(match item.run.filter(|run| run.needs_you).map(|run| (run, &run.state)) {
                         Some((run, loomfox_core::task_state::TaskState::NeedsYou { .. })) => ("Answer", TaskAction::Answer(run.clone())),
                         Some((run, loomfox_core::task_state::TaskState::Interrupted { .. })) => ("Open terminal", TaskAction::Answer(run.clone())),
                         Some(_) => ("Review", TaskAction::Open),
@@ -585,7 +620,15 @@ impl Shell {
         let tasks = home_tasks(company, now);
         let open = tasks.iter().filter(|item| item.flow != Flow::Done).count();
         let doing = tasks.iter().filter(|item| item.flow == Flow::Doing).count();
-        let blocked = tasks.iter().filter(|item| item.flow == Flow::Blocked).count();
+        let flows = |flow: Flow| tasks.iter().filter(|item| item.flow == flow).count();
+        // "2 doing · 2 need you · 1 failed": the badge words, counted.
+        let tasks_line = std::iter::once(format!("{doing} doing"))
+            .chain(Flow::BAR.into_iter().filter(|flow| matches!(flow, Flow::Held(_) | Flow::Blocked)).filter_map(|flow| {
+                let n = flows(flow);
+                (n > 0).then(|| flow.counted(n))
+            }))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let limits: f64 = company.profiles.iter().filter_map(limit_usd).sum();
         let budget = home.budget.map(|budget| budget.monthly_usd).or((limits > 0.0).then_some(limits));
         let by_kind = |kind: Kind| needs.iter().filter(|need| matches!(need, Need::Approval(item) if item.kind == kind)).count();
@@ -664,7 +707,7 @@ impl Shell {
                 1,
                 "Tasks".into(),
                 big(format!("{open} open")).into_any_element(),
-                small(line(&[(doing, "doing"), (blocked, "blocked")], 1)).into_any_element(),
+                small(tasks_line).into_any_element(),
                 sole_project_page(company),
             ),
             tile(

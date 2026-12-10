@@ -133,6 +133,40 @@ pub enum Action {
     OpenTerminal,
 }
 
+/// The word on a task's badge and in the Tasks counts, for a state that holds the task up.
+/// "blocked" is not one of them: that is the task's own front matter (`blocked`, `deps`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Badge {
+    NeedsYou,
+    Interrupted,
+    Failed,
+}
+
+impl Badge {
+    pub fn word(self) -> &'static str {
+        match self {
+            Badge::NeedsYou => "needs you",
+            Badge::Interrupted => "interrupted",
+            Badge::Failed => "failed",
+        }
+    }
+
+    /// "1 needs you", "2 need you", "2 failed".
+    pub fn counted(self, n: usize) -> String {
+        match self {
+            Badge::NeedsYou if n != 1 => format!("{n} need you"),
+            badge => format!("{n} {}", badge.word()),
+        }
+    }
+
+    pub fn tone(self) -> Tone {
+        match self {
+            Badge::NeedsYou | Badge::Interrupted => Tone::Attention,
+            Badge::Failed => Tone::Failed,
+        }
+    }
+}
+
 /// A state as every surface shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Face {
@@ -144,6 +178,8 @@ pub struct Face {
     /// An agent's program is on it: counted in "N running".
     pub running: bool,
     pub actions: &'static [Action],
+    /// What its task's badge says, when the state holds the task up.
+    pub badge: Option<Badge>,
 }
 
 impl TaskState {
@@ -166,8 +202,14 @@ impl TaskState {
     /// The one mapping from a state to what is shown and counted.
     pub fn face(&self, now: u64) -> Face {
         use Action::*;
-        let face = |label: String, tone, needs_you, running, actions| Face { label, tone, needs_you, running, actions };
-        match self {
+        let face = |label: String, tone, needs_you, running, actions| Face { label, tone, needs_you, running, actions, badge: None };
+        let badge = match self {
+            TaskState::NeedsYou { .. } | TaskState::StoppedNoReport { .. } => Some(Badge::NeedsYou),
+            TaskState::Interrupted { .. } => Some(Badge::Interrupted),
+            TaskState::Failed { .. } => Some(Badge::Failed),
+            _ => None,
+        };
+        let face = match self {
             TaskState::Queued => face("Queued".into(), Tone::Quiet, false, false, &[]),
             TaskState::NoSession => face("No agent on it".into(), Tone::Quiet, false, false, &[]),
             TaskState::Working { .. } => face("Working".into(), Tone::Live, false, true, &[OpenTerminal]),
@@ -205,7 +247,8 @@ impl TaskState {
             ),
             TaskState::Review => face("In review".into(), Tone::Attention, false, false, &[Review]),
             TaskState::Done => face("Done".into(), Tone::Finished, false, false, &[]),
-        }
+        };
+        Face { badge, ..face }
     }
 }
 
@@ -333,7 +376,21 @@ mod tests {
                 assert!(!face.actions.is_empty(), "{state:?} needs you but offers nothing");
             }
             assert!(!face.label.to_lowercase().contains("unverifiable"), "{}", face.label);
+            // A state that needs you holds its task up, and its badge says so in the same tone.
+            assert_eq!(face.needs_you, face.badge.is_some(), "{state:?}");
+            if let Some(badge) = face.badge {
+                assert_eq!(badge.tone(), face.tone, "{state:?}");
+                assert_ne!(badge.word(), "blocked");
+            }
         }
+        let badge = |state: &TaskState| state.face(NOW).badge;
+        assert_eq!(badge(&examples[3]), Some(Badge::NeedsYou));
+        assert_eq!(badge(&examples[4]), Some(Badge::NeedsYou));
+        assert_eq!(badge(&examples[6]), Some(Badge::Failed));
+        assert_eq!(badge(&examples[7]), Some(Badge::Interrupted));
+        assert_eq!(Badge::NeedsYou.counted(1), "1 needs you");
+        assert_eq!(Badge::NeedsYou.counted(2), "2 need you");
+        assert_eq!(Badge::Failed.counted(2), "2 failed");
     }
 
     /// The screenshot: the task is doing, its Claude session ended its turn an hour ago and no
