@@ -1729,8 +1729,8 @@ pub(in crate::shell) struct ConnectorParts {
 /// that command takes from your shell).
 fn where_line(connector: &Connector) -> String {
     match connector.server() {
-        Some(Server::Http { url, bearer_env: None }) => url,
-        Some(Server::Http { url, bearer_env: Some(name) }) => format!("needs {name} in your shell · {url}"),
+        Some(Server::Http { url, bearer_env: None, .. }) => url,
+        Some(Server::Http { url, bearer_env: Some(name), .. }) => format!("needs {name} in your shell · {url}"),
         Some(Server::Stdio { command, args, secrets, .. }) => {
             let command = std::iter::once(command).chain(args).collect::<Vec<_>>().join(" ");
             // The part that matters first, so a narrow row keeps it.

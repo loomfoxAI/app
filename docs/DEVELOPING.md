@@ -603,13 +603,13 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
 - **Key:** a Devin API key (a service user's key or a personal access token). Agent settings →
   "Devin cloud" saves it in the Keychain (service "Loomfox Devin cloud"), and Check asks Devin
   which organization it belongs to. `loomfox devin login` (reads the key from a pipe, never from a
-  terminal, which would show it), `status` and `logout` do the same from a terminal. `DEVIN_API_KEY` in the environment wins over the Keychain.
-  The organization comes from `GET /v3/self`, or from `DEVIN_ORG_ID` when set. The key goes to
+  terminal, which would show it), `status` and `logout` do the same from a terminal.
+  `DEVIN_API_KEY` in the environment wins over the Keychain. The organization comes from `GET /v3/self`, or from `DEVIN_ORG_ID` when set. The key goes to
   `curl` on its stdin, never on a command line, and is never printed.
 - **Run:** `loomfox devin run [prompt]` creates a session (`POST /v3/organizations/{org}/sessions`,
   tagged `loomfox`) with the prompt plus the folder's `origin` and its branch when `origin` has it,
-  prints its link, then checks it every 10 seconds. Devin's messages are printed as they arrive; a line typed in the tab
-  is sent to Devin, and a bracketed paste (an answer from the task page) is sent as one message.
+  prints its link, then checks it every 10 seconds. Devin's messages are printed as they arrive; a
+  line typed in the tab is sent to Devin, and a bracketed paste (an answer from the task page) is sent as one message.
   `LOOMFOX_DEVIN_API` points it at another server.
 - **Status:** `running` is Working; `waiting_for_user` and `waiting_for_approval` are Needs You,
   with the session link (Loomfox never approves anything in Devin); `finished` and `exit` are
@@ -620,10 +620,12 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
   its pull requests and the link are the report, handed to the same step as `loomfox done`.
 
 Devin's MCP server is offered on the company's Connectors page as "Devin". Adding it writes a
-`connectors.toml` entry with `url = "https://mcp.devin.ai/mcp"` and `bearer_env = "DEVIN_API_KEY"`:
-Claude Code gets an `Authorization: Bearer ${DEVIN_API_KEY}` header and Codex gets
-`bearer_token_env_var`, so each reads the key from its own environment and the key never lands
-in a file.
+`connectors.toml` entry with `url = "https://mcp.devin.ai/mcp"`, `bearer_env = "DEVIN_API_KEY"`
+and `header_env = { X-Org-Id = "DEVIN_ORG_ID" }`: Claude Code gets an
+`Authorization: Bearer ${DEVIN_API_KEY}` header and an `X-Org-Id: ${DEVIN_ORG_ID:-}` header, and
+Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key and the
+organization from its own environment and the key never lands in a file. A key in more than one
+organization needs `DEVIN_ORG_ID` set.
 
 ### Keyboard
 
