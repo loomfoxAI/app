@@ -20,14 +20,19 @@ use crate::SessionStatus;
 use crate::session::{self, SessionEvent};
 
 /// The Claude Code hook events Loomfox listens to, and the status each means.
-pub const CLAUDE_HOOKS: [(&str, SessionStatus); 6] = [
+pub const CLAUDE_HOOKS: [(&str, SessionStatus); 8] = [
     ("SessionStart", SessionStatus::Idle),
     ("UserPromptSubmit", SessionStatus::Working),
     ("PreToolUse", SessionStatus::Working),
     // After you answer a permission prompt the tool runs; this moves the tab off "needs you".
     ("PostToolUse", SessionStatus::Working),
     ("Notification", SessionStatus::NeedsYou),
+    // A permission dialog is about to show. The hook prints nothing, so Claude Code still asks
+    // the person: Loomfox never answers for them.
+    ("PermissionRequest", SessionStatus::NeedsYou),
     ("Stop", SessionStatus::Ready),
+    // The turn ended on an error (an API error, a rate limit) instead of with Stop.
+    ("StopFailure", SessionStatus::Failed),
 ];
 
 pub fn claude_status(event: &str) -> Option<SessionStatus> {
@@ -199,6 +204,8 @@ mod tests {
     fn claude_events_map_to_statuses() {
         assert_eq!(claude_status("Notification"), Some(SessionStatus::NeedsYou));
         assert_eq!(claude_status("Stop"), Some(SessionStatus::Ready));
+        assert_eq!(claude_status("StopFailure"), Some(SessionStatus::Failed));
+        assert_eq!(claude_status("PermissionRequest"), Some(SessionStatus::NeedsYou));
         assert_eq!(claude_status("UserPromptSubmit"), Some(SessionStatus::Working));
         assert_eq!(claude_status("PreToolUse"), Some(SessionStatus::Working));
         assert_eq!(claude_status("SessionStart"), Some(SessionStatus::Idle));
@@ -216,6 +223,20 @@ mod tests {
         let older = r#"{"hook_event_name":"Notification","message":"Claude is waiting for your input"}"#;
         run(&args(&["--session", session, "--claude", "Notification"]), older.as_bytes()).unwrap();
         assert_eq!(session::latest_status(&read(&file).unwrap()), Some(SessionStatus::Ready));
+    }
+
+    #[test]
+    fn a_failed_turn_is_failed_and_a_permission_request_needs_you() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let session = file.to_str().unwrap();
+        run(&args(&["--session", session, "--claude", "UserPromptSubmit"]), "{}".as_bytes()).unwrap();
+        run(&args(&["--session", session, "--claude", "PermissionRequest"]), "{}".as_bytes()).unwrap();
+        assert_eq!(session::latest_status(&read(&file).unwrap()), Some(SessionStatus::NeedsYou));
+        let output = run(&args(&["--session", session, "--claude", "PermissionRequest"]), "{}".as_bytes()).unwrap();
+        assert_eq!(output.print, None, "Loomfox never answers a permission prompt");
+        run(&args(&["--session", session, "--claude", "StopFailure"]), "{}".as_bytes()).unwrap();
+        assert_eq!(session::latest_status(&read(&file).unwrap()), Some(SessionStatus::Failed));
     }
 
     #[test]

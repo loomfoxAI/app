@@ -9,6 +9,7 @@ mod color;
 mod host_pty;
 mod keys;
 mod mouse;
+pub mod program_status;
 
 use std::collections::HashMap;
 use std::io;
@@ -29,6 +30,7 @@ pub use color::{Palette, Rgb, TermColor, rgb};
 pub use host_pty::{HostPty, PtyExit, PtyInput, PtyProcess};
 pub use keys::{KeyInput, key_to_bytes};
 pub use mouse::{MouseButton, MouseMode, MouseModifiers, MouseReport, MouseTracking, encode_mouse};
+pub use program_status::{BlockedKind, ProgramState, ProgramStatus};
 
 /// What to run, and where.
 #[derive(Clone, Debug, Default)]
@@ -78,7 +80,15 @@ pub enum TermEvent {
     Wakeup,
     /// The program set its title (OSC 0/2). `None` resets it.
     Title(Option<String>),
+    /// The program rang the bell (BEL). Never sent for replayed output.
     Bell,
+    /// The program in front reported its status (OSC 7501, see [`program_status`]); `None` once
+    /// it stopped reporting or ended without a result. Only for [`Terminal::remote`], whose
+    /// output passes through a [`Feed`].
+    ProgramStatus(Option<ProgramStatus>),
+    /// The shell said a command finished (OSC 133 D), with its exit code when it gave one.
+    /// Only shells with prompt marks send this; Loomfox adds none.
+    CommandFinished(Option<i32>),
     /// The program exited. `None` if it was killed by a signal.
     Exited(Option<i32>),
 }
@@ -131,6 +141,8 @@ impl EventListener for Listener {
             Event::Wakeup => TermEvent::Wakeup,
             Event::Title(title) => TermEvent::Title(Some(title)),
             Event::ResetTitle => TermEvent::Title(None),
+            // A bell in old output rang long ago.
+            Event::Bell if self.replaying.load(std::sync::atomic::Ordering::SeqCst) => return,
             Event::Bell => TermEvent::Bell,
             Event::ChildExit(status) => TermEvent::Exited(status.code()),
             // Replies to queries such as cursor position reports.
@@ -236,6 +248,7 @@ pub struct Terminal {
     spec_title: Option<String>,
     title: Option<String>,
     exit: Option<Option<i32>>,
+    program_status: Option<ProgramStatus>,
 }
 
 impl Terminal {
@@ -270,7 +283,18 @@ impl Terminal {
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or(spec.program.clone());
-        Ok(Self { term, pty: channel, events, size, pid, program, spec_title: spec.title, title: None, exit: None })
+        Ok(Self {
+            term,
+            pty: channel,
+            events,
+            size,
+            pid,
+            program,
+            spec_title: spec.title,
+            title: None,
+            exit: None,
+            program_status: None,
+        })
     }
 
     /// A terminal for a program running in another process's PTY (`pid`, started as
@@ -280,19 +304,35 @@ impl Terminal {
         let (sender, events) = async_channel::unbounded();
         let io = Io::Remote(backend);
         let replaying = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let listener = Listener {
-            events: sender.clone(),
-            pty: Arc::new(FairMutex::new(Some(io.clone()))),
-            replaying: replaying.clone(),
-        };
+        let pty = Arc::new(FairMutex::new(Some(io.clone())));
+        let listener = Listener { events: sender.clone(), pty: pty.clone(), replaying: replaying.clone() };
         let config = Config { scrolling_history: 10_000, ..Config::default() };
         let term = Arc::new(FairMutex::new(Term::new(config, &size.term_size(), listener)));
         let program = std::path::Path::new(program)
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or(program.to_string());
-        let feed = Feed { term: term.clone(), parser: Processor::new(), events: sender, replaying };
-        let terminal = Self { term, pty: io, events, size, pid, program, spec_title: None, title: None, exit: None };
+        let feed = Feed {
+            term: term.clone(),
+            parser: Processor::new(),
+            events: sender,
+            replaying,
+            pty,
+            scanner: program_status::Scanner::default(),
+            program_root: program_status::ProgramRoot::default(),
+        };
+        let terminal = Self {
+            term,
+            pty: io,
+            events,
+            size,
+            pid,
+            program,
+            spec_title: None,
+            title: None,
+            exit: None,
+            program_status: None,
+        };
         (terminal, feed)
     }
 
@@ -302,12 +342,13 @@ impl Terminal {
         self.events.clone()
     }
 
-    /// Records a title or exit from `event`.
+    /// Records a title, a program status or an exit from `event`.
     pub fn apply(&mut self, event: &TermEvent) {
         match event {
             TermEvent::Title(title) => self.title = title.clone(),
+            TermEvent::ProgramStatus(status) => self.program_status = status.clone(),
             TermEvent::Exited(code) => self.exit = Some(*code),
-            TermEvent::Wakeup | TermEvent::Bell => {},
+            TermEvent::Wakeup | TermEvent::Bell | TermEvent::CommandFinished(_) => {},
         }
     }
 
@@ -471,6 +512,11 @@ impl Terminal {
         self.title.as_deref()
     }
 
+    /// What the program in front last reported about itself (OSC 7501), while that stands.
+    pub fn program_status(&self) -> Option<&ProgramStatus> {
+        self.program_status.as_ref()
+    }
+
     pub fn program(&self) -> &str {
         &self.program
     }
@@ -532,13 +578,44 @@ pub struct Feed {
     parser: Processor,
     events: async_channel::Sender<TermEvent>,
     replaying: Arc<std::sync::atomic::AtomicBool>,
+    /// Where answers to the program's queries go.
+    pty: Arc<FairMutex<Option<Io>>>,
+    scanner: program_status::Scanner,
+    program_root: program_status::ProgramRoot,
 }
 
 impl Feed {
     /// Parses `bytes` into the screen.
     pub fn output(&mut self, bytes: &[u8]) {
-        self.parser.advance(&mut *self.term.lock(), bytes);
+        self.advance(bytes, true);
         let _ = self.events.try_send(TermEvent::Wakeup);
+    }
+
+    /// Parses `bytes`, and follows the program's status reports in them. With `live`, a status
+    /// query is answered at its place in the stream: a program sends it just before a device
+    /// attributes query and takes the protocol as supported only if this answer comes first.
+    fn advance(&mut self, bytes: &[u8], live: bool) {
+        let mut parsed = 0;
+        for program_status::Scanned { event, offset } in self.scanner.scan(bytes) {
+            match event {
+                program_status::ScanEvent::Query if live => {
+                    let end = offset.clamp(parsed, bytes.len());
+                    self.parser.advance(&mut *self.term.lock(), &bytes[parsed..end]);
+                    parsed = end;
+                    if let Some(io) = self.pty.lock().as_ref() {
+                        io.input(program_status::QUERY_REPLY.to_vec());
+                    }
+                },
+                program_status::ScanEvent::CommandFinished(code) if live => {
+                    let _ = self.events.try_send(TermEvent::CommandFinished(code));
+                },
+                _ => {},
+            }
+            if self.program_root.apply(&event) {
+                let _ = self.events.try_send(TermEvent::ProgramStatus(self.program_root.root().cloned()));
+            }
+        }
+        self.parser.advance(&mut *self.term.lock(), &bytes[parsed..]);
     }
 
     /// Parses output saved from before this terminal existed. Nothing in it is answered: a
@@ -553,8 +630,10 @@ impl Feed {
             }
         }
         self.replaying.store(true, Ordering::SeqCst);
-        let _reset = Reset(&self.replaying);
-        self.parser.advance(&mut *self.term.lock(), bytes);
+        let replaying = self.replaying.clone();
+        let _reset = Reset(&replaying);
+        // Old reports still count: the status they leave is the program's now.
+        self.advance(bytes, false);
         let _ = self.events.try_send(TermEvent::Wakeup);
     }
 
@@ -722,6 +801,56 @@ mod remote_tests {
         // Typing goes the typed way.
         terminal.write(b"ls\r".to_vec());
         assert_eq!(*recorder.typed.lock().unwrap(), b"ls\r");
+    }
+
+    fn drain(terminal: &mut Terminal) -> Vec<TermEvent> {
+        let events = terminal.events();
+        let mut out = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            terminal.apply(&event);
+            out.push(event);
+        }
+        out
+    }
+
+    #[test]
+    fn a_status_query_is_answered_before_the_device_attributes_query_after_it() {
+        let recorder = Arc::new(Recorder::default());
+        let (mut terminal, mut feed) = Terminal::remote(recorder.clone(), 1, "claude", GridSize::default());
+        feed.output(b"\x1b]7501;?\x1b\\\x1b[c");
+        let input = recorder.input.lock().unwrap().clone();
+        assert!(input.starts_with(program_status::QUERY_REPLY), "{:?}", String::from_utf8_lossy(&input));
+        assert!(input.len() > program_status::QUERY_REPLY.len(), "the device attributes are answered too");
+        assert!(recorder.typed.lock().unwrap().is_empty(), "an answer is not typing");
+
+        feed.output(b"\x1b]7501;state=working:app=claude-code\x07");
+        assert!(drain(&mut terminal).contains(&TermEvent::ProgramStatus(Some(ProgramStatus {
+            state: ProgramState::Working,
+            kind: None,
+            app: Some("claude-code".into()),
+            msg: None,
+        }))));
+        assert_eq!(terminal.program_status().map(|status| status.state), Some(ProgramState::Working));
+        feed.output(b"\x1b]7501;state=clear\x07");
+        drain(&mut terminal);
+        assert_eq!(terminal.program_status(), None);
+    }
+
+    #[test]
+    fn replayed_output_restores_the_status_but_answers_and_rings_nothing() {
+        let recorder = Arc::new(Recorder::default());
+        let (mut terminal, mut feed) = Terminal::remote(recorder.clone(), 1, "claude", GridSize::default());
+        feed.replay(b"\x07\x1b]7501;?\x07\x1b]7501;state=error\x07\x1b]133;D;2\x07");
+        assert!(recorder.input.lock().unwrap().is_empty());
+        let events = drain(&mut terminal);
+        assert!(!events.contains(&TermEvent::Bell), "{events:?}");
+        assert!(!events.iter().any(|event| matches!(event, TermEvent::CommandFinished(_))), "{events:?}");
+        assert_eq!(terminal.program_status().map(|status| status.state), Some(ProgramState::Error));
+
+        feed.output(b"\x07\x1b]133;D;2\x07");
+        let events = drain(&mut terminal);
+        assert!(events.contains(&TermEvent::Bell), "{events:?}");
+        assert!(events.contains(&TermEvent::CommandFinished(Some(2))), "{events:?}");
     }
 }
 

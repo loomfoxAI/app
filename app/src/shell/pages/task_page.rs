@@ -1410,15 +1410,7 @@ impl Shell {
         let run_rows = runs.iter().enumerate().rev().map(|(n, run)| {
             let session = &run.session;
             let running = live.contains(&session.file) && session.status.as_deref() != Some("needs_you");
-            let status = if running {
-                "running"
-            } else if session.status.as_deref() == Some("needs_you") && !session.exited {
-                "blocked"
-            } else if session.exited {
-                "completed"
-            } else {
-                "ended"
-            };
+            let status = if running { "running".to_string() } else { session.outcome() };
             let cost = run.usd.map(dollars).unwrap_or_else(|| "—".into());
             let length = if running { now.saturating_sub(session.started) } else { session.last.saturating_sub(session.started) };
             let transcript = session.transcripts.first().cloned();
@@ -1435,7 +1427,7 @@ impl Shell {
                 .child(div().w(px(52.0)).flex_none().font_family(mono.clone()).child(format!("Run {}", n + 1)))
                 .child(div().flex_1().min_w_0().truncate().child(session.detail.clone().unwrap_or_else(|| "—".into())))
                 .child(div().w(px(96.0)).flex_none().text_color(theme.muted_foreground).child(self.agent_label(&session.agent)))
-                .child(div().w(px(80.0)).flex_none().text_xs().font_family(mono.clone()).child(status))
+                .child(div().w(px(112.0)).flex_none().text_xs().font_family(mono.clone()).child(status))
                 .child(div().w(px(64.0)).flex_none().text_xs().font_family(mono.clone()).child(duration(length)))
                 .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).child(cost))
                 .child(div().w(px(84.0)).flex_none().flex().justify_end().children(match (stop, transcript) {

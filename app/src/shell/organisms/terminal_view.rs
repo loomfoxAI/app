@@ -18,10 +18,11 @@ use gpui::{
 };
 use loomfox_agents::SessionStatus;
 use loomfox_agents::catalog::AgentSpec;
+use loomfox_agents::front::{FrontTracker, Look, title_status};
 use loomfox_agents::session::{self, SessionEvent, SessionFile, Tail};
 use loomfox_term::{
-    CellSnapshot, CursorShape, GridSize, KeyInput, MouseModifiers, MouseReport, Palette, Rgb, Snapshot, TermColor,
-    TermEvent, Terminal, encode_mouse, key_to_bytes,
+    CellSnapshot, CursorShape, GridSize, KeyInput, MouseModifiers, MouseReport, Palette, ProgramState, Rgb, Snapshot,
+    TermColor, TermEvent, Terminal, encode_mouse, key_to_bytes,
 };
 
 const FONT_SIZE: f32 = 13.0;
@@ -112,17 +113,25 @@ pub struct TerminalView {
     /// typed: a shell's front agent counts as working while it prints.
     printed: Option<Instant>,
     typed: Option<Instant>,
-    /// What the front agent looked like at the last look ([`Self::look_at_front`]).
-    front_state: FrontState,
+    /// How the front agent is doing without hooks (its status reports, screen, title and
+    /// output), and how the last one ended once it left.
+    front_tracker: FrontTracker,
+    /// The status last announced with [`StatusChanged`].
+    shown: SessionStatus,
+    /// The program rang the bell since [`Self::take_bell`] last looked.
+    bell: bool,
 }
 
-/// How an agent run from a shell looks from its screen, without hooks to report it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-enum FrontState {
-    #[default]
-    Quiet,
-    Printing,
-    Asking,
+/// What an OSC 7501 state means for a tab. `idle` after work reads as done for a front agent
+/// ([`FrontTracker`]).
+fn program_status(state: ProgramState) -> SessionStatus {
+    match state {
+        ProgramState::Working => SessionStatus::Working,
+        ProgramState::Blocked => SessionStatus::NeedsYou,
+        ProgramState::Done => SessionStatus::Ready,
+        ProgramState::Error => SessionStatus::Failed,
+        ProgramState::Idle => SessionStatus::Idle,
+    }
 }
 
 /// Output this soon after a key is taken as its echo, not the agent at work.
@@ -283,6 +292,20 @@ impl TerminalView {
                         if let Some(terminal) = view.terminal.as_mut() {
                             batch.iter().for_each(|event| terminal.apply(event));
                         }
+                        for event in &batch {
+                            match event {
+                                TermEvent::Bell => view.bell = true,
+                                TermEvent::CommandFinished(code) => view.front_tracker.finished(*code),
+                                _ => {},
+                            }
+                        }
+                        // The front agent's own report or title moved: look again now, not at
+                        // the next foreground check.
+                        if view.front.is_some()
+                            && batch.iter().any(|event| matches!(event, TermEvent::ProgramStatus(_) | TermEvent::Title(_)))
+                        {
+                            view.look_at_front();
+                        }
                         if let Some(code) = batch.iter().find_map(|event| match event {
                             TermEvent::Exited(code) => Some(*code),
                             _ => None,
@@ -290,6 +313,7 @@ impl TerminalView {
                             view.record_exit(code);
                             cx.emit(Exited);
                         }
+                        view.announce_status(cx);
                         cx.notify();
                     });
                     if applied.is_err() {
@@ -332,7 +356,9 @@ impl TerminalView {
             front: None,
             printed: None,
             typed: None,
-            front_state: FrontState::Quiet,
+            front_tracker: FrontTracker::default(),
+            shown: SessionStatus::Idle,
+            bell: false,
             opened: loomfox_core::time::now_secs(),
         }
     }
@@ -456,9 +482,26 @@ impl TerminalView {
             .detach();
         }
         if changed {
+            self.shown = self.status();
             cx.emit(StatusChanged);
             cx.notify();
         }
+    }
+
+    /// Sends [`StatusChanged`] when [`Self::status`] differs from the last one sent.
+    fn announce_status(&mut self, cx: &mut Context<Self>) {
+        let status = self.status();
+        if status != self.shown {
+            self.shown = status;
+            cx.emit(StatusChanged);
+        }
+    }
+
+    /// Whether the program rang the bell (BEL) since the last call; clears it. Bells in output
+    /// replayed from the session host don't count.
+    #[allow(dead_code, reason = "read by the bell notifications, which come next")]
+    pub fn take_bell(&mut self) -> bool {
+        std::mem::take(&mut self.bell)
     }
 
     /// Counts the mail waiting now rather than at the next check: another tab just finished a
@@ -497,19 +540,39 @@ impl TerminalView {
         self.front.as_ref()
     }
 
-    /// Sets [`Self::front_agent`] and looks at what it is doing: printing (working), a choice
-    /// on screen (needs you) or quiet; true when any of that changed.
-    pub fn set_front_agent(&mut self, front: Option<AgentSpec>) -> bool {
+    /// Sets [`Self::front_agent`] and looks at what it is doing (see [`FrontTracker`]); when it
+    /// leaves, records how it ended. True when the agent or its status changed, which is also
+    /// announced with [`StatusChanged`].
+    pub fn set_front_agent(&mut self, front: Option<AgentSpec>, cx: &mut Context<Self>) -> bool {
         let changed = self.front.as_ref().map(|spec| &spec.id) != front.as_ref().map(|spec| &spec.id);
+        if changed {
+            if self.front.is_some() {
+                self.front_tracker.left();
+            }
+            if front.is_some() {
+                self.front_tracker.started();
+            }
+        }
         self.front = front;
-        let state = match (&self.front, &self.terminal) {
-            (Some(_), Some(terminal)) if crate::host::wake::shows_choice(&terminal.snapshot().text()) => FrontState::Asking,
-            (Some(_), Some(_)) if self.printed.is_some_and(|at| at.elapsed() < PRINTING) => FrontState::Printing,
-            _ => FrontState::Quiet,
+        if self.front.is_some() {
+            self.look_at_front();
+        }
+        let before = self.shown;
+        self.announce_status(cx);
+        changed || self.shown != before
+    }
+
+    /// One look at the front agent: its OSC 7501 report, a choice on screen, its title and
+    /// whether it printed lately.
+    fn look_at_front(&mut self) {
+        let Some(terminal) = &self.terminal else { return };
+        let look = Look {
+            program: terminal.program_status().map(|status| program_status(status.state)),
+            asking: crate::host::wake::shows_choice(&terminal.snapshot().text()),
+            title: terminal.program_title().and_then(title_status),
+            printing: self.printed.is_some_and(|at| at.elapsed() < PRINTING),
         };
-        let moved = state != self.front_state;
-        self.front_state = state;
-        changed || moved
+        self.front_tracker.look(look);
     }
 
     /// The program's own title (OSC 0/2), if it set one.
@@ -532,23 +595,32 @@ impl TerminalView {
             .to_string()
     }
 
-    /// The process exit first, then what the agent last reported, then running (idle for a
-    /// shell at its prompt, working for an agent or a one-off command).
+    /// The process exit first, then what the agent's hooks reported, then what the program
+    /// reported itself (OSC 7501), then running (idle for a shell at its prompt, working for an
+    /// agent or a one-off command). A shell with an agent typed into it (no hooks) shows that
+    /// agent's status, and once it left, how it ended (done or failed).
     pub fn status(&self) -> SessionStatus {
         let Some(terminal) = &self.terminal else {
             return SessionStatus::NeedsYou;
         };
         let reported = self.session.as_ref().and_then(|session| session.reported);
         let shell = self.launch == Launch::Shell && !self.one_off;
-        // An agent started in a shell has no hooks reporting; its screen stands in for them.
-        if shell && reported.is_none() && terminal.exit().is_none() && self.front.is_some() {
-            return match self.front_state {
-                FrontState::Asking => SessionStatus::NeedsYou,
-                FrontState::Printing => SessionStatus::Working,
-                FrontState::Quiet => SessionStatus::Idle,
-            };
+        if shell
+            && terminal.exit().is_none()
+            && let Some(front) = self.front_tracker.status(self.front.is_some())
+        {
+            // The session host marks a choice on screen as needs you in the session file.
+            return if reported == Some(SessionStatus::NeedsYou) && self.front.is_some() { SessionStatus::NeedsYou } else { front };
         }
-        SessionStatus::effective(shell, reported, terminal.exit())
+        let program = (!shell).then(|| terminal.program_status()).flatten().map(|status| program_status(status.state));
+        SessionStatus::effective(shell, reported.or(program), terminal.exit())
+    }
+
+    /// The non-zero exit code behind a failed status, when known: the tab's program's, or for a
+    /// shell the agent that ran in front of it (only shells with prompt marks, OSC 133 D, say).
+    pub fn failed_exit_code(&self) -> Option<i32> {
+        let terminal = self.terminal.as_ref()?;
+        terminal.exit().flatten().or_else(|| self.front_tracker.exit_code()).filter(|code| *code != 0)
     }
 
     /// How the program ended: `None` while it runs, `Some(code)` after (`code` is `None` for a

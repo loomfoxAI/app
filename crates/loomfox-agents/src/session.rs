@@ -154,8 +154,8 @@ impl Tail {
     }
 }
 
-/// When a session's age counts from: the last time it finished a turn (it reported ready, or
-/// its program exited), else when it started. Feed it the session's records in order.
+/// When a session's age counts from: the last time it finished a turn (it reported ready or
+/// failed, or its program exited), else when it started. Feed it the session's records in order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TurnClock {
     started: Option<u64>,
@@ -170,7 +170,7 @@ impl TurnClock {
                 self.started.get_or_insert(at);
             },
             // Codex reports every finished turn as ready, with nothing in between.
-            SessionEvent::Status { status: SessionStatus::Ready, .. } | SessionEvent::Exit { .. } => {
+            SessionEvent::Status { status: SessionStatus::Ready | SessionStatus::Failed, .. } | SessionEvent::Exit { .. } => {
                 self.finished = Some(at);
             },
             SessionEvent::Status { .. } | SessionEvent::Transcript { .. } => {},

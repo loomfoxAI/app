@@ -198,10 +198,35 @@ pub struct Session {
     /// When it last reported anything.
     pub last: u64,
     pub exited: bool,
+    /// The program's exit code, once it exited; `None` after a signal (closing its tab) or
+    /// while it runs.
+    pub exit_code: Option<i32>,
     /// The last status its hooks reported (`working`, `needs_you`, …).
     pub status: Option<String>,
     pub detail: Option<String>,
     pub transcripts: Vec<PathBuf>,
+}
+
+impl Session {
+    /// How a run that isn't live any more ended: "failed (exit N)" for a non-zero exit, "failed"
+    /// when its agent said the turn failed, "blocked" on a question while its program runs,
+    /// "stopped" when a signal ended it mid-turn (a closed tab), "completed" after a clean exit or
+    /// a finished turn, else "ended".
+    pub fn outcome(&self) -> String {
+        let status = self.status.as_deref();
+        match self.exit_code {
+            Some(code) if code != 0 => return format!("failed (exit {code})"),
+            _ if status == Some("failed") => return "failed".to_string(),
+            _ => {},
+        }
+        match (self.exited, self.exit_code, status) {
+            (false, _, Some("needs_you")) => "blocked",
+            (true, None, Some("working")) => "stopped",
+            (true, _, _) => "completed",
+            (false, _, _) => "ended",
+        }
+        .to_string()
+    }
 }
 
 /// Reads a session file.
@@ -239,7 +264,10 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
                     session.transcripts.push(path);
                 }
             },
-            Some("exit") => session.exited = true,
+            Some("exit") => {
+                session.exited = true;
+                session.exit_code = value.get("code").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
+            },
             _ => {},
         }
     }
@@ -568,6 +596,29 @@ pub fn suggested_raise(limit: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_reads_failed_with_its_exit_code_and_completed_only_after_a_clean_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |lines: &[&str]| {
+            let file = dir.path().join("s.jsonl");
+            let start = r#"{"ts":"2026-12-03T14:00:00Z","event":"start","agent":"claude"}"#;
+            std::fs::write(&file, [&[start][..], lines].concat().join("\n") + "\n").unwrap();
+            let session = read_session(&file, "p").unwrap();
+            (session.exit_code, session.outcome())
+        };
+        let working = r#"{"ts":"t","event":"status","status":"working"}"#;
+        let ready = r#"{"ts":"t","event":"status","status":"ready"}"#;
+        let failed = r#"{"ts":"t","event":"status","status":"failed"}"#;
+        let asking = r#"{"ts":"t","event":"status","status":"needs_you"}"#;
+        assert_eq!(run(&[working, r#"{"ts":"t","event":"exit","code":3}"#]), (Some(3), "failed (exit 3)".into()));
+        assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":0}"#]), (Some(0), "completed".into()));
+        assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "completed".into()));
+        assert_eq!(run(&[working, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "stopped".into()));
+        assert_eq!(run(&[failed]), (None, "failed".into()));
+        assert_eq!(run(&[asking]), (None, "blocked".into()));
+        assert_eq!(run(&[ready]), (None, "ended".into()));
+    }
 
     #[test]
     fn prices_parse_and_match() {

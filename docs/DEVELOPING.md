@@ -110,7 +110,8 @@ UTC times:
 {"ts":"2026-12-03T14:09:02Z","event":"exit","code":0}
 ```
 
-- `status` is one of `working`, `needs_you`, `ready` or `idle`, and `detail` is optional.
+- `status` is one of `working`, `needs_you`, `failed`, `ready` or `idle`, and `detail` is
+  optional. `failed` comes from Claude Code's `StopFailure` (a turn that ended on an error).
 - `code` is `null` when a signal ended the process, or when the tab was closed while the process
   ran.
 - The app writes `start` and `exit`. Agents append `status` lines through hook mode.
@@ -135,21 +136,38 @@ loomfox hook --session <file> --status needs_you [--detail <text>]
   |---|---|
   | `SessionStart` | idle |
   | `UserPromptSubmit`, `PreToolUse`, `PostToolUse` | working |
-  | `Notification` | needs_you (Claude's `message` becomes the detail) |
+  | `Notification`, `PermissionRequest` | needs_you (Claude's `message` becomes the detail) |
   | `Stop` | ready |
+  | `StopFailure` | failed |
 
   `PostToolUse` is not in the original mapping. It moves a tab off "needs you" once you answer a
-  permission prompt and the tool runs.
+  permission prompt and the tool runs. The `PermissionRequest` hook prints nothing, so Claude
+  Code still asks you; Loomfox never answers it.
 - **Codex** starts as `codex -c 'notify=["<loomfox>","hook","--session","<file>","--codex"]'`.
   Codex runs that program with one JSON argument. Its only event, `agent-turn-complete`, maps to
   ready. Otherwise a running Codex tab shows working.
 - **Trust prompts**: Codex gets `-c projects={ "<dir>" = { trust_level = "trusted" } }` (one inline table: Codex splits `-c` keys on every dot, so a quoted path key fails) only when the project's own repository is trusted (`git::trusted` on that repository: made with `--init`, or trusted by the user with `project trust` / `--trust-hooks`, which agents can't run) and the folder is that repository or one of its own worktrees directly under `work/` (its `--git-common-dir` is the repository's `.git` and the repository lists it), compared as canonical paths (`worker::codex_trust_args`; nothing is written to `~/.codex`). Clones and added folders not trusted, and every other folder, show the trust prompt as Needs you; Loomfox never answers it. Claude Code gets no such flag: its prompt is always Needs you.
 
-**What a tab shows**: `SessionStatus::effective`.
-1. The process exit wins: exit 0 is ready, and any other exit (or a signal) is failed. Failed is
-   only worked out from the exit, never written to a session file.
-2. While the process runs, the agent's latest reported status counts.
-3. Without a report, a shell is idle (a dim dot) and an agent is working.
+**What a tab shows**: `TerminalView::status`, built on `SessionStatus::effective`.
+1. The process exit wins: exit 0 is ready, and any other exit (or a signal) is failed.
+2. While the process runs, the agent's latest hook status counts (`failed` included).
+3. Without one, what the program reports itself (OSC 7501, see loomfox-term) counts.
+4. Without either, a shell is idle (a dim dot) and an agent is working.
+
+**An agent typed into a shell** (no hooks; `loomfox_agents::front`): every 1.5s the app looks
+for an agent in front of each shell, and the tab then shows that agent's status, from the
+strongest signal it has:
+1. its OSC 7501 report (working, blocked = needs you, done = ready, error = failed);
+2. a choice on its screen (needs you);
+3. its title's leading glyph (`front::title_status`: Claude Code's ✳ at rest, a braille or
+   quarter-circle spinner working; Gemini's ✦ ⏲ ◇ ✋);
+4. output in the last 2.5s (working).
+
+A turn that was working and then rests shows ready (done), not idle. When the agent leaves the
+foreground, the tab keeps how it ended until the next agent starts: failed when it reported
+`error` or its exit code was non-zero, else ready (or idle if it never worked). The exit code is
+known only when the shell sends OSC 133 D (shell integration); Loomfox adds none.
+A status change sends `StatusChanged`.
 
 A row's dot and the footer's "Needs a look" use the row's most urgent tab; failed counts there
 as needing a look. Tabs read
@@ -167,8 +185,17 @@ its code comes from Zed's GPL `terminal` or `terminal_view` crates. The handle o
 - `resize(GridSize)` and `scroll(lines)` through the scrollback (10,000 lines).
 - `snapshot()`: the visible cells (char, fg, bg, bold, italic, underline, strikeout,
   wide-character halves), the cursor's position and shape, and app-cursor mode.
-- `events()`, an async channel of `Wakeup`, `Title` (OSC 0/2), `Bell` and `Exited(code)`.
-  `apply` records titles and exits from it.
+- `events()`, an async channel of `Wakeup`, `Title` (OSC 0/2), `Bell` (not for replayed
+  output), `ProgramStatus`, `CommandFinished(code)` (OSC 133 D) and `Exited(code)`. `apply`
+  records titles, program statuses and exits from it; `program_status()` reads the last one.
+- **Program Status Protocol (OSC 7501)**, in `program_status`: a terminal fed through a
+  `Feed` (`Terminal::remote`, every session-host tab) answers the `OSC 7501 ; ?` query at its
+  place in the output, so the answer goes before the device-attributes answer after it (the
+  program takes the protocol as supported only then). Replayed output is never answered, but its
+  reports still set the status. Only the root record counts; OSC 133 A ends the program (keeping
+  a `done` or `error`), RIS and a root `state=clear` forget it. Grammar and limits follow
+  Orca's reader. Claude Code (2.1.295 and later) reports this way and then drops its title
+  glyphs.
 - `title()`, which picks the spawn title, else the program's title, else the program name.
   `exit()` returns the exit code; `kill()` stops the program.
 
@@ -547,6 +574,14 @@ address and title).
     writes outside the repository (a task, a report), and that shows as "Codex asks to run a
     command. Open the session to answer." Routing those writes through the host is planned.
   - Other agents show working or exited.
+  - A tab run by the app itself (`Terminal::spawn`: one-off commands, or when the session host
+    can't start) reads no OSC 7501: alacritty's loop reads that PTY directly. Claude Code there
+    keeps its title glyphs, which the title fallback reads.
+  - An agent typed into a shell: its exit code is known only from OSC 133 D, which needs shell
+    integration Loomfox doesn't install; without it, leaving the foreground reads as ready
+    unless it reported `error`. Agents with neither OSC 7501 nor title glyphs fall back to
+    output activity, so a startup banner counts as work.
+  - If Claude Code ever sends `Stop` after `StopFailure`, ready replaces failed.
   - Sessions are not resumed or listed after a restart.
   - Quitting the app does not write `exit` lines; closing a tab does.
 - **Foxes on projects**:
