@@ -30,6 +30,8 @@ gpui::actions!(
         AddFolder,
         NewWorker,
         NewCompany,
+        NewGlobe,
+        ShowGlobesInFinder,
         CloseWindow,
         Undo,
         Redo,
@@ -85,6 +87,24 @@ pub struct SwitchCompany {
     pub ix: usize,
 }
 
+/// View › Globes: the globe at this index (as the switcher lists them).
+#[derive(Clone, Debug, PartialEq, Action)]
+#[action(namespace = loomfox, no_json)]
+pub struct SwitchGlobe {
+    pub ix: usize,
+}
+
+/// File › New Globe…. ⇧⌘N is New Project's already.
+pub const NEW_GLOBE_KEYS: &str = "alt-cmd-n";
+
+/// Switching to the globe at `ix` (0-based) in the switcher's order: ⌥⌘1–⌥⌘9 (⌘1–9 are the tabs',
+/// ⌃⌘1–3 the modes').
+pub fn switch_globe_keys(ix: usize) -> Option<&'static str> {
+    const KEYS: [&str; 9] =
+        ["alt-cmd-1", "alt-cmd-2", "alt-cmd-3", "alt-cmd-4", "alt-cmd-5", "alt-cmd-6", "alt-cmd-7", "alt-cmd-8", "alt-cmd-9"];
+    KEYS.get(ix).copied()
+}
+
 /// Window › Go to Tab › Tab N (shares ⌘1–9 with the tab bar).
 fn tab_action(n: usize) -> Box<dyn Action> {
     match n {
@@ -110,6 +130,9 @@ pub struct MenuState {
     /// Company › Switch Company: names, and which one is shown.
     pub companies: Vec<String>,
     pub company: usize,
+    /// View › Globes: names, and which one is active.
+    pub globes: Vec<String>,
+    pub globe: usize,
     pub mode: usize,
     pub sidebar: bool,
     pub files_panel: bool,
@@ -157,7 +180,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("cmd-/", KeyboardShortcuts, None),
+        KeyBinding::new(NEW_GLOBE_KEYS, NewGlobe, None),
     ]);
+    cx.bind_keys(
+        (0..9).filter_map(|ix| switch_globe_keys(ix).map(|keys| KeyBinding::new(keys, SwitchGlobe { ix }, None))),
+    );
 }
 
 fn item(name: &str, action: impl Action) -> MenuItem {
@@ -176,6 +203,12 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
         .iter()
         .enumerate()
         .map(|(ix, name)| MenuItem::action(name.clone(), SwitchCompany { ix }).checked(ix == state.company))
+        .collect();
+    let globes: Vec<MenuItem> = state
+        .globes
+        .iter()
+        .enumerate()
+        .map(|(ix, name)| MenuItem::action(name.clone(), SwitchGlobe { ix }).checked(ix == state.globe))
         .collect();
     let needs = if state.needs > 0 { format!("Needs You · {}", state.needs) } else { "Needs You".to_string() };
     let tabs: Vec<MenuItem> = (1..=9)
@@ -213,6 +246,8 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             item("Add Folder…", AddFolder),
             item("Hire Worker…", NewWorker),
             item("New Company…", NewCompany),
+            item("New Globe…", NewGlobe),
+            item("Show Globes in Finder", ShowGlobesInFinder),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Open Recent").items(recent).disabled(state.recent.is_empty())),
             MenuItem::separator(),
@@ -235,6 +270,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             item("Companies", ShowCompanies).checked(state.mode == 0),
             item("Code", ShowCode).checked(state.mode == 1),
             item("Market", ShowMarket).checked(state.mode == 2),
+            MenuItem::submenu(Menu::new("Globes").items(globes).disabled(state.globes.len() < 2)),
             MenuItem::separator(),
             item("Search", Search),
             MenuItem::separator(),
@@ -343,6 +379,7 @@ mod tests {
             needs: 4,
             recent: vec![("Website".into(), PathBuf::from("/tmp/website"))],
             companies: vec!["Kitsune Studio".into(), "Den Labs".into()],
+            globes: vec!["Mina's globe".into(), "Client work".into()],
             tabs: 2,
             ..Default::default()
         };
@@ -355,6 +392,8 @@ mod tests {
             "Company › Needs You · 4",
             "File › Open Recent › Website",
             "Company › Switch Company › Den Labs",
+            "View › Globes › Client work",
+            "File › New Globe…",
             "Window › Go to Tab › Tab 2",
             "Window › Go to Tab › Last Tab",
             "Help › Keyboard Shortcuts",
@@ -383,6 +422,7 @@ mod tests {
         let state = MenuState {
             recent: vec![("Website".into(), PathBuf::from("/tmp/website"))],
             companies: vec!["Kitsune Studio".into(), "Den Labs".into()],
+            globes: vec!["Mina's globe".into(), "Client work".into()],
             tabs: 9,
             ..Default::default()
         };
@@ -401,5 +441,8 @@ mod tests {
         assert_eq!(shortcut_text("cmd--"), "⌘−");
         assert_eq!(shortcut_text("ctrl-shift-tab"), "⌃⇧⇥");
         assert_eq!(shortcut_text("alt-cmd-h"), "⌥⌘H");
+        assert_eq!(shortcut_text(NEW_GLOBE_KEYS), "⌥⌘N");
+        assert_eq!(switch_globe_keys(0).map(shortcut_text).as_deref(), Some("⌥⌘1"));
+        assert_eq!(switch_globe_keys(9), None);
     }
 }

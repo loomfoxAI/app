@@ -8,6 +8,7 @@ pub(crate) mod browser;
 pub(super) mod commands_menu;
 pub(crate) mod diff_view;
 pub(crate) mod files_panel;
+pub(super) mod globes;
 pub(super) mod home_work;
 pub(crate) mod markdown;
 pub(super) mod menu;

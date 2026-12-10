@@ -118,7 +118,7 @@ impl Shell {
                     cx.notify();
                 }));
             Tooltip::new(("company-tip", ix), company.name.clone()).trigger(button)
-        });
+        }).collect::<Vec<_>>();
         div()
             .flex_none()
             .w(px(RAIL))
@@ -131,6 +131,8 @@ impl Shell {
             .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
+            .child(self.globe_button(theme, cx))
+            .child(crate::shell::organisms::globes::rail_divider(theme))
             .children(buttons)
             .child(
                 Tooltip::new("add-company-tip", "New company").trigger(

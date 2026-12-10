@@ -97,6 +97,8 @@ impl Shell {
             recent,
             companies: self.companies.iter().map(|company| company.name.clone()).collect(),
             company: self.company,
+            globes: self.globes.iter().map(|globe| globe.name.clone()).collect(),
+            globe: self.active_globe_ix().unwrap_or(usize::MAX),
             mode: self.mode,
             sidebar: view.sidebar,
             files_panel: view.files_panel,
@@ -382,6 +384,9 @@ impl Shell {
             .on_action(cx.listener(|this, _: &CompanySettings, window, cx| this.open_company_settings(window, cx)))
         })
         .on_action(cx.listener(|this, _: &NewCompany, window, cx| this.open_new_company(window, cx)))
+        .on_action(cx.listener(|this, _: &NewGlobe, window, cx| this.open_new_globe(window, cx)))
+        .on_action(cx.listener(|this, _: &ShowGlobesInFinder, _, cx| this.show_globes_in_finder(cx)))
+        .on_action(cx.listener(|this, action: &SwitchGlobe, window, cx| this.switch_globe_at(action.ix, window, cx)))
         .on_action(cx.listener(|this, action: &OpenRecent, window, cx| this.open_recent(&action.path, window, cx)))
         // Closing the window hides Loomfox: every tab's program keeps running, as after ⌘Q, and
         // clicking the Dock icon shows the same window again.
