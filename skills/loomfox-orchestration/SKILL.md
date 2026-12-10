@@ -1,12 +1,12 @@
 ---
 name: loomfox-orchestration
-description: "Split work across Loomfox workers and get their results back: dispatch tasks to standing workers (each with its own memory, manager and budget), chain them with --deps, and coordinate by mail (send, ask, reply, done reports) instead of polling. Use when the user asks to split, parallelize or hand off work to Loomfox workers, to have another agent (Codex from Claude, or the other way) do a piece and report back, or when you are a dispatched worker (LOOMFOX_DISPATCH is set) and must ask a question or report with `loomfox done`. For managing the company itself (projects, workers, approvals, merging) use loomfox-cli."
+description: "Split work across Loomfox agents and get their results back: dispatch tasks to standing agents (each with its own memory, manager and budget), chain them with --deps, and coordinate by mail (send, ask, reply, done reports) instead of polling. Use when the user asks to split, parallelize or hand off work to Loomfox agents, to have another agent (Codex from Claude, or the other way) do a piece and report back, or when you are a dispatched agent (LOOMFOX_DISPATCH is set) and must ask a question or report with `loomfox done`. For managing the company itself (projects, agents, approvals, merging) use loomfox-cli."
 ---
 
 # Loomfox Orchestration
 
-Work in Loomfox goes to **standing workers**: named agents with a role, a manager, a monthly
-budget and a memory that outlives any one session. You hand a worker a task; it works on its
+Work in Loomfox goes to **standing agents**: named agents with a role, a manager, a monthly
+budget and a memory that outlives any one session. You hand an agent a task; it works on its
 own branch; it reports back with `loomfox done`. Nobody watches anybody: every hand-back is a
 message, and a message wakes the session it is for.
 
@@ -36,19 +36,19 @@ loomfox task start KTS-11 --project website --agent claude
 loomfox task start KTS-12 --project website --agent claude
 ```
 
-- `--agent` is the agent the worker runs: `loomfox worker show ren` says which (`Runs:`).
-  Start a Codex worker's task with `--agent codex`.
+- `--agent` is the runtime the agent runs on: `loomfox worker show ren` says which (`Runs:`).
+  Start a Codex agent's task with `--agent codex`.
 - `--deps` takes task numbers or ids, comma separated. A task is ready when every task it
   waits for is Done, whatever its report says: read the report before you start the next one.
 - `loomfox dispatch list` shows running dispatches and the mail waiting for them; their
   handles are `dispatch:<n>`.
-- More for a running worker: `loomfox send --to dispatch:7 --body "…"`. It arrives at the end
+- More for a running agent: `loomfox send --to dispatch:7 --body "…"`. It arrives at the end
   of its current turn; `--interrupt` stops the turn and delivers now, for when it is going
   the wrong way.
 - For a chain that should run again on a schedule, make it a workflow (Workflows in the app):
   its runs use this same loop, each step a dispatch whose `done` starts the next.
 
-## When you are the worker
+## When you are the agent
 
 A dispatched session has `LOOMFOX_DISPATCH` set and a task in its prompt.
 
@@ -63,27 +63,27 @@ loomfox done --report report.md
 
   The report is kept with the task, the task moves to Review, your memory is merged, and
   whoever handed you the work is told (which wakes them). Run it once, at the end.
-- A worker paused at its monthly budget can't be started; say so instead of retrying.
+- An agent paused at its monthly budget can't be started; say so instead of retrying.
 
-## Workers multitask
+## Agents multitask
 
-One worker can hold several tasks at once, each in its own session and branch. Each session
-gets its own copy of the worker's MEMORY.md (`LOOMFOX_MEMORY`); `done` merges it back. Two
+One agent can hold several tasks at once, each in its own session and branch. Each session
+gets its own copy of the agent's MEMORY.md (`LOOMFOX_MEMORY`); `done` merges it back. Two
 sessions editing the same memory is expected: a clean merge just happens. On a conflict the
-worker's MEMORY.md stays as it was and the merged text, with conflict markers, is kept in a
-file for the user (or an agent they ask) to merge. Don't avoid running a worker twice
+agent's MEMORY.md stays as it was and the merged text, with conflict markers, is kept in a
+file for the user (or an agent they ask) to merge. Don't avoid running an agent twice
 for fear of its memory.
 
-## No-worker dispatch
+## No-agent dispatch
 
-Not every piece needs a named worker. A coder can start a session with no worker on the task:
+Not every piece needs a named agent. A coder can start a session with no agent on the task:
 
 ```sh
 loomfox task create --project website --title "Review the gift card API"
 loomfox task start KTS-13 --project website --agent codex
 ```
 
-That session is the user's, unnamed, shown under their own row in Workers. Its `done` comes
+That session is the user's, unnamed, shown under their own row in Agents. Its `done` comes
 back to you like any other.
 
 ## Don't
@@ -91,7 +91,7 @@ back to you like any other.
 - Don't poll. No loops over `task show`, `dispatch list` or `inbox`, and no `agent wait` or
   `agent read` on another agent's session: those are for people and debugging.
 - Don't type into another session's terminal (`agent send`, `agent keys`); use `send`.
-- Don't merge a worker's branch before reading its report and `task diff`.
+- Don't merge an agent's branch before reading its report and `task diff`.
 
 ## Environment
 
@@ -101,8 +101,8 @@ A Loomfox session has these set; commands read them, so you rarely pass the flag
 |---|---|
 | `LOOMFOX_COMPANY` | The session's company. Commands use it when `--company` isn't given, so they work with several companies. |
 | `LOOMFOX_DISPATCH` | The dispatch number, when the session was started on a task (`dispatch:<n>`). |
-| `LOOMFOX_FOX` | The worker the session runs as (unset for the user's own sessions). |
+| `LOOMFOX_FOX` | The agent the session runs as (unset for the user's own sessions). |
 | `LOOMFOX_TASK` | The task it works on. |
 | `LOOMFOX_PROJECT` | The task's project. |
-| `LOOMFOX_MEMORY` | This session's copy of the worker's MEMORY.md, merged back at `done`. |
+| `LOOMFOX_MEMORY` | This session's copy of the agent's MEMORY.md, merged back at `done`. |
 | `LOOMFOX_SESSION` | The session file; set in every Loomfox session. |
