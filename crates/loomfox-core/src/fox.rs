@@ -255,7 +255,7 @@ pub fn validate_name(name: &str, existing: &[String]) -> Result<(), String> {
         return Err("Use lowercase letters, digits, - and _ only.".into());
     }
     if existing.iter().any(|fox| fox == name) {
-        return Err(format!("There is already an agent called {name}."));
+        return Err(format!("There is already a bot called {name}."));
     }
     Ok(())
 }
@@ -280,7 +280,7 @@ pub fn validate_display_name(name: &str, others: &[String]) -> Result<String, St
     }
     let lower = name.to_lowercase();
     if others.iter().any(|other| other.trim().to_lowercase() == lower) {
-        return Err(format!("There is already an agent called {name}."));
+        return Err(format!("There is already a bot called {name}."));
     }
     Ok(name.to_string())
 }
@@ -399,9 +399,9 @@ pub fn trash_pending(company: &Path, id: &str, trash: &Path) -> Result<(), Strin
 /// come back round to `id`.
 pub fn set_reports_to(company: &Path, id: &str, to: &str) -> Result<(), String> {
     if to != GOD {
-        fox_dir(company, to).map_err(|_| format!("There is no agent {to} to report to."))?;
+        fox_dir(company, to).map_err(|_| format!("There is no bot {to} to report to."))?;
         if to == id {
-            return Err("An agent can't report to itself.".into());
+            return Err("A bot can't report to itself.".into());
         }
         // Up from `to`: reaching `id` means `to` already reports to it.
         let mut at = to.to_string();

@@ -41,7 +41,7 @@ pub fn company(global: &Global, command: CompanyCommand) -> Result<Out> {
                 let projects = here.company.projects().len();
                 let foxes = here.foxes().len();
                 text.push_str(&format!(
-                    "{mark} {:<20} {}  ({projects} projects, {foxes} agents)\n",
+                    "{mark} {:<20} {}  ({projects} projects, {foxes} bots)\n",
                     here.company.id, here.company.name
                 ));
                 items.push(json!({
@@ -391,7 +391,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 items.push(item);
             }
             if foxes.is_empty() {
-                text = format!("No agents in {} yet.", here.company.name);
+                text = format!("No bots in {} yet.", here.company.name);
             }
             Ok(Out::new(text, Value::Array(items)))
         },
@@ -462,7 +462,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
             }
             fox::create_fox(&here.company.path, &new)?;
             let made = here.fox(&id)?;
-            Ok(Out::new(format!("Created agent {name} ({id})."), fox_json(&here, &made)))
+            Ok(Out::new(format!("Created bot {name} ({id})."), fox_json(&here, &made)))
         },
         FoxCommand::Set { fox, reports_to, monthly_usd } => {
             crate::approval::refuse_agents("Only you can change reporting lines and budgets.")?;
@@ -482,7 +482,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
         FoxCommand::Soul { fox, set } => {
             let current = here.fox(&fox)?;
             if let Some(file) = set {
-                crate::approval::refuse_agents("Only you can change an agent's soul.")?;
+                crate::approval::refuse_agents("Only you can change a bot's soul.")?;
                 let file = absolute(&file)?;
                 let text = std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
                 loomfox_core::worker::set_soul(&here.company.path, &current.id, &text)?;
@@ -657,10 +657,10 @@ fn body_text(body: Option<String>, file: Option<PathBuf>) -> Result<String> {
 fn task_line(here: &Here, task: &Task) -> String {
     let mut text = format!("Task {}: {} · {}\n", task.key, task.title, task.status.label());
     if let Some(fox) = &task.fox {
-        text.push_str(&format!("Agent: {}\n", here.fox_name(fox)));
+        text.push_str(&format!("Bot: {}\n", here.fox_name(fox)));
     }
     if let Some(agent) = &task.agent {
-        text.push_str(&format!("Runtime: {agent}\n"));
+        text.push_str(&format!("Agent: {agent}\n"));
     }
     if let Some(branch) = &task.branch {
         text.push_str(&format!("Branch: {branch} (from {})\n", task.base.as_deref().unwrap_or("main")));
@@ -733,7 +733,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             if let Some(agent) = &agent
                 && !here.agents().iter().any(|spec| &spec.id == agent)
             {
-                return Err(format!("No runtime \"{agent}\"; see `loomfox agent installed`.").into());
+                return Err(format!("No agent \"{agent}\"; see `loomfox agent installed`.").into());
             }
             if let Some(goal) = goal
                 && !loomfox_core::goal::list(&here.company.path).iter().any(|item| item.n == goal)
@@ -846,7 +846,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             let by = by.trim().to_string();
             if by.is_empty() {
-                return Err("Say what it waits on with --by: you, an agent's id or a task's id.".into());
+                return Err("Say what it waits on with --by: you, a bot's id or a task's id.".into());
             }
             let blocked = task::set_blocked(&project, &item, Some(task::Blocked { by: by.clone(), reason }))?;
             let who = if by == "you" { "you".to_string() } else { here.fox_name(&by) };

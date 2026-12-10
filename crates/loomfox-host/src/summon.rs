@@ -34,7 +34,7 @@ pub fn agent_for(globe: &Path, company: &Company, worker: &str) -> Option<AgentS
 /// The project a channel's runs go in: its own; else the one project its goal's tasks are in;
 /// else none, and nobody is woken (a worker is never started in unrelated code).
 pub fn project_for(company: &Company, channel: &Channel) -> Result<Project, String> {
-    let link = || format!("Link #{} to a project so agents can be woken", channel.name);
+    let link = || format!("Link #{} to a project so bots can be woken", channel.name);
     let projects = company.projects();
     if let Some(id) = &channel.project {
         return projects.into_iter().find(|project| project.id == *id && !project.removed).ok_or_else(link);
@@ -52,7 +52,7 @@ pub fn project_for(company: &Company, channel: &Channel) -> Result<Project, Stri
 /// Why `worker` can't be woken now, in the words the channel shows.
 pub fn refusal(company: &Company, worker: &str) -> Option<String> {
     let Some(fox) = company.foxes().into_iter().find(|fox| fox.id == worker) else {
-        return Some(format!("There is no agent \"{worker}\"."));
+        return Some(format!("There is no bot \"{worker}\"."));
     };
     if fox.pending {
         return Some(format!("{} isn't hired yet.", fox.name));
@@ -71,7 +71,7 @@ pub fn wake(host: &Arc<Host>, company: &Company, channel: &Channel, post: &Post,
     if let Some(why) = refusal(company, worker) {
         return Err(why);
     }
-    let fox = company.foxes().into_iter().find(|fox| fox.id == worker).ok_or("The agent is gone.")?;
+    let fox = company.foxes().into_iter().find(|fox| fox.id == worker).ok_or("The bot is gone.")?;
     let project = project_for(company, channel)?;
     let prompt = channel::wake_prompt(channel, &channel::posts(channel), post, &fox.name);
     start(host, company, spec, Start {
@@ -206,7 +206,7 @@ pub fn step(
         if let Some(why) = refusal(company, worker) {
             return Err(why);
         }
-        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s runtime isn't set up in Settings › Runtimes."))?;
+        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up in Settings › Agents."))?;
         let home = company.projects().into_iter().find(|candidate| candidate.id == *project && !candidate.removed).ok_or_else(|| format!("There is no project {project}."))?;
         let found = loomfox_core::orchestrate::find_task(&home, &[], task)?;
         let found = if found.started() && found.status == loomfox_core::task::TaskStatus::Doing { found } else { loomfox_core::task::start(&home, &found)? };
@@ -266,7 +266,7 @@ pub fn answer(
             return Err(why);
         }
         project_for(company, channel)?;
-        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s runtime isn't set up"))?;
+        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up"))?;
         wake(&host()?, company, channel, post, worker, spec)
     })();
     match started {
@@ -399,7 +399,7 @@ mod tests {
         // No link and no goal with a single project: never a guess.
         let loose = channel::create(&company.path, &NewChannel { name: "random".into(), ..Default::default() }).unwrap();
         let (post, _) = mention(&host, &company, &loose, "@reed hi");
-        assert_eq!(wake(&host, &company, &loose, &post, "reed", stub()).unwrap_err(), "Link #random to a project so agents can be woken");
+        assert_eq!(wake(&host, &company, &loose, &post, "reed", stub()).unwrap_err(), "Link #random to a project so bots can be woken");
         assert!(dispatch::list(&company).is_empty(), "nothing was started or recorded");
         assert!(live_files(&host).is_empty());
     }
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(note.by, channel::LOOMFOX);
         assert_eq!(note.thread.as_deref(), Some(posted.post.id.as_str()));
         assert_eq!(note.text, "Wren is paused · over budget. They'll see it on their next run.");
-        assert_eq!(waiting_line("Link #x to a project so agents can be woken."), "Link #x to a project so agents can be woken. They'll see it on their next run.");
+        assert_eq!(waiting_line("Link #x to a project so bots can be woken."), "Link #x to a project so bots can be woken. They'll see it on their next run.");
     }
 
     #[test]

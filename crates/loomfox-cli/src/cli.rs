@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(
     name = "loomfox",
     version,
-    about = "Loomfox from the command line: companies, projects, agents, tasks and sessions.",
+    about = "Loomfox from the command line: companies, projects, bots, tasks and sessions.",
     after_help = "Data lives in LOOMFOX_ROOT (default ~/loomfox); sessions run in the session host \
                   (LOOMFOX_HOST_DIR). Run `loomfox agent-context` for a JSON description of every command."
 )]
@@ -47,7 +47,7 @@ pub enum Command {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// Agents in the company. The command is `worker`; `fox` is its old name, still accepted.
+    /// Bots in the company. The command is `worker`; `fox` is its old name, still accepted.
     #[command(alias = "fox")]
     Worker {
         #[command(subcommand)]
@@ -58,12 +58,12 @@ pub enum Command {
         #[command(subcommand)]
         command: TaskCommand,
     },
-    /// Approvals: decisions agents ask you to make (publishing, hiring, budgets, other calls).
+    /// Approvals: decisions bots ask you to make (publishing, hiring, budgets, other calls).
     Approval {
         #[command(subcommand)]
         command: ApprovalCommand,
     },
-    /// What agents' sessions cost this month, from Claude Code's transcripts.
+    /// What bots' sessions cost this month, from Claude Code's transcripts.
     Usage {
         /// A month like 2026-12. Default: this month.
         #[arg(long)]
@@ -74,7 +74,7 @@ pub enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// The Loomfox skill for runtimes.
+    /// The Loomfox skill for agents.
     Skills {
         #[command(subcommand)]
         command: SkillsCommand,
@@ -140,9 +140,9 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         report: Option<PathBuf>,
     },
-    /// Messages to you (GOD) from agents: questions, reports and replies.
+    /// Messages to you (GOD) from bots: questions, reports and replies.
     Inbox,
-    /// Channels: where you and agents talk. An @-mention in a post (`@fern`, `@you`,
+    /// Channels: where you and bots talk. An @-mention in a post (`@fern`, `@you`,
     /// `@channel`) messages them, under the same rules as `send`.
     Channel {
         #[command(subcommand)]
@@ -172,7 +172,7 @@ pub enum CleanupCommand {
 pub enum CompanyCommand {
     /// List the companies.
     List,
-    /// A company's projects and agents.
+    /// A company's projects and bots.
     Show {
         /// Id or name; defaults to the current company.
         company: Option<String>,
@@ -256,64 +256,64 @@ pub enum ProjectCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum FoxCommand {
-    /// List the company's agents.
+    /// List the company's bots.
     List,
-    /// An agent's profile.
+    /// A bot's profile.
     Show {
-        /// The agent's id.
+        /// The bot's id.
         #[arg(value_name = "WORKER")]
         fox: String,
     },
-    /// Create an agent.
+    /// Create a bot.
     Create {
         /// Display name; the id is made from it.
         #[arg(long)]
         name: String,
         #[arg(long, default_value = "")]
         role: String,
-        /// An agent id, or GOD (you).
+        /// A bot id, or GOD (you).
         #[arg(long, value_name = "WORKER", default_value = "GOD")]
         reports_to: String,
         /// `sample:0` to `sample:6`, or a PNG, JPEG or WebP file.
         #[arg(long, value_name = "sample:N|PATH")]
         portrait: Option<String>,
-        /// Why the company needs it. From an agent, `worker create` files a hire approval for the
-        /// user instead of making the agent; this is the reason the user reads.
+        /// Why the company needs it. From a bot, `worker create` files a hire approval for the
+        /// user instead of making the bot; this is the reason the user reads.
         #[arg(long, default_value = "")]
         why: String,
-        /// A company or globe skill to copy into the agent (repeat for more).
+        /// A company or globe skill to copy into the bot (repeat for more).
         #[arg(long = "skill", value_name = "NAME")]
         skills: Vec<String>,
         /// A connector it may use, like "Google Drive (read)" (repeat for more).
         #[arg(long = "connector", value_name = "NAME")]
         connectors: Vec<String>,
-        /// The new agent's monthly budget in API-equivalent US dollars.
+        /// The new bot's monthly budget in API-equivalent US dollars.
         #[arg(long, value_name = "USD")]
         budget_usd: Option<u32>,
     },
-    /// Print an agent's soul (its SOUL.md: temperament, voice, values), or with --set write it.
+    /// Print a bot's soul (its SOUL.md: temperament, voice, values), or with --set write it.
     Soul {
-        /// The agent's id.
+        /// The bot's id.
         #[arg(value_name = "WORKER")]
         fox: String,
         /// A Markdown file to write as its SOUL.md (an empty file removes it). Only you can.
         #[arg(long, value_name = "FILE")]
         set: Option<PathBuf>,
     },
-    /// Change an agent's display name (its id, folder and branches stay).
+    /// Change a bot's display name (its id, folder and branches stay).
     Rename {
-        /// The agent's id.
+        /// The bot's id.
         #[arg(value_name = "WORKER")]
         fox: String,
         #[arg(long)]
         name: String,
     },
-    /// Change who an agent reports to, or its monthly budget.
+    /// Change who a bot reports to, or its monthly budget.
     Set {
-        /// The agent's id.
+        /// The bot's id.
         #[arg(value_name = "WORKER")]
         fox: String,
-        /// An agent id, or GOD (you).
+        /// A bot id, or GOD (you).
         #[arg(long, value_name = "WORKER")]
         reports_to: Option<String>,
         /// Its monthly budget in API-equivalent US dollars.
@@ -326,7 +326,7 @@ pub enum FoxCommand {
 pub enum ApprovalKindArg {
     /// Publishing something outside the company (a video, a post, a release).
     Publish,
-    /// A new agent (filed for you by `worker create` when an agent runs it).
+    /// A new bot (filed for you by `worker create` when a bot runs it).
     Hire,
     /// Spending more than a budget allows.
     Budget,
@@ -336,7 +336,7 @@ pub enum ApprovalKindArg {
 
 #[derive(Subcommand, Debug)]
 pub enum ApprovalCommand {
-    /// Ask the user to decide something. Agents run this before publishing or any step the
+    /// Ask the user to decide something. Bots run this before publishing or any step the
     /// user must OK; it returns at once, so carry on with other work or wait for the decision.
     Request {
         #[arg(long, value_enum)]
@@ -366,7 +366,7 @@ pub enum ApprovalCommand {
         /// A task number.
         #[arg(long)]
         task: Option<String>,
-        /// Who asks (an agent id). Default: the agent this session runs as.
+        /// Who asks (a bot id). Default: the bot this session runs as.
         #[arg(long = "from", value_name = "WORKER")]
         from: Option<String>,
     },
@@ -377,13 +377,13 @@ pub enum ApprovalCommand {
     },
     /// One approval.
     Show { approval: String },
-    /// Approve (the user only). Approving a hire makes the agent.
+    /// Approve (the user only). Approving a hire makes the bot.
     Approve {
         approval: String,
         #[arg(long)]
         note: Option<String>,
     },
-    /// Send it back with what to change (the user only). The note goes to the agent's session.
+    /// Send it back with what to change (the user only). The note goes to the bot's session.
     RequestChanges {
         approval: String,
         #[arg(long)]
@@ -421,7 +421,7 @@ pub enum TaskCommand {
         project: Option<String>,
         #[arg(long, value_enum)]
         status: Option<StatusArg>,
-        /// Only this agent's (an id).
+        /// Only this bot's (an id).
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
         /// Archived tasks too.
@@ -448,11 +448,11 @@ pub enum TaskCommand {
         /// Read the description from this file (`-` for stdin).
         #[arg(long, value_name = "FILE")]
         body_file: Option<PathBuf>,
-        /// Assign it to this agent (an id). Without it the task is yours; hand it over later
+        /// Assign it to this bot (an id). Without it the task is yours; hand it over later
         /// with `task assign`.
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
-        /// With --start: also start this runtime on it now (a catalog id, e.g. claude), as
+        /// With --start: also start this agent on it now (a catalog id, e.g. claude), as
         /// `task start --agent` does.
         #[arg(long)]
         agent: Option<String>,
@@ -476,12 +476,12 @@ pub enum TaskCommand {
         project: Option<String>,
     },
     /// Make the task's folder and branch, and move it to Doing. With --agent, also start a
-    /// session on it (a dispatch); with no agent on the task, the session is yours.
+    /// session on it (a dispatch); with no bot on the task, the session is yours.
     Start {
         task: String,
         #[arg(long)]
         project: Option<String>,
-        /// Start this runtime on it (a catalog id, e.g. claude or codex).
+        /// Start this agent on it (a catalog id, e.g. claude or codex).
         #[arg(long)]
         agent: Option<String>,
         /// The first prompt. Default: the task's title and description.
@@ -496,7 +496,7 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Hand the task to an agent (--worker ID), or take it back yourself (--you).
+    /// Hand the task to a bot (--worker ID), or take it back yourself (--you).
     #[command(group(clap::ArgGroup::new("to").required(true).args(["fox", "you"])))]
     Assign {
         task: String,
@@ -508,10 +508,10 @@ pub enum TaskCommand {
         #[arg(long)]
         project: Option<String>,
     },
-    /// Mark the task blocked: what it waits on (you, an agent's id or another task) and why.
+    /// Mark the task blocked: what it waits on (you, a bot's id or another task) and why.
     Block {
         task: String,
-        /// `you`, an agent's id, or a task's id such as KTS-3.
+        /// `you`, a bot's id, or a task's id such as KTS-3.
         #[arg(long, default_value = "you")]
         by: String,
         #[arg(long, default_value = "")]
@@ -587,19 +587,19 @@ pub enum UntilArg {
 
 #[derive(Subcommand, Debug)]
 pub enum AgentCommand {
-    /// Runtimes found on this Mac.
+    /// Agents found on this Mac.
     Installed,
-    /// Start a runtime in a task's folder (or a project's) as a session the app shows as a tab.
+    /// Start an agent in a task's folder (or a project's) as a session the app shows as a tab.
     Launch {
         /// The task to work on; its folder is made if it has none yet.
         #[arg(long)]
         task: Option<String>,
         #[arg(long)]
         project: String,
-        /// A catalog id. Default: the task's runtime, else the agent's own, else claude.
+        /// A catalog id. Default: the task's agent, else the bot's own, else claude.
         #[arg(long)]
         agent: Option<String>,
-        /// Run as this agent (an id). Default: the task's agent.
+        /// Run as this bot (an id). Default: the task's bot.
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
         /// The first prompt. Default for a task: its title and description.
@@ -649,10 +649,10 @@ pub enum AgentCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
-    /// Install (or update) the Loomfox skills, loomfox-cli and loomfox-orchestration, for runtimes:
+    /// Install (or update) the Loomfox skills, loomfox-cli and loomfox-orchestration, for agents:
     /// ~/.claude/skills/{loomfox-cli,loomfox-orchestration} for Claude Code,
-    /// ~/.agents/skills/{loomfox-cli,loomfox-orchestration} for Codex and other runtimes, and Cursor's, Droid's, Grok's
-    /// and Kiro's own folders. Without --agent, for each runtime found on the PATH (Claude Code
+    /// ~/.agents/skills/{loomfox-cli,loomfox-orchestration} for Codex and other agents, and Cursor's, Droid's, Grok's
+    /// and Kiro's own folders. Without --agent, for each agent found on the PATH (Claude Code
     /// when none is). An edited copy is left alone unless --force.
     Install {
         /// claude, codex, cursor, droid, grok, kiro or all.

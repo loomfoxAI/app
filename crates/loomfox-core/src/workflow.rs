@@ -128,7 +128,7 @@ impl Workflow {
         self.steps.iter().any(|step| step.who == Who::You)
     }
 
-    /// "4 steps · 3 agents and you".
+    /// "4 steps · 3 bots and you".
     pub fn summary(&self) -> String {
         let steps = match self.steps.len() {
             1 => "1 step".to_string(),
@@ -136,8 +136,8 @@ impl Workflow {
         };
         let workers = match self.workers().len() {
             0 => String::new(),
-            1 => "1 agent".to_string(),
-            n => format!("{n} agents"),
+            1 => "1 bot".to_string(),
+            n => format!("{n} bots"),
         };
         let who = match (workers.is_empty(), self.asks_you()) {
             (true, true) => "you".to_string(),
@@ -230,14 +230,14 @@ pub fn validate(workflow: &Workflow, offer: &Offer) -> Result<(), String> {
         }
         match &step.who {
             Who::Worker { id } if !offer.has_worker(id) => {
-                return Err(format!("Step {n} goes to {id}, who isn't an agent here."));
+                return Err(format!("Step {n} goes to {id}, who isn't a bot here."));
             },
             Who::ByWhere { options, rule } => {
                 if options.len() < 2 {
-                    return Err(format!("Step {n} needs two or more agents to choose from."));
+                    return Err(format!("Step {n} needs two or more bots to choose from."));
                 }
                 if let Some(id) = options.iter().find(|id| !offer.has_worker(id)) {
-                    return Err(format!("Step {n} can go to {id}, who isn't an agent here."));
+                    return Err(format!("Step {n} can go to {id}, who isn't a bot here."));
                 }
                 if rule.trim().is_empty() {
                     return Err(format!("Step {n} needs a rule for choosing who does it."));
@@ -423,7 +423,7 @@ pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Workflow, String> {
     for (ix, raw_step) in raw.steps.into_iter().enumerate() {
         let n = ix + 1;
         let who: Who = serde_json::from_value(raw_step.who).map_err(|_| format!("step {n} doesn't say who does it"))?;
-        let worker = |text: &str| offer.worker_id(text).ok_or_else(|| format!("step {n} names {}, who isn't an agent here", text.trim()));
+        let worker = |text: &str| offer.worker_id(text).ok_or_else(|| format!("step {n} names {}, who isn't a bot here", text.trim()));
         let who = match who {
             Who::Worker { id } => Who::Worker { id: worker(&id)? },
             Who::ByWhere { options, rule } => Who::ByWhere {
@@ -469,7 +469,7 @@ pub fn dry_run_args(agent: &str, company: &Path) -> Result<Vec<String>, String> 
         if error == crate::notes_skill::CODEX_LATER {
             DRY_RUN_CODEX.to_string()
         } else if error.starts_with("Skills run with Claude Code") {
-            "Dry runs use Claude Code. Install it in Settings › Runtimes.".to_string()
+            "Dry runs use Claude Code. Install it in Settings › Agents.".to_string()
         } else {
             error
         }
@@ -618,7 +618,7 @@ mod tests {
         assert!(text.contains("[[step]]"), "{text}");
         let back: Workflow = toml::from_str(&text).unwrap();
         assert_eq!(back, workflow);
-        assert_eq!(workflow.summary(), "3 steps · 3 agents and you");
+        assert_eq!(workflow.summary(), "3 steps · 3 bots and you");
         assert_eq!(workflow.when.label(), "Mondays 09:00");
         assert_eq!(When::Daily { time: "07:30".into() }.label(), "Daily 07:30");
     }
@@ -635,10 +635,10 @@ mod tests {
         assert_eq!(with(&|w| w.budget_per_run = 0.0), "Set a budget per run above $0.");
         assert_eq!(with(&|w| w.budget_per_run = f64::NAN), "Set a budget per run above $0.");
         assert_eq!(with(&|w| w.steps.clear()), "Add at least one step.");
-        assert_eq!(with(&|w| w.steps[0].who = Who::Worker { id: "ivy".into() }), "Step 1 goes to ivy, who isn't an agent here.");
+        assert_eq!(with(&|w| w.steps[0].who = Who::Worker { id: "ivy".into() }), "Step 1 goes to ivy, who isn't a bot here.");
         assert_eq!(
             with(&|w| w.steps[1].who = Who::ByWhere { options: vec!["fern".into()], rule: "x".into() }),
-            "Step 2 needs two or more agents to choose from."
+            "Step 2 needs two or more bots to choose from."
         );
         assert_eq!(
             with(&|w| w.steps[1].who = Who::ByWhere { options: vec!["fern".into(), "wren".into()], rule: " ".into() }),
@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(draft.works_in.channel.as_deref(), Some("shop-launch"));
         assert_eq!(parse_draft("no idea", &offer).unwrap_err(), "the reply wasn't a workflow");
         let ghost = reply.replace("\"Reed\"", "\"Ivy\"");
-        assert_eq!(parse_draft(&ghost, &offer).unwrap_err(), "step 1 names Ivy, who isn't an agent here");
+        assert_eq!(parse_draft(&ghost, &offer).unwrap_err(), "step 1 names Ivy, who isn't a bot here");
         let free = reply.replace("\"budget_per_run\": 10", "\"budget_per_run\": 0");
         assert_eq!(parse_draft(&free, &offer).unwrap_err(), "set a budget per run above $0");
     }

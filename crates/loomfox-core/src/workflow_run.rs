@@ -492,7 +492,7 @@ pub fn begin_step(company: &Company, workflow: &Workflow, run: &mut Run) -> Resu
             }
         },
     };
-    let project_id = workflow.works_in.project.clone().ok_or("Pick a project in Works in, so its agents have somewhere to work.")?;
+    let project_id = workflow.works_in.project.clone().ok_or("Pick a project in Works in, so its bots have somewhere to work.")?;
     let project = company
         .projects()
         .into_iter()
@@ -671,7 +671,7 @@ pub fn on_decisions(company: &Company) -> Vec<Result<(Workflow, Run, Next), Stri
                     },
                     None => {
                         run.status = Status::Stopped;
-                        run.reason = "Sent back, with no agent step before it.".into();
+                        run.reason = "Sent back, with no bot step before it.".into();
                         run.ended = Some(time::now());
                         out.push(save(&run).map(|_| (workflow, run, Next::Finished)));
                         continue;
@@ -770,7 +770,7 @@ pub fn reconcile(company: &Company) -> Vec<Run> {
 /// Run now: a run you start, its first step begun.
 pub fn start_now(company: &Company, workflow: &Workflow) -> Result<(Run, Next), String> {
     if workflow.works_in.project.is_none() {
-        return Err("Pick a project in Works in, so its agents have somewhere to work.".into());
+        return Err("Pick a project in Works in, so its bots have somewhere to work.".into());
     }
     let mut run = claim(&company.path, workflow, None)?.ok_or("Couldn't start a run.")?;
     let next = begin_step(company, workflow, &mut run)?;

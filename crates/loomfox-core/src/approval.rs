@@ -180,7 +180,7 @@ pub fn requester_words(requested_by: &str) -> Option<String> {
         return Some("An unregistered agent session".into());
     }
     let n: u32 = requested_by.strip_prefix("dispatch:")?.parse().ok()?;
-    Some(format!("Run #{n} (no agent)"))
+    Some(format!("Run #{n} (no bot)"))
 }
 
 /// The front matter, as stored.
@@ -400,7 +400,7 @@ pub fn create(company: &Path, new: &NewApproval) -> Result<Approval, String> {
         }
     }
     if new.kind == Kind::Hire && new.hire.is_none() {
-        return Err("A hire approval needs the proposed agent.".into());
+        return Err("A hire approval needs the proposed bot.".into());
     }
     let dir = dir(company);
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
@@ -552,7 +552,7 @@ pub fn file_hire(
         company,
         &NewApproval {
             kind: Kind::Hire,
-            title: format!("Hire {article} {role} agent"),
+            title: format!("Hire {article} {role} bot"),
             summary: why.trim().to_string(),
             on_approval: format!("{} joins the company and can be given tasks.", new.name),
             requested_by: requested_by.to_string(),

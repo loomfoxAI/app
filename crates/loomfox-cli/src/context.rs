@@ -54,10 +54,10 @@ impl Here {
     /// The fox with id `id` (exactly; ids are what commands take).
     pub fn fox(&self, id: &str) -> Result<Fox> {
         if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
-            return Err(format!("\"{id}\" isn't an agent id.").into());
+            return Err(format!("\"{id}\" isn't a bot id.").into());
         }
         self.foxes().into_iter().find(|fox| fox.id == id).ok_or_else(|| {
-            Fail::from(format!("No agent \"{id}\" in {}. Agents: {}.", self.company.name, self.fox_ids().join(", ")))
+            Fail::from(format!("No bot \"{id}\" in {}. Bots: {}.", self.company.name, self.fox_ids().join(", ")))
         })
     }
 

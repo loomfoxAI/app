@@ -116,7 +116,7 @@ pub fn send(
 pub fn ask(global: &Global, subject: String, body: Option<String>, body_file: Option<PathBuf>) -> Result<Out> {
     let here = context::company(global)?;
     let Sender::Run(run) = sender(&here)? else {
-        return Err("`loomfox ask` is for a session started on a task; you can message an agent with `loomfox send`.".into());
+        return Err("`loomfox ask` is for a session started on a task; you can message a bot with `loomfox send`.".into());
     };
     let body = body_of(body, body_file)?;
     if body.trim().is_empty() {
@@ -288,7 +288,7 @@ pub fn inbox(global: &Global) -> Result<Out> {
     let here = context::company(global)?;
     let waiting = mail::waiting(&here.company.path, &Mailbox::God);
     if waiting.is_empty() {
-        return Ok(Out::new("Nothing from agents waits on you.", json!({ "messages": [] })));
+        return Ok(Out::new("Nothing from bots waits on you.", json!({ "messages": [] })));
     }
     let lines: Vec<String> = waiting
         .iter()

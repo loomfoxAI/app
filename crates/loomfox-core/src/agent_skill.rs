@@ -37,7 +37,7 @@ pub const SKILLS: [Skill; 2] = [
     Skill {
         name: "loomfox-orchestration",
         source: include_str!("../skills/loomfox-orchestration/SKILL.md"),
-        about: "how your agents hand off work and report back",
+        about: "how your bots hand off work and report back",
     },
 ];
 
@@ -84,7 +84,7 @@ pub const TARGETS: [Target; 6] = [
     target("claude", "Claude Code", ".claude/skills", &["claude", "claude-teams"], None),
     target(
         "codex",
-        "Codex and other runtimes",
+        "Codex and other agents",
         ".agents/skills",
         &["codex", "opencode", "amp", "qwen", "goose", "copilot", "crush"],
         None,

@@ -369,7 +369,7 @@ pub const TRUST_DETAIL: &str = "Claude Code asks you to trust this folder once";
 /// What a session at Codex's trust prompt says it needs. Answering it writes ~/.codex; a
 /// project trusted in Loomfox never shows it (`worker::codex_trust_args`).
 pub const CODEX_TRUST_DETAIL: &str =
-    "Codex asks you to trust this folder once. Trust this project in Loomfox to let its agents start unattended.";
+    "Codex asks you to trust this folder once. Trust this project in Loomfox to let its bots start unattended.";
 
 /// Which agent's workspace trust prompt `output` (a terminal's raw output) shows, as what the
 /// session needs. Escape sequences and spacing are dropped first: the screen is drawn with

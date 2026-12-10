@@ -419,7 +419,7 @@ pub fn launch_agent(
         .agents()
         .into_iter()
         .find(|spec| spec.id == agent_id)
-        .ok_or_else(|| Fail::from(format!("No runtime \"{agent_id}\"; see `loomfox agent installed`.")))?;
+        .ok_or_else(|| Fail::from(format!("No agent \"{agent_id}\"; see `loomfox agent installed`.")))?;
     if let Some(found) = &found {
         if let Some(refusal) = loomfox_core::usage::launch_refusal(&here.company.path, &found.id) {
             return Err(refusal.into());

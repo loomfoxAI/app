@@ -1,6 +1,6 @@
 [package]
 name = "loomfox"
-description = "Run teams of AI coding agents from the command line: hire workers, hand them tasks in their own git worktrees, and see who's doing what."
+description = "Run teams of AI coding agents from the command line: hire bots, hand them tasks in their own git worktrees, and see who's doing what."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,5 +1,5 @@
-//! In the app and the CLI the AI worker is an "agent" (Claude Code, Codex and the like are
-//! "runtimes"); foxes are only the art (portraits, the brand mark). This reads the user-facing
+//! In the app and the CLI the AI worker is a "bot" (Claude Code, Codex and the like are
+//! "agents"); foxes are only the art (portraits, the brand mark). This reads the user-facing
 //! string literals of the app's shell and the CLI (and the CLI's doc comments, which are its help)
 //! and fails on "fox", "foxes", "worker" or "workers" as a word.
 //!
@@ -172,7 +172,7 @@ fn the_app_and_cli_say_agent_not_worker_or_fox() {
             }
         }
     }
-    assert!(problems.is_empty(), "say \"agent\" in user-facing text:\n{}", problems.join("\n"));
+    assert!(problems.is_empty(), "say \"bot\" in user-facing text:\n{}", problems.join("\n"));
 }
 
 #[test]

@@ -96,7 +96,7 @@ pub fn route(company: &Company, sender: &Sender, to: &str, live: Live) -> Result
     } else if let Some(id) = to.strip_prefix("worker:") {
         let id = id.trim();
         if !company.foxes().iter().any(|fox| fox.id == id) {
-            return Err(format!("There is no agent \"{id}\" in {}.", company.name));
+            return Err(format!("There is no bot \"{id}\" in {}.", company.name));
         }
         let runs: Vec<Run> = live_runs(company, live).into_iter().filter(|run| run.worker.as_deref() == Some(id)).collect();
         // None of its runs is live: held for its next one.
@@ -690,7 +690,7 @@ mod tests {
         let item = crate::approval::get(&company.path, &n.to_string()).unwrap();
         assert_eq!(item.requested_by, "dispatch:7");
         assert_ne!(item.requested_by, GOD);
-        assert_eq!(crate::approval::requester_words(&item.requested_by).as_deref(), Some("Run #7 (no agent)"));
+        assert_eq!(crate::approval::requester_words(&item.requested_by).as_deref(), Some("Run #7 (no bot)"));
         assert_eq!(crate::approval::requester_words("sam"), None);
         assert_eq!(crate::approval::requester_words(GOD), None);
     }
