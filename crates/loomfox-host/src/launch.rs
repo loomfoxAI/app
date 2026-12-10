@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use loomfox_agents::catalog::{AgentSpec, Hooks};
-use loomfox_agents::hook;
+use loomfox_agents::{devin, hook};
 use loomfox_agents::session::{self, SessionEvent};
 use loomfox_term::SpawnSpec;
 use serde_json::{Value, json};
@@ -60,6 +60,8 @@ fn agent_parts(agent: &AgentSpec, session: Option<&Path>) -> (Vec<String>, Optio
             Some(("--settings", settings.to_string()))
         },
         Hooks::Codex => Some(("-c", hook::codex_notify_override(&exe, session))),
+        // [`plan`] has written the copy; this only names it.
+        Hooks::Devin => Some(("--config", devin::copy_path(session).to_string_lossy().into_owned())),
         Hooks::None => None,
     };
     (argv, added)
@@ -126,6 +128,23 @@ pub fn merge_settings(mut base: Value, more: &Value) -> Value {
 /// `agent` (or the login shell) in `cwd`, through the login shell so it is found on the user's
 /// PATH even when Loomfox was opened from Finder. `session` is the session file the hooks write.
 pub fn plan(agent: Option<&AgentSpec>, cwd: PathBuf, mut env: HashMap<String, String>, session: Option<&Path>) -> Plan {
+    let devin = agent.filter(|agent| agent.hooks == Hooks::Devin).zip(session).map(|(agent, session)| {
+        let prepared = devin::user_config()
+            .ok_or_else(|| "no home folder to find the Devin config in".to_string())
+            .and_then(|config| {
+                let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+                devin::prepare(&config, &exe, session)
+            });
+        match prepared {
+            Ok(_) => agent.clone(),
+            Err(error) => {
+                // Devin then runs with the user's own config, untouched, and reports no states.
+                eprintln!("loomfox: Devin starts without Loomfox's hooks: {error}");
+                AgentSpec { hooks: Hooks::None, ..agent.clone() }
+            },
+        }
+    });
+    let agent = devin.as_ref().or(agent);
     let (program, args, name, cmd) = sys::command(agent, session);
     if let Some(agent) = agent {
         env.extend(agent.env.iter().cloned());
@@ -464,6 +483,19 @@ mod tests {
         }
         let absolute = sys::command_on(&agent, None, &dir.path().real_path().unwrap().to_string_lossy()).0;
         assert_eq!(PathBuf::from(absolute).file_name().unwrap(), "loomfox-planted.exe");
+    }
+
+    #[test]
+    fn devin_starts_with_its_tab_copy_of_the_config() {
+        let agent = loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "devin").unwrap();
+        assert_eq!(agent.hooks, Hooks::Devin);
+        let session = Path::new("/p/sessions/s.jsonl");
+        let copy = devin::copy_path(session).to_string_lossy().into_owned();
+        let argv = agent_argv(&agent, Some(session));
+        assert_eq!(argv[1..], ["--config".to_string(), copy.clone()]);
+        assert!(agent_command(&agent, Some(session)).ends_with(&format!(" --config {}", hook::sh_quote(&copy))));
+        // Without a session file there is no copy to point at.
+        assert_eq!(agent_argv(&agent, None), ["devin"]);
     }
 
     #[cfg(unix)]

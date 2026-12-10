@@ -14,6 +14,8 @@ pub enum Hooks {
     Claude,
     /// `codex -c notify=[...]`.
     Codex,
+    /// `devin --config <copy>`: the user's config with command hooks added (see [`crate::devin`]).
+    Devin,
     /// Nothing: running or exited only.
     None,
 }
@@ -76,7 +78,7 @@ pub fn builtins() -> Vec<AgentSpec> {
         builtin("copilot", "GitHub Copilot CLI", "copilot", Hooks::None),
         builtin("crush", "Crush", "crush", Hooks::None),
         builtin("kiro", "Kiro CLI", "kiro-cli", Hooks::None),
-        builtin("devin", "Devin CLI", "devin", Hooks::None),
+        builtin("devin", "Devin CLI", "devin", Hooks::Devin),
     ]
 }
 

@@ -454,6 +454,8 @@ fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<
         if let Some(id) = path.file_stem() {
             loomfox_core::session_skills::remove(&skills, &id.to_string_lossy());
         }
+        // A Devin tab's settings copy: what was changed in the tab goes back to the user's config.
+        loomfox_agents::devin::finish_session(&path);
     }
 }
 
