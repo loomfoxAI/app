@@ -486,7 +486,7 @@ fn foxes_are_made_renamed_and_validated() {
         env.fails(&["fox", "create", "--name", "Ada", "--reports-to", "nobody"], 1).contains("No bot \"nobody\"")
     );
     assert!(
-        env.fails(&["fox", "create", "--name", "Ada", "--portrait", "sample:9"], 1).contains("sample:0 to sample:6")
+        env.fails(&["fox", "create", "--name", "Ada", "--portrait", "sample:15"], 1).contains("sample:0 to sample:14")
     );
     let renamed = env.json(&["fox", "rename", "kit", "--name", "Kit Mori"]);
     assert_eq!((renamed["id"].as_str(), renamed["name"].as_str()), (Some("kit"), Some("Kit Mori")));

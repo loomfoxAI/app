@@ -281,7 +281,7 @@ pub enum FoxCommand {
         /// A bot id, or GOD (you).
         #[arg(long, value_name = "WORKER", default_value = "GOD")]
         reports_to: String,
-        /// `sample:0` to `sample:6`, or a PNG, JPEG or WebP file.
+        /// `sample:0` to `sample:14`, or a PNG, JPEG or WebP file.
         #[arg(long, value_name = "sample:N|PATH")]
         portrait: Option<String>,
         /// Why the company needs it. From a bot, `worker create` files a hire approval for the
