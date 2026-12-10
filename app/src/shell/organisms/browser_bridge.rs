@@ -116,11 +116,6 @@ fn act_js(n: u32, step: &str, text: &str) -> String {
   el.dispatchEvent(new Event('change', {{ bubbles: true }}));
   return JSON.stringify('ok');"#
         ),
-        "send" => r#"el.scrollIntoView({ block: 'center' });
-  const submit = (tag === 'button' || tag === 'input') && el.form && el.form.requestSubmit && ['', 'submit', 'image'].includes(kind);
-  if (submit) el.form.requestSubmit(el); else el.click();
-  return JSON.stringify('ok');"#
-            .into(),
         _ => r#"el.scrollIntoView({ block: 'center' });
   if (el.focus) el.focus();
   el.click();
