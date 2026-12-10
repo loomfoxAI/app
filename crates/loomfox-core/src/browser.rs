@@ -17,7 +17,7 @@
 
 use std::path::Path;
 
-use crate::fox::{fox_dir, set_table_value};
+use crate::fox::{fox_dir, set_table_value, with_table_value};
 
 /// How an action or a site is treated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,7 +185,34 @@ fn write_sites(company: &Path, id: &str, sites: &[Site]) -> Result<(), String> {
             toml::Value::Table(entry)
         })
         .collect();
-    set_table_value(&fox_toml(company, id)?, "browser", "sites", toml::Value::Array(list))
+    let path = fox_toml(company, id)?;
+    let text = crate::read_regular(&path).unwrap_or_default();
+    let text = with_table_value(&one_line_sites(&text), "browser", "sites", toml::Value::Array(list));
+    crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// `text` with a `sites = [` list in `[browser]` that spans several lines cut to its first line,
+/// so writing the new list replaces all of it.
+fn one_line_sites(text: &str) -> String {
+    let brackets = |line: &str| -> i32 { line.chars().map(|c| i32::from(c == '[') - i32::from(c == ']')).sum() };
+    let mut out = Vec::new();
+    let (mut in_browser, mut depth) = (false, 0);
+    for line in text.lines() {
+        if depth > 0 {
+            depth += brackets(line);
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            in_browser = trimmed.trim_end() == "[browser]";
+        } else if in_browser && trimmed.split_once('=').is_some_and(|(key, _)| key.trim() == "sites") {
+            depth = brackets(line);
+        }
+        out.push(line);
+    }
+    let mut out = out.join("\n");
+    out.push('\n');
+    out
 }
 
 /// Adds a site (allowed), or sets an existing one back to allowed. Returns its host.
@@ -295,6 +322,21 @@ mod tests {
         remove_site(&co, "rae", "kilnsupply.example.com").unwrap();
         let rules = browser(&co, "rae").unwrap();
         assert_eq!(rules.sites, vec![Site { host: "clayworks.example.com".into(), access: Policy::Ask }]);
+    }
+
+    #[test]
+    fn a_site_list_written_over_several_lines_is_replaced_whole() {
+        let (_dir, co) = company();
+        let path = co.join("foxes/rae/fox.toml");
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        text.push_str("\n[browser]\nsites = [\n  { host = \"a.example.com\", access = \"own\" },\n  { host = \"b.example.com\", access = \"ask\" },\n]\nother_sites = \"never\"\n");
+        std::fs::write(&path, text).unwrap();
+        set_site(&co, "rae", "c.example.com", Policy::Never).unwrap();
+        let rules = browser(&co, "rae").unwrap();
+        let hosts: Vec<_> = rules.sites.iter().map(|site| site.host.as_str()).collect();
+        assert_eq!(hosts, ["a.example.com", "b.example.com", "c.example.com"]);
+        assert_eq!(rules.other_sites, Policy::Never);
+        assert!(crate::worker::settings(&co, "rae").is_ok());
     }
 
     #[test]
