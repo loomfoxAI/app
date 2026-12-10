@@ -17,7 +17,7 @@ use crate::shell::atoms::starburst::starburst;
 use crate::shell::templates::companies::Page;
 use crate::shell::{Shell, display_path};
 use crate::tokens::brand;
-use crate::tokens::icons::{CHECK, FOLDER, PLUS, icon};
+use crate::tokens::icons::{CHECK, FOLDER, PLUS, SETTINGS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::tooltip::Tooltip;
 
@@ -242,7 +242,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .on_children_prepainted(|bounds, _, _| {
-                        for (name, bounds) in ["globe-new", "globe-finder"].iter().zip(bounds) {
+                        for (name, bounds) in ["globe-new", "globe-manage", "globe-finder"].iter().zip(bounds) {
                             crate::probe::record(*name, bounds);
                         }
                     })
@@ -252,6 +252,10 @@ impl Shell {
                             .child(div().flex_none().w(px(16.0)))
                             .on_click(cx.listener(|this, _, window, cx| this.open_new_globe(window, cx))),
                     )
+                    .child(action("globe-manage", SETTINGS, "Manage globes…").on_click(cx.listener(|this, _, window, cx| {
+                        this.globe_menu.open = false;
+                        this.open_settings_section(crate::shell::pages::settings_page::SettingsSection::Globes, window, cx);
+                    })))
                     .child(
                         action("globe-finder", FOLDER, "Show globes in Finder")
                             .on_click(cx.listener(|this, _, _, cx| this.show_globes_in_finder(cx))),
