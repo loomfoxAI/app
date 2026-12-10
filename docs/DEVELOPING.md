@@ -611,13 +611,22 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
   prints its link, then checks it every 10 seconds. Devin's messages are printed as they arrive; a
   line typed in the tab is sent to Devin, and a bracketed paste (an answer from the task page) is sent as one message.
   `LOOMFOX_DEVIN_API` points it at another server.
+- **Stop:** closing the tab (SIGHUP), SIGTERM or Ctrl-C archives the session
+  (`POST …/sessions/{id}/archive`): Devin stops working and nothing is lost, and a message wakes
+  it. Each `curl` runs in a process group of its own, so the call finishes after the host's
+  2-second kill. Pause stays local: SIGSTOP can't be caught, so the session keeps working while
+  the tab is paused.
 - **Status:** `running` is Working; `waiting_for_user` and `waiting_for_approval` are Needs You,
   with the session link (Loomfox never approves anything in Devin); `finished` and `exit` are
   Ready; `suspended` for inactivity or on request is Idle (a message wakes it); `error` and any
   other suspension are Failed.
 - **Tasks:** when started for a dispatch, a pull request Devin opens on the project's GitHub repo
-  is attached to the task (if it has none), and when the session finishes, Devin's last message,
+  is attached to the task (if it has none) and marked `merges_on_github`, and when the session finishes, Devin's last message,
   its pull requests and the link are the report, handed to the same step as `loomfox done`.
+  Devin's commits are on its pull request's branch, not the task's, so such a task merges on
+  GitHub: the task page hides Review changes and Merge… (the PR button opens the PR),
+  `task::merge` and `loomfox task merge` refuse it, and the PR check marks it Done when GitHub
+  merges it.
 
 Devin's MCP server is offered on the company's Connectors page as "Devin". Adding it writes a
 `connectors.toml` entry with `url = "https://mcp.devin.ai/mcp"`, `bearer_env = "DEVIN_API_KEY"`
@@ -738,8 +747,10 @@ address and title).
 ## Stubbed and known gaps
 
 - **Devin cloud**:
-  - A session is followed only while its tab is open; closing the tab stops following it (the
-    session keeps running in Devin). Reopening doesn't pick it up again.
+  - A session is followed only while its tab is open; closing the tab archives it. Reopening
+    doesn't pick it up again, and pausing the tab doesn't pause Devin.
+  - Devin's commits aren't fetched into the task's branch, so they can't be reviewed in Loomfox;
+    they are reviewed and merged on GitHub.
   - The transcript is the tab's text; there is no separate Devin transcript pane.
   - Bots using the Devin connector need `DEVIN_API_KEY` in their shell; the saved Keychain key
     isn't passed to them.

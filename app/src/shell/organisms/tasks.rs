@@ -1951,7 +1951,8 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| this.open_pull_request(path.clone(), cx))),
                 ))
             })
-            .when(active && started, |this| {
+            // A task whose work is on GitHub is reviewed and merged there, from its PR button.
+            .when(active && started && !task.merges_on_github, |this| {
                 let (review, merge) = (path.clone(), path.clone());
                 this.child(
                     Button::new("task-review", "Review changes")
@@ -2418,6 +2419,7 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
         updated: String::new(),
         merged_commit: None,
         pr: info.pr,
+        merges_on_github: info.merges_on_github,
         body: info.body.clone(),
         dir: row.path.clone(),
         file: None,
