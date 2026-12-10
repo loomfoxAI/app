@@ -14,7 +14,7 @@ use crate::shell::organisms::tasks::{SourceChoice, error_box, icon_button};
 use crate::tokens::brand;
 use crate::data::{self, ProjectView};
 use crate::tokens::icons::{
-    ARCHIVE, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GALLERY_VERTICAL_END, GLOBE, LAYERS, PALETTE, PLUS,
+    ARCHIVE, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GLOBE, LAYERS, PALETTE, PLUS,
     SLIDERS_HORIZONTAL, TRASH_2, icon,
 };
 use crate::tokens::theme::Theme;
@@ -172,7 +172,6 @@ impl Shell {
         let ui = self.company_ui();
         let collapsed = ui.projects_collapsed;
         let filters = ui.view.filters();
-        let unread = self.activity_unread();
         let fold = div()
             .on_children_prepainted(|bounds, _, _| {
                 if let Some(bounds) = bounds.first() {
@@ -223,10 +222,6 @@ impl Shell {
                             ),
                     ),
             );
-        let bell = div()
-            .id("activity-trigger")
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_activity(window, cx)))
-            .child(dot_button("activity-button", "hdr-activity", GALLERY_VERTICAL_END, "Activity".into(), unread > 0, theme));
         let options_tip = match filters {
             0 => "View options".to_string(),
             1 => "View options (1 filter)".to_string(),
@@ -264,7 +259,6 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .child(self.notify_bell(theme, cx))
-                    .child(bell)
                     .child(options)
                     .child(add)
                     .child(new_task),
@@ -360,8 +354,19 @@ impl Shell {
                     })),
             );
         }
+        // How worktrees are listed: cards with their agents, or the flat task list with your
+        // messages on top (the bell used to switch this).
+        let list = self.company_ui().notify;
         menu.separator()
             .submenu(order)
+            .separator()
+            .label("Layout")
+            .item(MenuItem::new("Worktree cards").radio(!list).on_select(
+                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.notify = false, cx)),
+            ))
+            .item(MenuItem::new("Task list").radio(list).on_select(
+                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.notify = true, cx)),
+            ))
             .separator()
             .label("Filters")
             .item(MenuItem::new("Show done tasks").checked(view.show_done).close_on_select(false).on_select(
@@ -976,7 +981,7 @@ fn run_open(args: &[&std::ffi::OsStr]) {
 }
 
 /// An icon button like the header's others, with a blue dot at its corner when `dot`.
-fn dot_button(
+pub(in crate::shell) fn dot_button(
     id: &'static str,
     probe: &'static str,
     glyph: &'static [u8],

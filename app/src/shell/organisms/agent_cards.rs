@@ -1,8 +1,8 @@
-//! Code's Projects with the bell off (the default), after Orca's worktree cards: each worktree
+//! Code's Projects as worktree cards (the default layout in View options), after Orca's: each worktree
 //! of a project is a card (main first, marked "primary"), with its branch line and, folded or
 //! not, the agents working in it: their terminal tabs, one line each (status, the agent's logo,
 //! what it is on, its name, how long ago), mail waiting for it, where it came from and the
-//! commands it left running. With the bell on, the flat task list stays, with your messages
+//! commands it left running. The Task list layout keeps the flat task list, with your messages
 //! above it.
 
 use std::collections::HashMap;
@@ -24,13 +24,12 @@ use crate::shell::templates::companies::probed_wide as wide;
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
 use crate::data::WorktreeRow;
-use crate::tokens::icons::{BELL, BELL_FILLED, CHEVRON_DOWN, CHEVRON_RIGHT, MAIL, SQUARE_TERMINAL, icon};
+use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, MAIL, SQUARE_TERMINAL, icon};
 use crate::panes::PaneId;
 use crate::tabs::OpenTab;
 use crate::shell::organisms::terminal_view::Launch;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::tooltip::Tooltip;
 
 /// How often the shown sessions' logs are looked at again, off the UI thread.
 const JOBS_EVERY: Duration = Duration::from_secs(2);
@@ -147,31 +146,6 @@ fn unread_dot() -> gpui::Div {
 }
 
 impl Shell {
-    /// The Projects header's bell: off (grey outline) shows worktree cards, on (filled, orange)
-    /// the flat list with your messages on top. Kept per company.
-    pub(in crate::shell) fn notify_bell(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.company_ui().notify;
-        let button = div()
-            .id("code-bell")
-            .flex_none()
-            .size(px(24.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .when(on, |this| this.bg(brand::fox_orange().opacity(0.18)))
-            .hover(|style| style.bg(brand::panel_raised()))
-            .on_click(cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.notify = !ui.notify, cx)))
-            .child(icon(if on { BELL_FILLED } else { BELL }).size(px(14.0)).text_color(if on {
-                brand::fox_orange()
-            } else {
-                theme.muted_foreground
-            }));
-        let tip = if on { "Notifications on: tasks and your messages" } else { "Notifications off: worktrees and their agents" };
-        Tooltip::new("code-bell-tip", tip).trigger(probed("code-bell", button)).into_any_element()
-    }
-
     /// A worktree's agents: its terminal tabs, pane by pane.
     fn agent_tabs(&self, path: &Path) -> Vec<AgentTab> {
         let Some(layout) = self.tab_sets.get(path) else { return Vec::new() };

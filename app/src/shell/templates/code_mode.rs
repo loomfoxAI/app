@@ -182,7 +182,7 @@ impl Shell {
                 let shown_project = |this: &Self, worktrees: &mut Vec<AnyElement>, ix: usize, cx: &mut Context<Self>| {
                     let project = &company.projects[ix];
                     worktrees.push(this.project_header(ix, &project.name, project.repo.is_some(), theme, cx));
-                    // Bell on: the flat task list; off: each worktree as a card with its agents.
+                    // Task list layout: the flat task list; Worktree cards: each worktree as a card with its agents.
                     worktrees.extend(if notify { this.project_rows(ix, theme, cx) } else { this.worktree_cards(ix, theme, cx) });
                 };
                 for (group_ix, group) in ui.groups.iter().enumerate() {

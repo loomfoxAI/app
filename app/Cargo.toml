@@ -54,3 +54,7 @@ tempfile = "3"
 # The fox in the menu bar (status_item.rs); its clicks reach the app through a channel.
 tray-icon = "0.28.0"
 async-channel = "2"
+# The Dock icon's unread badge (platform/macos.rs); the same versions GPUI already builds.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }

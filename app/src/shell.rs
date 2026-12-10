@@ -279,7 +279,7 @@ impl Shell {
             tasks: organisms::tasks::TaskUi::new(cx),
             projects: organisms::projects::ProjectsUi::new(cx),
             workers: organisms::workers::WorkersUi::default(),
-            activity: organisms::activity::ActivityUi::new(),
+            activity: organisms::activity::ActivityUi::new(cx),
             panes: organisms::pane_view::PanesUi::new(cx),
             commands: organisms::commands_menu::CommandsUi::new(cx),
             onboarding: pages::onboarding::OnboardingUi::new(cx),
@@ -342,12 +342,14 @@ impl Shell {
             });
             shell._subscriptions.push(saved);
         }
-        let searched = cx.subscribe(&shell.projects.settings_search, |_, _, event: &InputEvent, cx| {
-            if let InputEvent::Change(_) = event {
-                cx.notify();
-            }
-        });
-        shell._subscriptions.push(searched);
+        for input in [shell.projects.settings_search.clone(), shell.activity.search.clone()] {
+            let searched = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+                if let InputEvent::Change(_) = event {
+                    cx.notify();
+                }
+            });
+            shell._subscriptions.push(searched);
+        }
         let group_handle = gpui::Focusable::focus_handle(shell.projects.group_name.read(cx), cx);
         let group_blur = cx.on_blur(&group_handle, window, |this, _, cx| this.finish_group_edit(true, cx));
         shell._subscriptions.push(group_blur);
@@ -725,6 +727,8 @@ impl Shell {
         // A turn that ends often sends mail first (a done report): count every tab's mail now,
         // so the lead's mail pops as the worker's check draws, not up to two seconds later.
         cx.subscribe(&view, |this, changed, _: &crate::shell::organisms::terminal_view::StatusChanged, cx| {
+            // Activity's rows and notifications see the change now, not at the next tick.
+            this.watch_sessions(cx);
             let views: Vec<_> = this
                 .tab_sets
                 .values()

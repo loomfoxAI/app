@@ -13,7 +13,7 @@ use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::molecules::project_tile::{ICONS, SWATCHES, auto_swatch, tile};
 use crate::tokens::brand;
-use crate::tokens::icons::{ARROW_LEFT, BOOK_OPEN, COPY, FOLDER_OPEN, HARD_DRIVE, IMAGE, ROTATE_CCW, PLUG, SEARCH, SETTINGS, SQUARE_TERMINAL, TRASH_2, icon};
+use crate::tokens::icons::{ARROW_LEFT, BELL, BOOK_OPEN, COPY, FOLDER_OPEN, HARD_DRIVE, IMAGE, ROTATE_CCW, PLUG, SEARCH, SETTINGS, SQUARE_TERMINAL, TRASH_2, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::scroll_area::ScrollArea;
@@ -39,6 +39,7 @@ pub(in crate::shell) enum SettingsSection {
     Connectors,
     Library,
     Storage,
+    Notifications,
 }
 
 impl Shell {
@@ -64,7 +65,8 @@ impl Shell {
             | SettingsSection::You
             | SettingsSection::Connectors
             | SettingsSection::Library
-            | SettingsSection::Storage => Some(section),
+            | SettingsSection::Storage
+            | SettingsSection::Notifications => Some(section),
             _ => None,
         };
         // Leaving the Hire page drops a draft still being written.
@@ -118,7 +120,8 @@ impl Shell {
             | SettingsSection::Hire
             | SettingsSection::You
             | SettingsSection::Connectors
-            | SettingsSection::Library => {},
+            | SettingsSection::Library
+            | SettingsSection::Notifications => {},
         }
         cx.notify();
     }
@@ -189,6 +192,12 @@ impl Shell {
                 "Storage",
                 Some("What Loomfox keeps on disk for your companies and projects, and what it clears on its own.".into()),
                 self.storage_page(theme, cx),
+                theme,
+            ),
+            SettingsSection::Notifications => self.page_frame(
+                "Notifications",
+                Some("System notifications for agents working in the background, and the Dock's unread count.".into()),
+                self.notifications_page(theme, cx),
                 theme,
             ),
             SettingsSection::Library => self.page_frame(
@@ -348,6 +357,21 @@ impl Shell {
                 )
                 .children(used.map(|used| div().ml_auto().flex_none().text_xs().text_color(theme.muted_foreground).child(used)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Storage, window, cx))),
+            ));
+        }
+        if shown(&["notifications", "bell", "dock", "badge", "mute", "alert"]) {
+            loomfox.push(probed(
+                "settings-tab-notifications",
+                nav_row(
+                    "settings-tab-notifications".into(),
+                    section == SettingsSection::Notifications,
+                    icon(BELL).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
+                    "Notifications".into(),
+                    None,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_settings_section(SettingsSection::Notifications, window, cx)
+                })),
             ));
         }
         if shown(&["skills", "library", "skills.sh"]) {

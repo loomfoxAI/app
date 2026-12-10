@@ -499,7 +499,6 @@ impl TerminalView {
 
     /// Whether the program rang the bell (BEL) since the last call; clears it. Bells in output
     /// replayed from the session host don't count.
-    #[allow(dead_code, reason = "read by the bell notifications, which come next")]
     pub fn take_bell(&mut self) -> bool {
         std::mem::take(&mut self.bell)
     }

@@ -1,10 +1,17 @@
-//! The activity log behind the sidebar's bell: agents that need you, agents that finished a
-//! turn, tasks moved to Review, merges that failed and sessions that ended in an error. The
-//! newest 200 are kept in the app's own folder (see [`crate::ui_state::state_dir`]).
+//! The sidebar's bell opens Activity: one live row per agent tab, as Orca's. What each row
+//! says and whether it is unread comes from the activity log: agents that need you, agents that
+//! finished a turn, tasks moved to Review, merges that failed and sessions that ended in an
+//! error. The newest 200 events are kept in the app's own folder (see
+//! [`crate::ui_state::state_dir`]). Everything here is plain data, so it is tested without a
+//! window.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use loomfox_agents::SessionStatus;
 use serde::{Deserialize, Serialize};
+
+use crate::ui_state::{ActivityGroup, ActivityOptions, NotificationSettings};
 
 const FILE: &str = "activity.json";
 /// How many events are kept.
@@ -47,12 +54,13 @@ impl Filter {
         }
     }
 
-    pub fn shows(self, kind: Kind) -> bool {
+    /// Whether an agent row with `status` is listed under this chip.
+    pub fn shows(self, status: SessionStatus) -> bool {
         match self {
             Filter::All => true,
-            Filter::NeedsYou => kind == Kind::NeedsYou,
-            Filter::Done => matches!(kind, Kind::Finished | Kind::Review),
-            Filter::Failed => matches!(kind, Kind::MergeFailed | Kind::Failed),
+            Filter::NeedsYou => status == SessionStatus::NeedsYou,
+            Filter::Done => matches!(status, SessionStatus::Ready | SessionStatus::Idle),
+            Filter::Failed => status == SessionStatus::Failed,
         }
     }
 }
@@ -78,6 +86,19 @@ pub struct Event {
     pub text: String,
     #[serde(default)]
     pub read: bool,
+    /// The agent row it belongs to ([`Thread::key`]); none for a worktree's own events (Review,
+    /// a failed merge), which count for every agent in that worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+}
+
+impl Event {
+    fn belongs_to(&self, key: &str, path: &std::path::Path) -> bool {
+        match &self.thread {
+            Some(thread) => thread == key,
+            None => self.path == path,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -86,6 +107,13 @@ pub struct Log {
     pub events: Vec<Event>,
     #[serde(default)]
     pub next_id: u64,
+    /// Rows marked unread by hand (Mark Unread), by [`Thread::key`].
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub marked_unread: BTreeSet<String>,
+    /// Rows taken off the list (Clear from List, Clear completed) and when: one comes back
+    /// once something newer happens in it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cleared: BTreeMap<String, i64>,
 }
 
 impl Log {
@@ -124,21 +152,220 @@ impl Log {
         before != self.events.len()
     }
 
-    pub fn unread(&self, company: &str) -> usize {
-        self.events.iter().filter(|event| event.company == company && !event.read).count()
-    }
-
-    pub fn mark_read(&mut self, id: u64) {
-        if let Some(event) = self.events.iter_mut().find(|event| event.id == id) {
-            event.read = true;
-        }
-    }
-
     pub fn mark_all_read(&mut self, company: &str) {
         for event in self.events.iter_mut().filter(|event| event.company == company) {
             event.read = true;
         }
     }
+
+    /// The newest event of the row `key` in worktree `path`.
+    pub fn latest(&self, key: &str, path: &std::path::Path) -> Option<&Event> {
+        self.events.iter().rev().find(|event| event.belongs_to(key, path))
+    }
+
+    /// Whether the row has an unread event, or was marked unread.
+    pub fn thread_unread(&self, key: &str, path: &std::path::Path) -> bool {
+        self.marked_unread.contains(key) || self.events.iter().any(|event| !event.read && event.belongs_to(key, path))
+    }
+
+    pub fn mark_thread_read(&mut self, key: &str, path: &std::path::Path) {
+        self.marked_unread.remove(key);
+        for event in self.events.iter_mut().filter(|event| event.belongs_to(key, path)) {
+            event.read = true;
+        }
+    }
+
+    pub fn mark_thread_unread(&mut self, key: &str) {
+        self.marked_unread.insert(key.to_string());
+    }
+
+    /// Takes the row off the list (and reads it) until something newer than `at` happens in it.
+    /// The newest [`KEEP`] are remembered.
+    pub fn clear_thread(&mut self, key: &str, path: &std::path::Path, at: i64) {
+        self.mark_thread_read(key, path);
+        self.cleared.insert(key.to_string(), at);
+        while self.cleared.len() > KEEP {
+            let Some(oldest) = self.cleared.iter().min_by_key(|(_, at)| **at).map(|(key, _)| key.clone()) else { break };
+            self.cleared.remove(&oldest);
+        }
+    }
+
+    /// Whether a row last active at `at` stays off the list.
+    pub fn is_cleared(&self, key: &str, at: i64) -> bool {
+        self.cleared.get(key).is_some_and(|cleared| *cleared >= at)
+    }
+}
+
+/// One agent tab as Activity lists it: its live status, and what the log says about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thread {
+    /// The tab's session file when it has one (it outlives the app), else the tab itself.
+    pub key: String,
+    /// The worktree it runs in.
+    pub path: PathBuf,
+    pub project: String,
+    pub project_id: String,
+    /// The worktree's name: its task, its worker's folder or its branch.
+    pub worktree: String,
+    /// The agent's id (its logo) and name.
+    pub agent_id: String,
+    pub agent: String,
+    pub title: String,
+    pub status: SessionStatus,
+    /// Its last message: what it asked, how its turn ended.
+    pub detail: String,
+    /// When it last changed (Unix seconds).
+    pub at: i64,
+    pub unread: bool,
+}
+
+/// The bell's counts, as Orca's: agents that need you and agents at work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Badge {
+    pub needs: usize,
+    pub working: usize,
+    pub unread: usize,
+}
+
+impl Badge {
+    pub fn of(threads: &[Thread]) -> Self {
+        let mut badge = Badge::default();
+        for thread in threads {
+            match thread.status {
+                SessionStatus::NeedsYou => badge.needs += 1,
+                SessionStatus::Working => badge.working += 1,
+                _ => {},
+            }
+            badge.unread += usize::from(thread.unread);
+        }
+        badge
+    }
+
+    /// The bell's dot: something needs you or is unread.
+    pub fn dot(self) -> bool {
+        self.needs > 0 || self.unread > 0
+    }
+
+    /// The tooltip's second line: "Needs You: N", else "Working: N", else nothing.
+    pub fn summary(self) -> Option<String> {
+        if self.needs > 0 {
+            Some(format!("Needs You: {}", self.needs))
+        } else if self.working > 0 {
+            Some(format!("Working: {}", self.working))
+        } else {
+            None
+        }
+    }
+}
+
+/// The rows to list, newest first: the chip, the options' filters, the search, and nothing
+/// cleared.
+pub fn visible(threads: &[Thread], filter: Filter, options: &ActivityOptions, query: &str, log: &Log) -> Vec<Thread> {
+    let query = query.trim().to_lowercase();
+    let mut shown: Vec<Thread> = threads
+        .iter()
+        .filter(|thread| filter.shows(thread.status))
+        .filter(|thread| !options.unread_only || thread.unread)
+        .filter(|thread| options.projects.is_empty() || options.projects.contains(&thread.project_id))
+        .filter(|thread| {
+            query.is_empty()
+                || [&thread.title, &thread.detail, &thread.agent, &thread.worktree, &thread.project]
+                    .iter()
+                    .any(|text| text.to_lowercase().contains(&query))
+        })
+        .filter(|thread| !log.is_cleared(&thread.key, thread.at))
+        .cloned()
+        .collect();
+    shown.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.key.cmp(&b.key)));
+    shown
+}
+
+/// Status headings in the order they matter.
+fn status_heading(status: SessionStatus) -> (u8, &'static str) {
+    match status {
+        SessionStatus::NeedsYou => (0, "Needs you"),
+        SessionStatus::Working => (1, "Working"),
+        SessionStatus::Failed => (2, "Failed"),
+        SessionStatus::Ready | SessionStatus::Idle => (3, "Done"),
+    }
+}
+
+/// `threads` (already in order) under Group by's headings; None is one group without one.
+/// Other groups keep the order of their newest row.
+pub fn group(threads: Vec<Thread>, by: ActivityGroup) -> Vec<(String, Vec<Thread>)> {
+    let heading = |thread: &Thread| -> String {
+        match by {
+            ActivityGroup::None => String::new(),
+            ActivityGroup::Status => status_heading(thread.status).1.to_string(),
+            ActivityGroup::Project => thread.project.clone(),
+            ActivityGroup::Worktree => thread.worktree.clone(),
+            ActivityGroup::Agent => thread.agent.clone(),
+        }
+    };
+    let mut groups: Vec<(String, Vec<Thread>)> = Vec::new();
+    for thread in threads {
+        let name = heading(&thread);
+        match groups.iter_mut().find(|(heading, _)| *heading == name) {
+            Some((_, rows)) => rows.push(thread),
+            None => groups.push((name, vec![thread])),
+        }
+    }
+    if by == ActivityGroup::Status {
+        groups.sort_by_key(|(_, rows)| status_heading(rows[0].status).0);
+    }
+    groups
+}
+
+/// Rows whose status counts as done, for Clear completed.
+pub fn completed(thread: &Thread) -> bool {
+    matches!(thread.status, SessionStatus::Ready | SessionStatus::Idle)
+}
+
+/// What a notification is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Notice {
+    NeedsInput,
+    Complete,
+    Failed,
+    Bell,
+    /// Settings' Send test notification: always sent.
+    Test,
+}
+
+impl Notice {
+    pub fn title(self) -> &'static str {
+        match self {
+            Notice::NeedsInput => "Agent needs input",
+            Notice::Complete => "Agent task complete",
+            Notice::Failed => "Agent failed",
+            Notice::Bell => "Terminal bell",
+            Notice::Test => "Loomfox notifications are on",
+        }
+    }
+}
+
+/// Whether `notice` reaches the system's notifications: its setting is on, the worktree isn't
+/// muted, and (with Suppress while focused) it isn't the tab you are looking at.
+pub fn should_notify(settings: &NotificationSettings, notice: Notice, muted: bool, looked_at: bool) -> bool {
+    if notice == Notice::Test {
+        return true;
+    }
+    let wanted = match notice {
+        Notice::NeedsInput => settings.needs_input,
+        Notice::Complete | Notice::Failed => settings.task_complete,
+        Notice::Bell => settings.terminal_bell,
+        Notice::Test => true,
+    };
+    settings.enabled && wanted && !muted && !(settings.suppress_focused && looked_at)
+}
+
+/// The Dock's count, as Orca's: worktrees with unread activity, when the setting is on.
+pub fn dock_count(settings: &NotificationSettings, threads: &[Thread]) -> Option<usize> {
+    if !settings.enabled || !settings.dock_badge {
+        return None;
+    }
+    let worktrees: BTreeSet<&PathBuf> = threads.iter().filter(|thread| thread.unread).map(|thread| &thread.path).collect();
+    (!worktrees.is_empty()).then_some(worktrees.len())
 }
 
 pub fn now() -> i64 {
@@ -196,6 +423,7 @@ mod tests {
             agent: Some("Claude Code".into()),
             text: "Claude Code needs your permission to run npm test".into(),
             read: false,
+            thread: None,
         }
     }
 
@@ -208,18 +436,154 @@ mod tests {
         log.push(event("/c/den", Kind::Failed));
         assert_eq!(log.events.len(), KEEP);
         assert_eq!(log.events.last().unwrap().id, KEEP as u64 + 6);
-        assert_eq!((log.unread("/c/kitsune"), log.unread("/c/den")), (KEEP - 1, 1));
-        let first = log.events[0].id;
-        log.mark_read(first);
-        assert_eq!(log.unread("/c/kitsune"), KEEP - 2);
+        let unread = |log: &Log, company: &str| log.events.iter().filter(|e| e.company == company && !e.read).count();
+        assert_eq!((unread(&log, "/c/kitsune"), unread(&log, "/c/den")), (KEEP - 1, 1));
         log.mark_all_read("/c/kitsune");
-        assert_eq!((log.unread("/c/kitsune"), log.unread("/c/den")), (0, 1));
+        assert_eq!((unread(&log, "/c/kitsune"), unread(&log, "/c/den")), (0, 1));
     }
 
     #[test]
-    fn filters_and_times_read_like_the_inbox() {
-        assert!(Filter::Done.shows(Kind::Review) && Filter::Done.shows(Kind::Finished));
-        assert!(Filter::Failed.shows(Kind::MergeFailed) && !Filter::Failed.shows(Kind::NeedsYou));
+    fn chips_and_times_read_like_the_inbox() {
+        assert!(Filter::Done.shows(SessionStatus::Ready) && Filter::Done.shows(SessionStatus::Idle));
+        assert!(Filter::Failed.shows(SessionStatus::Failed) && !Filter::Failed.shows(SessionStatus::NeedsYou));
+        assert!(Filter::NeedsYou.shows(SessionStatus::NeedsYou) && !Filter::NeedsYou.shows(SessionStatus::Working));
+        assert!(Filter::All.shows(SessionStatus::Working));
         assert_eq!([ago(100, 130), ago(0, 300), ago(0, 7_200), ago(0, 172_800)], ["now", "5m", "2h", "2d"]);
+    }
+
+    fn thread(key: &str, status: SessionStatus, at: i64) -> Thread {
+        Thread {
+            key: key.into(),
+            path: PathBuf::from(format!("/l/site/work/{key}")),
+            project: "Site".into(),
+            project_id: "site".into(),
+            worktree: format!("Task {key}"),
+            agent_id: "claude".into(),
+            agent: "Claude Code".into(),
+            title: format!("Fix {key}"),
+            status,
+            detail: String::new(),
+            at,
+            unread: false,
+        }
+    }
+
+    #[test]
+    fn the_bell_counts_needs_you_before_working() {
+        let mut threads =
+            vec![thread("a", SessionStatus::Working, 1), thread("b", SessionStatus::Working, 2), thread("c", SessionStatus::Ready, 3)];
+        let badge = Badge::of(&threads);
+        assert_eq!((badge.needs, badge.working, badge.unread), (0, 2, 0));
+        assert_eq!(badge.summary().as_deref(), Some("Working: 2"));
+        assert!(!badge.dot(), "working alone is no dot");
+        threads[2].unread = true;
+        assert!(Badge::of(&threads).dot(), "unread is");
+        threads.push(thread("d", SessionStatus::NeedsYou, 4));
+        let badge = Badge::of(&threads);
+        assert_eq!(badge.summary().as_deref(), Some("Needs You: 1"));
+        assert!(badge.dot());
+        assert_eq!(Badge::of(&[thread("e", SessionStatus::Idle, 0)]).summary(), None);
+    }
+
+    #[test]
+    fn rows_filter_by_chip_unread_project_search_and_clearing() {
+        let mut threads = vec![
+            thread("a", SessionStatus::NeedsYou, 10),
+            thread("b", SessionStatus::Ready, 30),
+            thread("c", SessionStatus::Failed, 20),
+        ];
+        threads[1].unread = true;
+        threads[2].project_id = "api".into();
+        threads[2].detail = "ended with code 2".into();
+        let mut log = Log::default();
+        let all = ActivityOptions::default();
+        let keys = |rows: Vec<Thread>| rows.into_iter().map(|row| row.key).collect::<Vec<_>>();
+        assert_eq!(keys(visible(&threads, Filter::All, &all, "", &log)), ["b", "c", "a"], "newest first");
+        assert_eq!(keys(visible(&threads, Filter::Done, &all, "", &log)), ["b"]);
+        assert_eq!(keys(visible(&threads, Filter::Failed, &all, "", &log)), ["c"]);
+        let unread = ActivityOptions { unread_only: true, ..Default::default() };
+        assert_eq!(keys(visible(&threads, Filter::All, &unread, "", &log)), ["b"]);
+        let api = ActivityOptions { projects: vec!["api".into()], ..Default::default() };
+        assert_eq!(keys(visible(&threads, Filter::All, &api, "", &log)), ["c"]);
+        assert_eq!(keys(visible(&threads, Filter::All, &all, " CODE 2", &log)), ["c"], "search reads the message too");
+        log.clear_thread("b", &threads[1].path, 30);
+        assert_eq!(keys(visible(&threads, Filter::All, &all, "", &log)), ["c", "a"]);
+        threads[1].at = 31;
+        assert_eq!(keys(visible(&threads, Filter::All, &all, "", &log)), ["b", "c", "a"], "something newer brings it back");
+    }
+
+    #[test]
+    fn rows_group_by_status_project_worktree_and_agent() {
+        let mut threads = vec![
+            thread("a", SessionStatus::Ready, 40),
+            thread("b", SessionStatus::NeedsYou, 30),
+            thread("c", SessionStatus::Working, 20),
+            thread("d", SessionStatus::Idle, 10),
+        ];
+        threads[2].project = "API".into();
+        threads[3].agent = "Codex".into();
+        threads[3].worktree = "Task a".into();
+        let heads = |groups: Vec<(String, Vec<Thread>)>| {
+            groups.into_iter().map(|(name, rows)| (name, rows.len())).collect::<Vec<_>>()
+        };
+        assert_eq!(heads(group(threads.clone(), ActivityGroup::None)), [(String::new(), 4)]);
+        assert_eq!(
+            heads(group(threads.clone(), ActivityGroup::Status)),
+            [("Needs you".into(), 1), ("Working".into(), 1), ("Done".into(), 2)]
+        );
+        assert_eq!(heads(group(threads.clone(), ActivityGroup::Project)), [("Site".into(), 3), ("API".into(), 1)]);
+        assert_eq!(heads(group(threads.clone(), ActivityGroup::Worktree))[0], ("Task a".into(), 2));
+        assert_eq!(heads(group(threads, ActivityGroup::Agent)), [("Claude Code".into(), 3), ("Codex".into(), 1)]);
+    }
+
+    #[test]
+    fn unread_follows_the_rows_events_and_marks() {
+        let mut log = Log::default();
+        let path = PathBuf::from("/l/booking/work/1-fix-the-calendar");
+        log.push(Event { thread: Some("s1".into()), ..event("/c/k", Kind::NeedsYou) });
+        // A worktree's own event (Review) counts for each agent in it.
+        log.push(event("/c/k", Kind::Review));
+        assert!(log.thread_unread("s1", &path) && log.thread_unread("s2", &path));
+        assert!(!log.thread_unread("s3", std::path::Path::new("/elsewhere")), "s1's event is only s1's");
+        assert_eq!(log.latest("s2", &path).map(|event| event.kind), Some(Kind::Review));
+        log.mark_thread_read("s1", &path);
+        assert!(!log.thread_unread("s1", &path) && !log.thread_unread("s2", &path));
+        log.mark_thread_unread("s2");
+        assert!(log.thread_unread("s2", &path) && !log.thread_unread("s1", &path));
+        log.clear_thread("s2", &path, 5);
+        assert!(!log.thread_unread("s2", &path) && log.is_cleared("s2", 5) && !log.is_cleared("s2", 6));
+        // Older files, without the marks, still load.
+        let old: Log = serde_json::from_str(r#"{"events":[],"next_id":3}"#).unwrap();
+        assert_eq!(old.next_id, 3);
+    }
+
+    #[test]
+    fn notifications_follow_settings_mutes_and_focus() {
+        let on = NotificationSettings::default();
+        assert!(should_notify(&on, Notice::NeedsInput, false, false));
+        assert!(should_notify(&on, Notice::Failed, false, false), "failures go with task complete");
+        assert!(!should_notify(&on, Notice::Bell, false, false), "the bell is off by default");
+        assert!(!should_notify(&on, Notice::Complete, true, false), "a muted worktree is quiet");
+        assert!(!should_notify(&on, Notice::NeedsInput, false, true), "not for the tab you look at");
+        let loud = NotificationSettings { suppress_focused: false, ..on.clone() };
+        assert!(should_notify(&loud, Notice::NeedsInput, false, true));
+        let off = NotificationSettings { enabled: false, ..on.clone() };
+        assert!(!should_notify(&off, Notice::NeedsInput, false, false));
+        assert!(should_notify(&off, Notice::Test, true, true), "the test always goes");
+        let quiet = NotificationSettings { task_complete: false, ..on };
+        assert!(!should_notify(&quiet, Notice::Complete, false, false) && !should_notify(&quiet, Notice::Failed, false, false));
+    }
+
+    #[test]
+    fn the_dock_counts_worktrees_with_unread_rows() {
+        let mut threads = vec![thread("a", SessionStatus::Ready, 1), thread("b", SessionStatus::Ready, 2)];
+        threads[1].path = threads[0].path.clone();
+        threads[0].unread = true;
+        threads[1].unread = true;
+        let on = NotificationSettings { dock_badge: true, ..Default::default() };
+        assert_eq!(dock_count(&on, &threads), Some(1), "two agents in one worktree count once");
+        assert_eq!(dock_count(&NotificationSettings::default(), &threads), None, "off by default");
+        threads.iter_mut().for_each(|thread| thread.unread = false);
+        assert_eq!(dock_count(&on, &threads), None);
     }
 }
