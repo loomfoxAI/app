@@ -333,7 +333,7 @@ impl Shell {
 
     /// The Soul field: the editor, or for a worker with none "No soul yet · Write one · Generate".
     fn ws_soul_field(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = div().text_xs().text_color(theme.muted_foreground).child("Soul · written to SOUL.md, told first in every session");
+        let label = "Soul · written to SOUL.md, told first in every session";
         let busy = self.ws.soul_busy.clone();
         let generate = |cx: &mut Context<Self>| {
             probed(
@@ -401,7 +401,7 @@ impl Shell {
                 .children(actions)
                 .into_any_element()
         };
-        div().flex().flex_col().gap_1().child(label).child(body).into_any_element()
+        field(label, None, body, theme).into_any_element()
     }
 
     fn ws_jump(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -586,8 +586,9 @@ impl Shell {
         let manager = if fox.reports_to == GOD || fox.reports_to.is_empty() { None } else { company.profile(&fox.reports_to) };
         let trigger = div()
             .id("ws-reports")
+            .w_full()
             .h(px(32.0))
-            .px_2()
+            .px_2p5()
             .flex()
             .items_center()
             .gap_2()
@@ -602,6 +603,7 @@ impl Shell {
             .child(div().flex_1().text_sm().child(manager.map(|m| m.name.clone()).unwrap_or_else(|| "You".into())))
             .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut reports = DropdownMenu::new("ws-reports-menu", self.ws.reports_open)
+            .full_width(true)
             .side(Side::Bottom)
             .width(px(220.0))
             .trigger(probed("ws-reports", trigger))
@@ -628,16 +630,10 @@ impl Shell {
                 }
             })));
         }
-        let field = |label: &'static str, input: AnyElement| {
-            div().flex().flex_col().gap_1().child(div().text_xs().text_color(theme.muted_foreground).child(label)).child(input)
-        };
-        let grid = div()
-            .grid()
-            .grid_cols(2)
-            .gap_3()
-            .child(field("Name", probed("ws-name", self.ws.name.clone()).into_any_element()))
-            .child(field("Role", probed("ws-role", self.ws.role.clone()).into_any_element()))
-            .child(field("Reports to", reports.into_any_element()));
+        let grid = field_row(3)
+            .child(field("Name", None, probed("ws-name", self.ws.name.clone()), theme))
+            .child(field("Role", None, probed("ws-role", self.ws.role.clone()), theme))
+            .child(field("Reports to", None, reports, theme));
         // Like Soul: it saves on Save (or when it loses focus); Discard goes back to what is saved.
         let typed = self.ws.instructions.read(cx).text().trim().to_string();
         let instructions_bar = (typed != self.ws.settings.instructions.trim()).then(|| {
@@ -655,13 +651,14 @@ impl Shell {
         });
         let instructions = field(
             "Instructions · written to AGENTS.md",
+            None,
             div()
                 .flex()
                 .flex_col()
                 .gap_2()
                 .child(probed("ws-instructions", self.ws.instructions.clone()))
-                .children(instructions_bar)
-                .into_any_element(),
+                .children(instructions_bar),
+            theme,
         );
         section("Identity", None, theme)
             .child(portraits)
@@ -677,21 +674,7 @@ impl Shell {
         let agent = if fox.agent.is_empty() { "claude".to_string() } else { fox.agent.clone() };
         let chips = AGENTS.iter().enumerate().map(|(ix, id)| {
             let label = self.agent_label(id);
-            let on = agent == *id;
-            div()
-                .id(("ws-agent", ix))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .h(px(36.0))
-                .rounded(px(10.0))
-                .border_1()
-                .border_color(if on { brand::fox_orange() } else { theme.border })
-                .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
-                .cursor_pointer()
-                .child(crate::shell::atoms::logos::agent_mark(id, &label, 18.0))
-                .child(div().text_sm().child(label))
+            agent_choice(("ws-agent", ix), id, &label, agent == *id, theme)
                 .when(*id == "claude", |this| {
                     this.child(div().text_xs().text_color(brand::apricot()).child("Recommended"))
                 })
@@ -714,23 +697,11 @@ impl Shell {
         });
         let model = model.unwrap_or_default();
         let shown = models(&agent).iter().find(|(id, _)| *id == model).map(|(_, label)| label.to_string()).unwrap_or_else(|| model.clone());
-        let trigger = div()
-            .id("ws-model")
-            .h(px(32.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .child(div().flex_1().text_sm().child(shown))
-            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut menu = DropdownMenu::new("ws-model-menu", self.ws.model_open)
+            .full_width(true)
             .side(Side::Bottom)
             .width(px(200.0))
-            .trigger(probed("ws-model", trigger))
+            .trigger(probed("ws-model", select_trigger("ws-model", shown, theme)))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.ws.model_open = *open;
                 cx.notify();
@@ -742,20 +713,7 @@ impl Shell {
             })));
         }
         let max = self.ws.settings.max_tasks.unwrap_or(1);
-        let max_trigger = div()
-            .id("ws-max")
-            .h(px(32.0))
-            .w(px(64.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .child(div().flex_1().text_sm().child(max.to_string()))
-            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
+        let max_trigger = div().w(px(64.0)).child(select_trigger("ws-max", max.to_string(), theme));
         let mut max_menu = DropdownMenu::new("ws-max-menu", self.ws.max_open)
             .side(Side::Bottom)
             .width(px(80.0))
@@ -780,33 +738,33 @@ impl Shell {
                     .children(chips),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .child(div().flex().items_center().gap_2().child(div().text_sm().child("Model")).child(div().w(px(200.0)).child(menu)))
-                    // Interactive Codex reads the user's own config: with no model from Loomfox,
-                    // whatever model is set there runs (and may not start).
-                    .when(
-                        agent == "codex"
-                            && model.is_empty()
-                            && self.current_company().is_none_or(|c| worker::codex_default_model(&c.path).is_none()),
-                        |this| {
-                            this.child(probed(
-                                "ws-codex-default",
-                                div().text_xs().text_color(theme.muted_foreground).child("Uses your Codex default model"),
-                            ))
-                        },
-                    )
-                    .child(
+                field_row(3)
+                    .child(field("Model", None, menu, theme))
+                    .child(field(
+                        "Runs at most",
+                        None,
                         div()
+                            .h(px(32.0))
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_sm().child("Runs at most"))
                             .child(max_menu)
-                            .child(div().text_sm().child(if max == 1 { "task at once" } else { "tasks at once" })),
-                    ),
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(if max == 1 { "task at once" } else { "tasks at once" })),
+                        theme,
+                    )),
+            )
+            // Interactive Codex reads the user's own config: with no model from Loomfox,
+            // whatever model is set there runs (and may not start).
+            .when(
+                agent == "codex"
+                    && model.is_empty()
+                    && self.current_company().is_none_or(|c| worker::codex_default_model(&c.path).is_none()),
+                |this| {
+                    this.child(probed(
+                        "ws-codex-default",
+                        div().text_xs().text_color(theme.muted_foreground).child("Uses your Codex default model"),
+                    ))
+                },
             )
             // Codex is unchanged by it: only Claude Code workers have the switch.
             .when(agent == "claude", |this| {
@@ -1124,50 +1082,32 @@ impl Shell {
         });
         let chips = ASK_BEFORE.iter().enumerate().map(|(ix, (key, label))| {
             let on = self.ws.settings.ask_before.iter().any(|item| item == key);
-            div()
-                .id(("ws-ask", ix))
-                .px_3()
-                .h(px(28.0))
-                .flex()
-                .items_center()
-                .rounded_full()
-                .border_1()
-                .border_color(if on { brand::fox_orange() } else { theme.border })
-                .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
-                .text_xs()
-                .cursor_pointer()
-                .child(*label)
+            pill_chip(("ws-ask", ix), *label, on, theme)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ws_save("what it asks before", cx, move |co, id| worker::set_ask_before(co, id, key, !on));
                 }))
         });
-        let field = |label: &'static str, id: &'static str, input: AnyElement, note: Option<String>| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
-                .child(div().flex().items_center().gap_2().child(div().w(px(120.0)).child(probed(id, input))).children(
-                    note.map(|note| div().text_xs().text_color(theme.muted_foreground).child(note)),
-                ))
-        };
         section("Budget and approvals", None, theme)
             .child(
-                div()
-                    .flex()
-                    .gap_6()
-                    .child(field("Monthly budget ($)", "ws-monthly", self.ws.monthly.clone().into_any_element(), spent))
-                    .child(field("Per task limit ($)", "ws-per-task", self.ws.per_task.clone().into_any_element(), None)),
+                field_row(3)
+                    .child(field("Monthly budget ($)", None, probed("ws-monthly", self.ws.monthly.clone()), theme))
+                    .child(field("Per task limit ($)", None, probed("ws-per-task", self.ws.per_task.clone()), theme))
+                    // What is spent, beside the budget it counts against, on the row's centre line.
+                    .children(spent.map(|spent| {
+                        field("", None, div().h(px(32.0)).flex().items_center().text_xs().text_color(theme.muted_foreground).child(spent), theme)
+                    })),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Ask before"))
-            .child(
+            .child(field(
+                "Ask before",
+                None,
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_2()
                     .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-ask-", &bounds))
                     .children(chips),
-            )
+                theme,
+            ))
             .into_any_element()
     }
 
@@ -1423,6 +1363,97 @@ pub(in crate::shell) fn section(title: &str, count: Option<usize>, theme: &Theme
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
             .children(count.map(|n| div().text_xs().text_color(theme.muted_foreground).child(n.to_string()))),
     )
+}
+
+/// A form field: its label (and an action on its right, like "Suggest") on a 24px line, 6px
+/// above the control. The Hire page and Worker settings build every field with it, so labels
+/// and controls line up across a row's columns.
+pub(in crate::shell) fn field(label: impl Into<SharedString>, action: Option<AnyElement>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .child(
+            div()
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(label.into()))
+                .children(action),
+        )
+        .child(control)
+}
+
+/// A row of fields in equal columns, 16px apart: the form's grid.
+pub(in crate::shell) fn field_row(columns: u16) -> gpui::Div {
+    div().grid().grid_cols(columns).gap_4()
+}
+
+/// A choice of agent: its mark on a 24px tile with the same 6px around it on every side, and
+/// the tool's name as its maker writes it.
+pub(in crate::shell) fn agent_choice(
+    id: impl Into<gpui::ElementId>,
+    agent: &str,
+    label: &str,
+    on: bool,
+    theme: &Theme,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(36.0))
+        .pl(px(5.0))
+        .pr_3()
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(if on { brand::fox_orange() } else { theme.border })
+        .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
+        .when(!on, |this| this.hover(|style| style.bg(brand::panel_raised())))
+        .cursor_pointer()
+        .child(crate::shell::atoms::logos::agent_mark(agent, label, 24.0))
+        .child(div().text_sm().child(label.to_string()))
+}
+
+/// A pill to pick (a role, an example brief, an approval): 28px tall wherever it is.
+pub(in crate::shell) fn pill_chip(id: impl Into<gpui::ElementId>, text: impl Into<SharedString>, on: bool, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .h(px(28.0))
+        .px_3()
+        .flex()
+        .items_center()
+        .rounded_full()
+        .border_1()
+        .border_color(if on { brand::fox_orange() } else { theme.border })
+        .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
+        .when(!on, |this| this.hover(|style| style.bg(brand::panel_raised())))
+        .text_xs()
+        .cursor_pointer()
+        .child(text.into())
+}
+
+/// A select's trigger, as wide as its column: the value, and a chevron at the right end.
+pub(in crate::shell) fn select_trigger(id: &'static str, value: impl Into<SharedString>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .w_full()
+        .h(px(32.0))
+        .px_2p5()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(theme.border)
+        .cursor_pointer()
+        .child(div().flex_1().min_w_0().truncate().text_sm().child(value.into()))
+        .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground))
 }
 
 pub(in crate::shell) fn tag(text: &'static str, theme: &Theme) -> gpui::Div {

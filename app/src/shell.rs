@@ -1119,6 +1119,41 @@ impl Shell {
         }
     }
 
+    /// Opens Hire a worker filled in as a person would: a name, role, both documents, three
+    /// skills, the company's three connectors (one read only) and a budget.
+    pub fn show_hire_filled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_fox(window, cx);
+        let text = [
+            (&self.new_fox.name, "Wren"),
+            (&self.new_fox.role, "backend engineer"),
+            (&self.new_fox.memory, "We deploy on Tuesdays and Thursdays only."),
+            (&self.hire.brief, "A backend engineer for our API, careful with migrations"),
+            (&self.hire.instructions, "Owns the server code: APIs, data and jobs.\n\n- Write a test before the fix.\n- Run the tests before handing work back."),
+            (&self.hire.soul, "Calm and exact. Explains a change in two sentences, then shows the diff."),
+            (&self.hire.monthly, "200"),
+            (&self.hire.per_task, "15"),
+        ];
+        for (input, value) in text {
+            input.update(cx, |input, cx| input.set_text(value, window, cx));
+        }
+        self.new_fox.agent = Some("claude".into());
+        self.hire.library = ["tdd", "code-review", "diagnosing-bugs"].into_iter().map(String::from).collect();
+        self.hire.connectors = ["gh", "linear", "slack"].into_iter().map(String::from).collect();
+        self.hire.read_only = vec!["slack".into()];
+        cx.notify();
+    }
+
+    /// Opens Settings for the worker `fox` (an id), as its menu's "Manage worker" does.
+    pub fn show_worker_settings(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_worker_settings(fox.to_string(), window, cx);
+    }
+
+    /// Scrolls the Settings page `y` points down, to see a long page in parts.
+    pub fn scroll_settings(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.ws.scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(-y)));
+        cx.notify();
+    }
+
     /// Adds `fox` to the selected project, as "+ Add fox to project" does.
     /// Opens New task for the selected row's project (else the first code project).
     pub fn show_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {

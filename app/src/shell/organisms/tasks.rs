@@ -2159,6 +2159,7 @@ impl Shell {
         };
         let footer = div()
             .flex()
+            .items_center()
             .gap_2()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("np-footer-", &bounds))
             .child(Button::new("np-cancel", if existing { "Close" } else { "Cancel" }).variant(ButtonVariant::Outline).on_click(

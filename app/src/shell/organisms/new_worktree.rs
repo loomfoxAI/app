@@ -102,7 +102,8 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .px_3()
-                .py(px(8.0))
+                // As tall as the Name field beside it, so the two rows' hints start level.
+                .h(px(32.0))
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(theme.border)
@@ -395,6 +396,7 @@ impl Shell {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_2()
                     .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-footer-", &bounds))
                     .child(Button::new("nt-cancel", "Cancel").variant(ButtonVariant::Ghost).on_click(cx.listener(

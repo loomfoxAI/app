@@ -111,7 +111,15 @@ fn main() {
 fn open_main_window(cx: &mut App) -> gpui::WindowHandle<shell::Shell> {
     let mono = tokens::fonts::mono(cx);
     let window_bounds = if cfg!(feature = "screenshot") {
-        WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx))
+        // `LOOMFOX_SCREENSHOT_SIZE=1440x2200` draws a taller window, to see a long page whole.
+        let (width, height) = std::env::var("LOOMFOX_SCREENSHOT_SIZE")
+            .ok()
+            .and_then(|size| {
+                let (width, height) = size.split_once('x')?;
+                Some((width.trim().parse::<f32>().ok()?, height.trim().parse::<f32>().ok()?))
+            })
+            .unwrap_or((1440.0, 900.0));
+        WindowBounds::Windowed(Bounds::centered(None, size(px(width), px(height)), cx))
     } else {
         let displays: Vec<_> = cx.displays().iter().map(|display| display.bounds()).collect();
         let visible = cx
@@ -599,6 +607,9 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens Settings › Hire a worker (with
     ///   `LOOMFOX_SCREENSHOT_REPORTS=1`, its Reports to menu too); any other value hires a worker of
     ///   that name through it.
+    /// - `LOOMFOX_SCREENSHOT_HIRE=1` opens Hire a worker filled in; `LOOMFOX_SCREENSHOT_WORKER=fox`
+    ///   opens that worker's settings; and `LOOMFOX_SCREENSHOT_SCROLL=points` scrolls the Settings
+    ///   page down.
     /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
     ///   and prints the tabs after.
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
@@ -718,6 +729,9 @@ mod screenshot {
             if let Some(ix) = env("LOOMFOX_SCREENSHOT_PROJECT_MENU").and_then(|ix| ix.parse().ok()) {
                 let _ = window.update(cx, |shell, _, cx| shell.show_project_menu(ix, cx));
             }
+            if env("LOOMFOX_SCREENSHOT_HIRE").is_some() {
+                let _ = window.update(cx, |shell, window, cx| shell.show_hire_filled(window, cx));
+            }
             if let Some(new_fox) = env("LOOMFOX_SCREENSHOT_NEW_FOX") {
                 let name = (new_fox != "1").then_some(new_fox);
                 let _ = window.update(cx, |shell, window, cx| shell.show_new_fox(name.as_deref(), window, cx));
@@ -802,6 +816,14 @@ mod screenshot {
             }
             if let Some(fox) = env("LOOMFOX_SCREENSHOT_SKILLS") {
                 let _ = window.update(cx, |shell, window, cx| shell.show_skills_sheet(&fox, window, cx));
+            }
+            if let Some(fox) = env("LOOMFOX_SCREENSHOT_WORKER") {
+                let _ = window.update(cx, |shell, window, cx| shell.show_worker_settings(&fox, window, cx));
+            }
+            if let Some(y) = env("LOOMFOX_SCREENSHOT_SCROLL").and_then(|y| y.parse::<f32>().ok()) {
+                // After a first frame, so the page knows how tall it is.
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+                let _ = window.update(cx, |shell, _, cx| shell.scroll_settings(y, cx));
             }
             let mut failed = false;
             if let Some(steps) = env("LOOMFOX_SCREENSHOT_CLICKS") {

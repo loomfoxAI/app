@@ -226,7 +226,17 @@ impl Shell {
                         ScrollArea::new("settings-page-scroll")
                             .track_scroll(&self.ws.scroll)
                             .flex_1()
-                            .child(div().w_full().max_w(px(720.0)).px_8().py_6().child(page)),
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(720.0))
+                                    // Hire's column sits in the middle, over its footer's row,
+                                    // rather than leaving a dead column on its right.
+                                    .when(section == SettingsSection::Hire, |this| this.mx_auto())
+                                    .px_8()
+                                    .py_6()
+                                    .child(page),
+                            ),
                     )
                     .when(section == SettingsSection::Hire, |this| this.child(self.hire_footer(theme, cx))),
             )
