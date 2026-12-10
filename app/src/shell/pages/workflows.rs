@@ -128,7 +128,7 @@ pub(in crate::shell) fn who_label(who: &Who, company: &CompanyView) -> String {
         Who::ByWhere { options, .. } => {
             let names: Vec<String> = options.iter().map(|id| name(id)).collect();
             match names.len() {
-                0 => "one of several agents".into(),
+                0 => "one of several bots".into(),
                 1 => names[0].clone(),
                 _ => format!("{} or {}", names[..names.len() - 1].join(", "), names[names.len() - 1]),
             }
@@ -556,7 +556,7 @@ impl Shell {
             probed(
                 "wf-empty",
                 div().flex().flex_col().gap_2().child(quiet(
-                    "No workflows yet. A workflow runs agents step by step, on a schedule or when you start it: \
+                    "No workflows yet. A workflow runs bots step by step, on a schedule or when you start it: \
                      a weekly report, or a fix that waits for your approval. Describe one and Loomfox drafts the steps.",
                     theme,
                 )),

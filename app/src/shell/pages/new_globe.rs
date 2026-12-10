@@ -216,7 +216,7 @@ impl Shell {
                     .max_w(px(460.0))
                     .text_center()
                     .text_color(theme.muted_foreground)
-                    .child("A new globe starts with nothing from your other globes: no companies, agents, skills or memories."),
+                    .child("A new globe starts with nothing from your other globes: no companies, bots, skills or memories."),
             )
             .child(
                 div()
@@ -359,7 +359,7 @@ impl Shell {
             .gap_6()
             .child(headline("A new world,", "yours to run."))
             .child(div().text_color(theme.muted_foreground).child(
-                "A globe keeps its own companies, agents, memories and sign-ins, apart from your other globes. \
+                "A globe keeps its own companies, bots, memories and sign-ins, apart from your other globes. \
                  Good for a client, a side project, or a team you run separately.",
             ))
             .child(
@@ -392,8 +392,8 @@ impl Shell {
             (Fill::Nothing, "Nothing yet".to_string(), "An empty globe. Loomfox walks you through your first company or project.".to_string()),
             (
                 Fill::Copy,
-                format!("Skills and agents from {from}"),
-                "Copies your globe-level skills and agent profiles. Companies, memories and sign-ins stay behind.".into(),
+                format!("Skills and bots from {from}"),
+                "Copies your globe-level skills and bot profiles. Companies, memories and sign-ins stay behind.".into(),
             ),
             (Fill::Folder, "An existing globe folder…".into(), folder_line),
         ];

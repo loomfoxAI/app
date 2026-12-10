@@ -36,9 +36,9 @@ pub(in crate::shell) struct Lead {
 impl Shell {
     pub(in crate::shell) fn wf_lead(&self) -> Result<Lead, String> {
         let company = self.current_company().ok_or("Open a company first.")?;
-        let lead = crate::shell::organisms::workflow_chat::lead_of(company).ok_or("A dry run is done by your lead agent. Hire one first.")?;
+        let lead = crate::shell::organisms::workflow_chat::lead_of(company).ok_or("A dry run is done by your lead bot. Hire one first.")?;
         let agent = if lead.agent.is_empty() { "claude".to_string() } else { lead.agent.clone() };
-        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs a runtime Loomfox doesn't know.", lead.name))?;
+        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", lead.name))?;
         Ok(Lead { name: lead.name.clone(), agent, command: spec.command.clone(), model: loomfox_core::worker::model(&company.path, &lead.id) })
     }
 

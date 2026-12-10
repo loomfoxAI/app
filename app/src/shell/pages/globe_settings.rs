@@ -239,7 +239,7 @@ impl Shell {
                     .gap_1()
                     .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Globes"))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                        "Each globe is a folder in {}/ with its own companies, agents, skills, memories and connectors. \
+                        "Each globe is a folder in {}/ with its own companies, bots, skills, memories and connectors. \
                          Nothing is shared between them.",
                         self.globes_folder_text()
                     ))),

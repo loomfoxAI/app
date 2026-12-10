@@ -201,7 +201,7 @@ impl Shell {
         let others: Vec<String> = self.companies.iter().map(|company| company.name.clone()).collect();
         loomfox_core::fox::validate_display_name(&name, &others)
             .err()
-            .map(|error| error.replace("an agent called", "a company called"))
+            .map(|error| error.replace("a bot called", "a company called"))
     }
 
     pub(in crate::shell) fn new_company_continue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -475,8 +475,8 @@ impl Shell {
         let Some(new) = self.new_co.as_ref() else { return div().into_any_element() };
         let step = new.step;
         let (title, line) = match step {
-            0 => ("Name your company", "A company is a team of agents with its own goals, channels and budget."),
-            1 => ("What are you building?", "One sentence is enough. Agents see this as the reason they’re here."),
+            0 => ("Name your company", "A company is a team of bots with its own goals, channels and budget."),
+            1 => ("What are you building?", "One sentence is enough. Bots see this as the reason they’re here."),
             2 => ("Who should work on it?", "Start with a CEO who builds the team with you, or set it up yourself."),
             _ => ("Bring in your work", "Pick the code and tools this company can use. Everything here is optional."),
         };
@@ -722,7 +722,7 @@ impl Shell {
             .child(field(
                 "Company name",
                 probed("nc-name", div().w_full().max_w(px(480.0)).child(new.name.clone())),
-                Some("You can change it later. Your projects and agents stay where they are."),
+                Some("You can change it later. Your projects and bots stay where they are."),
                 theme,
             ))
             .child(field(
@@ -919,7 +919,7 @@ impl Shell {
                 "Recommended. Reed reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve.",
                 Some(ceo),
             ))
-            .child(option(TeamChoice::Pick, 1, "Pick agents myself", "Opens Hire an agent, with your goal filled in.", None))
+            .child(option(TeamChoice::Pick, 1, "Pick bots myself", "Opens Hire a bot, with your goal filled in.", None))
             .child(option(TeamChoice::JustMe, 2, "Just me for now", "An empty company. Hire anyone later from the org chart.", None))
             .child(
                 div()
@@ -934,7 +934,7 @@ impl Shell {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("for the whole company · agents pause at the limit"),
+                            .child("for the whole company · bots pause at the limit"),
                     ),
             )
             .into_any_element()
@@ -1079,7 +1079,7 @@ impl Shell {
                     .when_some(new.clone.clone(), |this, url| {
                         this.child(probed("nc-clone-url", div().w_full().max_w(px(480.0)).child(url)))
                     }),
-                Some("Agents can only work in projects you add. Your projects in other companies are listed; adding one shares it."),
+                Some("Bots can only work in projects you add. Your projects in other companies are listed; adding one shares it."),
                 theme,
             ))
             .child(

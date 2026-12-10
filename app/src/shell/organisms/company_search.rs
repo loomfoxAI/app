@@ -175,7 +175,7 @@ impl Shell {
             .map(|(row, &ix)| {
                 let company = &self.companies[ix];
                 let lit = row == highlight;
-                let meta = code_sidebar_subtitle(company).unwrap_or_else(|| "No agents yet".into());
+                let meta = code_sidebar_subtitle(company).unwrap_or_else(|| "No bots yet".into());
                 div()
                     .id(("company-find-row", row))
                     .mx_1()

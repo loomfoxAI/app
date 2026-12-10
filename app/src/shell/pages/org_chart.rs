@@ -646,7 +646,7 @@ impl Shell {
                 .cursor_pointer()
                 .hover(|this| this.text_color(brand::fox_orange()).border_color(brand::fox_orange()))
                 .child(icon(PLUS).size(k(14.0)).text_color(brand::apricot()))
-                .child("Hire your first agent")
+                .child("Hire your first bot")
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)));
             nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed("org-hire-first", hire)).into_any_element());
         }
@@ -716,7 +716,7 @@ impl Shell {
             .count();
         let waiting = company.profiles.iter().filter(|fox| fox.pending).count();
         let summary = crate::shell::templates::companies::counts(&[
-            (workers, "agent", "agents"),
+            (workers, "bot", "bots"),
             (working, "working", "working"),
             (waiting, "waiting for approval", "waiting for approval"),
         ])
@@ -777,7 +777,7 @@ impl Shell {
                 "org-new-worker",
                 crate::shell::pages::onboarding::pill_button(
                     "org-new-worker",
-                    "Hire an agent".into(),
+                    "Hire a bot".into(),
                     false,
                     cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)),
                 )

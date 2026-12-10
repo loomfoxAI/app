@@ -136,7 +136,7 @@ impl Shell {
             .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(if self.wf.list_view {
                 "Draft · drag a step to reorder"
             } else {
-                "Draft · click an agent to give them a step"
+                "Draft · click a bot to give them a step"
             }))
             .when(!self.wf.list_view, |this| this.child(div().flex_none().child(whole)));
         let body = if self.wf.list_view { self.wf_step_list(company, theme, cx) } else { self.wf_chart(company, theme, window, cx) };
@@ -376,7 +376,7 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::fox_orange()).child("Add a step"))
-                            .child(div().text_size(k(12.0)).text_color(theme.muted_foreground).child("Pick an agent or hire one")),
+                            .child(div().text_size(k(12.0)).text_color(theme.muted_foreground).child("Pick a bot or hire one")),
                     ),
             )
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
@@ -394,7 +394,7 @@ impl Shell {
         add = add
             .item(MenuItem::new("You, to approve").on_select(cx.listener(|this, _, window, cx| this.wf_add_step(Who::You, window, cx))))
             .separator()
-            .item(MenuItem::new("Hire an agent…").on_select(cx.listener(|this, _, window, cx| {
+            .item(MenuItem::new("Hire a bot…").on_select(cx.listener(|this, _, window, cx| {
                 this.wf.menu = None;
                 this.open_hire(None, window, cx);
             })));

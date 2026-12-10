@@ -31,7 +31,7 @@ use crate::ui::textarea::Textarea;
 use crate::ui::tooltip::Tooltip;
 
 /// The worker page's sections, in order, as its jump tabs name them.
-pub(in crate::shell) const SECTIONS: [&str; 7] = ["Identity", "Runtime", "Skills", "Connectors", "Memory", "Budget", "Remove"];
+pub(in crate::shell) const SECTIONS: [&str; 7] = ["Identity", "Agent", "Skills", "Connectors", "Memory", "Budget", "Remove"];
 
 /// Models offered for an agent: `""` is the agent's own default.
 pub(in crate::shell) fn models(agent: &str) -> &'static [(&'static str, &'static str)] {
@@ -109,10 +109,10 @@ impl WorkerSettingsUi {
             name: cx.new(|cx| TextInput::new(cx).placeholder("Any name")),
             role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. backend")),
             instructions: cx.new(|cx| {
-                Textarea::new(cx).placeholder("How this agent should work: what it owns, what to check, what to avoid.")
+                Textarea::new(cx).placeholder("How this bot should work: what it owns, what to check, what to avoid.")
             }),
             soul: cx.new(|cx| {
-                Textarea::new(cx).placeholder("Who this agent is: temperament, voice, what it cares about, how it reports to you.")
+                Textarea::new(cx).placeholder("Who this bot is: temperament, voice, what it cares about, how it reports to you.")
             }),
             soul_open: false,
             soul_draft: None,
@@ -277,7 +277,7 @@ impl Shell {
         let Some(company) = self.current_company() else { return };
         let Some(fox) = company.profile(&self.ws.worker).cloned() else { return };
         let instructions = worker::settings(&company.path, &fox.id).map(|s| s.instructions).unwrap_or_default();
-        let role = fox.role.clone().filter(|role| !role.trim().is_empty()).unwrap_or_else(|| "agent".into());
+        let role = fox.role.clone().filter(|role| !role.trim().is_empty()).unwrap_or_else(|| "bot".into());
         let prompt = loomfox_core::hire::soul_prompt(&fox.name, &role, &instructions);
         let (who, task) = match self.ask_writer(prompt, cx) {
             Ok(started) => started,
@@ -416,7 +416,7 @@ impl Shell {
     pub(in crate::shell) fn worker_settings_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else { return div().into_any_element() };
         let Some(fox) = company.profile(&self.ws.worker) else {
-            return div().text_sm().text_color(theme.muted_foreground).child("This agent isn't in the company any more.").into_any_element();
+            return div().text_sm().text_color(theme.muted_foreground).child("This bot isn't in the company any more.").into_any_element();
         };
         let ws = &self.ws;
         let mono: SharedString = crate::tokens::fonts::mono(cx);
@@ -454,7 +454,7 @@ impl Shell {
                             .flex()
                             .gap_2()
                             .text_xl()
-                            .child(div().text_color(theme.muted_foreground).child("Agent settings ›"))
+                            .child(div().text_color(theme.muted_foreground).child("Bot settings ›"))
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone())),
                     )
                     .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.join(" · "))),
@@ -697,7 +697,7 @@ impl Shell {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.to_string();
-                    this.ws_save("the runtime", cx, move |co, worker| {
+                    this.ws_save("the agent", cx, move |co, worker| {
                         worker::set_agent(co, worker, &id)?;
                         // A model of another agent's would not start.
                         worker::set_model(co, worker, "")
@@ -770,7 +770,7 @@ impl Shell {
                 this.ws_save("how many tasks it runs at once", cx, move |co, worker| worker::set_max_tasks(co, worker, n));
             })));
         }
-        section("Runtime", None, theme)
+        section("Agent", None, theme)
             .child(
                 div()
                     .flex()
@@ -1020,7 +1020,7 @@ impl Shell {
         });
         section("Connectors", Some(on), theme)
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Started with each of its sessions. Access is asked of the agent, not enforced by the server.",
+                "Started with each of its sessions. Access is asked of the bot, not enforced by the server.",
             ))
             .child(div().flex().flex_col().children(list))
             .children(form)
@@ -1225,7 +1225,7 @@ impl Shell {
             row(
                 crate::shell::atoms::logos::connector_mark(&connector.catalog, &connector.name, 28.0).into_any_element(),
                 div().text_sm().child(connector.name.clone()),
-                format!("{} · {}", where_line(connector), if users.is_empty() { "no agent uses it".to_string() } else { users.join(", ") }),
+                format!("{} · {}", where_line(connector), if users.is_empty() { "no bot uses it".to_string() } else { users.join(", ") }),
                 probed(
                     format!("connector-remove-{ix}"),
                     Button::new(("connector-remove", ix), "Remove").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
@@ -1286,7 +1286,7 @@ impl Shell {
             .gap_4()
             .child(heading("In this company"))
             .child(if all.is_empty() {
-                div().text_sm().text_color(theme.muted_foreground).child("No connectors yet. Add one below, then give it to agents in their settings.")
+                div().text_sm().text_color(theme.muted_foreground).child("No connectors yet. Add one below, then give it to bots in their settings.")
             } else {
                 div().flex().flex_col().children(added)
             })
@@ -1322,7 +1322,7 @@ impl Shell {
             let users = div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(if users.is_empty() { "no agent".to_string() } else { users.join(", ") })
+                .child(if users.is_empty() { "no bot".to_string() } else { users.join(", ") })
                 .into_any_element();
             let title = div().text_sm().child(skill.name.clone());
             match &skill.description {
@@ -1365,7 +1365,7 @@ impl Shell {
                 ),
             ))
             .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Questions, approvals and hires from your agents come to Needs you. Your picture is avatar.png in Loomfox's folder.",
+                "Questions, approvals and hires from your bots come to Needs you. Your picture is avatar.png in Loomfox's folder.",
             ))
             .child(div().flex().gap_2().child(
                 Button::new("you-shell", "Open a shell").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(

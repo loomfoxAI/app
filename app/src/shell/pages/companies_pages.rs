@@ -103,7 +103,7 @@ impl Shell {
                 .map(|(ix, need)| (need.key(), self.need_row("inbox", ix, company, need, now, theme, cx)))
                 .collect();
             if rows.is_empty() && company.profiles.is_empty() {
-                self.hire_line("inbox", "Nothing needs you yet", "Your agents ask here when they need you: approvals, questions, reviews.", theme, cx)
+                self.hire_line("inbox", "Nothing needs you yet", "Your bots ask here when they need you: approvals, questions, reviews.", theme, cx)
             } else if rows.is_empty() {
                 quiet("Inbox zero. Nothing waits on you.", theme)
             } else {
@@ -146,7 +146,7 @@ impl Shell {
         }
         lines.sort_by(|a, b| b.0.cmp(&a.0));
         if lines.is_empty() {
-            return quiet("No messages yet. What agents send you, and what's said on tasks, shows here.", theme);
+            return quiet("No messages yet. What bots send you, and what's said on tasks, shows here.", theme);
         }
         let rows: Vec<AnyElement> = lines
             .into_iter()
@@ -440,8 +440,8 @@ impl Shell {
             .collect();
         page_scroll(
             "workers-scroll",
-            div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Agents")).child(if rows.is_empty() {
-                self.hire_line("workers", "No agents yet", "Hire an agent to take tasks with the runtime you choose. It reports to you.", theme, cx)
+            div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Bots")).child(if rows.is_empty() {
+                self.hire_line("workers", "No bots yet", "Hire a bot to take tasks with the agent you choose. It reports to you.", theme, cx)
             } else {
                 // A worker just hired comes in; the rest stay.
                 crate::shell::templates::companies::motion_card(&format!("workers-{}", company.path.display()), rows, theme, cx)
@@ -460,7 +460,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(fox) = company.profile(id) else {
-            return page_scroll("worker-scroll", div().child(quiet("This agent is gone.", theme)));
+            return page_scroll("worker-scroll", div().child(quiet("This bot is gone.", theme)));
         };
         let now = loomfox_core::time::now_secs();
         let state = worker_state(fox, &company.home);
@@ -670,7 +670,7 @@ impl Shell {
                 .max_w(px(960.0))
                 .child(probed(
                     "worker-back",
-                    Button::new("worker-back", "← Agents")
+                    Button::new("worker-back", "← Bots")
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Xs)
                         .on_click(cx.listener(|this, _, _, cx| this.go(Page::Workers, cx))),
@@ -816,7 +816,7 @@ impl Shell {
                     self.hire_line(
                         "spend",
                         "No spend yet",
-                        "An agent's spend and budget show here once it runs.",
+                        "A bot's spend and budget show here once it runs.",
                         theme,
                         cx,
                     )
@@ -824,7 +824,7 @@ impl Shell {
                     card(rows, theme)
                 })
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "API-equivalent dollars, from the agents' session transcripts. Plan usage (your Claude or Codex \
+                    "API-equivalent dollars, from the bots' session transcripts. Plan usage (your Claude or Codex \
                      subscription) is separate.",
                 )),
         )
@@ -834,7 +834,7 @@ impl Shell {
         // Loomfox's own first: every worker has them, through the consent in Settings › Setup.
         let bundled = loomfox_core::agent_skill::SKILLS
             .iter()
-            .map(|skill| list_row(div().into_any_element(), skill.name, "installed by Loomfox · every agent", theme).into_any_element());
+            .map(|skill| list_row(div().into_any_element(), skill.name, "installed by Loomfox · every bot", theme).into_any_element());
         let skills: Vec<AnyElement> = bundled
             .chain(company.skills.iter().filter(|skill| !loomfox_core::agent_skill::is_bundled(&skill.name)).map(|skill| {
                 let users: Vec<String> = company
@@ -843,7 +843,7 @@ impl Shell {
                     .filter(|fox| fox.skills.iter().any(|(name, _)| name == &skill.name))
                     .map(|fox| fox.name.clone())
                     .collect();
-                let line = if users.is_empty() { "no agent uses it".to_string() } else { users.join(", ") };
+                let line = if users.is_empty() { "no bot uses it".to_string() } else { users.join(", ") };
                 list_row(div().into_any_element(), &skill.name, &line, theme).into_any_element()
             }))
             .collect();
@@ -869,7 +869,7 @@ impl Shell {
                 .child(card(skills, theme))
                 .child(heading("Connectors", Some(connectors.len()), None))
                 .child(if connectors.is_empty() {
-                    quiet("No agent uses a connector.", theme)
+                    quiet("No bot uses a connector.", theme)
                 } else {
                     card(connectors, theme)
                 }),

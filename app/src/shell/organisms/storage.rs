@@ -422,7 +422,7 @@ impl Shell {
 
         // Always kept.
         let kept = [
-            "An agent or terminal is running in it",
+            "A bot or terminal is running in it",
             "The task is in progress, in review or blocked, or waits on an approval",
             "Uncommitted changes, unpushed commits, or a branch not in main yet",
             "Pinned (locked) worktrees, and every project’s main checkout",
@@ -475,7 +475,7 @@ impl Shell {
                 "storage-trim-mail",
                 rules.trim_mail,
                 "Clear delivered mail after 30 days",
-                "Messages between agents and to you, once read. Unread mail always stays.",
+                "Messages between bots and to you, once read. Unread mail always stays.",
                 None,
                 theme,
                 cx.listener(|this, on: &bool, _, cx| {

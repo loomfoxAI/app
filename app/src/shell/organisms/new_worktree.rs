@@ -366,7 +366,7 @@ impl Shell {
             .child(section(section_label("Project".into(), false).into_any_element(), projects.into_any_element()))
             .child(names)
             .child(section(section_label("Assign to".into(), false).into_any_element(), assign.into_any_element()))
-            .child(section(section_label("Runtime".into(), true).into_any_element(), agent.into_any_element()))
+            .child(section(section_label("Agent".into(), true).into_any_element(), agent.into_any_element()))
             .child(section(note_label.into_any_element(), form.body.clone().into_any_element()))
             .child(advanced)
             .when_some(form.error.clone(), |this, error| this.child(crate::shell::organisms::tasks::error_box(error, theme)));

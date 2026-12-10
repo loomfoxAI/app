@@ -155,7 +155,7 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
     let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
     let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::NeedsYou)).count();
-    counts(&[(states.len(), "agent", "agents"), (working, "working", "working")])
+    counts(&[(states.len(), "bot", "bots"), (working, "working", "working")])
 }
 
 /// Counts joined with " · ", leaving out the zero ones: "2 workers · 1 working", never
@@ -612,7 +612,7 @@ impl Shell {
                         .children(self.direct_rows(company, theme, cx))
                         .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
                         .child(section("Company"))
-                        .child(nav("workers", "Agents".into(), Page::Workers, None, cx))
+                        .child(nav("workers", "Bots".into(), Page::Workers, None, cx))
                         .child(nav("org", "Org chart".into(), Page::Org, None, cx))
                         .child(nav("workflows", "Workflows".into(), Page::Workflows, None, cx))
                         .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
@@ -1006,7 +1006,7 @@ impl Shell {
         let result = loomfox_core::approval::get(&company, &n.to_string()).and_then(|item| {
             let trash = crate::data::trash_for_discovery();
             if status == Status::Declined && item.kind == Kind::Hire && trash.is_none() {
-                return Err("Loomfox can't find the Trash to put the declined agent's folder in.".to_string());
+                return Err("Loomfox can't find the Trash to put the declined bot's folder in.".to_string());
             }
             let decided = loomfox_core::approval::decide(&company, &item, status, note, trash.as_deref())?;
             // A held message to everyone goes out once you approve it.
@@ -1256,7 +1256,7 @@ impl Shell {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("The agent who asked reads your note and asks again when it's done."),
+                            .child("The bot who asked reads your note and asks again when it's done."),
                     )
                     .children(input.map(|input| probed("changes-note", input))),
             )
@@ -1503,12 +1503,12 @@ mod tests {
 
     #[test]
     fn counts_leave_out_zeros() {
-        let none = counts(&[(0, "agent", "agents"), (0, "working", "working")]);
+        let none = counts(&[(0, "bot", "bots"), (0, "working", "working")]);
         assert_eq!(none, None);
-        assert_eq!(counts(&[(2, "agent", "agents"), (0, "working", "working")]).as_deref(), Some("2 agents"));
+        assert_eq!(counts(&[(2, "bot", "bots"), (0, "working", "working")]).as_deref(), Some("2 bots"));
         assert_eq!(
-            counts(&[(1, "project", "projects"), (3, "agent", "agents")]).as_deref(),
-            Some("1 project · 3 agents")
+            counts(&[(1, "project", "projects"), (3, "bot", "bots")]).as_deref(),
+            Some("1 project · 3 bots")
         );
     }
 

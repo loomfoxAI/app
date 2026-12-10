@@ -600,7 +600,7 @@ impl Shell {
             }))
             .when(foxes > 0, |this| {
                 this.child(
-                    Button::new("all-foxes", format!("All {foxes} agent{}", if foxes == 1 { "" } else { "s" }))
+                    Button::new("all-foxes", format!("All {foxes} bot{}", if foxes == 1 { "" } else { "s" }))
                         .leading(faces)
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Xs)

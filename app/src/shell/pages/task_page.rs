@@ -1221,7 +1221,7 @@ impl Shell {
         }
         items.sort_by_key(|(when, _)| *when);
         if items.is_empty() {
-            return quiet("No messages yet. Write below to give the agent a note.", theme);
+            return quiet("No messages yet. Write below to give the bot a note.", theme);
         }
         div().flex().flex_col().gap_4().children(items.into_iter().map(|(_, item)| item)).into_any_element()
     }
@@ -1824,7 +1824,7 @@ impl Shell {
         let work = group("Work")
             .child(prop("Status", status_menu.into_any_element()))
             .child(prop("Assignee", assignee_menu.into_any_element()))
-            .child(prop("Runtime", text(agent)))
+            .child(prop("Agent", text(agent)))
             .child(prop("Goal", text(goal)))
             .child(prop("Labels", labels));
 

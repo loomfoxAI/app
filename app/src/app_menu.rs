@@ -253,7 +253,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             item("New Project…", NewProject),
             item("Add Folder…", AddFolder),
-            item("Hire Agent…", NewWorker),
+            item("Hire Bot…", NewWorker),
             item("New Company…", NewCompany),
             item("New Globe…", NewGlobe),
             item("Show Globes in Finder", ShowGlobesInFinder),
@@ -301,8 +301,8 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             item("Org Chart", OrgChart),
             item("Spend", Spend),
             MenuItem::separator(),
-            item("Pause All Agents…", PauseAllWorkers),
-            item("Resume All Agents…", ResumeAllWorkers),
+            item("Pause All Bots…", PauseAllWorkers),
+            item("Resume All Bots…", ResumeAllWorkers),
             MenuItem::separator(),
             MenuItem::submenu(Menu::new("Switch Company").items(switch).disabled(state.companies.len() < 2)),
             item("Company Settings…", CompanySettings),
@@ -353,7 +353,7 @@ pub fn items(menus: &[Menu]) -> Vec<(String, Box<dyn Action>)> {
 
 /// Shortcuts that aren't on a menu: (what, keystroke).
 pub const ELSEWHERE: [(&str, &str); 2] =
-    [("Start the last runtime again", "alt-cmd-t"), ("Save (in a Markdown file)", "cmd-s")];
+    [("Start the last agent again", "alt-cmd-t"), ("Save (in a Markdown file)", "cmd-s")];
 
 /// What a keystroke looks like in a menu: "shift-cmd-n" → "⇧⌘N".
 pub fn shortcut_text(keystroke: &str) -> String {

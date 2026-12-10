@@ -47,7 +47,7 @@ pub(in crate::shell) const STEPS: [&str; 9] = [
     "Your name",
     "Your company",
     "Your path",
-    "Runtimes",
+    "Agents",
     "Your CEO",
     "Skills and memory",
     "Command line",
@@ -131,7 +131,7 @@ impl SetupPath {
 
     fn line(self) -> &'static str {
         match self {
-            SetupPath::Entrepreneur => "Hire AI agents, approve their work and watch what they spend.",
+            SetupPath::Entrepreneur => "Hire AI bots, approve their work and watch what they spend.",
             SetupPath::Coder => "Open your repositories and run AI agents side by side in tabs.",
         }
     }
@@ -1591,7 +1591,7 @@ impl Shell {
             CLI => self.detail_head("The loomfox command", "Agents and Terminal use it to list projects, start tasks and read status.", self.cli_body(theme, cx), theme),
             SKILLS => self.detail_head(
                 "The Loomfox skills",
-                "Two skills, written into each folder below: loomfox-cli teaches your agents the loomfox command, and loomfox-orchestration how to hand work to agents and report back by mail.",
+                "Two skills, written into each folder below: loomfox-cli teaches your agents the loomfox command, and loomfox-orchestration how to hand work to bots and report back by mail.",
                 self.skills_body(theme, cx),
                 theme,
             ),
@@ -1843,7 +1843,7 @@ impl Shell {
         };
         // Word by word, so the line wraps like text with its two words in bold.
         let words = "In Loomfox, your workspace is called a *globe,* and you are its *GOD:* its Globe Operation \
-                     Director. Your companies, agents and what they remember all live in it.";
+                     Director. Your companies, bots and what they remember all live in it.";
         let intro = div().flex().flex_wrap().gap_x(px(4.0)).text_color(theme.muted_foreground).children(
             words.split_whitespace().map(|word| match word.strip_prefix('*').and_then(|word| word.strip_suffix('*')) {
                 Some(bold) => div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(bold.to_string()),
@@ -1925,7 +1925,7 @@ impl Shell {
                     .gap(px(10.0))
                     .child(headline("Name your", "company."))
                     .child(div().text_size(px(15.0)).text_color(theme.muted_foreground).child(format!(
-                        "Your AI agents belong to it. No name yet? Skip for now and we’ll call it “{fallback}”."
+                        "Your AI bots belong to it. No name yet? Skip for now and we’ll call it “{fallback}”."
                     ))),
             )
             .child(
@@ -2101,9 +2101,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
-            .child(title_line("Connect your runtimes"))
+            .child(title_line("Connect your agents"))
             .child(div().text_color(theme.muted_foreground).child(
-                "Connecting teaches a runtime the Loomfox skills (loomfox-cli and loomfox-orchestration), so your agents can run on it, take tasks and report back.",
+                "Connecting teaches an agent the Loomfox skills (loomfox-cli and loomfox-orchestration), so your bots can run on it, take tasks and report back.",
             ));
         let Some(status) = &self.onboarding.status else {
             return div().flex().flex_col().gap_5().child(head).child(checking(theme)).into_any_element();
@@ -2170,7 +2170,7 @@ impl Shell {
                     cx.notify();
                 }))
                 .child(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(14.0)).text_color(theme.muted_foreground))
-                .child(div().font_weight(FontWeight::MEDIUM).child("More runtimes"))
+                .child(div().font_weight(FontWeight::MEDIUM).child("More agents"))
                 .child(div().text_color(theme.muted_foreground).child(line))
         });
         div()
@@ -2881,7 +2881,7 @@ impl Shell {
         let done = done.count();
         let summary = (!playing && done > 0 && !needs_install).then(|| {
             let skills = agent_skill::SKILLS.len();
-            let text = format!("{skills} skills installed for {done} {}.", if done == 1 { "runtime" } else { "runtimes" });
+            let text = format!("{skills} skills installed for {done} {}.", if done == 1 { "agent" } else { "agents" });
             let line = div().text_sm().text_color(theme.muted_foreground).child(text);
             let line = match run {
                 Some(run) => line
@@ -3406,7 +3406,7 @@ impl Shell {
                 theme,
             ),
             check_row(
-                "Runtimes",
+                "Agents",
                 !agents.is_empty(),
                 if agents.is_empty() { "None found on your PATH".into() } else { agents.join(", ") },
                 Some(open("settings-setup-agents", "Review", AGENTS, cx)),
@@ -3657,10 +3657,10 @@ fn plural(count: usize, one: &str) -> String {
     format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
-/// "2 projects · 1 agent", leaving out what there is none of; None for an empty company.
+/// "2 projects · 1 bot", leaving out what there is none of; None for an empty company.
 #[cfg_attr(not(feature = "screenshot"), allow(dead_code))]
 pub(in crate::shell) fn company_counts(projects: usize, workers: usize) -> Option<String> {
-    let parts: Vec<String> = [(projects, "project"), (workers, "agent")]
+    let parts: Vec<String> = [(projects, "project"), (workers, "bot")]
         .into_iter()
         .filter(|(count, _)| *count > 0)
         .map(|(count, one)| plural(count, one))
@@ -3848,7 +3848,7 @@ mod tests {
     #[test]
     fn labels_never_show_zero_counts() {
         assert_eq!(company_counts(0, 0), None);
-        assert_eq!(company_counts(2, 1).as_deref(), Some("2 projects · 1 agent"));
+        assert_eq!(company_counts(2, 1).as_deref(), Some("2 projects · 1 bot"));
         assert!(shows_zero("0 code projects · 0 workers"));
         assert!(shows_zero("Doing 0 · Review 0"));
         assert!(shows_zero("Needs a look: nothing"));

@@ -164,8 +164,8 @@ impl Shell {
         let section = self.settings_section();
         let page = match section {
             SettingsSection::Agents => self.page_frame(
-                "Runtimes",
-                Some(format!("Runtimes the + menu can start. Saved in {}.", self.agents_file())),
+                "Agents",
+                Some(format!("Agents the + menu can start. Saved in {}.", self.agents_file())),
                 self.agents_page(theme, cx),
                 theme,
             ),
@@ -179,9 +179,9 @@ impl Shell {
             SettingsSection::Project(ix) => self.project_page(ix, theme, cx),
             SettingsSection::Worker => self.worker_settings_page(theme, cx),
             SettingsSection::Hire => self.page_frame(
-                "Hire an agent",
+                "Hire a bot",
                 self.current_company().map(|company| {
-                    format!("An agent in {}, with its own skills, connectors and memory.", company.name)
+                    format!("A bot in {}, with its own skills, connectors and memory.", company.name)
                 }),
                 self.hire_page(theme, cx),
                 theme,
@@ -189,7 +189,7 @@ impl Shell {
             SettingsSection::You => self.page_frame("You", None, self.you_page(theme, cx), theme),
             SettingsSection::Connectors => self.page_frame(
                 "Connectors",
-                Some("MCP servers your agents can be given, for this company. Turn them on per agent in its settings.".into()),
+                Some("MCP servers your bots can be given, for this company. Turn them on per bot in its settings.".into()),
                 self.connectors_page(theme, cx),
                 theme,
             ),
@@ -207,7 +207,7 @@ impl Shell {
             ),
             SettingsSection::Library => self.page_frame(
                 "Skills library",
-                Some("Skills installed with skills.sh, in ~/.agents/skills. Give them to agents in their settings.".into()),
+                Some("Skills installed with skills.sh, in ~/.agents/skills. Give them to bots in their settings.".into()),
                 self.library_page(theme, cx),
                 theme,
             ),
@@ -310,7 +310,7 @@ impl Shell {
                     "settings-tab-0".into(),
                     section == SettingsSection::Agents,
                     icon(SETTINGS).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
-                    "Runtimes".into(),
+                    "Agents".into(),
                     None,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -425,7 +425,7 @@ impl Shell {
                 ));
             }
             for (ix, fox) in company.profiles.iter().enumerate().filter(|(_, fox)| !fox.pending) {
-                if !shown(&[fox.name.as_str(), fox.role.as_deref().unwrap_or_default(), "agent", "worker"]) {
+                if !shown(&[fox.name.as_str(), fox.role.as_deref().unwrap_or_default(), "bot", "worker"]) {
                     continue;
                 }
                 let id = fox.id.clone();
@@ -441,7 +441,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_worker_settings(id.clone(), window, cx))),
                 ));
             }
-            if shown(&["hire", "new agent"]) {
+            if shown(&["hire", "new bot"]) {
                 workers.push(probed(
                     "settings-hire",
                     div()
@@ -454,7 +454,7 @@ impl Shell {
                         .cursor_pointer()
                         .hover(|style| style.bg(brand::panel_raised()))
                         .when(section == SettingsSection::Hire, |this| this.bg(brand::panel_raised()))
-                        .child("+ Hire an agent")
+                        .child("+ Hire a bot")
                         .on_click(cx.listener(|this, _, window, cx| this.open_hire(None, window, cx))),
                 ));
             }
@@ -571,7 +571,7 @@ impl Shell {
                             this.child(div().flex().flex_col().gap_1().child(group_label("Loomfox")).children(loomfox))
                         })
                         .when(!workers.is_empty(), |this| {
-                            this.child(div().flex().flex_col().gap_1().child(group_label("Agents")).children(workers))
+                            this.child(div().flex().flex_col().gap_1().child(group_label("Bots")).children(workers))
                         })
                         .child(
                             div()
@@ -879,7 +879,7 @@ impl Shell {
                 .w_full()
                 .max_w(px(360.0))
                 .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ps-trust-", &bounds))
-                .children([("Trust repository", true), ("Let runtimes ask", false)].into_iter().map(|(name, value)| {
+                .children([("Trust repository", true), ("Let agents ask", false)].into_iter().map(|(name, value)| {
                     let on = trusted == value;
                     div()
                         .id(SharedString::from(format!("ps-trust-{value}")))
@@ -1031,9 +1031,9 @@ impl Shell {
             }))
             .child(section("Identity", Some("How this project looks in the sidebar and in tabs."), identity))
             .child(section(
-                "Runtime folder trust",
+                "Agent folder trust",
                 Some(
-                    "Whether runtimes Loomfox starts in this project's worktrees skip their \"Do you trust this \
+                    "Whether agents Loomfox starts in this project's worktrees skip their \"Do you trust this \
                      folder?\" question, and whether tasks run the repository's own git hooks and filters.",
                 ),
                 trust,

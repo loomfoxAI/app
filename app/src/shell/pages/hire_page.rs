@@ -87,10 +87,10 @@ impl HireUi {
         Self {
             brief: cx.new(|cx| Textarea::new(cx).placeholder("e.g. Someone to keep our docs up to date, who checks every claim against the code")),
             instructions: cx.new(|cx| {
-                Textarea::new(cx).placeholder("How this agent should work: what it owns, what to check, what to avoid.")
+                Textarea::new(cx).placeholder("How this bot should work: what it owns, what to check, what to avoid.")
             }),
             soul: cx.new(|cx| {
-                Textarea::new(cx).placeholder("Who this agent is: temperament, voice, what it cares about. Left empty, it starts with headings to fill in.")
+                Textarea::new(cx).placeholder("Who this bot is: temperament, voice, what it cares about. Left empty, it starts with headings to fill in.")
             }),
             monthly: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
             per_task: cx.new(|cx| TextInput::new(cx).placeholder("No limit")),
@@ -132,7 +132,7 @@ fn library() -> Vec<LevelSkill> {
 /// and screenshots) only those folders are searched, so a missing stub never falls back to a
 /// real agent.
 pub(in crate::shell) fn agent_program(command: &str) -> Result<(PathBuf, String), String> {
-    let missing = || format!("{command} isn't installed. Install it in Settings › Runtimes, or fill the form yourself.");
+    let missing = || format!("{command} isn't installed. Install it in Settings › Agents, or fill the form yourself.");
     if let Some(stubs) = std::env::var("LOOMFOX_AGENT_PATH").ok().map(|path| path.trim().to_string()).filter(|path| !path.is_empty()) {
         let program = loomfox_agents::catalog::find_on_path(command, &stubs).ok_or_else(missing)?;
         return Ok((program, format!("{stubs}:/usr/bin:/bin")));
@@ -219,14 +219,14 @@ impl Shell {
             .find(|spec| Some(spec.id.as_str()) == self.new_fox.agent.as_deref() && matches!(spec.id.as_str(), "claude" | "codex"))
             .or_else(|| installed.iter().find(|spec| spec.id == "claude"))
             .or_else(|| installed.iter().find(|spec| spec.id == "codex"))
-            .ok_or("Generating needs Claude Code or Codex. Install one in Settings › Runtimes, or fill the form yourself.")?;
+            .ok_or("Generating needs Claude Code or Codex. Install one in Settings › Agents, or fill the form yourself.")?;
         Ok(Writer { who: spec.name.clone(), agent: spec.id.clone(), command: spec.command.clone(), model: String::new(), system: String::new() })
     }
 
     /// `fox` as the writer: its agent, model and instructions.
     pub(in crate::shell) fn writer_for(&self, company: &std::path::Path, fox: &crate::data::FoxView) -> Result<Writer, String> {
         let agent = if fox.agent.is_empty() { "claude".to_string() } else { fox.agent.clone() };
-        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs a runtime Loomfox doesn't know.", fox.name))?;
+        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", fox.name))?;
         Ok(Writer {
             who: fox.name.clone(),
             agent,
@@ -316,7 +316,7 @@ impl Shell {
         }
         let offer = self.hire_offer();
         let prompt = hire::draft_prompt(&brief, &offer);
-        self.hire_ask("{who} is drafting an agent…".into(), prompt, window, cx, move |this, reply, window, cx| {
+        self.hire_ask("{who} is drafting a bot…".into(), prompt, window, cx, move |this, reply, window, cx| {
             match hire::parse_draft(&reply, &offer) {
                 Ok(draft) => this.hire_apply(draft, window, cx),
                 Err(error) => this.hire.error = Some(error),
@@ -360,7 +360,7 @@ impl Shell {
         self.hire_ask("{who} is writing the instructions…".into(), prompt, window, cx, |this, reply, window, cx| {
             let text = reply.trim().to_string();
             if text.is_empty() {
-                this.hire.error = Some("The runtime wrote nothing. Try again, or write them yourself.".into());
+                this.hire.error = Some("The agent wrote nothing. Try again, or write them yourself.".into());
             } else {
                 this.hire.instructions.update(cx, |input, cx| input.set_text(text, window, cx));
             }
@@ -477,7 +477,7 @@ impl Shell {
                     .gap_3()
                     .child(probed(
                         "hire-generate",
-                        chalk_button("hire-generate", if busy { "Working…" } else { "Generate agent" }, {
+                        chalk_button("hire-generate", if busy { "Working…" } else { "Generate bot" }, {
                             let this = cx.entity().downgrade();
                             move |_, window, cx| {
                                 let _ = this.update(cx, |this, cx| {
@@ -490,7 +490,7 @@ impl Shell {
                     ))
                     .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(
                         self.hire.busy.clone().unwrap_or_else(|| {
-                            "Picks a name, face, role, runtime, skills, connectors and budget. You review every section before hiring.".into()
+                            "Picks a name, face, role, agent, skills, connectors and budget. You review every section before hiring.".into()
                         }),
                     )),
             )
@@ -732,7 +732,7 @@ impl Shell {
                 cx.notify();
             }))
         };
-        section("Runtime", None, theme)
+        section("Agent", None, theme)
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(
                 div()
@@ -871,7 +871,7 @@ impl Shell {
         });
         section("Connectors", Some(self.hire.connectors.len()), theme)
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Started with each of its sessions. Access is asked of the agent, not enforced by the server.",
+                "Started with each of its sessions. Access is asked of the bot, not enforced by the server.",
             ))
             .children(rows)
             .into_any_element()
@@ -929,7 +929,7 @@ impl Shell {
     pub(in crate::shell) fn hire_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else { return div().into_any_element() };
         let name = self.new_fox.name.read(cx).text().trim().to_string();
-        let shown = if name.is_empty() { "the agent".to_string() } else { name.clone() };
+        let shown = if name.is_empty() { "the bot".to_string() } else { name.clone() };
         let team = if self.new_fox.reports_to == GOD {
             "your team".to_string()
         } else {
@@ -947,7 +947,7 @@ impl Shell {
         if let Ok(Some(usd)) = dollars(&self.hire.monthly.read(cx).text()) {
             summary.push_str(&format!(" · ${usd} a month"));
         }
-        let label = if self.new_fox.busy { "Hiring…".to_string() } else { format!("Hire {} ⌘↵", if name.is_empty() { "agent" } else { &name }) };
+        let label = if self.new_fox.busy { "Hiring…".to_string() } else { format!("Hire {} ⌘↵", if name.is_empty() { "bot" } else { &name }) };
         div()
             .flex_none()
             .flex()

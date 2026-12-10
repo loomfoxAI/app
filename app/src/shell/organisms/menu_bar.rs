@@ -694,7 +694,7 @@ impl Shell {
             )
         } else {
             format!(
-                "{} pick up where they stopped. Agents paused at their budget stay paused.",
+                "{} pick up where they stopped. Bots paused at their budget stay paused.",
                 crate::shell::templates::companies::and_list(&names)
             )
         };
@@ -718,7 +718,7 @@ impl Shell {
             );
         Dialog::new("pause-all", self.bar.pause_all.is_some())
             .width(px(460.0))
-            .title(if pause { "Pause all agents?" } else { "Resume all agents?" })
+            .title(if pause { "Pause all bots?" } else { "Resume all bots?" })
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.bar.pause_all = None;

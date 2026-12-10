@@ -415,7 +415,7 @@ impl Shell {
                         .gap_1()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Only the display name changes; the agent's folder, branch and sessions stay the same.")
+                        .child("Only the display name changes; the bot's folder, branch and sessions stay the same.")
                         .child(div().font_family(self.mono.clone()).child(format!("id: {id}"))),
                 )
                 .child(field(

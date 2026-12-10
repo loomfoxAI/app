@@ -633,7 +633,7 @@ impl Shell {
                             .child(hint(if typed.is_empty() {
                                 "Lowercase letters, digits and dashes.".into()
                             } else {
-                                format!("Agents see it as #{typed}.")
+                                format!("Bots see it as #{typed}.")
                             })),
                     )
                     .child(div().flex().flex_col().gap_1().child(label("What it's for")).child(probed("nch-purpose", form.purpose.clone())))
@@ -644,7 +644,7 @@ impl Shell {
                             .gap_1()
                             .child(label("Linked to"))
                             .child(div().flex().gap_2().child(goals).child(projects))
-                            .child(hint("Agents you call here work in this project, on this goal.".into())),
+                            .child(hint("Bots you call here work in this project, on this goal.".into())),
                     )
                     .child(
                         div()
@@ -820,7 +820,7 @@ impl Shell {
             body.push(self.post_row(company, post, ix, open, &known, footer, theme, cx));
         }
         if body.is_empty() {
-            body.push(quiet("No messages yet. @-mention an agent to hand them work.", theme));
+            body.push(quiet("No messages yet. @-mention a bot to hand them work.", theme));
         }
         let reading = self.reading_line(company, name, None, theme);
         let main = div()
@@ -869,7 +869,7 @@ impl Shell {
             if installed.iter().any(|spec| spec.id == "codex") {
                 self.ch.notice = Some(format!("{}.", loomfox_core::notes_skill::CODEX_LATER));
             } else {
-                self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code; install it in Settings › Runtimes".into()));
+                self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code; install it in Settings › Agents".into()));
             }
             cx.notify();
             return;
@@ -954,7 +954,7 @@ impl Shell {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Only you see this. An agent you @-mention gets the note as a message; no one else is called."),
+                    .child("Only you see this. A bot you @-mention gets the note as a message; no one else is called."),
             );
         // Keyed, so a pin slides up from its note into Pinned and a new note comes in.
         let mut body: Vec<(String, Option<String>, AnyElement)> = Vec::new();
@@ -1109,7 +1109,7 @@ impl Shell {
             body.push((format!("post-{}", post.id), None, self.post_row(company, post, ix, false, &known, Some(footer), theme, cx)));
         }
         if body.is_empty() {
-            body.push(("empty".into(), None, quiet("Nothing here yet. Write a note for later, or @ an agent to send it on.", theme)));
+            body.push(("empty".into(), None, quiet("Nothing here yet. Write a note for later, or @ a bot to send it on.", theme)));
         }
         let list = format!("notes-{}", company.path.display());
         div()
@@ -1129,7 +1129,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
-                    .child(self.channel_composer(company, false, "Write a note · / for your skills · @ to send to an agent", theme, cx)),
+                    .child(self.channel_composer(company, false, "Write a note · / for your skills · @ to send to a bot", theme, cx)),
             )
             .into_any_element()
     }
@@ -1449,7 +1449,7 @@ impl Shell {
                 .border_color(theme.border)
                 .bg(brand::panel_raised())
                 .children(rows)
-                .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(if notes { "They get your note as a message" } else { "An agent you @-mention starts on it" }))
+                .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(if notes { "They get your note as a message" } else { "A bot you @-mention starts on it" }))
         });
         let slash = (notes && picker.is_none())
             .then(|| text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace)))
@@ -1500,7 +1500,7 @@ impl Shell {
                             this.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("No skill by that name"))
                         })
                         .children(rows)
-                        .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your runtime"))),
+                        .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your agent"))),
                 )
             });
         let id: &'static str = if in_thread { "ch-thread-send" } else { "ch-send" };
@@ -1527,7 +1527,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes { "@ an agent to send them this note" } else { "@ an agent to hand them work" }))
+                            .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes { "@ a bot to send them this note" } else { "@ a bot to hand them work" }))
                             .child(div().flex_1())
                             .child(probed(
                                 id,

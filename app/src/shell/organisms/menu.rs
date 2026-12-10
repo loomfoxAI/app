@@ -616,7 +616,7 @@ impl Shell {
             .child(quick("menu-mobile", SMARTPHONE, "Mobile (iOS Simulator)", NewTabKind::Mobile, cx))
             .child(div().flex_1())
             .child(
-                Tooltip::new("menu-settings-tip", "Runtime settings").trigger(
+                Tooltip::new("menu-settings-tip", "Agent settings").trigger(
                     Button::new("menu-settings", "")
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Sm)
@@ -683,7 +683,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .text_color(theme.muted_foreground)
-                    .child("Looking for runtimes…")
+                    .child("Looking for agents…")
                     .into_any_element(),
             );
         } else if items.len() == 1 {
@@ -695,7 +695,7 @@ impl Shell {
                     .items_center()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("No runtimes found on your PATH.")
+                    .child("No agents found on your PATH.")
                     .into_any_element(),
             );
         }
@@ -741,7 +741,7 @@ impl Shell {
                         self.row_base("agent-settings-row", highlighted, theme)
                             .on_click(cx.listener(|this, _, _, cx| this.open_agent_settings(cx)))
                             .child(icon(SETTINGS).size(px(15.0)).text_color(theme.muted_foreground))
-                            .child(div().flex_1().text_color(theme.muted_foreground).child("Runtime settings…"))
+                            .child(div().flex_1().text_color(theme.muted_foreground).child("Agent settings…"))
                             .into_any_element(),
                     );
                     rows.push(
@@ -1049,7 +1049,7 @@ impl Shell {
             None => {
                 let id = agent_id(&name);
                 if id.is_empty() || self.agents.specs.iter().any(|spec| spec.id == id) {
-                    self.agent_settings.error = Some(format!("A runtime called “{name}” already exists."));
+                    self.agent_settings.error = Some(format!("An agent called “{name}” already exists."));
                     cx.notify();
                     return;
                 }
@@ -1184,9 +1184,9 @@ impl Shell {
             .gap_2()
             .pt_3()
             .child(div().font_weight(FontWeight::MEDIUM).child(if settings.editing.is_some() {
-                "Edit runtime"
+                "Edit agent"
             } else {
-                "Add runtime"
+                "Add agent"
             }))
             .child(
                 div()
@@ -1207,7 +1207,7 @@ impl Shell {
                         "agent-save",
                         crate::shell::pages::onboarding::pill_button(
                             "agent-save",
-                            if settings.editing.is_some() { "Save runtime" } else { "Add runtime" }.to_string(),
+                            if settings.editing.is_some() { "Save agent" } else { "Add agent" }.to_string(),
                             false,
                             cx.listener(|this, _, window, cx| this.save_custom_agent(window, cx)),
                         ),
@@ -1236,10 +1236,10 @@ impl Shell {
             .pb_3()
             .border_b_1()
             .border_color(theme.border)
-            .child(div().font_weight(FontWeight::MEDIUM).child("Model for Codex agents"))
+            .child(div().font_weight(FontWeight::MEDIUM).child("Model for Codex bots"))
             .child(div().text_xs().text_color(theme.muted_foreground).child(match &saved {
-                Some(model) => format!("Codex agents with no model of their own run {model}."),
-                None => "Not set: Codex agents with no model of their own use your Codex default model.".to_string(),
+                Some(model) => format!("Codex bots with no model of their own run {model}."),
+                None => "Not set: Codex bots with no model of their own use your Codex default model.".to_string(),
             }))
             .child(
                 div()

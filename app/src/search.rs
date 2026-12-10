@@ -14,7 +14,7 @@ impl Group {
     pub fn heading(self) -> &'static str {
         match self {
             Group::Tabs => "Open tabs",
-            Group::Agents => "Runtimes",
+            Group::Agents => "Agents",
             Group::Commands => "Commands",
             Group::Files => "Files",
         }

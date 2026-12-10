@@ -74,7 +74,7 @@ impl Shell {
         let id = format!("{place}-hire");
         let hire = probed(
             id.clone(),
-            Button::new(gpui::SharedString::from(id), "Hire agent")
+            Button::new(gpui::SharedString::from(id), "Hire bot")
                 .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx))),
         );
         guided_empty(240.0, headline, line, hire, theme, cx).into_any_element()
@@ -198,7 +198,7 @@ impl Shell {
                         .flex_col()
                         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Create your first task"))
                         .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            "Describe the work and start a runtime on it. Tasks start as yours; give one to an agent \
+                            "Describe the work and start an agent on it. Tasks start as yours; give one to a bot \
                              from ⋯ → Assign to.",
                         )),
                 )
