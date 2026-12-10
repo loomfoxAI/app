@@ -106,7 +106,8 @@ pub struct Driver {
 #[derive(Default)]
 struct Guard {
     driver: Option<Driver>,
-    /// The site the last step opened with the rules' leave, which its redirects stay on.
+    /// The site of the last step that opened a page or used an approval, which the pages it
+    /// leads to may stay on.
     pass_host: Option<String>,
     /// The last address the page was kept from going to.
     blocked: Option<String>,
@@ -122,7 +123,7 @@ impl Guard {
             .pass_host
             .as_deref()
             .is_some_and(|pass| loomfox_core::browser::host_of(url).is_ok_and(|host| host == pass));
-        let allowed = passed || loomfox_core::browser::may_go(&driver.company, &driver.fox, driver.task.as_deref(), url);
+        let allowed = passed || loomfox_core::browser::may_go(&driver.company, &driver.fox, url);
         if !allowed {
             self.blocked = Some(url.to_string());
         }

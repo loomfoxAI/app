@@ -602,8 +602,10 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     let host = browser::host_of(&url).ok().filter(|host| !host.is_empty());
     let _ = window.update(cx, |_, window, cx| {
         view.update(cx, |view, cx| {
-            // An approved open or back may land on the site it was approved for.
-            view.pass_host(if step == "open" || step == "back" { host.clone() } else { None });
+            // An open or back may land on the site it was allowed, and so may the pages an approved
+            // step leads to (an approval opens a site that asks first for that step only).
+            let passes = step == "open" || step == "back" || approval.is_some();
+            view.pass_host(if passes { host.clone() } else { None });
             view.take_blocked();
             if step == "open" {
                 view.navigate(url.clone(), window, cx);

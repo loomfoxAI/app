@@ -209,9 +209,8 @@ pub fn host_of(url: &str) -> Result<String, String> {
     normalize_host(parsed.host_str().unwrap_or_default())
 }
 
-/// How long an approved step opens a site that asks first, and how long a declined one keeps
-/// the worker from asking again: a day.
-pub const GRANT_SECS: u64 = 86_400;
+/// How long a declined step keeps the worker from asking again: a day.
+pub const DECLINED_SECS: u64 = 86_400;
 
 /// A step a worker wants to take.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -242,11 +241,6 @@ fn decided_since(item: &Approval, since: u64) -> bool {
     item.decided_at.as_deref().and_then(time::parse_rfc3339).is_some_and(|at| at >= since)
 }
 
-/// Applies `request.fox`'s rules to one step. A step the rules leave to you goes ahead only with
-/// an approved browser approval for it: one approval is one step of an action that asks, and it
-/// opens a site that asks first for that task for [`GRANT_SECS`]. Without one it files an
-/// approval (or points at the one already waiting); a step you declined in the last
-/// [`GRANT_SECS`] is refused rather than asked again. Nothing here approves anything.
 /// The browser approvals for `fox`'s steps on `host` for `task`.
 fn browser_approvals(company: &Path, fox: &str, task: Option<&str>, host: &str) -> Vec<(Approval, BrowserStep)> {
     fox_approvals(company, fox, task).into_iter().filter(|(_, step)| step.host == host).collect()
@@ -264,30 +258,18 @@ fn fox_approvals(company: &Path, fox: &str, task: Option<&str>) -> Vec<(Approval
         .collect()
 }
 
-/// Whether an approval decided since `since` opened the site.
-fn site_granted(mine: &[(Approval, BrowserStep)], since: u64) -> bool {
-    mine.iter().any(|(item, _)| item.status == Status::Approved && decided_since(item, since))
-}
-
 /// Whether a page in `fox`'s browser may go to `url` on its own (a link, a redirect, a form's
-/// answer) for `task`: in-page content (`about:`, `data:`, `blob:`) always may, and a web page
-/// when the site is allowed or an approval opened it, and reading pages doesn't ask. Asks for
-/// nothing: a page that may not go there stays where it is, and the bot opens the address
-/// itself to ask.
-pub fn may_go(company: &Path, fox: &str, task: Option<&str>, url: &str) -> bool {
+/// answer): in-page content (`about:`, `data:`, `blob:`) always may, and a web page when its site
+/// is allowed and reading pages doesn't ask. An approval is one step, so it opens no site for
+/// later pages. Asks for nothing: a page that may not go there stays where it is, and the bot
+/// opens the address itself to ask.
+pub fn may_go(company: &Path, fox: &str, url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     if ["about:", "data:", "blob:"].iter().any(|scheme| lower.starts_with(scheme)) {
         return true;
     }
     let (Ok(rules), Ok(host)) = (browser(company, fox), host_of(url)) else { return false };
-    match rules.check(&host, "read") {
-        Verdict::Go => true,
-        Verdict::Refuse(_) | Verdict::Ask { action: true, .. } => false,
-        Verdict::Ask { .. } => {
-            let since = time::now_secs().saturating_sub(GRANT_SECS);
-            site_granted(&browser_approvals(company, fox, task, &host), since)
-        },
-    }
+    rules.check(&host, "read") == Verdict::Go
 }
 
 /// An element of a page, as the browser describes it before a step on it.
@@ -350,6 +332,11 @@ pub fn step_action(step: &str, element: Option<&Element>) -> Result<&'static str
     Ok(action)
 }
 
+/// Applies `request.fox`'s rules to one step. A step the rules leave to you (its site asks first,
+/// its action asks, or both) goes ahead only with an approved browser approval for that action
+/// on that site and task, and one approval is one step (Allow once). Without one it files an
+/// approval (or points at the one already waiting); a step you declined in the last
+/// [`DECLINED_SECS`] is refused rather than asked again. Nothing here approves anything.
 pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
     let rules = browser(company, &request.fox)?;
     let host = match host_of(&request.url) {
@@ -374,18 +361,14 @@ pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
         });
     }
     let now = time::now_secs();
-    let since = now.saturating_sub(GRANT_SECS);
+    let since = now.saturating_sub(DECLINED_SECS);
     let mine = browser_approvals(company, &request.fox, request.task.as_deref(), &host);
-    let site_open = !site_asks || site_granted(&mine, since);
     let grant = mine
         .iter()
         .find(|(item, step)| item.status == Status::Approved && !step.used && step.action == request.action);
-    if site_open && (!action_asks || grant.is_some()) {
-        if action_asks && let Some((item, _)) = grant {
-            approval::mark_used(item)?;
-            return Ok(Gate::Go { approval: Some(item.n) });
-        }
-        return Ok(Gate::Go { approval: None });
+    if let Some((item, _)) = grant {
+        approval::mark_used(item)?;
+        return Ok(Gate::Go { approval: Some(item.n) });
     }
     if let Some((item, _)) = mine.iter().rev().find(|(item, step)| item.waiting(now) && step.action == request.action) {
         return Ok(Gate::Waiting(Box::new(item.clone())));
@@ -703,7 +686,7 @@ pub fn ask_password(company: &Path, request: &Request) -> Result<Gate, String> {
         Err(why) => return Ok(Gate::Refused(why)),
     };
     let now = time::now_secs();
-    let since = now.saturating_sub(GRANT_SECS);
+    let since = now.saturating_sub(DECLINED_SECS);
     let detail: String = request.detail.chars().filter(|c| !c.is_control()).take(200).collect();
     // A password approval is for one account: its detail names the username.
     let asked = |step: &BrowserStep| step.action == request.action && (request.action == "signin" || step.detail == detail);
@@ -1077,15 +1060,19 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_step_opens_a_site_that_asks_first_and_a_declined_one_is_not_asked_again() {
+    fn an_approved_step_on_a_site_that_asks_first_is_one_step_and_a_declined_one_is_not_asked_again() {
         let (_dir, co) = company();
         let open = request("read", "https://clayworks.example.com/");
         let Gate::Waiting(asked) = gate(&co, &open).unwrap() else { panic!("expected an approval") };
         assert_eq!(asked.title, "Open clayworks.example.com");
         assert!(asked.summary.contains("isn't on this bot's allowed sites"));
         approval::decide(&co, &asked, Status::Approved, None, None).unwrap();
-        assert_eq!(gate(&co, &open).unwrap(), Gate::Go { approval: None });
-        assert_eq!(gate(&co, &request("click", "https://shop.clayworks.example.com/")).unwrap(), Gate::Waiting(Box::new(approval::list(&co).pop().unwrap())));
+        assert_eq!(gate(&co, &open).unwrap(), Gate::Go { approval: Some(asked.n) });
+        // Allow once: the next step there asks again, whatever its action.
+        let Gate::Waiting(again) = gate(&co, &open).unwrap() else { panic!("expected a new approval") };
+        assert_ne!(again.n, asked.n);
+        let Gate::Waiting(click) = gate(&co, &request("click", "https://shop.clayworks.example.com/")).unwrap() else { panic!("expected an approval") };
+        assert!(click.n > again.n);
 
         let elsewhere = request("read", "https://elsewhere.example.com/");
         let Gate::Waiting(asked) = gate(&co, &elsewhere).unwrap() else { panic!("expected an approval") };
@@ -1174,21 +1161,19 @@ mod tests {
         let (_dir, co) = company();
         add_site(&co, "rae", "shop.example.com").unwrap();
         set_site(&co, "rae", "blocked.example.com", Policy::Never).unwrap();
-        let task = Some("3");
-        assert!(may_go(&co, "rae", task, "https://shop.example.com/kilns"));
-        assert!(may_go(&co, "rae", task, "about:blank"));
-        assert!(may_go(&co, "rae", task, "data:text/html,hi"));
-        assert!(!may_go(&co, "rae", task, "https://blocked.example.com/"));
-        assert!(!may_go(&co, "rae", task, "file:///etc/passwd"));
-        assert!(!may_go(&co, "rae", task, "https://other.example.com/"));
-        // Once the user lets it open a site, links there work for that task.
+        assert!(may_go(&co, "rae", "https://shop.example.com/kilns"));
+        assert!(may_go(&co, "rae", "about:blank"));
+        assert!(may_go(&co, "rae", "data:text/html,hi"));
+        assert!(!may_go(&co, "rae", "https://blocked.example.com/"));
+        assert!(!may_go(&co, "rae", "file:///etc/passwd"));
+        assert!(!may_go(&co, "rae", "https://other.example.com/"));
+        // Letting it open a site once doesn't let later links go there.
         let Gate::Waiting(asked) = gate(&co, &request("read", "https://other.example.com/")).unwrap() else { panic!() };
         approval::decide(&co, &asked, Status::Approved, None, None).unwrap();
-        assert!(may_go(&co, "rae", task, "https://other.example.com/page"));
-        assert!(!may_go(&co, "rae", Some("4"), "https://other.example.com/page"));
+        assert!(!may_go(&co, "rae", "https://other.example.com/page"));
         // When reading itself asks, no page goes anywhere on its own.
         set_action(&co, "rae", "read", Policy::Ask).unwrap();
-        assert!(!may_go(&co, "rae", task, "https://shop.example.com/kilns"));
+        assert!(!may_go(&co, "rae", "https://shop.example.com/kilns"));
     }
 
     #[test]
