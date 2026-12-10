@@ -413,11 +413,7 @@ pub fn gate(company: &Path, request: &Request) -> Result<Gate, String> {
             kind: Kind::Browser,
             title,
             summary: if detail.is_empty() { why.join(" ") } else { format!("{detail}. {}", why.join(" ")) },
-            on_approval: if site_asks {
-                format!("The bot takes this step, and may keep using {host} for this task for a day.")
-            } else {
-                "The bot takes this one step.".into()
-            },
+            on_approval: "The bot takes this one step.".into(),
             requested_by: request.fox.clone(),
             project: request.project.clone(),
             task: request.task.clone(),
@@ -1073,6 +1069,7 @@ mod tests {
         let Gate::Waiting(asked) = gate(&co, &open).unwrap() else { panic!("expected an approval") };
         assert_eq!(asked.title, "Open clayworks.example.com");
         assert!(asked.summary.contains("isn't on this bot's allowed sites"));
+        assert_eq!(asked.on_approval, "The bot takes this one step.");
         approval::decide(&co, &asked, Status::Approved, None, None).unwrap();
         assert_eq!(gate(&co, &open).unwrap(), Gate::Go { approval: Some(asked.n) });
         // Allow once: the next step there asks again, whatever its action.
