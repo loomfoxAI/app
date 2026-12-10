@@ -14,7 +14,7 @@ use gpui::{
 use crate::app_menu;
 use crate::data::{self, GlobeView};
 use crate::shell::atoms::starburst::starburst;
-use crate::shell::templates::companies::Page;
+use crate::shell::templates::companies::{InboxFilter, Page};
 use crate::shell::{Shell, display_path};
 use crate::tokens::brand;
 use crate::tokens::icons::{CHECK, FOLDER, PLUS, SETTINGS, icon};
@@ -79,6 +79,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// Switches to globe `ix` and opens Needs you, on its first company with an approval waiting.
+    fn open_globe_needs(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.switch_globe_at(ix, window, cx);
+        let now = loomfox_core::time::now_secs();
+        if let Some(company) = self.companies.iter().position(|company| company.home.approvals.iter().any(|item| item.waiting(now)))
+            && company != self.company
+        {
+            self.select_company(company, window, cx);
+        }
+        self.co.page = Page::Inbox;
+        self.co.inbox = InboxFilter::All;
+        cx.notify();
+    }
+
     /// Approvals waiting on you in the globes the window isn't showing.
     pub(in crate::shell) fn waiting_elsewhere(&self) -> usize {
         let active = self.active_globe_ix();
@@ -107,11 +121,7 @@ impl Shell {
                         .rounded_lg()
                         .cursor_pointer()
                         .hover(|style| style.bg(theme.accent))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.switch_globe_at(ix, window, cx);
-                            this.co.page = Page::Inbox;
-                            cx.notify();
-                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_globe_needs(ix, window, cx)))
                         .child(starburst(globe.hue, 20.0))
                         .child(
                             div()
@@ -121,7 +131,15 @@ impl Shell {
                                 .child(div().font_weight(FontWeight::SEMIBOLD).child(globe.name.clone()))
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{text} in this globe"))),
                         )
-                        .child(Button::new(("inbox-globe", ix), "Switch").size(ButtonSize::Sm).variant(ButtonVariant::Outline))
+                        .child(
+                            Button::new(("inbox-globe", ix), "Switch")
+                                .size(ButtonSize::Sm)
+                                .variant(ButtonVariant::Outline)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_globe_needs(ix, window, cx);
+                                })),
+                        )
                         .into_any_element(),
                 )
             })

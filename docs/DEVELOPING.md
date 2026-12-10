@@ -447,8 +447,9 @@ bots, memories and sign-ins. The window shows one globe at a time.
 - **Approvals waiting in other globes**: `data::globes` counts each globe's waiting approvals
   (`Approval::waiting`, every company) on each refresh. The switcher shows "N approvals waiting"
   under a globe's counts, the rail's globe button gets an orange dot (its tooltip says how many)
-  when another globe has some, and Needs you lists each such globe above its tabs. Clicking one
-  switches to that globe and opens its Needs you. Probes: `inbox-globe-N` (the Nth listed).
+  when another globe has some, and Needs you lists each such globe above its tabs. Clicking one (or
+  its Switch, a Tab stop) switches to that globe and opens Needs you on its All tab, on the first
+  company with an approval waiting. Probes: `inbox-globe-N` (the Nth listed).
 - **The command line** sees every globe's companies. `LOOMFOX_GLOBE=<folder or name>` keeps it to
   one globe.
 
