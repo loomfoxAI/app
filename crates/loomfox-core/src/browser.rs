@@ -610,6 +610,9 @@ pub fn normalize_host(input: &str) -> Result<String, String> {
     Ok(host.to_string())
 }
 
+/// How long after the user approves a sign-in it counts on another site.
+const SIGNED_IN_SECS: u64 = 15 * 60;
+
 /// The Keychain service saved sign-ins are under.
 const KEYCHAIN_SERVICE: &str = "Loomfox browser sign-in";
 
@@ -701,21 +704,24 @@ pub fn ask_password(company: &Path, request: &Request) -> Result<Gate, String> {
     };
     let now = time::now_secs();
     let since = now.saturating_sub(GRANT_SECS);
-    // A sign-in often ends on another site (a login page sends you back): its approval counts
-    // wherever the page is now.
-    let mine = if request.action == "signin" {
-        fox_approvals(company, &request.fox, request.task.as_deref())
-    } else {
-        browser_approvals(company, &request.fox, request.task.as_deref(), &host)
-    };
     let detail: String = request.detail.chars().filter(|c| !c.is_control()).take(200).collect();
     // A password approval is for one account: its detail names the username.
-    let mine: Vec<_> = mine
+    let asked = |step: &BrowserStep| step.action == request.action && (request.action == "signin" || step.detail == detail);
+    let mine: Vec<_> = browser_approvals(company, &request.fox, request.task.as_deref(), &host)
         .into_iter()
-        .filter(|(_, step)| step.action == request.action && (request.action == "signin" || step.detail == detail))
+        .filter(|(_, step)| asked(step))
         .collect();
-    if let Some((item, _)) = mine.iter().find(|(item, step)| item.status == Status::Approved && !step.used) {
-        approval::mark_used(item)?;
+    // A sign-in often ends on another site (a login page sends you back): one just approved
+    // counts wherever the page is now.
+    let just = now.saturating_sub(SIGNED_IN_SECS);
+    let moved = || {
+        fox_approvals(company, &request.fox, request.task.as_deref()).into_iter().find(|(item, step)| {
+            request.action == "signin" && asked(step) && item.status == Status::Approved && !step.used && decided_since(item, just)
+        })
+    };
+    let approved = mine.iter().find(|(item, step)| item.status == Status::Approved && !step.used).cloned().or_else(moved);
+    if let Some((item, _)) = approved {
+        approval::mark_used(&item)?;
         return Ok(Gate::Go { approval: Some(item.n) });
     }
     if let Some((item, _)) = mine.iter().rev().find(|(item, _)| item.waiting(now)) {
@@ -1274,6 +1280,11 @@ mod tests {
         };
         approval::decide(&co, &login, Status::Approved, None, None).unwrap();
         assert_eq!(ask_password(&co, &shop).unwrap(), Gate::Go { approval: Some(login.n) });
+        // A sign-in another site waits for, or that the user declined, isn't this site's.
+        let Gate::Waiting(shop_ask) = ask_password(&co, &shop).unwrap() else { panic!("asks again") };
+        approval::decide(&co, &shop_ask, Status::Declined, None, None).unwrap();
+        let other = Request { url: "https://mail.example.net/".into(), ..shop.clone() };
+        assert!(matches!(ask_password(&co, &other).unwrap(), Gate::Waiting(item) if item.n != shop_ask.n));
         // A fill approval is a different question from a sign-in one.
         let fill = Request { action: "password".into(), detail: "Fill the saved sign-in for ren".into(), ..request };
         let Gate::Waiting(ren) = ask_password(&co, &fill).unwrap() else { panic!("asks before a fill") };
