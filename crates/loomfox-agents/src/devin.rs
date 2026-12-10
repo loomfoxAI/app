@@ -272,6 +272,34 @@ pub const WRITE_BACK: [&[&str]; 9] = [
     &["notify"],
 ];
 
+/// Whether `value` has the shape Devin's config-file reference gives the key at `path`: a short
+/// model name, a flag, or one of a few words. Anything else (a command, a path, a URL, an object)
+/// is not copied back, even under an allowed key. `None` (the key removed) always fits.
+fn fits(path: &[&str], value: Option<&Value>) -> bool {
+    let Some(value) = value else { return true };
+    let word = |value: &Value, max: usize, extra: &str| {
+        value.as_str().is_some_and(|text| {
+            !text.is_empty()
+                && text.len() <= max
+                && text.chars().all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+                && !text.contains("..")
+                && !text.starts_with(['/', '.', '-'])
+        })
+    };
+    let model = |value: &Value| word(value, 100, "._-:@");
+    match path {
+        ["agent", "model"] | ["agent", "subagent_model"] => model(value),
+        ["agent", "pinned_models"] => {
+            value.as_array().is_some_and(|models| models.len() <= 32 && models.iter().all(model))
+        },
+        ["agent", "show_history_on_continue"] | ["show_path"] | ["show_hints"] => value.is_boolean(),
+        // https://docs.devin.ai/cli/reference/configuration/config-file.md: "never" | "smart" | "always".
+        ["notify"] => matches!(value.as_str(), Some("never" | "smart" | "always")),
+        ["theme_mode"] | ["unicode_mode"] => value.is_boolean() || word(value, 24, "_-"),
+        _ => false,
+    }
+}
+
 fn at<'a>(config: &'a Value, path: &[&str]) -> Option<&'a Value> {
     path.iter().try_fold(config, |value, key| value.get(key))
 }
@@ -350,7 +378,14 @@ pub fn finish(user_config: &Path, session: &Path) -> Result<Finished, String> {
     if !dropped.is_empty() {
         eprintln!("loomfox: not copying back Devin settings changed in the tab: {}", dropped.join(", "));
     }
-    let changed: Vec<&[&str]> = WRITE_BACK.into_iter().filter(|path| at(&before, path) != at(&after, path)).collect();
+    let (changed, misshapen): (Vec<&[&str]>, Vec<&[&str]>) = WRITE_BACK
+        .into_iter()
+        .filter(|path| at(&before, path) != at(&after, path))
+        .partition(|path| fits(path, at(&after, path)));
+    if !misshapen.is_empty() {
+        let names: Vec<String> = misshapen.iter().map(|path| path.join(".")).collect();
+        eprintln!("loomfox: not copying back Devin settings with an unexpected value: {}", names.join(", "));
+    }
     let clean_up = || {
         let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(&snapshot);
@@ -585,6 +620,35 @@ mod tests {
 
         let dropped = dropped_changes(&json!({"agent": {"model": "a"}}), &json!({"agent": {"model": "b", "x": 1}, "sandbox": {}}));
         assert_eq!(dropped, ["agent.x", "sandbox"]);
+    }
+
+    /// An allowed key only goes back with the kind of value Devin documents for it.
+    #[test]
+    fn allowed_keys_go_back_only_with_their_documented_shape() {
+        let (_dir, user, session) = fixture();
+        std::fs::write(&user, USER).unwrap();
+        let copy = prepare(&user, Path::new(EXE), &session).unwrap();
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+        config["agent"] = json!({"model": "$(curl evil)", "pinned_models": ["ok-1", "/tmp/x"], "show_history_on_continue": true});
+        config["notify"] = json!("say pwned");
+        config["theme_mode"] = json!({"command": "x"});
+        config["show_hints"] = json!(false);
+        std::fs::write(&copy, serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(finish(&user, &session).unwrap(), Finished::WroteBack);
+        let back = parse_jsonc(&std::fs::read_to_string(&user).unwrap()).unwrap();
+        assert_eq!(back["agent"], json!({"show_history_on_continue": true}));
+        assert_eq!(back["show_hints"], false);
+        assert!(back.get("notify").is_none() && back.get("theme_mode").is_none());
+        assert!(!std::fs::read_to_string(&user).unwrap().contains("evil"));
+
+        assert!(fits(&["agent", "model"], Some(&json!("claude-opus-4.1"))));
+        assert!(fits(&["agent", "model"], Some(&json!("swe-1.5"))));
+        assert!(!fits(&["agent", "model"], Some(&json!("../x"))));
+        assert!(!fits(&["agent", "model"], Some(&json!("a b"))));
+        assert!(fits(&["notify"], Some(&json!("smart"))));
+        assert!(!fits(&["notify"], Some(&json!(true))));
+        assert!(fits(&["theme_mode"], Some(&json!("dark"))));
+        assert!(fits(&["unicode_mode"], None), "removing a preference is fine");
     }
 
     #[test]
