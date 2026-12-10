@@ -124,8 +124,11 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
 
     let (lines, typed) = mpsc::channel::<String>();
     std::thread::spawn(move || {
+        let mut typed = devin_cloud::Typed::default();
         for line in std::io::stdin().lock().lines().map_while(std::io::Result::ok) {
-            if lines.send(line).is_err() {
+            if let Some(message) = typed.line(&line)
+                && lines.send(message).is_err()
+            {
                 return;
             }
         }

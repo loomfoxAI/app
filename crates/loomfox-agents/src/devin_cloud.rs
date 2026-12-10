@@ -322,6 +322,39 @@ pub fn github_pr(url: &str) -> Option<(String, u32)> {
 
 /// The prompt a cloud session gets: the repository and branch it is about, first (a cloud
 /// session clones from GitHub, so it sees what is pushed there), then the task.
+/// Turns typed lines into messages: a bracketed paste (how the task page types an answer) is
+/// one message, its lines kept together and its markers dropped.
+#[derive(Default)]
+pub struct Typed {
+    pasting: Option<Vec<String>>,
+}
+
+impl Typed {
+    const START: &str = "\x1b[200~";
+    const END: &str = "\x1b[201~";
+
+    /// The message `line` completes, if any.
+    pub fn line(&mut self, line: &str) -> Option<String> {
+        let mut line = line.to_string();
+        if let Some(at) = line.find(Self::START) {
+            line.replace_range(at..at + Self::START.len(), "");
+            self.pasting.get_or_insert_with(Vec::new);
+        }
+        let Some(lines) = self.pasting.as_mut() else { return Some(line) };
+        match line.find(Self::END) {
+            Some(at) => {
+                line.replace_range(at..at + Self::END.len(), "");
+                lines.push(line);
+                self.pasting.take().map(|lines| lines.join("\n"))
+            },
+            None => {
+                lines.push(line);
+                None
+            },
+        }
+    }
+}
+
 pub fn prompt(task: &str, repo: Option<&str>, branch: Option<&str>) -> String {
     match (repo, branch) {
         (Some(repo), Some(branch)) => format!("Repo: {repo} (branch: {branch})\n\n{}", task.trim()),
@@ -335,6 +368,15 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    #[test]
+    fn a_pasted_answer_is_one_message_without_its_markers() {
+        let mut typed = Typed::default();
+        assert_eq!(typed.line("plain"), Some("plain".into()));
+        assert_eq!(typed.line("\x1b[200~first"), None);
+        assert_eq!(typed.line("second\x1b[201~"), Some("first\nsecond".into()));
+        assert_eq!(typed.line("\x1b[200~one line\x1b[201~"), Some("one line".into()));
+    }
 
     /// Answers each request with the next reply, and keeps what was asked.
     #[derive(Default)]
