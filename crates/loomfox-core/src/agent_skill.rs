@@ -86,7 +86,7 @@ pub const TARGETS: [Target; 6] = [
         "codex",
         "Codex and other agents",
         ".agents/skills",
-        &["codex", "opencode", "amp", "qwen", "goose", "copilot", "crush"],
+        &["codex", "opencode", "amp", "qwen", "goose", "copilot", "crush", "devin"],
         None,
     ),
     target("cursor", "Cursor Agent", ".cursor/skills", &["cursor-agent"], Some(".cursor")),

@@ -517,7 +517,7 @@ Built-in agents:
 | Claude Agent Teams | `claude` with `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` | Loomfox's hooks |
 | Codex | `codex` | `notify` |
 | Gemini CLI, Cursor Agent, Grok, OpenCode, Amp, Aider | `gemini`, `cursor-agent`, `grok`, `opencode`, `amp`, `aider` | the process (running or exited) |
-| Factory Droid, Qwen Code, Goose, GitHub Copilot CLI, Crush, Kiro CLI | `droid`, `qwen`, `goose`, `copilot`, `crush`, `kiro-cli` | the process (running or exited) |
+| Factory Droid, Qwen Code, Goose, GitHub Copilot CLI, Crush, Kiro CLI, Devin CLI | `droid`, `qwen`, `goose`, `copilot`, `crush`, `kiro-cli`, `devin` | the process (running or exited) |
 
 Commands and install lines come from each agent's README or docs (checked 2026-12-03). Cursor's
 installer now links `agent` and keeps `cursor-agent` as the older name; Loomfox looks for

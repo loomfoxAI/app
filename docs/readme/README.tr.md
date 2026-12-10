@@ -90,7 +90,7 @@ kişisel eklentilerin ve hook'ların olmadan, ama izin kurallarını korurlar.
 ## Desteklenen ajanlar
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
-Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Devin CLI · Claude Agent Teams
 
 Başka herhangi bir komut satırı ajanını Settings › Agents bölümünden ekleyebilirsin. Loomfox, kurulu olan ve
 oturum açtığın ajanları kendi oturumlarıyla çalıştırır.

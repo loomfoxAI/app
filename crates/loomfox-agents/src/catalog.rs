@@ -76,6 +76,7 @@ pub fn builtins() -> Vec<AgentSpec> {
         builtin("copilot", "GitHub Copilot CLI", "copilot", Hooks::None),
         builtin("crush", "Crush", "crush", Hooks::None),
         builtin("kiro", "Kiro CLI", "kiro-cli", Hooks::None),
+        builtin("devin", "Devin CLI", "devin", Hooks::None),
     ]
 }
 
@@ -210,6 +211,10 @@ fn posix_install_method(id: &str) -> Option<InstallMethod> {
         },
         // https://kiro.dev/docs/cli/: "Install on macOS, Linux, or Windows".
         "kiro" => method("curl -fsSL https://cli.kiro.dev/install | bash", "https://kiro.dev/docs/cli/", PRINTS),
+        // https://docs.devin.ai/cli: "Install Devin CLI", macOS / Linux / WSL.
+        "devin" => {
+            method("curl -fsSL https://cli.devin.ai/install.sh | bash", "https://docs.devin.ai/cli", "~/.local/bin/devin")
+        },
         _ => return None,
     })
 }
@@ -402,7 +407,7 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(ids.len(), specs.len());
-        for id in ["droid", "qwen", "goose", "copilot", "crush", "kiro"] {
+        for id in ["droid", "qwen", "goose", "copilot", "crush", "kiro", "devin"] {
             assert!(specs.iter().any(|spec| spec.id == id), "{id}");
         }
         assert_eq!(specs.iter().find(|spec| spec.id == "kiro").map(|spec| spec.command.as_str()), Some("kiro-cli"));

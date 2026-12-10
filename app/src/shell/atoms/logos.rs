@@ -33,6 +33,7 @@ fn logo(id: &str) -> Option<Logo> {
         "copilot" => Logo::Mono(asset!("copilot.svg"), 0x000000),
         "opencode" => Logo::Mono(asset!("opencode.svg"), 0x000000),
         "qwen" => Logo::Mono(asset!("qwen.svg"), 0x6950EF),
+        "devin" => Logo::Mono(asset!("devin.svg"), 0x000000),
         "grok" => Logo::Color(asset!("grok.svg"), ImageFormat::Svg),
         "amp" => Logo::Color(asset!("amp.svg"), ImageFormat::Svg),
         "droid" => Logo::Color(asset!("droid.svg"), ImageFormat::Svg),
