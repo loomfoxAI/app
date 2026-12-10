@@ -51,7 +51,7 @@ const READ_JS: &str = r#"(() => {
       || (el.querySelector && el.querySelector('img[alt]') && el.querySelector('img[alt]').alt) || '';
     text = clean(text).slice(0, 120);
     const field = (el.tagName === 'INPUT' && !['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'password'].includes(type)) || el.tagName === 'TEXTAREA';
-    if (field && el.value) text += ' = "' + clean(el.value).slice(0, 80) + '"';
+    if (field && el.value && !el.dataset.loomfoxSecret) text += ' = "' + clean(el.value).slice(0, 80) + '"';
     if ((type === 'checkbox' || type === 'radio') && el.checked) text += ' (checked)';
     return text;
   };
@@ -471,6 +471,8 @@ fn sign_in_js(saved: &browser::SignIn, password: &str) -> String {
   const name = named || before[before.length - 1];
   if (name) set(name, user);
   set(field, pass);
+  // A page's "show password" makes it a text field: reading the page still leaves it out.
+  field.dataset.loomfoxSecret = '1';
   return JSON.stringify('ok');
 }})()"#,
         host = text(&saved.host),
