@@ -143,6 +143,58 @@ pub fn set_identity(globe: &Path, name: &str, hue: u16) -> Result<(), String> {
     fox::set_table_value(&file, "avatar", "hue", toml::Value::Integer(i64::from(hue % 360)))
 }
 
+/// Renames a globe: only `name` in its `globe.toml` changes; the folder and account stay. Two
+/// globes may share a name.
+pub fn rename(globe: &Path, name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Give the globe a name.".into());
+    }
+    if !globe.is_dir() {
+        return Err(format!("There is no globe at {}.", globe.display()));
+    }
+    let file = globe.join("globe.toml");
+    if crate::read_regular(&file).is_none() {
+        let account = globe.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+        fox::set_top_level(&file, "account", &account)?;
+    }
+    fox::set_top_level(&file, "name", name)
+}
+
+/// Moves globe `account` (`root/globes/{account}/`) into `trash`, under a name not taken there,
+/// and returns where it went. Never deletes. Refuses the active globe, the last globe, and
+/// anything that isn't a real folder directly in `root/globes/`.
+pub fn trash(root: &Path, account: &str, active: Option<&str>, trash: &Path) -> Result<PathBuf, String> {
+    let globes = root.join("globes");
+    let outside = || format!("\"{account}\" isn't a globe in {}.", globes.display());
+    if account.is_empty() || account == "." || account == ".." || account.contains(['/', '\\']) {
+        return Err(outside());
+    }
+    let dir = globes.join(account);
+    // A link is never followed out of globes/: only a real folder there is a globe to move.
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return Err(outside());
+    }
+    let (Ok(base), Ok(real)) = (globes.real_path(), dir.real_path()) else { return Err(outside()) };
+    if real.parent() != Some(base.as_path()) {
+        return Err(outside());
+    }
+    if active == Some(account) {
+        return Err("Switch to another globe first.".into());
+    }
+    let others = crate::Loomfox::open(root)
+        .map(|loomfox| loomfox.globes().into_iter().filter(|globe| globe.account != account).count())
+        .unwrap_or(0);
+    if others == 0 {
+        return Err("Loomfox needs at least one globe.".into());
+    }
+    std::fs::create_dir_all(trash).map_err(|error| format!("{}: {error}", trash.display()))?;
+    let taken: Vec<String> = crate::list_dir(trash).into_iter().map(|entry| entry.name).collect();
+    let target = trash.join(fox::unique_id(account, &taken));
+    std::fs::rename(&dir, &target).map_err(|error| format!("Couldn't move {} to the Trash: {error}", dir.display()))?;
+    Ok(target)
+}
+
 /// The globe-level skills, worker profiles and agent settings. A skill folder or file is copied
 /// without following any link in it. A linked skill stays a link to the same skill when that
 /// lies inside the source globe or the skill library; any other link is skipped (and named in
@@ -338,5 +390,55 @@ mod tests {
         let text = std::fs::read_to_string(globe.path.join("globe.toml")).unwrap();
         assert!(text.contains("form = \"star\""), "{text}");
         assert!(text.contains("account = \"mina\""), "{text}");
+    }
+
+    fn three_globes(root: &Path) {
+        for account in ["client-work", "personal", "side-project"] {
+            write(root, &format!("globes/{account}/globe.toml"), &format!("name = \"{account}\"\n[avatar]\nhue = 40\n"));
+        }
+    }
+
+    #[test]
+    fn renaming_changes_only_the_name() {
+        let dir = tempfile::tempdir().unwrap();
+        three_globes(dir.path());
+        let globe = dir.path().join("globes/personal");
+        rename(&globe, "  Mina's globe ").unwrap();
+        let found = Loomfox::open(dir.path()).unwrap().globes().into_iter().find(|g| g.account == "personal").unwrap();
+        assert_eq!((found.name(), found.hue()), ("Mina's globe".to_string(), 40));
+        assert!(globe.is_dir(), "the folder keeps its slug");
+        // Two globes may share a name; an empty one is refused.
+        rename(&dir.path().join("globes/client-work"), "Mina's globe").unwrap();
+        assert_eq!(rename(&globe, "   ").unwrap_err(), "Give the globe a name.");
+        assert!(rename(&dir.path().join("globes/gone"), "X").is_err());
+    }
+
+    #[test]
+    fn a_globe_goes_to_the_trash_unless_it_is_active_the_last_or_outside() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let bin = dir.path().join("trash");
+        three_globes(&root);
+        // Into the Trash folder, whole, under a free name.
+        std::fs::create_dir_all(bin.join("client-work")).unwrap();
+        let moved = trash(&root, "client-work", Some("personal"), &bin).unwrap();
+        assert_eq!(moved, bin.join("client-work-2"));
+        assert!(moved.join("globe.toml").is_file() && !root.join("globes/client-work").exists());
+        // Not the active one.
+        assert_eq!(trash(&root, "personal", Some("personal"), &bin).unwrap_err(), "Switch to another globe first.");
+        // Not a path out of globes/, nor a link leading out.
+        for account in ["..", "../root", "", "gone"] {
+            assert!(trash(&root, account, None, &bin).is_err(), "{account}");
+        }
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        crate::platform::symlink(&elsewhere, &root.join("globes/linked")).unwrap();
+        assert!(trash(&root, "linked", None, &bin).is_err());
+        assert!(elsewhere.is_dir());
+        std::fs::remove_file(root.join("globes/linked")).unwrap();
+        // Not the last one.
+        trash(&root, "side-project", None, &bin).unwrap();
+        assert_eq!(trash(&root, "personal", None, &bin).unwrap_err(), "Loomfox needs at least one globe.");
+        assert!(root.join("globes/personal").is_dir());
     }
 }
