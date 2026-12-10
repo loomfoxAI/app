@@ -834,6 +834,10 @@ impl Shell {
                     .when(on, |this| this.border_b_2().border_color(theme.foreground))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        // Workers browse while the page is open: Steps reads them again.
+                        if which == TaskTab::Steps {
+                            this.load_task_page(cx);
+                        }
                         this.tp.tab = which;
                         cx.notify();
                     })),
