@@ -203,6 +203,9 @@ pub struct RunView {
     /// Where it stands (its task's state, for a task's session): [`TaskState::face`] says what
     /// to show, whether it needs you and whether it runs.
     pub state: TaskState,
+    /// Its program may still run (no exit line, and the session host hasn't said it's gone): a
+    /// reply typed into its terminal can reach it.
+    pub reachable: bool,
     /// [`Face::needs_you`](loomfox_core::task_state::Face) of its state.
     pub needs_you: bool,
     /// What its hooks last said it was doing or asking.
@@ -744,6 +747,7 @@ fn home(
                 agent: session.agent.clone(),
                 started: session.started,
                 needs_you: face.needs_you,
+                reachable: !session.exited && liveness(&session.file) != Liveness::Gone,
                 state,
                 detail: session.detail.clone(),
             })

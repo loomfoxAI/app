@@ -1438,8 +1438,7 @@ pub(in crate::shell) fn run_need_title(run: &RunView, who: &str, now: u64) -> St
 /// program runs to read it.
 pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'static str, NeedAction)> {
     use loomfox_core::task_state::{Action, TaskState};
-    let alive = !matches!(run.state, TaskState::Interrupted { .. }) && run.state.face(now).running
-        || matches!(run.state, TaskState::StoppedNoReport { .. } | TaskState::Failed { .. }) && run.worktree.is_some();
+    let alive = run.reachable && !matches!(run.state, TaskState::Interrupted { .. });
     run.state
         .face(now)
         .actions
