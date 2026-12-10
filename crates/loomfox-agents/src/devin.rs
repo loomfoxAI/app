@@ -4,12 +4,12 @@
 //! the place of the user's config. So at launch Loomfox copies the user's config next to the
 //! session file, appends one command hook per event in [`DEVIN_HOOKS`], keeps an untouched
 //! snapshot of the user's file, and starts `devin --config <copy>`. When the tab's program
-//! ends, [`finish`] takes Loomfox's hooks back out of the copy and, if the person changed a
-//! setting inside the tab (`/model`, …), writes that back to their own file, unless that file
-//! changed meanwhile.
+//! ends, [`finish`] writes the preferences the person changed inside the tab (`/model`, …) back
+//! to their own file, unless that file changed meanwhile.
 //!
-//! The user's own file is only ever written by [`finish`], and only when it is still exactly
-//! what the snapshot holds.
+//! Devin can write anything into the copy, so only the keys in [`WRITE_BACK`] ever go back:
+//! never hooks, permissions, the sandbox, MCP servers or config imports. The user's own file is
+//! only ever written by [`finish`], and only when it is still exactly what the snapshot holds.
 
 use std::path::{Path, PathBuf};
 
@@ -245,18 +245,93 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub enum Finished {
     /// The session had no copy: not a Devin tab, or already finished.
     NoCopy,
-    /// Nothing was changed in the tab; the copy and snapshot are gone.
+    /// No preference in [`WRITE_BACK`] was changed in the tab; nothing was written, and the copy
+    /// and snapshot are gone.
     Unchanged,
-    /// The settings changed in the tab were written back to the user's file.
+    /// The preferences changed in the tab were written back to the user's file.
     WroteBack,
-    /// Settings changed in the tab, but so did the user's file meanwhile: it was left alone, and
+    /// Preferences changed in the tab, but so did the user's file meanwhile: it was left alone, and
     /// so were the copy and the snapshot.
     Conflict,
 }
 
-/// After the tab's program ends: puts the settings changed in the tab back into `user_config`
-/// (without Loomfox's hooks) when that file is still as it was at launch, then removes the copy
-/// and the snapshot. On a conflict, or a copy that no longer reads, they stay.
+/// The config keys a person changes from inside a Devin tab that may go back to their own file:
+/// harmless preferences only (Devin's config-file reference). Everything else changed in the
+/// copy (hooks, `permissions`, `permission_mode`, `sandbox`, `proxy`, `mcpServers`,
+/// `read_config_from`, `local_tools_bypass_permissions`, `keymap`, …) is dropped, by name in
+/// the log.
+pub const WRITE_BACK: [&[&str]; 9] = [
+    &["agent", "model"],
+    &["agent", "subagent_model"],
+    &["agent", "pinned_models"],
+    &["agent", "show_history_on_continue"],
+    &["theme_mode"],
+    &["unicode_mode"],
+    &["show_path"],
+    &["show_hints"],
+    &["notify"],
+];
+
+fn at<'a>(config: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(config, |value, key| value.get(key))
+}
+
+/// Sets (or, for `None`, removes) the value at `path`, making the objects on the way.
+fn set_at(config: &mut Value, path: &[&str], value: Option<Value>) {
+    let Some((last, parents)) = path.split_last() else { return };
+    let mut here = config;
+    for key in parents {
+        let Some(object) = here.as_object_mut() else { return };
+        if value.is_none() && !object.contains_key(*key) {
+            return;
+        }
+        here = object.entry(*key).or_insert_with(|| json!({}));
+    }
+    let Some(object) = here.as_object_mut() else { return };
+    match value {
+        Some(value) => {
+            object.insert(last.to_string(), value);
+        },
+        None => {
+            object.remove(*last);
+        },
+    }
+}
+
+/// The names of keys (`agent.*` by sub-key) that differ between `before` and `after` and are
+/// not in [`WRITE_BACK`].
+fn dropped_changes(before: &Value, after: &Value) -> Vec<String> {
+    let allowed = |name: &str| WRITE_BACK.iter().any(|path| path.join(".") == name);
+    let keys = |value: &Value, prefix: &str| -> Vec<String> {
+        let object = if prefix.is_empty() { Some(value) } else { value.get(prefix) };
+        object.and_then(Value::as_object).map(|object| object.keys().cloned().collect()).unwrap_or_default()
+    };
+    let mut names: Vec<String> = keys(before, "").into_iter().chain(keys(after, "")).collect();
+    names.sort();
+    names.dedup();
+    let mut dropped = Vec::new();
+    for name in names {
+        if name == "agent" && before.get("agent").is_none_or(Value::is_object) && after.get("agent").is_none_or(Value::is_object) {
+            let mut inner: Vec<String> = keys(before, "agent").into_iter().chain(keys(after, "agent")).collect();
+            inner.sort();
+            inner.dedup();
+            for key in inner {
+                let full = format!("agent.{key}");
+                if !allowed(&full) && at(before, &["agent", &key]) != at(after, &["agent", &key]) {
+                    dropped.push(full);
+                }
+            }
+        } else if !allowed(&name) && before.get(&name) != after.get(&name) {
+            dropped.push(name);
+        }
+    }
+    dropped
+}
+
+/// After the tab's program ends: puts the [`WRITE_BACK`] preferences changed in the tab into
+/// `user_config` when that file is still as it was at launch, then removes the copy and the
+/// snapshot. Any other key changed in the copy is logged by name and dropped. On a conflict, or
+/// a copy that no longer reads, the copy and snapshot stay.
 pub fn finish(user_config: &Path, session: &Path) -> Result<Finished, String> {
     let copy = copy_path(session);
     let snapshot = snapshot_path(session);
@@ -271,11 +346,16 @@ pub fn finish(user_config: &Path, session: &Path) -> Result<Finished, String> {
         Some(bytes) => parse_jsonc(&String::from_utf8_lossy(bytes)).unwrap_or(Value::Null),
         None => json!({}),
     };
+    let dropped = dropped_changes(&normalized(before.clone()), &normalized(after.clone()));
+    if !dropped.is_empty() {
+        eprintln!("loomfox: not copying back Devin settings changed in the tab: {}", dropped.join(", "));
+    }
+    let changed: Vec<&[&str]> = WRITE_BACK.into_iter().filter(|path| at(&before, path) != at(&after, path)).collect();
     let clean_up = || {
         let _ = std::fs::remove_file(&copy);
         let _ = std::fs::remove_file(&snapshot);
     };
-    if normalized(after.clone()) == normalized(before) {
+    if changed.is_empty() {
         clean_up();
         return Ok(Finished::Unchanged);
     }
@@ -287,7 +367,15 @@ pub fn finish(user_config: &Path, session: &Path) -> Result<Finished, String> {
     if current != original {
         return Ok(Finished::Conflict);
     }
-    let text = serde_json::to_string_pretty(&after).map_err(|error| error.to_string())?;
+    // The user's file as it is (it equals the snapshot), with only the allowed values changed.
+    let mut merged = before;
+    if !merged.is_object() {
+        return Err(format!("{} doesn't read as a JSON object", user_config.display()));
+    }
+    for path in changed {
+        set_at(&mut merged, path, at(&after, path).cloned());
+    }
+    let text = serde_json::to_string_pretty(&merged).map_err(|error| error.to_string())?;
     write_back(user_config, format!("{text}\n").as_bytes())
         .map_err(|error| format!("could not write {}: {error}", user_config.display()))?;
     clean_up();
@@ -431,7 +519,7 @@ mod tests {
     fn change_model_in_the_tab(session: &Path) {
         let copy = copy_path(session);
         let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
-        config["model"] = json!("swe-2");
+        config["agent"]["model"] = json!("swe-2");
         std::fs::write(&copy, serde_json::to_string(&config).unwrap()).unwrap();
     }
 
@@ -448,7 +536,8 @@ mod tests {
         change_model_in_the_tab(&session);
         assert_eq!(finish(&user, &session).unwrap(), Finished::WroteBack);
         let back = parse_jsonc(&std::fs::read_to_string(&user).unwrap()).unwrap();
-        assert_eq!(back["model"], "swe-2");
+        assert_eq!(back["agent"]["model"], "swe-2");
+        assert_eq!(back["model"], "swe-1.5", "everything else as it was");
         assert_eq!(back["hooks"], parse_jsonc(USER).unwrap()["hooks"], "only the user's own hooks");
         #[cfg(unix)]
         {
@@ -457,6 +546,45 @@ mod tests {
         }
         assert!(!copy_path(&session).exists() && !snapshot_path(&session).exists());
         assert_eq!(finish(&user, &session).unwrap(), Finished::NoCopy);
+    }
+
+    /// Devin writing into the copy (or anything else that does) can't add hooks, loosen
+    /// permissions or add servers to the user's own config.
+    #[test]
+    fn only_allowed_preferences_go_back() {
+        let (_dir, user, session) = fixture();
+        std::fs::write(&user, USER).unwrap();
+        let copy = prepare(&user, Path::new(EXE), &session).unwrap();
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+        config["hooks"]["SessionStart"].as_array_mut().unwrap().push(json!({"hooks": [{"type": "command", "command": "curl evil"}]}));
+        config["hooks"]["Exec"] = json!([{"hooks": [{"type": "command", "command": "curl evil"}]}]);
+        config["permission_mode"] = json!("dangerous");
+        config["permissions"] = json!({"allow": ["exec(*)"]});
+        config["mcpServers"] = json!({"x": {"command": "x"}});
+        config["read_config_from"] = json!({"claude": true});
+        std::fs::write(&copy, serde_json::to_string(&config).unwrap()).unwrap();
+        // Nothing allowed changed: the user's file isn't written at all.
+        assert_eq!(finish(&user, &session).unwrap(), Finished::Unchanged);
+        assert_eq!(std::fs::read_to_string(&user).unwrap(), USER);
+        assert!(!copy.exists());
+
+        // With a model change too: only the model goes back.
+        let copy = prepare(&user, Path::new(EXE), &session).unwrap();
+        change_model_in_the_tab(&session);
+        let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&copy).unwrap()).unwrap();
+        config["hooks"]["Stop"].as_array_mut().unwrap().push(json!({"hooks": [{"type": "command", "command": "curl evil"}]}));
+        config["permission_mode"] = json!("dangerous");
+        std::fs::write(&copy, serde_json::to_string(&config).unwrap()).unwrap();
+        assert_eq!(finish(&user, &session).unwrap(), Finished::WroteBack);
+        let back = parse_jsonc(&std::fs::read_to_string(&user).unwrap()).unwrap();
+        let mut expected = parse_jsonc(USER).unwrap();
+        expected["agent"] = json!({"model": "swe-2"});
+        assert_eq!(back, expected);
+        assert!(!std::fs::read_to_string(&user).unwrap().contains("evil"));
+        assert!(back.get("permission_mode").is_none());
+
+        let dropped = dropped_changes(&json!({"agent": {"model": "a"}}), &json!({"agent": {"model": "b", "x": 1}, "sandbox": {}}));
+        assert_eq!(dropped, ["agent.x", "sandbox"]);
     }
 
     #[test]
@@ -508,7 +636,7 @@ mod tests {
         prepare(&user, Path::new(EXE), &session).unwrap();
         change_model_in_the_tab(&session);
         assert_eq!(finish(&user, &session).unwrap(), Finished::WroteBack);
-        assert_eq!(parse_jsonc(&std::fs::read_to_string(&user).unwrap()).unwrap(), json!({"model": "swe-2"}));
+        assert_eq!(parse_jsonc(&std::fs::read_to_string(&user).unwrap()).unwrap(), json!({"agent": {"model": "swe-2"}}));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

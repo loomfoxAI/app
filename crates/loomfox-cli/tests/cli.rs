@@ -1410,3 +1410,22 @@ fn browser_steps_go_to_the_app_and_its_answer_sets_the_exit_code() {
     assert_eq!(seen[0]["company"], env.company().to_string_lossy().as_ref());
     assert_eq!(seen[1]["target"], "1");
 }
+
+/// Devin reads a hook's stdout as its decision: `loomfox hook --devin` records the state and
+/// prints nothing, so Devin still asks the person.
+#[test]
+fn devin_hooks_record_the_state_and_print_nothing() {
+    let env = Env::new();
+    let file = env.home.join("s.jsonl");
+    let file = file.to_str().unwrap();
+    for (event, payload) in [
+        ("PermissionRequest", r#"{"session_id":"d","prompt_id":"p","tool_name":"exec","tool_input":{"command":"ls"}}"#),
+        ("PreToolUse", r#"{"session_id":"d","tool_name":"ask_user_question","tool_input":{"question":"Which port?"}}"#),
+    ] {
+        let output = env.cmd(&["hook", "--session", file, "--devin", event]).write_stdin(payload).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stdout.is_empty(), "{event}: {}", String::from_utf8_lossy(&output.stdout));
+    }
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("needs_you") && text.contains("Which port?"), "{text}");
+}
