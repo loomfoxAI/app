@@ -88,7 +88,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   on its own, asking before sending, paying and downloading, and asking before opening any
   unlisted site. Paying and unlisted sites can't be set to `own`; the setters refuse it and the
   reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
-  host (lowercased, without `www.`). Settings › a bot › **Browser** edits these.
+  host (lowercased, without `www.`). Settings › a bot › **Browser** edits these; in its Add a
+  site field, Return adds the site, and a site that can't be added shows its error under the field.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't

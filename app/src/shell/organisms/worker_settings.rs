@@ -1288,13 +1288,22 @@ impl Shell {
         let form = self.ws.site_adding.then(|| {
             div()
                 .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_1().child(probed("ws-site-input", self.ws.site.clone())))
-                .child(probed(
-                    "ws-site-save",
-                    Button::new("ws-site-save", "Add").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.ws_add_site(cx))),
-                ))
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(probed("ws-site-input", self.ws.site.clone())))
+                        .child(probed(
+                            "ws-site-save",
+                            Button::new("ws-site-save", "Add")
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| this.ws_add_site(cx))),
+                        )),
+                )
+                .children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
         });
         let actions = ACTIONS.iter().enumerate().map(|(ix, action)| {
             div()

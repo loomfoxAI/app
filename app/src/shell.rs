@@ -421,6 +421,12 @@ impl Shell {
             }
         });
         shell._subscriptions.push(mcp);
+        let site = cx.subscribe(&shell.ws.site, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::Submit(_) = event {
+                this.ws_add_site(cx);
+            }
+        });
+        shell._subscriptions.push(site);
         // The Library list narrows as its search is typed in.
         let filter = cx.subscribe(&shell.skills_sheet.filter, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(filter);
