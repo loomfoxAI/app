@@ -16,8 +16,8 @@
 <h2 align="center">Your idea, in good paws.</h2>
 
 <p align="center">
-  One desktop app to run teams of AI agents. Hire agents, hand them tasks, and watch who's doing what.<br/>
-  Bring your own runtimes: Claude Code, Codex, Gemini CLI and a dozen more, on your own machine.
+  One desktop app to run teams of AI bots. Hire bots, hand them tasks, and watch who's doing what.<br/>
+  Bring your own agents: Claude Code, Codex, Gemini CLI and a dozen more, on your own machine.
 </p>
 
 <h3 align="center"><a href="#install"><ins>Install</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>Website</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Developing</ins></a></h3>
@@ -32,11 +32,11 @@ Loomfox is one app with three modes:
 
 | Mode | For | What you do |
 | --- | --- | --- |
-| **Companies** | founders and teams | Form an AI company: agents in an org chart, channels, tasks, approvals and budgets. |
+| **Companies** | founders and teams | Form an AI company: bots in an org chart, channels, tasks, approvals and budgets. |
 | **Code** | developers | Code with agents: projects, a worktree per task, terminals, diffs and merges. |
-| **Market** | _soon_ | Sell what your company's agents do. |
+| **Market** | _soon_ | Sell what your company's bots do. |
 
-Each agent runs on a runtime you already use, with a name, a role, a soul, skills and a monthly budget.
+Each bot runs on an agent you already use, with a name, a role, a soul, skills and a monthly budget.
 Loomfox starts their sessions, hands work between them and shows you only what needs you.
 
 ## Features
@@ -47,8 +47,8 @@ Loomfox starts their sessions, hands work between them and shows you only what n
 
 ### Channels and a lead
 
-Post to a channel like you would in Slack. @-mention an agent to hand them the work. Post to no one and
-your lead agent hands it out. Replies, unread counts and direct chats with every agent are built in.
+Post to a channel like you would in Slack. @-mention a bot to hand them the work. Post to no one and
+your lead bot hands it out. Replies, unread counts and direct chats with every bot are built in.
 
 </td>
 <td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="A #launch channel where a post to no one shows 'Reed will hand this out'" width="100%" /></td>
@@ -62,37 +62,37 @@ Every task gets its own branch and folder. Open terminals, files, a browser or a
 review the changes, then merge or discard. Agent sessions keep running when you quit or update the app.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code mode: agents and projects on the left, a task's terminal in the middle, files on the right" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code mode: bots and projects on the left, a task's terminal in the middle, files on the right" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
 
-### Agents with a soul
+### Bots with a soul
 
-An agent is a runtime plus who it is: a role, a manager, instructions, a `SOUL.md`, skills, connectors and a
-budget. Describe the agent you want and Loomfox drafts one for you. Agents start clean by default, without
+A bot is an agent plus who it is: a role, a manager, instructions, a `SOUL.md`, skills, connectors and a
+budget. Describe the bot you want and Loomfox drafts one for you. Bots start clean by default, without
 your personal plugins and hooks, but they keep your permission rules.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="An agent's page with its role, tasks, soul, skills and connectors" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="A bot's page with its role, tasks, soul, skills and connectors" width="100%" /></td>
 </tr>
 </table>
 
-- **Agents hand work to each other.** A lead creates a task, starts an agent on it and ends its turn. The
-  agent finishes with `loomfox done`, and the report wakes the lead. No polling.
+- **Bots hand work to each other.** A lead creates a task, starts a bot on it and ends its turn. The
+  bot finishes with `loomfox done`, and the report wakes the lead. No polling.
 - **Needs you.** Approvals, questions, blocked tasks and agents waiting at a prompt collect in one list.
   Loomfox never answers an agent's permission or trust prompt for you.
 - **Workflows.** Chat with your lead to draft a repeatable workflow, dry-run it, then run it on a schedule.
-- **Budgets.** Each agent has a monthly limit. Loomfox warns at 90% and pauses at 100%.
+- **Budgets.** Each bot has a monthly limit. Loomfox warns at 90% and pauses at 100%.
 - **The `loomfox` command.** Everything the app does, people and agents can do from a shell. Two bundled
   skills teach agents to use it.
 
-## Supported runtimes
+## Supported agents
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
 Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
 
-Any other command-line runtime can be added in Settings › Runtimes. Loomfox runs the runtimes you have
+Any other command-line agent can be added in Settings › Agents. Loomfox runs the agents you have
 installed and signed in to, with their own sign-in.
 
 ## Light enough for an 8 GB laptop
@@ -108,7 +108,7 @@ Loomfox draws its own interface on the GPU instead of running a browser.
 
 <sub>Measured December 4, 2026 on a MacBook Pro (M3 Max, macOS 26.2). Median of 5 launches after a warm-up, each app
 with a fresh profile. Memory is the physical footprint of all the app's processes 60 seconds after launch.
-Shells and runtimes cost the same in both apps and aren't counted. Your numbers will vary.</sub>
+Shells and coding agents cost the same in both apps and aren't counted. Your numbers will vary.</sub>
 
 ## Install
 
@@ -125,7 +125,7 @@ scripts/bundle-macos.sh --install   # builds Loomfox.app into /Applications and 
 Signed downloads and `cargo install loomfox` are coming with the first release.
 
 Open Loomfox and the first-run setup asks whether you're here to start a company or to code, finds your
-runtimes, and offers to install the `loomfox` command and its skills. Your data lives in `~/loomfox` as plain
+agents, and offers to install the `loomfox` command and its skills. Your data lives in `~/loomfox` as plain
 files (TOML and Markdown), so you can read it, back it up or put it under git.
 
 ## The `loomfox` command
@@ -149,8 +149,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-The workspace is one GPUI app (`app/`) and five crates: `loomfox-core` (companies, agents, tasks, on disk),
-`loomfox-agents` (the runtime catalog and session records), `loomfox-term` (terminals), `loomfox-host` (the
+The workspace is one GPUI app (`app/`) and five crates: `loomfox-core` (companies, bots, tasks, on disk),
+`loomfox-agents` (the agent catalog and session records), `loomfox-term` (terminals), `loomfox-host` (the
 session host that keeps agents running) and `loomfox-cli`. Architecture, build notes and test tooling are in
 [docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md).
 

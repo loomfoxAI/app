@@ -16,8 +16,8 @@
 <h2 align="center">당신의 아이디어, 믿음직한 여우 발에 맡기세요.</h2>
 
 <p align="center">
-  AI 에이전트 팀을 운영하는 데스크톱 앱입니다. 에이전트를 고용하고, 작업을 맡기고, 누가 무엇을 하는지 한눈에 확인하세요.<br/>
-  Claude Code, Codex, Gemini CLI 등 십여 가지 런타임을 그대로 가져와 내 컴퓨터에서 실행합니다.
+  AI 봇 팀을 운영하는 데스크톱 앱입니다. 봇을 고용하고, 작업을 맡기고, 누가 무엇을 하는지 한눈에 확인하세요.<br/>
+  Claude Code, Codex, Gemini CLI 등 십여 가지 에이전트를 그대로 가져와 내 컴퓨터에서 실행합니다.
 </p>
 
 <h3 align="center"><a href="#install"><ins>설치</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>웹사이트</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>개발 가이드</ins></a></h3>
@@ -32,12 +32,12 @@ Loomfox는 세 가지 모드를 가진 하나의 앱입니다.
 
 | 모드 | 대상 | 하는 일 |
 | --- | --- | --- |
-| **Companies** (회사) | 창업자와 팀 | AI 회사를 꾸립니다. 조직도 속 에이전트, 채널, 작업, 승인, 예산을 관리합니다. |
+| **Companies** (회사) | 창업자와 팀 | AI 회사를 꾸립니다. 조직도 속 봇, 채널, 작업, 승인, 예산을 관리합니다. |
 | **Code** (코드) | 개발자 | 에이전트와 함께 코딩합니다. 프로젝트, 작업별 worktree, 터미널, diff, merge를 다룹니다. |
-| **Market** (마켓) | _출시 예정_ | 회사 에이전트들이 해낸 일을 판매합니다. |
+| **Market** (마켓) | _출시 예정_ | 회사 봇들이 해낸 일을 판매합니다. |
 
-각 에이전트는 이미 쓰고 있는 런타임에 이름, 역할, 소울(soul), 스킬, 월 예산을 더한 것입니다.
-Loomfox가 에이전트의 세션을 시작하고, 에이전트 사이에 일을 넘기며, 당신의 확인이 필요한 것만 보여 줍니다.
+각 봇은 이미 쓰고 있는 에이전트에 이름, 역할, 소울(soul), 스킬, 월 예산을 더한 것입니다.
+Loomfox가 봇의 세션을 시작하고, 봇 사이에 일을 넘기며, 당신의 확인이 필요한 것만 보여 줍니다.
 
 ## 기능
 
@@ -47,8 +47,8 @@ Loomfox가 에이전트의 세션을 시작하고, 에이전트 사이에 일을
 
 ### 채널과 리드
 
-Slack에서처럼 채널에 글을 올리세요. 에이전트를 @멘션하면 그 에이전트에게 일이 넘어갑니다. 아무도 지정하지 않으면
-리드 에이전트가 일을 나눠 줍니다. 답글, 읽지 않은 메시지 수, 모든 에이전트와의 1:1 대화가 기본으로 들어 있습니다.
+Slack에서처럼 채널에 글을 올리세요. 봇을 @멘션하면 그 봇에게 일이 넘어갑니다. 아무도 지정하지 않으면
+리드 봇이 일을 나눠 줍니다. 답글, 읽지 않은 메시지 수, 모든 봇과의 1:1 대화가 기본으로 들어 있습니다.
 
 </td>
 <td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch 채널에서 아무도 지정하지 않은 글에 'Reed will hand this out'이 표시된 모습" width="100%" /></td>
@@ -62,38 +62,38 @@ Slack에서처럼 채널에 글을 올리세요. 에이전트를 @멘션하면 �
 변경 사항을 리뷰한 뒤 merge하거나 버리면 됩니다. 앱을 종료하거나 업데이트해도 에이전트 세션은 계속 실행됩니다.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code 모드: 왼쪽에 에이전트와 프로젝트, 가운데에 작업 터미널, 오른쪽에 파일" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code 모드: 왼쪽에 봇과 프로젝트, 가운데에 작업 터미널, 오른쪽에 파일" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
 
-### 소울을 가진 에이전트
+### 소울을 가진 봇
 
-에이전트는 런타임에 정체성을 더한 것입니다. 역할, 매니저, 지침, `SOUL.md`, 스킬, 커넥터, 예산을 가집니다.
-원하는 에이전트를 설명하면 Loomfox가 초안을 만들어 줍니다. 에이전트는 기본적으로 개인 플러그인과 훅 없이 깨끗한
+봇은 에이전트에 정체성을 더한 것입니다. 역할, 매니저, 지침, `SOUL.md`, 스킬, 커넥터, 예산을 가집니다.
+원하는 봇을 설명하면 Loomfox가 초안을 만들어 줍니다. 봇은 기본적으로 개인 플러그인과 훅 없이 깨끗한
 상태로 시작하지만, 권한 규칙은 그대로 유지합니다.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="역할, 작업, 소울, 스킬, 커넥터가 표시된 에이전트 페이지" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="역할, 작업, 소울, 스킬, 커넥터가 표시된 봇 페이지" width="100%" /></td>
 </tr>
 </table>
 
-- **에이전트끼리 일을 넘깁니다.** 리드가 작업을 만들고 에이전트에게 시작시킨 뒤 자기 턴을 끝냅니다. 에이전트가
+- **봇끼리 일을 넘깁니다.** 리드가 작업을 만들고 봇에게 시작시킨 뒤 자기 턴을 끝냅니다. 봇이
   `loomfox done`으로 작업을 마치면 그 보고가 리드를 깨웁니다. 폴링은 없습니다.
 - **Needs you.** 승인, 질문, 막힌 작업, 프롬프트에서 대기 중인 에이전트가 하나의 목록에 모입니다.
   Loomfox는 에이전트의 권한 프롬프트나 신뢰 프롬프트에 절대 대신 응답하지 않습니다.
 - **워크플로.** 리드와 대화하며 반복 가능한 워크플로 초안을 만들고, 시험 실행한 뒤 일정에 맞춰 실행합니다.
-- **예산.** 에이전트마다 월 한도가 있습니다. Loomfox는 90%에서 경고하고 100%에서 일시 중지합니다.
+- **예산.** 봇마다 월 한도가 있습니다. Loomfox는 90%에서 경고하고 100%에서 일시 중지합니다.
 - **`loomfox` 명령어.** 앱이 하는 모든 일을 사람과 에이전트가 셸에서도 할 수 있습니다. 함께 제공되는 스킬
   두 개가 에이전트에게 사용법을 알려 줍니다.
 
-## 지원 런타임
+## 지원 에이전트
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
 Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
 
-그 밖의 커맨드라인 런타임은 Settings › Runtimes에서 추가할 수 있습니다. Loomfox는 설치하고 로그인해 둔
-런타임을 각자의 로그인 정보로 실행합니다.
+그 밖의 커맨드라인 에이전트는 Settings › Agents에서 추가할 수 있습니다. Loomfox는 설치하고 로그인해 둔
+에이전트를 각자의 로그인 정보로 실행합니다.
 
 ## 8 GB 노트북에서도 가볍게
 
@@ -108,7 +108,7 @@ Loomfox는 브라우저를 띄우지 않고 GPU로 인터페이스를 직접 그
 
 <sub>2026년 12월 4일, MacBook Pro(M3 Max, macOS 26.2)에서 측정했습니다. 워밍업 후 5회 실행한 값의 중앙값이며,
 각 앱은 새 프로필로 실행했습니다. 메모리는 실행 60초 후 앱의 모든 프로세스가 차지한 물리 메모리 사용량입니다.
-셸과 런타임은 두 앱에서 비용이 같으므로 포함하지 않았습니다. 환경에 따라 결과는 달라질 수 있습니다.</sub>
+셸과 코딩 에이전트는 두 앱에서 비용이 같으므로 포함하지 않았습니다. 환경에 따라 결과는 달라질 수 있습니다.</sub>
 
 <a id="install"></a>
 ## 설치
@@ -125,7 +125,7 @@ scripts/bundle-macos.sh --install   # Loomfox.app을 /Applications에 빌드하�
 
 서명된 다운로드 파일과 `cargo install loomfox`는 첫 릴리스와 함께 제공됩니다.
 
-Loomfox를 처음 열면 초기 설정이 회사를 시작하러 왔는지, 코딩하러 왔는지 묻고, 설치된 런타임을 찾은 뒤
+Loomfox를 처음 열면 초기 설정이 회사를 시작하러 왔는지, 코딩하러 왔는지 묻고, 설치된 에이전트를 찾은 뒤
 `loomfox` 명령어와 스킬 설치를 제안합니다. 데이터는 `~/loomfox`에 일반 파일(TOML과 Markdown)로 저장되므로
 직접 읽거나 백업하거나 git으로 관리할 수 있습니다.
 
@@ -150,8 +150,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-워크스페이스는 GPUI 앱 하나(`app/`)와 크레이트 다섯 개로 구성됩니다. `loomfox-core`(회사, 에이전트, 작업, 디스크 저장),
-`loomfox-agents`(런타임 카탈로그와 세션 기록), `loomfox-term`(터미널), `loomfox-host`(에이전트를 계속
+워크스페이스는 GPUI 앱 하나(`app/`)와 크레이트 다섯 개로 구성됩니다. `loomfox-core`(회사, 봇, 작업, 디스크 저장),
+`loomfox-agents`(에이전트 카탈로그와 세션 기록), `loomfox-term`(터미널), `loomfox-host`(에이전트를 계속
 실행시키는 세션 호스트), `loomfox-cli`입니다. 아키텍처, 빌드 참고 사항, 테스트 도구는
 [docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md)에 정리되어 있습니다.
 
