@@ -671,7 +671,7 @@ impl Shell {
             Some(run) => Some(crate::shell::atoms::glyphs::Glyph::of(&run.state)),
             None => crate::shell::atoms::glyphs::Glyph::of_status(thread.status),
         };
-        let pill = crate::shell::pages::onboarding::probed(
+        let mut pill = Some(crate::shell::pages::onboarding::probed(
             format!("activity-pill-{n}-{}", glyph.map_or("idle", |glyph| glyph.name())),
             div()
                 .flex_none()
@@ -687,7 +687,7 @@ impl Shell {
                 .text_color(glyph.map_or(theme.muted_foreground, |glyph| glyph.color(theme)))
                 .children(glyph.map(|glyph| crate::shell::glyph_mark(glyph, 12.0, format!("activity-{n}"), theme, cx)))
                 .child(glyph.map_or("idle", |glyph| glyph.word())),
-        );
+        ));
         let logo = crate::shell::atoms::logos::agent_mark(&thread.agent_id, &thread.agent, 13.0);
         let title_color = if unread { theme.foreground } else { theme.foreground.opacity(0.85) };
         let first = div()
@@ -707,7 +707,8 @@ impl Shell {
                     .text_color(title_color)
                     .child(if compact { format!("{} — {}", thread.title, thread.detail) } else { thread.title.clone() }),
             )
-            .child(pill)
+            // Compact rows have no second line: the pill stays on the first.
+            .children(if compact { pill.take() } else { None })
             .when(unread, |this| {
                 this.child(crate::shell::pages::onboarding::probed(
                     format!("activity-unread-{n}"),
@@ -745,13 +746,25 @@ impl Shell {
             )
             .child(first)
             .when(!compact, |this| {
+                // Line 2: the state's pill, then the last message.
                 this.child(
                     div()
                         .pl(px(19.0))
-                        .text_xs()
-                        .line_clamp(2)
-                        .text_color(if unread { theme.foreground } else { theme.muted_foreground })
-                        .child(thread.detail.clone()),
+                        .flex()
+                        .items_start()
+                        .gap(px(6.0))
+                        .min_w_0()
+                        .children(pill)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .pt(px(1.0))
+                                .text_xs()
+                                .line_clamp(2)
+                                .text_color(if unread { theme.foreground } else { theme.muted_foreground })
+                                .child(thread.detail.clone()),
+                        ),
                 )
                 .child(div().pl(px(19.0)).truncate().text_xs().text_color(theme.muted_foreground).child(place))
             });

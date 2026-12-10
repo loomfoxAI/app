@@ -141,7 +141,10 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
                 (TaskStatus::Todo, None) if row.fox.is_none() => Flow::Backlog,
                 (TaskStatus::Todo, None) => Flow::Todo,
             };
-            let stale = flow == Flow::Doing && updated > 0 && now.saturating_sub(updated) >= STALE;
+            // A session's own state says when it went quiet; only a task with none (or still
+            // "working") is told stale from its dates.
+            let told = run.is_some_and(|run| !matches!(run.state, loomfox_core::task_state::TaskState::Working { .. }));
+            let stale = flow == Flow::Doing && !told && updated > 0 && now.saturating_sub(updated) >= STALE;
             Some(HomeTask { row, task, flow, run, updated, stale })
         })
         .collect();
@@ -474,9 +477,13 @@ impl Shell {
                     _ if item.stale => (format!("No update for {}h · may be stuck", now.saturating_sub(item.updated) / 3600), true),
                     Flow::Held(_) | Flow::Blocked => (join(&[worker.clone(), waits_on(company, item.task, item.run)]), false),
                     Flow::Review => (join(&[worker.clone(), Some("waiting for your review".into())]), false),
-                    Flow::Doing => {
-                        let doing = item.run.and_then(|run| run.detail.clone());
-                        (join(&[worker.clone(), doing, when.clone()]), false)
+                    // Working says what it does and when it last said so; any other state of its
+                    // session ("No update in 50m", "Monitoring: npm run dev") says that instead.
+                    Flow::Doing => match item.run {
+                        Some(run) if !matches!(run.state, loomfox_core::task_state::TaskState::Working { .. }) => {
+                            (join(&[worker.clone(), Some(run.state.face(now).label)]), false)
+                        },
+                        run => (join(&[worker.clone(), run.and_then(|run| run.detail.clone()), when.clone()]), false),
                     },
                     Flow::Todo => (join(&[worker.clone(), Some("not started".into())]), false),
                     _ => ("No one on it yet".to_string(), false),
@@ -486,6 +493,9 @@ impl Shell {
                     Flow::Held(_) | Flow::Blocked => Some(match item.run.filter(|run| run.needs_you).map(|run| (run, &run.state)) {
                         Some((run, loomfox_core::task_state::TaskState::NeedsYou { .. })) => ("Answer", TaskAction::Answer(run.clone())),
                         Some((run, loomfox_core::task_state::TaskState::Interrupted { .. })) => ("Open terminal", TaskAction::Answer(run.clone())),
+                        // Failed: Reply while its program can read it, else its terminal.
+                        Some((run, loomfox_core::task_state::TaskState::Failed { .. })) if run.reachable => ("Reply", TaskAction::Answer(run.clone())),
+                        Some((run, loomfox_core::task_state::TaskState::Failed { .. })) => ("Open terminal", TaskAction::Answer(run.clone())),
                         Some(_) => ("Review", TaskAction::Open),
                         None => ("Open", TaskAction::Open),
                     }),
