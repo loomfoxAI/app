@@ -178,6 +178,6 @@ pub fn browser(global: &Global, command: BrowserCommand) -> Result<Out> {
         BrowserCommand::Send { target, who } => step(&here, "send", None, Some(target), None, who),
         BrowserCommand::Pay { target, who } => step(&here, "pay", None, Some(target), None, who),
         BrowserCommand::Download { target, who } => step(&here, "download", None, Some(target), None, who),
-        BrowserCommand::SignIn { who } => step(&here, "sign-in", None, None, None, who),
+        BrowserCommand::SignIn { account, who } => step(&here, "sign-in", None, None, account, who),
     }
 }

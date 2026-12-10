@@ -650,9 +650,10 @@ pub fn remove_sign_in(company: &Path, id: &str, host: &str, username: &str) -> R
 
 /// The saved sign-in for a page on `host`: one for the host itself, else for the closest parent
 /// domain (`shop.example.com` uses one saved for `example.com`). An IP address matches only its own.
-pub fn sign_in_for(rules: &Browser, host: &str) -> Option<SignIn> {
+/// `username` picks one of several; without it, the first saved for the closest site.
+pub fn sign_in_for(rules: &Browser, host: &str, username: Option<&str>) -> Option<SignIn> {
     let host = host.strip_prefix("www.").unwrap_or(host);
-    rules
+    let mut matching: Vec<&SignIn> = rules
         .sign_ins
         .iter()
         .filter(|own| {
@@ -661,8 +662,10 @@ pub fn sign_in_for(rules: &Browser, host: &str) -> Option<SignIn> {
                     && !host.starts_with('[')
                     && host.strip_suffix(own.host.as_str()).is_some_and(|rest| rest.ends_with('.')))
         })
-        .max_by_key(|own| own.host.len())
-        .cloned()
+        .filter(|own| username.is_none_or(|username| own.username == username))
+        .collect();
+    matching.sort_by_key(|own| std::cmp::Reverse(own.host.len()));
+    matching.first().map(|own| (*own).clone())
 }
 
 /// A saved sign-in's password, from the Keychain. Only the app reads it, to type it into the
@@ -1228,9 +1231,16 @@ mod tests {
         let rules = browser(&co, "rae").unwrap();
         let saved = SignIn { host: "example.com".into(), username: "ren@example.com".into() };
         assert_eq!(rules.sign_ins, std::slice::from_ref(&saved));
-        assert_eq!(sign_in_for(&rules, "shop.example.com"), Some(saved.clone()));
-        assert_eq!(sign_in_for(&rules, "www.example.com"), Some(saved.clone()));
-        assert_eq!(sign_in_for(&rules, "badexample.com"), None);
+        assert_eq!(sign_in_for(&rules, "shop.example.com", None), Some(saved.clone()));
+        assert_eq!(sign_in_for(&rules, "www.example.com", None), Some(saved.clone()));
+        assert_eq!(sign_in_for(&rules, "badexample.com", None), None);
+        add_sign_in(&co, "rae", "example.com", "ops@example.com", "other").unwrap();
+        let rules = browser(&co, "rae").unwrap();
+        assert_eq!(sign_in_for(&rules, "example.com", None), Some(saved.clone()));
+        let ops = sign_in_for(&rules, "example.com", Some("ops@example.com")).unwrap();
+        assert_eq!(password(&co, "rae", &ops).unwrap().as_deref(), Some("other"));
+        assert_eq!(sign_in_for(&rules, "example.com", Some("nobody")), None);
+        remove_sign_in(&co, "rae", "example.com", "ops@example.com").unwrap();
         assert_eq!(password(&co, "rae", &saved).unwrap().as_deref(), Some("s3cret \"x\""));
 
         remove_sign_in(&co, "rae", "example.com", "ren@example.com").unwrap();

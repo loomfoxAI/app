@@ -377,6 +377,7 @@ async fn sign_in(
     view: &Entity<BrowserView>,
     window: WindowHandle<Shell>,
     entry: &Entry<'_>,
+    account: &str,
     cx: &mut AsyncApp,
 ) -> Result<Option<u32>, Value> {
     let driver = entry.driver;
@@ -406,7 +407,11 @@ async fn sign_in(
             Ok(Gate::Go { approval }) => Ok(approval),
         }
     };
-    let Some(saved) = browser::sign_in_for(&rules, &host) else {
+    let account = Some(account.trim()).filter(|account| !account.is_empty());
+    let Some(saved) = browser::sign_in_for(&rules, &host, account) else {
+        if let Some(account) = account {
+            return Err(fail(Outcome::Refused, "refused", format!("Loomfox has no saved sign-in for {account} on {host}.")));
+        }
         if !rules.pause_for_password {
             return Err(fail(
                 Outcome::Refused,
@@ -611,7 +616,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     }
     match (step.as_str(), target) {
         ("open" | "read", _) => {},
-        ("sign-in", _) => match sign_in(&view, window, &entry, cx).await {
+        ("sign-in", _) => match sign_in(&view, window, &entry, &text, cx).await {
             Ok(used) => approval = used.or(approval),
             Err(answer) => return answer,
         },

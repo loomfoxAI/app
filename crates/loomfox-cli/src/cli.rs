@@ -409,6 +409,9 @@ pub enum BrowserCommand {
     /// Sign in on the page: Loomfox types the saved sign-in for its site (you never see the
     /// password). With none saved, the user may sign in for you in the tab.
     SignIn {
+        /// Which saved username, when the site has several (the user tells you which).
+        #[arg(long = "as", value_name = "USERNAME")]
+        account: Option<String>,
         #[command(flatten)]
         who: BrowserWho,
     },
