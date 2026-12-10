@@ -406,11 +406,12 @@ pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live)
         text = crate::read_regular(report).unwrap_or_default();
     }
     let memory = dispatch::merge_memory(&company.path, run)?;
-    run.ended = Some(crate::time::now());
-    dispatch::save(run)?;
-    // A workflow's step: the report is the next step's hand-off, not news for whoever is above.
+    // A workflow's step: advance the workflow before marking the dispatch ended on disk, so an
+    // interrupted completion leaves the dispatch retryable instead of stranding the workflow.
     if let Some(moved) = crate::workflow_run::step_done(company, run.n, &text) {
         let (workflow, flow, next) = moved?;
+        run.ended = Some(crate::time::now());
+        dispatch::save(run)?;
         let sent_to = match &next {
             crate::workflow_run::Next::Dispatch { worker, .. } => format!("worker:{worker}"),
             crate::workflow_run::Next::Asked(_) => GOD.to_string(),
@@ -418,6 +419,8 @@ pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live)
         };
         return Ok(Done { task: run.task.clone(), report: kept, memory, sent_to, workflow: Some((workflow, flow, next)) });
     }
+    run.ended = Some(crate::time::now());
+    dispatch::save(run)?;
     let to = upward(company, run, live);
     let subject = match &run.task {
         Some(key) => format!("{key} is ready for review"),

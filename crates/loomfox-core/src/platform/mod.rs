@@ -77,6 +77,19 @@ pub fn stop_done() {
     STOP_DONE.store(true, Ordering::SeqCst)
 }
 
+/// Puts standard input into noncanonical mode (no kernel line-length cap, so long pastes arrive
+/// whole) and restores its previous mode on drop. Does nothing when standard input isn't a
+/// terminal.
+pub struct RawStdin {
+    _guard: sys::RawStdin,
+}
+
+impl RawStdin {
+    pub fn enter() -> Self {
+        Self { _guard: sys::RawStdin::enter() }
+    }
+}
+
 /// Kills the process group led by `pid` (started with [`own_group`]); on Windows the process
 /// tree under `pid`.
 pub fn kill_group(pid: u32) {

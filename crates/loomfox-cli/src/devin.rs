@@ -2,8 +2,9 @@
 //! Devin's cloud and follows it in the tab ([`loomfox_agents::devin_cloud`]).
 
 use std::collections::HashSet;
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -121,12 +122,16 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     // From here Stop (the tab closing, Ctrl-C) puts Devin's session to sleep rather than leaving it running.
     loomfox_core::platform::catch_stop();
     let started = client.create(&prompt, Some(&title))?;
+    // Noncanonical stdin so long pasted answers from the task page aren't truncated at MAX_CANON.
+    let raw_stdin = Arc::new(Mutex::new(Some(loomfox_core::platform::RawStdin::enter())));
     // Held while a message is sent or a finished run is reported, so Stop doesn't archive under
     // a message (which would wake the session) or exit halfway through the report.
     let busy = Arc::new(Mutex::new(()));
+    let finishing = Arc::new(AtomicBool::new(false));
     // Watched on its own thread, so a slow poll doesn't hold Stop past the host's kill.
     {
-        let (client, started, busy) = (client.clone(), started.clone(), busy.clone());
+        let (client, started, busy, finishing, raw_stdin) =
+            (client.clone(), started.clone(), busy.clone(), finishing.clone(), raw_stdin.clone());
         std::thread::spawn(move || loop {
             if loomfox_core::platform::stop_requested() {
                 // Not past the host's kill, though.
@@ -138,7 +143,7 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
                         Err(_) => std::thread::sleep(Duration::from_millis(20)),
                     }
                 };
-                stop(&client, &started, held);
+                stop(&client, &started, held, &busy, &finishing, &raw_stdin);
             }
             std::thread::sleep(Duration::from_millis(50));
         });
@@ -152,13 +157,36 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     record(SessionStatus::Working, &format!("Devin is starting: {}", started.url));
 
     let (lines, typed) = mpsc::channel::<String>();
+    let echo_tty = std::io::stdin().is_terminal();
     std::thread::spawn(move || {
         let mut typed = devin_cloud::Typed::default();
-        for line in std::io::stdin().lock().lines().map_while(std::io::Result::ok) {
-            if let Some(message) = typed.line(&line)
-                && lines.send(message).is_err()
-            {
-                return;
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 4096];
+        let mut echo = Vec::new();
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) => {
+                    if let Some(message) = typed.finish() {
+                        let _ = lines.send(message);
+                    }
+                    return;
+                },
+                Ok(n) => {
+                    echo.clear();
+                    let ready = typed.push_with_echo(&buf[..n], echo_tty.then_some(&mut echo));
+                    if echo_tty && !echo.is_empty() {
+                        let mut stdout = std::io::stdout().lock();
+                        let _ = stdout.write_all(&echo);
+                        let _ = stdout.flush();
+                    }
+                    for message in ready {
+                        if lines.send(message).is_err() {
+                            return;
+                        }
+                    }
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return,
             }
         }
     });
@@ -179,7 +207,14 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
                         if loomfox_core::platform::stop_requested() {
                             break;
                         }
+                        let is_finished = matches!(event, Event::Finished);
+                        if is_finished {
+                            finishing.store(true, Ordering::SeqCst);
+                        }
                         show(global, &watch, &remote, &sent, event);
+                        if is_finished {
+                            finishing.store(false, Ordering::SeqCst);
+                        }
                     }
                     if remote.is_over() {
                         let ended = format!("Devin's session ended: {}", remote.url);
@@ -219,7 +254,15 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
 }
 
 /// Stop: Devin's session goes to sleep (a message wakes it), and this program ends.
-fn stop(client: &Client<Curl>, remote: &devin_cloud::Remote, _busy: Option<std::sync::MutexGuard<()>>) -> ! {
+/// Never exits while `finish_run` is handing off a workflow step on the main thread.
+fn stop(
+    client: &Client<Curl>,
+    remote: &devin_cloud::Remote,
+    held: Option<std::sync::MutexGuard<'_, ()>>,
+    busy: &Mutex<()>,
+    finishing: &AtomicBool,
+    raw_stdin: &Mutex<Option<loomfox_core::platform::RawStdin>>,
+) -> ! {
     let said = match client.archive(&remote.id) {
         Ok(()) => format!("Stopped. Devin's session is asleep; a message wakes it: {}", remote.url),
         Err(error) => format!("Stopped, but Devin's session may still be running ({error}): {}", remote.url),
@@ -227,6 +270,14 @@ fn stop(client: &Client<Curl>, remote: &devin_cloud::Remote, _busy: Option<std::
     record(SessionStatus::Idle, &said);
     // The terminal may be gone.
     let _ = writeln!(std::io::stdout(), "{said}");
+    // If `finish_run` was still holding `busy` when we timed out, wait for its hand-off to finish
+    // before exiting the process.
+    if held.is_none() && finishing.load(Ordering::SeqCst) {
+        let _done = busy.lock();
+    }
+    if let Ok(mut guard) = raw_stdin.lock() {
+        drop(guard.take());
+    }
     loomfox_core::platform::stop_done();
     std::process::exit(0)
 }

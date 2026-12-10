@@ -41,6 +41,43 @@ pub fn catch_stop() {
     unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_stop), 1) };
 }
 
+pub struct RawStdin(Option<(windows_sys::Win32::Foundation::HANDLE, u32)>);
+
+// SAFETY: a console standard-input handle may be restored from any thread.
+unsafe impl Send for RawStdin {}
+
+impl RawStdin {
+    pub fn enter() -> Self {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        // SAFETY: STD_INPUT_HANDLE is a standard handle id; GetConsoleMode fails cleanly on pipes.
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Self(None);
+        }
+        let mut saved = 0u32;
+        if unsafe { GetConsoleMode(handle, &mut saved) } == 0 {
+            return Self(None);
+        }
+        let raw = saved & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+        if unsafe { SetConsoleMode(handle, raw) } == 0 {
+            return Self(None);
+        }
+        Self(Some((handle, saved)))
+    }
+}
+
+impl Drop for RawStdin {
+    fn drop(&mut self) {
+        if let Some((handle, saved)) = self.0.take() {
+            // SAFETY: restores the console mode captured in `enter`.
+            unsafe { windows_sys::Win32::System::Console::SetConsoleMode(handle, saved) };
+        }
+    }
+}
+
 pub fn local_offset(at: u64) -> i64 {
     use chrono::{Offset, TimeZone};
     let Ok(at) = i64::try_from(at) else { return 0 };

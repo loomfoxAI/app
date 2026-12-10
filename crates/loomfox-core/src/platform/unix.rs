@@ -25,6 +25,36 @@ pub fn catch_stop() {
     }
 }
 
+pub struct RawStdin(Option<libc::termios>);
+
+impl RawStdin {
+    pub fn enter() -> Self {
+        // SAFETY: tcgetattr writes into `saved` for stdin; fails cleanly when stdin isn't a tty.
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut saved) } != 0 {
+            return Self(None);
+        }
+        let mut raw = saved;
+        raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        // SAFETY: `raw` was initialised from `saved` for stdin.
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            return Self(None);
+        }
+        Self(Some(saved))
+    }
+}
+
+impl Drop for RawStdin {
+    fn drop(&mut self) {
+        if let Some(saved) = self.0.take() {
+            // SAFETY: restores the termios captured from stdin in `enter`.
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) };
+        }
+    }
+}
+
 pub fn local_offset(at: u64) -> i64 {
     let Ok(time) = libc::time_t::try_from(at) else { return 0 };
     // SAFETY: localtime_r writes only into `tm`, which lives on this stack frame.

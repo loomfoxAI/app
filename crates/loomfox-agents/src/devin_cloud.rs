@@ -330,36 +330,129 @@ pub fn github_pr(url: &str) -> Option<(String, u32)> {
 
 /// The prompt a cloud session gets: the repository and branch it is about, first (a cloud
 /// session clones from GitHub, so it sees what is pushed there), then the task.
-/// Turns typed lines into messages: a bracketed paste (how the task page types an answer) is
-/// one message, its lines kept together and its markers dropped.
+/// Turns a byte stream from standard input into messages: a bracketed paste (`\x1b[200~` …
+/// `\x1b[201~`, how the task page types an answer) stays one message across lines and across
+/// arbitrarily long single-line payloads; outside a paste, Return finishes the message and
+/// Backspace edits the current line.
 #[derive(Default)]
 pub struct Typed {
-    pasting: Option<Vec<String>>,
+    pending: Vec<u8>,
+    current: String,
+    pasting: bool,
+    skip_lf: bool,
 }
 
 impl Typed {
-    const START: &str = "\x1b[200~";
-    const END: &str = "\x1b[201~";
+    const START: &'static [u8] = b"\x1b[200~";
+    const END: &'static [u8] = b"\x1b[201~";
 
-    /// The message `line` completes, if any.
-    pub fn line(&mut self, line: &str) -> Option<String> {
-        let mut line = line.to_string();
-        if let Some(at) = line.find(Self::START) {
-            line.replace_range(at..at + Self::START.len(), "");
-            self.pasting.get_or_insert_with(Vec::new);
+    /// Feeds raw bytes and returns any completed messages.
+    pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
+        self.push_with_echo(bytes, None)
+    }
+
+    /// Feeds raw bytes, optionally appending terminal echo bytes (without paste markers).
+    pub fn push_with_echo(&mut self, bytes: &[u8], mut echo: Option<&mut Vec<u8>>) -> Vec<String> {
+        self.pending.extend_from_slice(bytes);
+        let mut done = Vec::new();
+        while !self.pending.is_empty() {
+            if self.pending.starts_with(Self::START) {
+                self.pending.drain(..Self::START.len());
+                self.pasting = true;
+                self.skip_lf = false;
+                continue;
+            }
+            if self.pending.starts_with(Self::END) {
+                self.pending.drain(..Self::END.len());
+                self.pasting = false;
+                self.skip_lf = false;
+                continue;
+            }
+            if Self::START.starts_with(&self.pending) || Self::END.starts_with(&self.pending) {
+                break;
+            }
+            let b = self.pending[0];
+            if b == b'\n' && self.skip_lf {
+                self.pending.drain(..1);
+                self.skip_lf = false;
+                continue;
+            }
+            self.skip_lf = false;
+            match b {
+                b'\r' | b'\n' => {
+                    self.pending.drain(..1);
+                    self.skip_lf = b == b'\r';
+                    if let Some(out) = echo.as_deref_mut() {
+                        out.extend_from_slice(b"\r\n");
+                    }
+                    if self.pasting {
+                        self.current.push('\n');
+                    } else {
+                        done.push(std::mem::take(&mut self.current));
+                    }
+                },
+                0x7f | 0x08 if !self.pasting => {
+                    self.pending.drain(..1);
+                    if self.current.pop().is_some()
+                        && let Some(out) = echo.as_deref_mut()
+                    {
+                        out.extend_from_slice(b"\x08 \x08");
+                    }
+                },
+                0x1b => {
+                    self.pending.drain(..1);
+                },
+                0..=0x1f if b != b'\t' => {
+                    self.pending.drain(..1);
+                },
+                _ => {
+                    let take = match std::str::from_utf8(&self.pending) {
+                        Ok(text) => Self::plain_prefix(text),
+                        Err(error) if error.valid_up_to() > 0 => {
+                            let valid = std::str::from_utf8(&self.pending[..error.valid_up_to()]).unwrap_or_default();
+                            Self::plain_prefix(valid)
+                        },
+                        Err(error) => match error.error_len() {
+                            None => break,
+                            Some(bad) => {
+                                self.pending.drain(..bad);
+                                self.current.push('\u{FFFD}');
+                                continue;
+                            },
+                        },
+                    };
+                    if take == 0 {
+                        self.pending.drain(..1);
+                        continue;
+                    }
+                    if let Ok(chunk) = std::str::from_utf8(&self.pending[..take]) {
+                        self.current.push_str(chunk);
+                        if let Some(out) = echo.as_deref_mut() {
+                            out.extend_from_slice(chunk.as_bytes());
+                        }
+                    }
+                    self.pending.drain(..take);
+                },
+            }
         }
-        let Some(lines) = self.pasting.as_mut() else { return Some(line) };
-        match line.find(Self::END) {
-            Some(at) => {
-                line.replace_range(at..at + Self::END.len(), "");
-                lines.push(line);
-                self.pasting.take().map(|lines| lines.join("\n"))
-            },
-            None => {
-                lines.push(line);
-                None
-            },
+        done
+    }
+
+    /// Any unfinished text when input closes.
+    pub fn finish(&mut self) -> Option<String> {
+        if !self.pending.is_empty() {
+            let tail = String::from_utf8_lossy(&self.pending).into_owned();
+            self.pending.clear();
+            self.current.push_str(&tail);
         }
+        (!self.current.is_empty()).then(|| std::mem::take(&mut self.current))
+    }
+
+    /// Bytes at the front of `text` that need no special handling.
+    fn plain_prefix(text: &str) -> usize {
+        text.bytes()
+            .position(|b| matches!(b, b'\r' | b'\n' | 0x1b | 0x7f | 0x08) || (b < 0x20 && b != b'\t'))
+            .unwrap_or(text.len())
     }
 }
 
@@ -380,10 +473,24 @@ mod tests {
     #[test]
     fn a_pasted_answer_is_one_message_without_its_markers() {
         let mut typed = Typed::default();
-        assert_eq!(typed.line("plain"), Some("plain".into()));
-        assert_eq!(typed.line("\x1b[200~first"), None);
-        assert_eq!(typed.line("second\x1b[201~"), Some("first\nsecond".into()));
-        assert_eq!(typed.line("\x1b[200~one line\x1b[201~"), Some("one line".into()));
+        assert_eq!(typed.push(b"plain\r"), vec!["plain"]);
+        assert_eq!(typed.push(b"\x1b[200~first\nsecond\x1b[201~\r"), vec!["first\nsecond"]);
+        assert_eq!(typed.push(b"\x1b[200~one line\x1b[201~\r\n"), vec!["one line"]);
+        // A long single-line paste split across chunks, followed by a plain message.
+        let long = "x".repeat(8192);
+        let mut payload = b"\x1b[200~".to_vec();
+        payload.extend_from_slice(long.as_bytes());
+        payload.extend_from_slice(b"\x1b[201~\rPlease continue\r");
+        let mut got = Vec::new();
+        for chunk in payload.chunks(512) {
+            got.extend(typed.push(chunk));
+        }
+        assert_eq!(got, vec![long, "Please continue".into()]);
+        // Backspace edits outside a paste, and split markers/UTF-8 reassemble.
+        assert_eq!(typed.push(b"helx\x7flo\n"), vec!["hello"]);
+        assert!(typed.push(b"\x1b[20").is_empty());
+        assert!(typed.push(b"0~a\xed\x95").is_empty());
+        assert_eq!(typed.push(b"\x9c\x1b[201~\r"), vec!["a한"]);
     }
 
     /// Answers each request with the next reply, and keeps what was asked.
