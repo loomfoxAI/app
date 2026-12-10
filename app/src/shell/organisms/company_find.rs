@@ -12,6 +12,7 @@ use loomfox_core::task_state::{self, TaskState, Tone};
 
 use crate::data::CompanyView;
 use crate::shell::pages::onboarding::probed;
+use crate::shell::pages::task_page::TaskTab;
 use crate::shell::templates::companies::Page;
 use crate::shell::{CODE_MODE, COMPANIES_MODE, Shell, tone_color};
 use crate::tokens::brand;
@@ -347,6 +348,7 @@ impl Shell {
             Target::Task { project, key } | Target::File { project, key, .. } => {
                 self.close_company_find(cx);
                 self.open_task_page(project, key, window, cx);
+                self.tp.tab = TaskTab::Chat;
                 self.refocus = false;
                 let handle = self.tp.reply.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
