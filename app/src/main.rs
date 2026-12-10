@@ -608,6 +608,7 @@ mod screenshot {
     ///   so other checks never read the user's shell); `=settings` also opens Settings › Setup,
     ///   and `=0` to `=6` the setup flow at that step. Setup writes only into a home of the
     ///   check's own (`HOME` = `LOOMFOX_SKILLS_HOME`, with `LOOMFOX_BIN_DIR` inside).
+    /// - `LOOMFOX_SCREENSHOT_NEW_GLOBE=name` opens New globe with `name` typed.
     /// - `LOOMFOX_SCREENSHOT_SKILLS=fox` opens that fox's Skills & memories sheet.
     /// - `LOOMFOX_SCREENSHOT_OPEN=path` opens a file as the Files panel does.
     /// - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind, as the + menu does.
@@ -799,6 +800,9 @@ mod screenshot {
                     let _ = window.update(cx, |shell, window, cx| shell.show_setup(step, window, cx));
                 },
                 _ => {},
+            }
+            if let Some(name) = env("LOOMFOX_SCREENSHOT_NEW_GLOBE") {
+                let _ = window.update(cx, |shell, window, cx| shell.show_new_globe(&name, window, cx));
             }
             if let Some(fox) = env("LOOMFOX_SCREENSHOT_SKILLS") {
                 let _ = window.update(cx, |shell, window, cx| shell.show_skills_sheet(&fox, window, cx));
