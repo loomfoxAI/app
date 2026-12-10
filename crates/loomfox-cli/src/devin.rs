@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use loomfox_agents::SessionStatus;
@@ -116,12 +116,24 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     // From here Stop (the tab closing, Ctrl-C) puts Devin's session to sleep rather than leaving it running.
     loomfox_core::platform::catch_stop();
     let started = client.create(&prompt, Some(&title))?;
+    // Held while a message is sent or a finished run is reported, so Stop doesn't archive under
+    // a message (which would wake the session) or exit halfway through the report.
+    let busy = Arc::new(Mutex::new(()));
     // Watched on its own thread, so a slow poll doesn't hold Stop past the host's kill.
     {
-        let (client, started) = (client.clone(), started.clone());
+        let (client, started, busy) = (client.clone(), started.clone(), busy.clone());
         std::thread::spawn(move || loop {
             if loomfox_core::platform::stop_requested() {
-                stop(&client, &started);
+                // Not past the host's kill, though.
+                let until = Instant::now() + Duration::from_millis(1500);
+                let held = loop {
+                    match busy.try_lock() {
+                        Ok(held) => break Some(held),
+                        Err(_) if Instant::now() >= until => break None,
+                        Err(_) => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                };
+                stop(&client, &started, held);
             }
             std::thread::sleep(Duration::from_millis(50));
         });
@@ -158,6 +170,10 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
                 Ok((messages, remote)) => {
                     unreachable = false;
                     for event in watch.update(&remote, &messages) {
+                        let _held = busy.lock();
+                        if loomfox_core::platform::stop_requested() {
+                            break;
+                        }
                         show(global, &watch, &remote, &sent, event);
                     }
                     if remote.is_over() {
@@ -177,13 +193,19 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
             continue;
         }
         match typed.recv_timeout(Duration::from_secs(1)) {
-            Ok(line) if !line.trim().is_empty() => match client.send(&started.id, line.trim()) {
-                Ok(()) => {
-                    sent.insert(line.trim().to_string());
-                    println!("Sent.");
-                    next = Instant::now() + Duration::from_secs(3);
-                },
-                Err(error) => println!("Not sent: {error}"),
+            Ok(line) if !line.trim().is_empty() => {
+                let _held = busy.lock();
+                if loomfox_core::platform::stop_requested() {
+                    continue;
+                }
+                match client.send(&started.id, line.trim()) {
+                    Ok(()) => {
+                        sent.insert(line.trim().to_string());
+                        println!("Sent.");
+                        next = Instant::now() + Duration::from_secs(3);
+                    },
+                    Err(error) => println!("Not sent: {error}"),
+                }
             },
             Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {},
             Err(mpsc::RecvTimeoutError::Disconnected) => input = false,
@@ -192,7 +214,7 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
 }
 
 /// Stop: Devin's session goes to sleep (a message wakes it), and this program ends.
-fn stop(client: &Client<Curl>, remote: &devin_cloud::Remote) -> ! {
+fn stop(client: &Client<Curl>, remote: &devin_cloud::Remote, _busy: Option<std::sync::MutexGuard<()>>) -> ! {
     let said = match client.archive(&remote.id) {
         Ok(()) => format!("Stopped. Devin's session is asleep; a message wakes it: {}", remote.url),
         Err(error) => format!("Stopped, but Devin's session may still be running ({error}): {}", remote.url),

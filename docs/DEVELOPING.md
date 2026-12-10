@@ -614,7 +614,10 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
 - **Stop:** closing the tab (SIGHUP), SIGTERM or Ctrl-C archives the session
   (`POST …/sessions/{id}/archive`): Devin stops working and nothing is lost, and a message wakes
   it. Stop is watched on its own thread, so a slow poll doesn't delay it, and each `curl` runs in
-  a process group of its own, so the call finishes after the host's 2-second kill. Pause stays
+  a process group of its own, so the call finishes after the host's 2-second kill. Stop waits
+  (up to 1.5 seconds) for a message being sent or a finished run being reported, so it doesn't
+  archive under a message (which would wake the session) or exit halfway through the report.
+  Pause stays
   local: SIGSTOP can't be caught, so the session keeps working while the tab is paused. Closing
   a paused tab still archives it: the host follows SIGHUP with SIGCONT, as a shell does.
 - **Status:** `running` is Working; `waiting_for_user` and `waiting_for_approval` are Needs You,
