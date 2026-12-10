@@ -353,7 +353,7 @@ pub fn items(menus: &[Menu]) -> Vec<(String, Box<dyn Action>)> {
 
 /// Shortcuts that aren't on a menu: (what, keystroke).
 pub const ELSEWHERE: [(&str, &str); 2] =
-    [("Start the last agent again", "alt-cmd-t"), ("Save (in a Markdown file)", "cmd-s")];
+    [("Start the last runtime again", "alt-cmd-t"), ("Save (in a Markdown file)", "cmd-s")];
 
 /// What a keystroke looks like in a menu: "shift-cmd-n" → "⇧⌘N".
 pub fn shortcut_text(keystroke: &str) -> String {

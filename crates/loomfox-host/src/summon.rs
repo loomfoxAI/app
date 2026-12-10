@@ -206,7 +206,7 @@ pub fn step(
         if let Some(why) = refusal(company, worker) {
             return Err(why);
         }
-        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up in Settings › Agents."))?;
+        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s runtime isn't set up in Settings › Runtimes."))?;
         let home = company.projects().into_iter().find(|candidate| candidate.id == *project && !candidate.removed).ok_or_else(|| format!("There is no project {project}."))?;
         let found = loomfox_core::orchestrate::find_task(&home, &[], task)?;
         let found = if found.started() && found.status == loomfox_core::task::TaskStatus::Doing { found } else { loomfox_core::task::start(&home, &found)? };
@@ -266,7 +266,7 @@ pub fn answer(
             return Err(why);
         }
         project_for(company, channel)?;
-        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s agent isn't set up"))?;
+        let spec = agent_for(globe, company, worker).ok_or_else(|| format!("{worker}'s runtime isn't set up"))?;
         wake(&host()?, company, channel, post, worker, spec)
     })();
     match started {

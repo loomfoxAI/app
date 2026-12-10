@@ -469,7 +469,7 @@ pub fn dry_run_args(agent: &str, company: &Path) -> Result<Vec<String>, String> 
         if error == crate::notes_skill::CODEX_LATER {
             DRY_RUN_CODEX.to_string()
         } else if error.starts_with("Skills run with Claude Code") {
-            "Dry runs use Claude Code. Install it in Settings › Agents.".to_string()
+            "Dry runs use Claude Code. Install it in Settings › Runtimes.".to_string()
         } else {
             error
         }

@@ -769,7 +769,7 @@ impl Shell {
             .as_ref()
             .map(|(_, name)| name.clone())
             .or_else(|| task.agent.as_ref().map(|id| self.agent_label(id)))
-            .unwrap_or_else(|| "no agent".into());
+            .unwrap_or_else(|| "no runtime".into());
         let line = if row.exists { format!("{agent_name} · {}", status.label()) } else { agent_name };
         let git = git_line(self, row);
         let path = row.path.clone();
@@ -1322,7 +1322,7 @@ impl Shell {
             Plan::Nothing => return None,
             Plan::Untrusted => {
                 return Some(
-                    "Setup didn't run. Trust this project to run its setup: Settings, the project, Agent folder trust."
+                    "Setup didn't run. Trust this project to run its setup: Settings, the project, Runtime folder trust."
                         .into(),
                 );
             },

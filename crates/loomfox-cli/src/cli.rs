@@ -74,7 +74,7 @@ pub enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// The Loomfox skill for coding agents.
+    /// The Loomfox skill for runtimes.
     Skills {
         #[command(subcommand)]
         command: SkillsCommand,
@@ -452,7 +452,7 @@ pub enum TaskCommand {
         /// with `task assign`.
         #[arg(long = "worker", alias = "fox", value_name = "WORKER")]
         fox: Option<String>,
-        /// With --start: also start this agent on it now (a catalog id, e.g. claude), as
+        /// With --start: also start this runtime on it now (a catalog id, e.g. claude), as
         /// `task start --agent` does.
         #[arg(long)]
         agent: Option<String>,
@@ -481,7 +481,7 @@ pub enum TaskCommand {
         task: String,
         #[arg(long)]
         project: Option<String>,
-        /// Start this agent on it (a catalog id, e.g. claude or codex).
+        /// Start this runtime on it (a catalog id, e.g. claude or codex).
         #[arg(long)]
         agent: Option<String>,
         /// The first prompt. Default: the task's title and description.
@@ -587,16 +587,16 @@ pub enum UntilArg {
 
 #[derive(Subcommand, Debug)]
 pub enum AgentCommand {
-    /// Agents found on this Mac.
+    /// Runtimes found on this Mac.
     Installed,
-    /// Start an agent in a task's folder (or a project's) as a session the app shows as a tab.
+    /// Start a runtime in a task's folder (or a project's) as a session the app shows as a tab.
     Launch {
         /// The task to work on; its folder is made if it has none yet.
         #[arg(long)]
         task: Option<String>,
         #[arg(long)]
         project: String,
-        /// A catalog id. Default: the task's agent, else the worker's own, else claude.
+        /// A catalog id. Default: the task's runtime, else the worker's own, else claude.
         #[arg(long)]
         agent: Option<String>,
         /// Run as this worker (an id). Default: the task's worker.
@@ -649,10 +649,10 @@ pub enum AgentCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum SkillsCommand {
-    /// Install (or update) the Loomfox skills, loomfox-cli and loomfox-orchestration, for agents:
+    /// Install (or update) the Loomfox skills, loomfox-cli and loomfox-orchestration, for runtimes:
     /// ~/.claude/skills/{loomfox-cli,loomfox-orchestration} for Claude Code,
-    /// ~/.agents/skills/{loomfox-cli,loomfox-orchestration} for Codex and other agents, and Cursor's, Droid's, Grok's
-    /// and Kiro's own folders. Without --agent, for each agent found on the PATH (Claude Code
+    /// ~/.agents/skills/{loomfox-cli,loomfox-orchestration} for Codex and other runtimes, and Cursor's, Droid's, Grok's
+    /// and Kiro's own folders. Without --agent, for each runtime found on the PATH (Claude Code
     /// when none is). An edited copy is left alone unless --force.
     Install {
         /// claude, codex, cursor, droid, grok, kiro or all.

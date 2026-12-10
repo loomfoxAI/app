@@ -869,7 +869,7 @@ impl Shell {
             if installed.iter().any(|spec| spec.id == "codex") {
                 self.ch.notice = Some(format!("{}.", loomfox_core::notes_skill::CODEX_LATER));
             } else {
-                self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code; install it in Settings › Agents".into()));
+                self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code; install it in Settings › Runtimes".into()));
             }
             cx.notify();
             return;
@@ -1500,7 +1500,7 @@ impl Shell {
                             this.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("No skill by that name"))
                         })
                         .children(rows)
-                        .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your agent"))),
+                        .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your runtime"))),
                 )
             });
         let id: &'static str = if in_thread { "ch-thread-send" } else { "ch-send" };

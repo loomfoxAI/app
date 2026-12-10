@@ -164,8 +164,8 @@ impl Shell {
         let section = self.settings_section();
         let page = match section {
             SettingsSection::Agents => self.page_frame(
-                "Agents",
-                Some(format!("Agents the + menu can start. Saved in {}.", self.agents_file())),
+                "Runtimes",
+                Some(format!("Runtimes the + menu can start. Saved in {}.", self.agents_file())),
                 self.agents_page(theme, cx),
                 theme,
             ),
@@ -303,14 +303,14 @@ impl Shell {
                 .child(text.to_uppercase())
         };
         let mut loomfox = Vec::new();
-        if shown(&["agents", "claude", "codex", "command", "custom agent"]) {
+        if shown(&["runtimes", "agents", "claude", "codex", "command", "custom runtime", "custom agent"]) {
             loomfox.push(probed(
                 "settings-tab-0",
                 nav_row(
                     "settings-tab-0".into(),
                     section == SettingsSection::Agents,
                     icon(SETTINGS).size(px(16.0)).text_color(theme.muted_foreground).into_any_element(),
-                    "Agents".into(),
+                    "Runtimes".into(),
                     None,
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -879,7 +879,7 @@ impl Shell {
                 .w_full()
                 .max_w(px(360.0))
                 .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ps-trust-", &bounds))
-                .children([("Trust repository", true), ("Let agents ask", false)].into_iter().map(|(name, value)| {
+                .children([("Trust repository", true), ("Let runtimes ask", false)].into_iter().map(|(name, value)| {
                     let on = trusted == value;
                     div()
                         .id(SharedString::from(format!("ps-trust-{value}")))
@@ -1031,9 +1031,9 @@ impl Shell {
             }))
             .child(section("Identity", Some("How this project looks in the sidebar and in tabs."), identity))
             .child(section(
-                "Agent folder trust",
+                "Runtime folder trust",
                 Some(
-                    "Whether agents Loomfox starts in this project's worktrees skip their \"Do you trust this \
+                    "Whether runtimes Loomfox starts in this project's worktrees skip their \"Do you trust this \
                      folder?\" question, and whether tasks run the repository's own git hooks and filters.",
                 ),
                 trust,

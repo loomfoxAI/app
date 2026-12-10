@@ -84,7 +84,7 @@ pub const TARGETS: [Target; 6] = [
     target("claude", "Claude Code", ".claude/skills", &["claude", "claude-teams"], None),
     target(
         "codex",
-        "Codex and other agents",
+        "Codex and other runtimes",
         ".agents/skills",
         &["codex", "opencode", "amp", "qwen", "goose", "copilot", "crush"],
         None,

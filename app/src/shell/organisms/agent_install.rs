@@ -463,7 +463,7 @@ impl Shell {
                     ));
             return dialog
                 .title(format!("Install {}?", spec.name))
-                .description("From the agent's own install instructions.")
+                .description("From the runtime's own install instructions.")
                 .child(
                     div()
                         .w_full()

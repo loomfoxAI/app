@@ -273,7 +273,7 @@ impl Shell {
                             "Nothing new: those skills are already up to date.".to_string()
                         } else {
                             format!(
-                                "Installed {} for your agents and Loomfox. They're ticked below: add them to the worker.",
+                                "Installed {} for your runtimes and Loomfox. They're ticked below: add them to the worker.",
                                 report.added.join(", ")
                             )
                         };
@@ -395,7 +395,7 @@ impl Shell {
             .description(if sheet.adding {
                 "Link a skill to follow its updates, or copy it to change it on its own."
             } else if sheet.fox.is_empty() {
-                "What the company and the globe hand down to every worker. Agents in your own shell get \
+                "What the company and the globe hand down to every worker. Runtimes in your own shell get \
                  your library through ~/.agents/skills."
             } else {
                 "What this worker knows: its own, plus what the company and the globe hand down."
@@ -706,7 +706,7 @@ impl Shell {
                 )
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
                     "Runs the skills CLI (npx skills add -g), as skills.sh does: every skill in the source goes \
-                     into ~/.agents/skills for the agents you use, and into ~/.loomfox/skills. Importing again \
+                     into ~/.agents/skills for the runtimes you use, and into ~/.loomfox/skills. Importing again \
                      updates them, and workers that link to them see the update.",
                 ))
                 .into_any_element(),

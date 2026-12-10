@@ -58,7 +58,7 @@ pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, Str
     match agent {
         "claude" | "claude-teams" => {},
         "codex" => return Err(CODEX_LATER.into()),
-        _ => return Err("Skills run with Claude Code. Install it in Settings › Agents.".into()),
+        _ => return Err("Skills run with Claude Code. Install it in Settings › Runtimes.".into()),
     }
     let company = company.to_str().filter(|path| path.starts_with('/')).ok_or("The company's folder has no usable path.")?;
     let mut args: Vec<String> =

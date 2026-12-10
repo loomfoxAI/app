@@ -441,7 +441,7 @@ impl Shell {
         page_scroll(
             "workers-scroll",
             div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Workers")).child(if rows.is_empty() {
-                self.hire_line("workers", "No workers yet", "Hire a worker to take tasks with the agent you choose. It reports to you.", theme, cx)
+                self.hire_line("workers", "No workers yet", "Hire a worker to take tasks with the runtime you choose. It reports to you.", theme, cx)
             } else {
                 // A worker just hired comes in; the rest stay.
                 crate::shell::templates::companies::motion_card(&format!("workers-{}", company.path.display()), rows, theme, cx)
@@ -702,7 +702,7 @@ impl Shell {
         let line = if budget.over() {
             format!(
                 "At its limit: {}.",
-                if budget.hard_stop { "its agent sessions are paused" } else { "it keeps working (no hard stop)" }
+                if budget.hard_stop { "its sessions are paused" } else { "it keeps working (no hard stop)" }
             )
         } else if budget.warns() {
             format!("Past its {}% alert.", budget.soft_pct)
@@ -737,7 +737,7 @@ impl Shell {
                     .child(field("Soft alert", format!("{}%", budget.soft_pct), theme))
                     .child(field(
                         "At the limit",
-                        if budget.hard_stop { "pause its agents" } else { "keep working" },
+                        if budget.hard_stop { "pause its sessions" } else { "keep working" },
                         theme,
                     )),
             )
@@ -824,7 +824,7 @@ impl Shell {
                     card(rows, theme)
                 })
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "API-equivalent dollars, from the workers' agent transcripts. Plan usage (your Claude or Codex \
+                    "API-equivalent dollars, from the workers' session transcripts. Plan usage (your Claude or Codex \
                      subscription) is separate.",
                 )),
         )

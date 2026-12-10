@@ -660,7 +660,7 @@ fn task_line(here: &Here, task: &Task) -> String {
         text.push_str(&format!("Worker: {}\n", here.fox_name(fox)));
     }
     if let Some(agent) = &task.agent {
-        text.push_str(&format!("Agent: {agent}\n"));
+        text.push_str(&format!("Runtime: {agent}\n"));
     }
     if let Some(branch) = &task.branch {
         text.push_str(&format!("Branch: {branch} (from {})\n", task.base.as_deref().unwrap_or("main")));
@@ -733,7 +733,7 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             if let Some(agent) = &agent
                 && !here.agents().iter().any(|spec| &spec.id == agent)
             {
-                return Err(format!("No agent \"{agent}\"; see `loomfox agent installed`.").into());
+                return Err(format!("No runtime \"{agent}\"; see `loomfox agent installed`.").into());
             }
             if let Some(goal) = goal
                 && !loomfox_core::goal::list(&here.company.path).iter().any(|item| item.n == goal)

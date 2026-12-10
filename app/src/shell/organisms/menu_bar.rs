@@ -688,7 +688,7 @@ impl Shell {
             .unwrap_or_default();
         let text = if pause {
             format!(
-                "{} stop where they are: their agent sessions pause and they can't be started until you resume \
+                "{} stop where they are: their sessions pause and they can't be started until you resume \
                  them.",
                 crate::shell::templates::companies::and_list(&names)
             )

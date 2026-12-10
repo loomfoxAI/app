@@ -645,7 +645,7 @@ impl Shell {
                         None => div()
                             .text_size(px(12.5))
                             .text_color(theme.muted_foreground)
-                            .child("A name, a role and the agent it works with")
+                            .child("A name, a role and the runtime it runs on")
                             .into_any_element(),
                     }),
             )
@@ -878,7 +878,7 @@ impl Shell {
             .or_else(|| self.agents.default_agent())
             .or_else(|| installed.first().cloned());
         let Some(spec) = spec else {
-            return refuse(self, "Install an agent first: Claude Code is the one to start with.".into(), cx);
+            return refuse(self, "Install a runtime first: Claude Code is the one to start with.".into(), cx);
         };
         let project = loomfox_core::Project::open(project.path.clone());
         let new =

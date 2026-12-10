@@ -47,7 +47,7 @@ pub(in crate::shell) const STEPS: [&str; 9] = [
     "Your name",
     "Your company",
     "Your path",
-    "Agents",
+    "Runtimes",
     "Your CEO",
     "Skills and memory",
     "Command line",
@@ -2101,9 +2101,9 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_2()
-            .child(title_line("Connect your AI agents"))
+            .child(title_line("Connect your runtimes"))
             .child(div().text_color(theme.muted_foreground).child(
-                "Connecting teaches an agent the Loomfox skills (loomfox-cli and loomfox-orchestration), so it can take tasks from your workers and report back.",
+                "Connecting teaches a runtime the Loomfox skills (loomfox-cli and loomfox-orchestration), so it can take tasks from your workers and report back.",
             ));
         let Some(status) = &self.onboarding.status else {
             return div().flex().flex_col().gap_5().child(head).child(checking(theme)).into_any_element();
@@ -2170,7 +2170,7 @@ impl Shell {
                     cx.notify();
                 }))
                 .child(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(14.0)).text_color(theme.muted_foreground))
-                .child(div().font_weight(FontWeight::MEDIUM).child("More agents"))
+                .child(div().font_weight(FontWeight::MEDIUM).child("More runtimes"))
                 .child(div().text_color(theme.muted_foreground).child(line))
         });
         div()
@@ -2881,7 +2881,7 @@ impl Shell {
         let done = done.count();
         let summary = (!playing && done > 0 && !needs_install).then(|| {
             let skills = agent_skill::SKILLS.len();
-            let text = format!("{skills} skills installed for {done} {}.", if done == 1 { "agent" } else { "agents" });
+            let text = format!("{skills} skills installed for {done} {}.", if done == 1 { "runtime" } else { "runtimes" });
             let line = div().text_sm().text_color(theme.muted_foreground).child(text);
             let line = match run {
                 Some(run) => line
@@ -3406,7 +3406,7 @@ impl Shell {
                 theme,
             ),
             check_row(
-                "Agents",
+                "Runtimes",
                 !agents.is_empty(),
                 if agents.is_empty() { "None found on your PATH".into() } else { agents.join(", ") },
                 Some(open("settings-setup-agents", "Review", AGENTS, cx)),

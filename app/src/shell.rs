@@ -232,7 +232,7 @@ impl Shell {
                 }
             },
         });
-        let search = cx.new(|cx| TextInput::new(cx).placeholder("Search open tabs, files, agents…"));
+        let search = cx.new(|cx| TextInput::new(cx).placeholder("Search open tabs, files, runtimes…"));
         let search_events = cx.subscribe(&search, |this: &mut Self, _, event: &InputEvent, cx| {
             if let InputEvent::Change(_) = event {
                 this.menu.highlight = 0;
@@ -253,7 +253,7 @@ impl Shell {
                 this.save_globe_rename(cx);
             }
         });
-        let agent_name = cx.new(|cx| TextInput::new(cx).placeholder("My agent"));
+        let agent_name = cx.new(|cx| TextInput::new(cx).placeholder("My runtime"));
         let agent_command = cx.new(|cx| TextInput::new(cx).placeholder("my-agent"));
         let agent_args = cx.new(|cx| TextInput::new(cx).placeholder("--flag"));
         let codex_model = cx.new(|cx| TextInput::new(cx).placeholder("A model your Codex account can run"));

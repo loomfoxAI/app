@@ -627,11 +627,11 @@ impl Shell {
         let limit = limit_usd(fox).unwrap_or_default();
         let raise = loomfox_core::usage::suggested_raise(limit);
         let line = if budget_stop {
-            format!("{} reached the {} monthly budget, so its agent sessions are paused.", fox.name, dollars(limit))
+            format!("{} reached the {} monthly budget, so its sessions are paused.", fox.name, dollars(limit))
         } else {
             match fox.paused_reason.as_deref() {
                 Some(reason) if !reason.is_empty() => format!("Paused: {reason}."),
-                _ => "Its agent sessions are paused.".to_string(),
+                _ => "Its sessions are paused.".to_string(),
             }
         };
         let id = fox.id.clone();
@@ -1169,7 +1169,7 @@ impl Shell {
                 }
             }))
             .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                "{name}'s agent session on “{what}” ends now. What it changed so far stays in its folder."
+                "{name}'s session on “{what}” ends now. What it changed so far stays in its folder."
             )))
             .footer(footer)
             .into_any_element()

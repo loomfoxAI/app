@@ -60,7 +60,7 @@ pub fn schema() -> Value {
             "LOOMFOX_ROOT": "The Loomfox folder (default ~/loomfox).",
             "LOOMFOX_GLOBE": "Work only in this globe: its folder under globes/ or its name. Unset, commands see every globe's companies.",
             "LOOMFOX_HOST_DIR": "The session host's folder (default ~/Library/Application Support/Loomfox).",
-            "LOOMFOX_AGENT_PATH": "Folders searched for agent commands before the login shell's PATH (for tests).",
+            "LOOMFOX_AGENT_PATH": "Folders searched for runtime commands before the login shell's PATH (for tests).",
             "LOOMFOX_TRASH_DIR": "Where `project remove --trash` moves folders (default ~/.Trash; for tests).",
             "LOOMFOX_STATE_DIR": "Where the app's own state is kept, including trusted-repos.toml from `project trust` (default ~/Library/Application Support/Loomfox).",
             "LOOMFOX_SESSION": "Set in every Loomfox session: its session file. In an agent's session, deciding approvals, trusting a project and changing reporting lines or budgets is refused, and `worker create` files a hire approval instead.",

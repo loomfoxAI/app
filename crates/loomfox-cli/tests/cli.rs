@@ -812,7 +812,7 @@ fn sessions_are_read_steered_waited_on_and_killed() {
     let error = env.fails(&["agent", "send", &session, "more"], 1);
     assert!(error.contains("has ended"), "{error}");
     assert!(env.fails(&["agent", "read", "999"], 1).contains("No session 999"));
-    assert!(env.fails(&["agent", "launch", "--project", "booking", "--agent", "gpt"], 1).contains("No agent \"gpt\""));
+    assert!(env.fails(&["agent", "launch", "--project", "booking", "--agent", "gpt"], 1).contains("No runtime \"gpt\""));
 }
 
 #[cfg(unix)]

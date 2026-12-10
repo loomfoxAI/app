@@ -198,7 +198,7 @@ impl Shell {
                         .flex_col()
                         .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Create your first task"))
                         .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            "Describe the work and start an agent on it. Tasks start as yours; give one to a worker \
+                            "Describe the work and start a runtime on it. Tasks start as yours; give one to a worker \
                              from ⋯ → Assign to.",
                         )),
                 )

@@ -199,7 +199,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Usage · all agents"))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Usage · all runtimes"))
                     .child(probed("plans-refresh", refresh)),
             )
             .child(
@@ -227,7 +227,7 @@ impl Shell {
                 .px_3()
                 .py_2()
                 .text_color(theme.muted_foreground)
-                .child("No AI agent with a plan is installed. Claude Code and Codex show their usage here.")
+                .child("No runtime with a plan is installed. Claude Code and Codex show their usage here.")
         });
         let footer = div()
             .flex()

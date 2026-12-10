@@ -1824,7 +1824,7 @@ impl Shell {
         let work = group("Work")
             .child(prop("Status", status_menu.into_any_element()))
             .child(prop("Assignee", assignee_menu.into_any_element()))
-            .child(prop("Agent", text(agent)))
+            .child(prop("Runtime", text(agent)))
             .child(prop("Goal", text(goal)))
             .child(prop("Labels", labels));
 

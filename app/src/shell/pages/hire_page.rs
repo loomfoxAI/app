@@ -132,7 +132,7 @@ fn library() -> Vec<LevelSkill> {
 /// and screenshots) only those folders are searched, so a missing stub never falls back to a
 /// real agent.
 pub(in crate::shell) fn agent_program(command: &str) -> Result<(PathBuf, String), String> {
-    let missing = || format!("{command} isn't installed. Install it in Settings › Agents, or fill the form yourself.");
+    let missing = || format!("{command} isn't installed. Install it in Settings › Runtimes, or fill the form yourself.");
     if let Some(stubs) = std::env::var("LOOMFOX_AGENT_PATH").ok().map(|path| path.trim().to_string()).filter(|path| !path.is_empty()) {
         let program = loomfox_agents::catalog::find_on_path(command, &stubs).ok_or_else(missing)?;
         return Ok((program, format!("{stubs}:/usr/bin:/bin")));
@@ -219,14 +219,14 @@ impl Shell {
             .find(|spec| Some(spec.id.as_str()) == self.new_fox.agent.as_deref() && matches!(spec.id.as_str(), "claude" | "codex"))
             .or_else(|| installed.iter().find(|spec| spec.id == "claude"))
             .or_else(|| installed.iter().find(|spec| spec.id == "codex"))
-            .ok_or("Generating needs Claude Code or Codex. Install one in Settings › Agents, or fill the form yourself.")?;
+            .ok_or("Generating needs Claude Code or Codex. Install one in Settings › Runtimes, or fill the form yourself.")?;
         Ok(Writer { who: spec.name.clone(), agent: spec.id.clone(), command: spec.command.clone(), model: String::new(), system: String::new() })
     }
 
     /// `fox` as the writer: its agent, model and instructions.
     pub(in crate::shell) fn writer_for(&self, company: &std::path::Path, fox: &crate::data::FoxView) -> Result<Writer, String> {
         let agent = if fox.agent.is_empty() { "claude".to_string() } else { fox.agent.clone() };
-        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", fox.name))?;
+        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs a runtime Loomfox doesn't know.", fox.name))?;
         Ok(Writer {
             who: fox.name.clone(),
             agent,
@@ -360,7 +360,7 @@ impl Shell {
         self.hire_ask("{who} is writing the instructions…".into(), prompt, window, cx, |this, reply, window, cx| {
             let text = reply.trim().to_string();
             if text.is_empty() {
-                this.hire.error = Some("The agent wrote nothing. Try again, or write them yourself.".into());
+                this.hire.error = Some("The runtime wrote nothing. Try again, or write them yourself.".into());
             } else {
                 this.hire.instructions.update(cx, |input, cx| input.set_text(text, window, cx));
             }
@@ -490,7 +490,7 @@ impl Shell {
                     ))
                     .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(
                         self.hire.busy.clone().unwrap_or_else(|| {
-                            "Picks a name, face, role, agent, skills, connectors and budget. You review every section before hiring.".into()
+                            "Picks a name, face, role, runtime, skills, connectors and budget. You review every section before hiring.".into()
                         }),
                     )),
             )
@@ -732,7 +732,7 @@ impl Shell {
                 cx.notify();
             }))
         };
-        section("Agent", None, theme)
+        section("Runtime", None, theme)
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(
                 div()

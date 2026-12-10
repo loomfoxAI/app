@@ -31,7 +31,7 @@ use crate::ui::textarea::Textarea;
 use crate::ui::tooltip::Tooltip;
 
 /// The worker page's sections, in order, as its jump tabs name them.
-pub(in crate::shell) const SECTIONS: [&str; 7] = ["Identity", "Agent", "Skills", "Connectors", "Memory", "Budget", "Remove"];
+pub(in crate::shell) const SECTIONS: [&str; 7] = ["Identity", "Runtime", "Skills", "Connectors", "Memory", "Budget", "Remove"];
 
 /// Models offered for an agent: `""` is the agent's own default.
 pub(in crate::shell) fn models(agent: &str) -> &'static [(&'static str, &'static str)] {
@@ -697,7 +697,7 @@ impl Shell {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.to_string();
-                    this.ws_save("the agent", cx, move |co, worker| {
+                    this.ws_save("the runtime", cx, move |co, worker| {
                         worker::set_agent(co, worker, &id)?;
                         // A model of another agent's would not start.
                         worker::set_model(co, worker, "")
@@ -770,7 +770,7 @@ impl Shell {
                 this.ws_save("how many tasks it runs at once", cx, move |co, worker| worker::set_max_tasks(co, worker, n));
             })));
         }
-        section("Agent", None, theme)
+        section("Runtime", None, theme)
             .child(
                 div()
                     .flex()
