@@ -369,7 +369,10 @@ impl Shell {
                 .gap_2()
                 .on_children_prepainted(|bounds, _, _| crate::probe::record_all("card-action-", &bounds))
                 .child(
-                    Button::new("card-approve", "Allow once")
+                    Button::new(
+                        "card-approve",
+                        if item.browser.as_ref().is_some_and(|step| step.action == "signin") { "I signed in" } else { "Allow once" },
+                    )
                         .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx))),
                 )
                 .child(

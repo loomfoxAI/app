@@ -58,3 +58,44 @@ pub fn runnable(meta: &std::fs::Metadata) -> bool {
 pub fn executable_names(command: &str) -> Vec<String> {
     vec![command.to_string()]
 }
+
+/// macOS keeps saved passwords in the login Keychain, as generic passwords.
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn secret(service: &str, account: &str) -> Result<Option<String>, String> {
+    match security_framework::passwords::get_generic_password(service, account) {
+        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| "The saved password isn't text.".into()),
+        Err(error) if error.code() == security_framework_sys::base::errSecItemNotFound => Ok(None),
+        Err(error) => Err(format!("The Keychain didn't hand over the password ({error}).")),
+    }
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn set_secret(service: &str, account: &str, secret: &str) -> Result<(), String> {
+    security_framework::passwords::set_generic_password(service, account, secret.as_bytes())
+        .map_err(|error| format!("The Keychain didn't save the password ({error})."))
+}
+
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn delete_secret(service: &str, account: &str) -> Result<(), String> {
+    match security_framework::passwords::delete_generic_password(service, account) {
+        Err(error) if error.code() != security_framework_sys::base::errSecItemNotFound => {
+            Err(format!("The Keychain didn't delete the password ({error})."))
+        },
+        _ => Ok(()),
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(test)))]
+pub fn secret(_service: &str, _account: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+#[cfg(all(not(target_os = "macos"), not(test)))]
+pub fn set_secret(_service: &str, _account: &str, _secret: &str) -> Result<(), String> {
+    Err("Saved passwords need the macOS Keychain for now.".into())
+}
+
+#[cfg(all(not(target_os = "macos"), not(test)))]
+pub fn delete_secret(_service: &str, _account: &str) -> Result<(), String> {
+    Ok(())
+}

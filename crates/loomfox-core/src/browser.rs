@@ -94,6 +94,15 @@ pub struct Browser {
     pub ask_each_password: bool,
     /// Pause and hand you the tab when a page asks for a password Loomfox doesn't have.
     pub pause_for_password: bool,
+    /// Saved sign-ins; their passwords are in the Keychain, never in `fox.toml`.
+    pub sign_ins: Vec<SignIn>,
+}
+
+/// A saved sign-in for a site: its username. The password is in the Keychain ([`password`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignIn {
+    pub host: String,
+    pub username: String,
 }
 
 impl Default for Browser {
@@ -104,6 +113,7 @@ impl Default for Browser {
             actions: ACTIONS.iter().map(|action| action.default).collect(),
             ask_each_password: false,
             pause_for_password: true,
+            sign_ins: Vec::new(),
         }
     }
 }
@@ -174,6 +184,7 @@ pub const STEPS: &[(&str, &str)] = &[
     ("send", "send"),
     ("pay", "pay"),
     ("download", "download"),
+    ("sign-in", "fill"),
 ];
 
 /// The action whose rule step `step` follows.
@@ -238,12 +249,17 @@ fn decided_since(item: &Approval, since: u64) -> bool {
 /// [`GRANT_SECS`] is refused rather than asked again. Nothing here approves anything.
 /// The browser approvals for `fox`'s steps on `host` for `task`.
 fn browser_approvals(company: &Path, fox: &str, task: Option<&str>, host: &str) -> Vec<(Approval, BrowserStep)> {
+    fox_approvals(company, fox, task).into_iter().filter(|(_, step)| step.host == host).collect()
+}
+
+/// `fox`'s browser approvals for `task` on any site.
+fn fox_approvals(company: &Path, fox: &str, task: Option<&str>) -> Vec<(Approval, BrowserStep)> {
     approval::list(company)
         .into_iter()
         .filter(|item| item.kind == Kind::Browser && item.task.as_deref() == task)
         .filter_map(|item| {
             let step = item.browser.clone()?;
-            (step.fox == fox && step.host == host).then_some((item, step))
+            (step.fox == fox).then_some((item, step))
         })
         .collect()
 }
@@ -305,7 +321,7 @@ pub fn step_action(step: &str, element: Option<&Element>) -> Result<&'static str
     let base = action_for(step).ok_or_else(|| format!("There is no browser step {step}."))?;
     let Some(element) = element else { return Ok(base) };
     if base == "fill" && element.tag == "input" && element.kind == "password" {
-        return Err("Bots don't type passwords. Saved sign-ins fill them, or the user does.".into());
+        return Err("Bots don't type passwords. Run `loomfox browser sign-in`: Loomfox fills a saved sign-in, or the user signs in.".into());
     }
     if base == "read" || base == "fill" {
         return Ok(base);
@@ -553,6 +569,14 @@ pub fn browser(company: &Path, id: &str) -> Result<Browser, String> {
     if let Some(on) = table.get("pause_for_password").and_then(|v| v.as_bool()) {
         out.pause_for_password = on;
     }
+    for entry in table.get("sign_ins").and_then(|v| v.as_array()).into_iter().flatten() {
+        let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).map(str::trim).unwrap_or_default();
+        let (Ok(host), username) = (normalize_host(text("host")), text("username")) else { continue };
+        let known = out.sign_ins.iter().any(|own| own.host == host && own.username == username);
+        if !username.is_empty() && !known {
+            out.sign_ins.push(SignIn { host, username: username.to_string() });
+        }
+    }
     Ok(out)
 }
 
@@ -586,6 +610,167 @@ pub fn normalize_host(input: &str) -> Result<String, String> {
     Ok(host.to_string())
 }
 
+/// How long after the user approves a sign-in it counts on another site.
+const SIGNED_IN_SECS: u64 = 15 * 60;
+
+/// The Keychain service saved sign-ins are under.
+const KEYCHAIN_SERVICE: &str = "Loomfox browser sign-in";
+
+/// A sign-in's Keychain account: the company folder, the worker, the site and the username.
+fn keychain_account(company: &Path, id: &str, sign_in: &SignIn) -> String {
+    format!("{} {id} {} {}", company.display(), sign_in.host, sign_in.username)
+}
+
+/// Saves a sign-in for a site: the username in `fox.toml`, the password in the Keychain.
+/// Returns the site's host.
+pub fn add_sign_in(company: &Path, id: &str, site: &str, username: &str, password: &str) -> Result<String, String> {
+    let host = normalize_host(site)?;
+    let username = username.trim();
+    if username.is_empty() {
+        return Err("Type the username or email for this site.".into());
+    }
+    if password.is_empty() {
+        return Err("Type the password for this site.".into());
+    }
+    let sign_in = SignIn { host: host.clone(), username: username.to_string() };
+    crate::platform::set_secret(KEYCHAIN_SERVICE, &keychain_account(company, id, &sign_in), password)?;
+    let mut all = browser(company, id)?.sign_ins;
+    if !all.contains(&sign_in) {
+        all.push(sign_in);
+    }
+    write_sign_ins(company, id, &all)?;
+    Ok(host)
+}
+
+/// Deletes a saved sign-in and its password.
+pub fn remove_sign_in(company: &Path, id: &str, host: &str, username: &str) -> Result<(), String> {
+    let sign_in = SignIn { host: host.to_string(), username: username.to_string() };
+    crate::platform::delete_secret(KEYCHAIN_SERVICE, &keychain_account(company, id, &sign_in))?;
+    let mut all = browser(company, id)?.sign_ins;
+    all.retain(|own| own != &sign_in);
+    write_sign_ins(company, id, &all)
+}
+
+/// The saved sign-in for a page on `host`: one for the host itself, else for the closest parent
+/// domain (`shop.example.com` uses one saved for `example.com`). An IP address matches only its own.
+/// `username` picks one of several; without it, the first saved for the closest site.
+pub fn sign_in_for(rules: &Browser, host: &str, username: Option<&str>) -> Option<SignIn> {
+    let host = host.strip_prefix("www.").unwrap_or(host);
+    let mut matching: Vec<&SignIn> = rules
+        .sign_ins
+        .iter()
+        .filter(|own| {
+            own.host == host
+                || (host.parse::<std::net::Ipv4Addr>().is_err()
+                    && !host.starts_with('[')
+                    && host.strip_suffix(own.host.as_str()).is_some_and(|rest| rest.ends_with('.')))
+        })
+        .filter(|own| username.is_none_or(|username| own.username == username))
+        .collect();
+    matching.sort_by_key(|own| std::cmp::Reverse(own.host.len()));
+    matching.first().map(|own| (*own).clone())
+}
+
+/// A saved sign-in's password, from the Keychain. Only the app reads it, to type it into the
+/// page; it never goes to a worker.
+pub fn password(company: &Path, id: &str, sign_in: &SignIn) -> Result<Option<String>, String> {
+    crate::platform::secret(KEYCHAIN_SERVICE, &keychain_account(company, id, sign_in))
+}
+
+fn write_sign_ins(company: &Path, id: &str, all: &[SignIn]) -> Result<(), String> {
+    let list = all
+        .iter()
+        .map(|own| {
+            let mut entry = toml::Table::new();
+            entry.insert("host".into(), toml::Value::String(own.host.clone()));
+            entry.insert("username".into(), toml::Value::String(own.username.clone()));
+            toml::Value::Table(entry)
+        })
+        .collect();
+    let path = fox_toml(company, id)?;
+    let text = crate::read_regular(&path).unwrap_or_default();
+    let text = with_table_value(&one_line_list(&text, "sign_ins"), "browser", "sign_ins", toml::Value::Array(list));
+    crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Asks the user about a password step on a page: `password` (fill a saved sign-in, when "Ask me
+/// each time" is on) or `signin` (no sign-in is saved: the user signs in themselves in the bot's
+/// tab). Like [`gate`], an approval is used once, and a recent Deny refuses.
+pub fn ask_password(company: &Path, request: &Request) -> Result<Gate, String> {
+    let host = match host_of(&request.url) {
+        Ok(host) if !host.is_empty() => host,
+        Ok(_) => return Ok(Gate::Refused("There is no sign-in on a blank page.".into())),
+        Err(why) => return Ok(Gate::Refused(why)),
+    };
+    let now = time::now_secs();
+    let since = now.saturating_sub(GRANT_SECS);
+    let detail: String = request.detail.chars().filter(|c| !c.is_control()).take(200).collect();
+    // A password approval is for one account: its detail names the username.
+    let asked = |step: &BrowserStep| step.action == request.action && (request.action == "signin" || step.detail == detail);
+    let mine: Vec<_> = browser_approvals(company, &request.fox, request.task.as_deref(), &host)
+        .into_iter()
+        .filter(|(_, step)| asked(step))
+        .collect();
+    // A sign-in often ends on another site (a login page sends you back): one just approved
+    // counts wherever the page is now.
+    let just = now.saturating_sub(SIGNED_IN_SECS);
+    let moved = || {
+        fox_approvals(company, &request.fox, request.task.as_deref()).into_iter().find(|(item, step)| {
+            request.action == "signin" && asked(step) && item.status == Status::Approved && !step.used && decided_since(item, just)
+        })
+    };
+    let approved = mine.iter().find(|(item, step)| item.status == Status::Approved && !step.used).cloned().or_else(moved);
+    if let Some((item, _)) = approved {
+        approval::mark_used(&item)?;
+        return Ok(Gate::Go { approval: Some(item.n) });
+    }
+    if let Some((item, _)) = mine.iter().rev().find(|(item, _)| item.waiting(now)) {
+        return Ok(Gate::Waiting(Box::new(item.clone())));
+    }
+    let declined = mine.iter().rev().find(|(item, _)| {
+        matches!(item.status, Status::Declined | Status::ChangesRequested) && decided_since(item, since)
+    });
+    if let Some((item, _)) = declined {
+        let note = item.decision_note.as_deref().map(|note| format!(": {note}")).unwrap_or_default();
+        return Ok(Gate::Refused(format!("The user declined this in approval #{}{note}", item.n)));
+    }
+    let (title, summary, on_approval) = if request.action == "signin" {
+        (
+            format!("Sign in to {host}"),
+            format!("{host} asks for a password Loomfox doesn't have. Sign in yourself in the bot's Browser tab."),
+            "Approve once you have signed in: the bot goes on from there.".to_string(),
+        )
+    } else {
+        (
+            format!("Fill the saved password on {host}"),
+            format!("{}. \"Ask me each time a password is filled\" is on.", request.detail),
+            "Loomfox types the saved sign-in into the page once. The bot never sees the password.".to_string(),
+        )
+    };
+    let made = approval::create(
+        company,
+        &NewApproval {
+            kind: Kind::Browser,
+            title,
+            summary,
+            on_approval,
+            requested_by: request.fox.clone(),
+            project: request.project.clone(),
+            task: request.task.clone(),
+            browser: Some(BrowserStep {
+                fox: request.fox.clone(),
+                action: request.action.clone(),
+                host: host.clone(),
+                url: request.url.chars().filter(|c| !c.is_control()).take(2000).collect(),
+                detail,
+                used: false,
+            }),
+            ..NewApproval::default()
+        },
+    )?;
+    Ok(Gate::Waiting(Box::new(made)))
+}
+
 fn write_sites(company: &Path, id: &str, sites: &[Site]) -> Result<(), String> {
     let list = sites
         .iter()
@@ -598,13 +783,13 @@ fn write_sites(company: &Path, id: &str, sites: &[Site]) -> Result<(), String> {
         .collect();
     let path = fox_toml(company, id)?;
     let text = crate::read_regular(&path).unwrap_or_default();
-    let text = with_table_value(&one_line_sites(&text), "browser", "sites", toml::Value::Array(list));
+    let text = with_table_value(&one_line_list(&text, "sites"), "browser", "sites", toml::Value::Array(list));
     crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// `text` with a `sites = [` list in `[browser]` that spans several lines cut to its first line,
+/// `text` with a `key = [` list in `[browser]` that spans several lines cut to its first line,
 /// so writing the new list replaces all of it.
-fn one_line_sites(text: &str) -> String {
+fn one_line_list(text: &str, key: &str) -> String {
     // Brackets outside strings and comments.
     let brackets = |line: &str| -> i32 {
         let (mut depth, mut quote) = (0, None);
@@ -631,7 +816,7 @@ fn one_line_sites(text: &str) -> String {
         let trimmed = line.trim_start();
         if trimmed.starts_with('[') {
             in_browser = trimmed.trim_end() == "[browser]";
-        } else if in_browser && trimmed.split_once('=').is_some_and(|(key, _)| key.trim() == "sites") {
+        } else if in_browser && trimmed.split_once('=').is_some_and(|(name, _)| name.trim() == key) {
             depth = brackets(line);
         }
         out.push(line);
@@ -1038,5 +1223,75 @@ mod tests {
         let last = last_steps(&co);
         assert_eq!(last.get("ivo"), crate::time::parse_rfc3339("2026-01-02T11:00:00Z").as_ref());
         assert_eq!(last.get("rae"), crate::time::parse_rfc3339("2026-01-02T10:00:00Z").as_ref());
+    }
+
+    #[test]
+    fn a_sign_in_keeps_its_password_in_the_keychain_not_in_fox_toml() {
+        let (_dir, co) = company();
+        assert!(add_sign_in(&co, "rae", "kiln.example.com", "", "pw").is_err());
+        assert!(add_sign_in(&co, "rae", "kiln.example.com", "ren", "").is_err());
+        assert_eq!(add_sign_in(&co, "rae", "https://www.Example.com/login", "ren@example.com", "s3cret \"x\"").unwrap(), "example.com");
+        let toml = std::fs::read_to_string(co.join("foxes/rae/fox.toml")).unwrap();
+        assert!(toml.contains("ren@example.com") && !toml.contains("s3cret"), "{toml}");
+
+        let rules = browser(&co, "rae").unwrap();
+        let saved = SignIn { host: "example.com".into(), username: "ren@example.com".into() };
+        assert_eq!(rules.sign_ins, std::slice::from_ref(&saved));
+        assert_eq!(sign_in_for(&rules, "shop.example.com", None), Some(saved.clone()));
+        assert_eq!(sign_in_for(&rules, "www.example.com", None), Some(saved.clone()));
+        assert_eq!(sign_in_for(&rules, "badexample.com", None), None);
+        add_sign_in(&co, "rae", "example.com", "ops@example.com", "other").unwrap();
+        let rules = browser(&co, "rae").unwrap();
+        assert_eq!(sign_in_for(&rules, "example.com", None), Some(saved.clone()));
+        let ops = sign_in_for(&rules, "example.com", Some("ops@example.com")).unwrap();
+        assert_eq!(password(&co, "rae", &ops).unwrap().as_deref(), Some("other"));
+        assert_eq!(sign_in_for(&rules, "example.com", Some("nobody")), None);
+        remove_sign_in(&co, "rae", "example.com", "ops@example.com").unwrap();
+        assert_eq!(password(&co, "rae", &saved).unwrap().as_deref(), Some("s3cret \"x\""));
+
+        remove_sign_in(&co, "rae", "example.com", "ren@example.com").unwrap();
+        assert!(browser(&co, "rae").unwrap().sign_ins.is_empty());
+        assert_eq!(password(&co, "rae", &saved).unwrap(), None);
+    }
+
+    #[test]
+    fn a_password_step_asks_once_and_is_refused_after_a_deny() {
+        let (_dir, co) = company();
+        let request = Request {
+            fox: "rae".into(),
+            action: "signin".into(),
+            url: "https://kiln.example.com/login".into(),
+            detail: "Sign in".into(),
+            task: Some("3".into()),
+            project: Some("kiln".into()),
+        };
+        let Gate::Waiting(item) = ask_password(&co, &request).unwrap() else { panic!("asks first") };
+        assert_eq!(item.title, "Sign in to kiln.example.com");
+        assert!(matches!(ask_password(&co, &request).unwrap(), Gate::Waiting(again) if again.n == item.n));
+        approval::decide(&co, &item, Status::Approved, None, None).unwrap();
+        assert_eq!(ask_password(&co, &request).unwrap(), Gate::Go { approval: Some(item.n) });
+        let Gate::Waiting(next) = ask_password(&co, &request).unwrap() else { panic!("an approval is used once") };
+        approval::decide(&co, &next, Status::Declined, None, None).unwrap();
+        assert!(matches!(ask_password(&co, &request).unwrap(), Gate::Refused(_)));
+        // Signed in on the login site, the page lands on the shop.
+        let shop = Request { url: "https://shop.example.org/".into(), task: Some("4".into()), ..request.clone() };
+        let Gate::Waiting(login) = ask_password(&co, &Request { task: Some("4".into()), ..request.clone() }).unwrap() else {
+            panic!("asks first")
+        };
+        approval::decide(&co, &login, Status::Approved, None, None).unwrap();
+        assert_eq!(ask_password(&co, &shop).unwrap(), Gate::Go { approval: Some(login.n) });
+        // A sign-in another site waits for, or that the user declined, isn't this site's.
+        let Gate::Waiting(shop_ask) = ask_password(&co, &shop).unwrap() else { panic!("asks again") };
+        approval::decide(&co, &shop_ask, Status::Declined, None, None).unwrap();
+        let other = Request { url: "https://mail.example.net/".into(), ..shop.clone() };
+        assert!(matches!(ask_password(&co, &other).unwrap(), Gate::Waiting(item) if item.n != shop_ask.n));
+        // A fill approval is a different question from a sign-in one.
+        let fill = Request { action: "password".into(), detail: "Fill the saved sign-in for ren".into(), ..request };
+        let Gate::Waiting(ren) = ask_password(&co, &fill).unwrap() else { panic!("asks before a fill") };
+        approval::decide(&co, &ren, Status::Approved, None, None).unwrap();
+        // Approving ren's password doesn't fill another account's.
+        let other = Request { detail: "Fill the saved sign-in for ivo".into(), ..fill.clone() };
+        assert!(matches!(ask_password(&co, &other).unwrap(), Gate::Waiting(item) if item.n != ren.n));
+        assert_eq!(ask_password(&co, &fill).unwrap(), Gate::Go { approval: Some(ren.n) });
     }
 }

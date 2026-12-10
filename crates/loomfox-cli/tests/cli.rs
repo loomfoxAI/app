@@ -259,10 +259,11 @@ fn agent_context_is_json_covering_every_command() {
         "browser send",
         "browser pay",
         "browser download",
+        "browser sign-in",
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 78, "a command was added: list it above too");
+    assert_eq!(commands.len(), 79, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));

@@ -51,7 +51,7 @@ const READ_JS: &str = r#"(() => {
       || (el.querySelector && el.querySelector('img[alt]') && el.querySelector('img[alt]').alt) || '';
     text = clean(text).slice(0, 120);
     const field = (el.tagName === 'INPUT' && !['submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'password'].includes(type)) || el.tagName === 'TEXTAREA';
-    if (field && el.value) text += ' = "' + clean(el.value).slice(0, 80) + '"';
+    if (field && el.value && !el.dataset.loomfoxSecret) text += ' = "' + clean(el.value).slice(0, 80) + '"';
     if ((type === 'checkbox' || type === 'radio') && el.checked) text += ' (checked)';
     return text;
   };
@@ -243,7 +243,12 @@ impl Shell {
                         .filter(|item| item.kind == Kind::Browser && item.waiting(now))
                         .filter_map(|item| {
                             let step = item.browser.as_ref().filter(|step| step.fox == driver.fox)?;
-                            Some(Asking { n: item.n, title: item.title.clone(), detail: step.detail.clone() })
+                            Some(Asking {
+                                n: item.n,
+                                title: item.title.clone(),
+                                detail: step.detail.clone(),
+                                signs_in: step.action == "signin",
+                            })
                         })
                         .collect();
                     asking.sort_by_key(|ask| ask.n);
@@ -268,7 +273,10 @@ impl Shell {
         let Some(step) = item.browser.clone() else { return };
         let name = company.profile(&step.fox).map(|fox| fox.name.clone()).unwrap_or_else(|| step.fox.clone());
         let driver = Driver { company: company.path.clone(), fox: step.fox.clone(), name, task: item.task.clone() };
-        self.decide_in(driver.company.clone(), n, Status::Declined, Some(TOOK_OVER), cx);
+        // A sign-in is the user's to do: it stays waiting for "I signed in".
+        if step.action != "signin" {
+            self.decide_in(driver.company.clone(), n, Status::Declined, Some(TOOK_OVER), cx);
+        }
         let view = match self.bot_browser(driver, window, cx) {
             Ok(view) => view,
             Err(why) => {
@@ -276,11 +284,15 @@ impl Shell {
                 return;
             },
         };
-        // The tab goes to the step's page, wherever it has been since.
-        if !step.url.is_empty() && view.read(cx).page_url().as_deref() != Some(step.url.as_str()) {
+        // The tab goes to the step's page, wherever it has been since, and its site's pages may
+        // come and go (a sign-in form's answer) while you have it.
+        let elsewhere = view.read(cx).page_url().as_deref() != Some(step.url.as_str());
+        if !step.url.is_empty() {
             view.update(cx, |view, cx| {
                 view.pass_host(browser::host_of(&step.url).ok());
-                view.navigate(step.url.clone(), window, cx);
+                if elsewhere {
+                    view.navigate(step.url.clone(), window, cx);
+                }
             });
         }
         let found = self.tab_sets.iter().find_map(|(path, set)| {
@@ -357,6 +369,131 @@ fn log(entry: &Entry, outcome: Outcome, approval: Option<u32>, note: &str) {
 }
 
 /// Quotes text for an approval's detail, shortened.
+/// Types the bot's saved sign-in for the page's site into its password form. The password goes
+/// from the Keychain into the page, never to the bot. With none saved, the user signs in in the
+/// tab (when "Pause when a page asks for a password" is on). Returns the approval it used;
+/// `Err` is the answer to send, already logged.
+async fn sign_in(
+    view: &Entity<BrowserView>,
+    window: WindowHandle<Shell>,
+    entry: &Entry<'_>,
+    account: &str,
+    cx: &mut AsyncApp,
+) -> Result<Option<u32>, Value> {
+    let driver = entry.driver;
+    let fail = |outcome: Outcome, status: &str, why: String| {
+        log(entry, outcome, None, &why);
+        reply(status, why)
+    };
+    let rules = browser::browser(&driver.company, &driver.fox).map_err(|why| fail(Outcome::Failed, "failed", why))?;
+    let host = browser::host_of(entry.url).unwrap_or_default();
+    let request = |action: &str, detail: String| browser::Request {
+        fox: driver.fox.clone(),
+        action: action.into(),
+        url: entry.url.into(),
+        detail,
+        task: driver.task.clone(),
+        project: entry.project.map(String::from),
+    };
+    let mut ask = |request: browser::Request, waiting: &dyn Fn(u32) -> String| -> Result<Option<u32>, Value> {
+        match browser::ask_password(&driver.company, &request) {
+            Err(why) => Err(fail(Outcome::Failed, "failed", why)),
+            Ok(Gate::Refused(why)) => Err(fail(Outcome::Refused, "refused", why)),
+            Ok(Gate::Waiting(item)) => {
+                log(entry, Outcome::Asked, Some(item.n), "");
+                let _ = window.update(cx, |shell, _, cx| shell.reload(cx));
+                Err(json!({ "status": "waiting", "message": waiting(item.n), "approval": item.n }))
+            },
+            Ok(Gate::Go { approval }) => Ok(approval),
+        }
+    };
+    let account = Some(account.trim()).filter(|account| !account.is_empty());
+    let Some(saved) = browser::sign_in_for(&rules, &host, account) else {
+        if let Some(account) = account {
+            return Err(fail(Outcome::Refused, "refused", format!("Loomfox has no saved sign-in for {account} on {host}.")));
+        }
+        if !rules.pause_for_password {
+            return Err(fail(
+                Outcome::Refused,
+                "refused",
+                format!(
+                    "Loomfox has no saved sign-in for {host}, and {} doesn't pause for passwords. Ask the user to save one in Settings › {} › Browser.",
+                    driver.name, driver.name
+                ),
+            ));
+        }
+        let waiting = |n: u32| {
+            format!(
+                "Waiting for the user to sign in on {host} in your Browser tab (approval #{n}). Do other work and run `loomfox browser sign-in` again once it's approved."
+            )
+        };
+        return ask(request("signin", format!("Sign in on {host}")), &waiting);
+    };
+    let mut used = None;
+    if rules.ask_each_password {
+        let waiting = |n: u32| {
+            let again = account.map(|account| format!(" --as '{}'", account.replace('\'', "'\\''"))).unwrap_or_default();
+            format!("Waiting for the user's approval #{n} to fill the saved password on {host}. Run `loomfox browser sign-in{again}` again once it's approved.")
+        };
+        used = ask(request("password", format!("Fill the saved sign-in for {}", saved.username)), &waiting)?;
+    }
+    let password = match browser::password(&driver.company, &driver.fox, &saved) {
+        Ok(Some(password)) => password,
+        Ok(None) => {
+            let why = format!("The password for {} on {} isn't in the Keychain anymore. Ask the user to save it again.", saved.username, saved.host);
+            return Err(fail(Outcome::Failed, "failed", why));
+        },
+        Err(why) => return Err(fail(Outcome::Failed, "failed", why)),
+    };
+    let done = eval(view, window, &sign_in_js(&saved, &password), cx).await;
+    drop(password);
+    let done = done.as_ref().and_then(Value::as_str).unwrap_or("The page didn't take the sign-in.").to_string();
+    if done != "ok" {
+        return Err(fail(Outcome::Failed, "failed", done));
+    }
+    Ok(used)
+}
+
+/// Fills the first shown password field on the page, and the username field before it, when
+/// the page is still on the sign-in's site and on https (or this machine).
+fn sign_in_js(saved: &browser::SignIn, password: &str) -> String {
+    let text = |value: &str| serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        r#"(() => {{
+  const host = {host}, user = {user}, pass = {pass};
+  const here = location.hostname.toLowerCase().replace(/^www\./, '');
+  if (here !== host && !here.endsWith('.' + host)) return JSON.stringify('This page isn\'t on ' + host + ' anymore.');
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+  if (location.protocol !== 'https:' && !local) return JSON.stringify('Loomfox fills passwords only on https pages.');
+  const shown = (el) => {{
+    const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && !el.disabled && style.visibility !== 'hidden' && Number(style.opacity) > 0;
+  }};
+  const field = Array.from(document.querySelectorAll('input[type=password]')).find(shown);
+  if (!field) return JSON.stringify('There is no password field on this page.');
+  const scope = field.form || document;
+  const named = Array.from(scope.querySelectorAll('input[autocomplete=username]')).find(shown);
+  const before = Array.from(scope.querySelectorAll('input')).filter((el) => shown(el)
+    && ['', 'text', 'email', 'tel'].includes((el.getAttribute('type') || '').toLowerCase())
+    && (el.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING));
+  const set = (el, value) => {{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+  }};
+  const name = named || before[before.length - 1];
+  if (name) set(name, user);
+  set(field, pass);
+  // A page's "show password" makes it a text field: reading the page still leaves it out.
+  field.dataset.loomfoxSecret = '1';
+  return JSON.stringify('ok');
+}})()"#,
+        host = text(&saved.host),
+        user = text(&saved.username),
+        pass = text(password),
+    )
+}
+
 fn quoted(text: &str) -> String {
     let short: String = text.chars().take(60).collect();
     if short.len() < text.len() { format!("\u{201c}{short}\u{2026}\u{201d}") } else { format!("\u{201c}{short}\u{201d}") }
@@ -420,6 +557,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     let detail = match step.as_str() {
         "open" | "read" => String::new(),
         "back" => "Go back a page".into(),
+        "sign-in" => "Sign in on the page".into(),
         "fill" => format!("Type {} into {label}", quoted(&text)),
         _ => match action {
             "send" => format!("Send with {label}"),
@@ -440,7 +578,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             project: project.map(String::from),
         },
     );
-    let approval = match gate {
+    let mut approval = match gate {
         Err(why) => {
             log(&entry, Outcome::Failed, None, &why);
             return reply("failed", why);
@@ -479,6 +617,10 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     }
     match (step.as_str(), target) {
         ("open" | "read", _) => {},
+        ("sign-in", _) => match sign_in(&view, window, &entry, &text, cx).await {
+            Ok(used) => approval = used.or(approval),
+            Err(answer) => return answer,
+        },
         ("back", _) => {
             let _ = window.update(cx, |_, _, cx| view.read(cx).script("history.back()"));
         },

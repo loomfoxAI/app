@@ -83,8 +83,9 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 - `browser::browser(company, fox)` reads what a worker may do in the Loomfox browser, from
   `[browser]` in its `fox.toml`: `sites` (`[{ host, access }]`, access `own` = allowed, `ask`,
   `never` = blocked), `other_sites` (`ask` or `never`), `ask_each_password`,
-  `pause_for_password`, and `[browser.actions]` (`read`, `click`, `fill`, `send`, `pay`,
-  `download`, each `own`, `ask` or `never`). Missing keys default to reading, clicking and filling
+  `pause_for_password`, `sign_ins` (`[{ host, username }]`; each password is in the macOS
+  Keychain, service `Loomfox browser sign-in`, never in the file), and `[browser.actions]`
+  (`read`, `click`, `fill`, `send`, `pay`, `download`, each `own`, `ask` or `never`). Missing keys default to reading, clicking and filling
   on its own, asking before sending, paying and downloading, and asking before opening any
   unlisted site. Paying and unlisted sites can't be set to `own`; the setters refuse it and the
   reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
@@ -783,8 +784,8 @@ address and title).
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
-  rules. Sign-ins per site and saved passwords (Keychain) aren't built: bots can't fill
-  password fields, so the user signs in in the bot's tab. Page reading covers the main frame only
+  rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
+  finds none saved, so the user signs in. Page reading covers the main frame only
   (not iframes or shadow DOM). The socket and the approval files are this user's, so like
   approvals they guard against mistakes, not against a bot set on getting past them.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
@@ -875,8 +876,16 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   opened in its task's row (else its own row, else the company's first) and titled with its name.
   A step reads the page as text plus numbered links, buttons and fields (`data-loomfox-ref`), and
   clicks or fills by number. What an element is decides the action the rules check: a submit
-  button is `send`, a download link `download`, a pay/buy/checkout label `pay`; password fields
-  are refused. Pages in that tab can only go to sites the bot may read (or one a step just opened
+  button is `send`, a download link `download`, a pay/buy/checkout label `pay`; `fill` refuses
+  password fields. `loomfox browser sign-in` types the bot's saved sign-in for the page's site
+  (`sign_in_for`: the host or its closest parent domain; `--as <username>` picks one of several) into the first shown password field
+  and the username field before it, only on https (or this machine) and only while the page is
+  still on that site. The app reads the password from the Keychain and puts it in the page; the
+  bot's answer and the step log never hold it. "Ask me each time a password is filled" files a `password` approval for that username before each fill. A
+  filled field is marked, so reading the page leaves its value out even after a "show password"
+  toggle. With no sign-in saved, "Pause when a page asks for a
+  password" files a `signin` approval: the user signs in in the bot's tab and answers "I signed
+  in" (Take over opens the tab without declining it); with the switch off the step is refused. Pages in that tab can only go to sites the bot may read (or one a step just opened
   with the rules' leave), so a link or redirect can't take it past its rules; a blocked page is
   named in the step's message. The user can still drive the tab: an address typed in its bar
   opens even where the bot's rules wouldn't let it.

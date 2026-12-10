@@ -99,6 +99,11 @@ pub(in crate::shell) struct WorkerSettingsUi {
     pub site_adding: bool,
     pub site_open: Option<String>,
     pub other_open: bool,
+    /// "Add a sign-in": its site, username and password (shown as dots).
+    pub sign_adding: bool,
+    pub sign_site: Entity<TextInput>,
+    pub sign_user: Entity<TextInput>,
+    pub sign_pass: Entity<TextInput>,
     pub library: Vec<LevelSkill>,
     pub own: Vec<LevelSkill>,
     pub memory: String,
@@ -142,6 +147,10 @@ impl WorkerSettingsUi {
             site_adding: false,
             site_open: None,
             other_open: false,
+            sign_adding: false,
+            sign_site: cx.new(|cx| TextInput::new(cx).placeholder("Site, e.g. kilnsupply.example.com")),
+            sign_user: cx.new(|cx| TextInput::new(cx).placeholder("Username or email")),
+            sign_pass: cx.new(|cx| TextInput::new(cx).placeholder("Password").password()),
             library: Vec::new(),
             own: Vec::new(),
             memory: String::new(),
@@ -184,6 +193,7 @@ impl Shell {
         ws.settings = settings;
         ws.browser = rules;
         ws.site_adding = false;
+        ws.sign_adding = false;
         ws.own = skills::level_skills(&fox.path);
         ws.library = skills::home().map(|home| skills::level_skills(&skills::store(&home))).unwrap_or_default();
         ws.memory = std::fs::read_to_string(fox.path.join("memories").join("MEMORY.md")).unwrap_or_default();
@@ -1234,6 +1244,20 @@ impl Shell {
         }
     }
 
+    /// Save on "Add a sign-in": the password goes to the Keychain, and leaves the field.
+    pub(in crate::shell) fn ws_add_sign_in(&mut self, cx: &mut Context<Self>) {
+        let site = self.ws.sign_site.read(cx).text().trim().to_string();
+        let user = self.ws.sign_user.read(cx).text().trim().to_string();
+        let pass = self.ws.sign_pass.read(cx).text().to_string();
+        self.ws_save("the sign-in", cx, move |co, id| browser::add_sign_in(co, id, &site, &user, &pass).map(|_| ()));
+        if self.ws.error.is_none() {
+            self.ws.sign_adding = false;
+            for input in [self.ws.sign_site.clone(), self.ws.sign_user.clone(), self.ws.sign_pass.clone()] {
+                input.update(cx, |input, cx| input.prefill("", cx));
+            }
+        }
+    }
+
     fn ws_browser(&self, fox: &FoxView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let name = fox.name.clone();
         let rules = &self.ws.browser;
@@ -1305,6 +1329,48 @@ impl Shell {
                 )
                 .children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
         });
+        let sign_ins = rules.sign_ins.iter().enumerate().map(|(ix, saved)| {
+            let (host, user) = (saved.host.clone(), saved.username.clone());
+            text_row(
+                div().into_any_element(),
+                div().text_sm().child(saved.host.clone()),
+                format!("{} · password in the Keychain", saved.username),
+                probed(
+                    format!("ws-sign-remove-{ix}"),
+                    Button::new(("ws-sign-remove", ix), "Remove").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let (host, user) = (host.clone(), user.clone());
+                            this.ws_save("the sign-ins", cx, move |co, id| browser::remove_sign_in(co, id, &host, &user));
+                        }),
+                    ),
+                )
+                .into_any_element(),
+                theme,
+            )
+        })
+        .collect::<Vec<_>>();
+        let sign_form = self.ws.sign_adding.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(probed("ws-sign-site", self.ws.sign_site.clone())))
+                        .child(div().flex_1().child(probed("ws-sign-user", self.ws.sign_user.clone())))
+                        .child(div().flex_1().child(probed("ws-sign-pass", self.ws.sign_pass.clone())))
+                        .child(probed(
+                            "ws-sign-save",
+                            Button::new("ws-sign-save", "Save")
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| this.ws_add_sign_in(cx))),
+                        )),
+                )
+                .children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
+        });
         let actions = ACTIONS.iter().enumerate().map(|(ix, action)| {
             div()
                 .flex()
@@ -1337,7 +1403,7 @@ impl Shell {
         };
         section("Browser", None, theme)
             .child(note(format!(
-                "What {name} may do in the Loomfox browser, in tabs you can watch and take over. Bots can't browse yet; these rules apply once they can."
+                "What {name} may do in the Loomfox browser, in tabs you can watch and take over."
             )))
             .child(
                 div()
@@ -1362,6 +1428,29 @@ impl Shell {
             .child(heading(format!("What {name} may do")))
             .child(note("Anything set to Ask me waits for you in Needs you and on the task.".into()))
             .child(div().flex().flex_col().children(actions))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(heading("Sign-ins".into()))
+                    .child(probed(
+                        "ws-sign-add",
+                        Button::new("ws-sign-add", "+ Add a sign-in").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.ws.sign_adding = true;
+                                let handle = gpui::Focusable::focus_handle(this.ws.sign_site.read(cx), cx);
+                                window.focus(&handle, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            )
+            .child(note(format!(
+                "Loomfox types these when {name} runs sign-in on the site. Passwords stay in your Mac's Keychain; {name} never sees them."
+            )))
+            .children(sign_form)
+            .child(div().flex().flex_col().children(sign_ins))
             .child(heading("Passwords and safety".into()))
             .child(div().flex().flex_col().child(switch_row(
                 "ws-browser-safety",

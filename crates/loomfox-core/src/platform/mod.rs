@@ -151,6 +151,62 @@ pub fn is_path_like(command: &str) -> bool {
     command.contains('/') || (cfg!(windows) && command.contains('\\'))
 }
 
+/// A saved password from the system's password store (the macOS Keychain), by service and
+/// account. `Ok(None)`: none is saved.
+pub fn secret(service: &str, account: &str) -> Result<Option<String>, String> {
+    #[cfg(test)]
+    return Ok(fake_secrets::get(service, account));
+    #[cfg(not(test))]
+    sys::secret(service, account)
+}
+
+/// Saves a password in the system's password store, replacing one saved before.
+pub fn set_secret(service: &str, account: &str, secret: &str) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        fake_secrets::set(service, account, Some(secret));
+        Ok(())
+    }
+    #[cfg(not(test))]
+    sys::set_secret(service, account, secret)
+}
+
+/// Deletes a saved password; none saved is fine.
+pub fn delete_secret(service: &str, account: &str) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        fake_secrets::set(service, account, None);
+        Ok(())
+    }
+    #[cfg(not(test))]
+    sys::delete_secret(service, account)
+}
+
+/// Tests never touch the real Keychain.
+#[cfg(test)]
+mod fake_secrets {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static SAVED: RefCell<HashMap<(String, String), String>> = RefCell::default();
+    }
+
+    pub fn get(service: &str, account: &str) -> Option<String> {
+        SAVED.with(|saved| saved.borrow().get(&(service.to_string(), account.to_string())).cloned())
+    }
+
+    pub fn set(service: &str, account: &str, secret: Option<&str>) {
+        SAVED.with(|saved| {
+            let key = (service.to_string(), account.to_string());
+            match secret {
+                Some(secret) => saved.borrow_mut().insert(key, secret.to_string()),
+                None => saved.borrow_mut().remove(&key),
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
