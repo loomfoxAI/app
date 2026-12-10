@@ -136,6 +136,8 @@ pub struct Asking {
     pub n: u32,
     pub title: String,
     pub detail: String,
+    /// The bot waits for the user to sign in on the page.
+    pub signs_in: bool,
 }
 
 /// What the user chose on the tab's approval strip.
@@ -475,12 +477,14 @@ impl BrowserView {
                 small("web-ask-deny", "Deny", ButtonVariant::Ghost)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Deny(n)))),
             )
+            .when(!first.signs_in, |this| {
+                this.child(
+                    small("web-ask-take", "Take over", ButtonVariant::Outline)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::TakeOver(n)))),
+                )
+            })
             .child(
-                small("web-ask-take", "Take over", ButtonVariant::Outline)
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::TakeOver(n)))),
-            )
-            .child(
-                small("web-ask-allow", "Allow once", ButtonVariant::Default)
+                small("web-ask-allow", if first.signs_in { "I signed in" } else { "Allow once" }, ButtonVariant::Default)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Allow(n)))),
             )
             .into_any_element()

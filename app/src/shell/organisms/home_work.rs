@@ -810,7 +810,7 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, window, cx| this.take_over_browser(n, window, cx)));
                     let allow = crate::shell::pages::onboarding::chalk_button(
                         ("home-browser-allow", ix),
-                        "Allow once",
+                        if step.action == "signin" { "I signed in" } else { "Allow once" },
                         cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx)),
                     );
                     div()

@@ -406,6 +406,12 @@ pub enum BrowserCommand {
         #[command(flatten)]
         who: BrowserWho,
     },
+    /// Sign in on the page: Loomfox types the saved sign-in for its site (you never see the
+    /// password). With none saved, the user may sign in for you in the tab.
+    SignIn {
+        #[command(flatten)]
+        who: BrowserWho,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
