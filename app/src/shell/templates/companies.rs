@@ -1,6 +1,6 @@
 //! Companies mode: one company at a time, run as a control room. The sidebar has Needs you and
-//! Home, the company's channels (its projects, for now) and the company's own pages: Workers,
-//! Org chart, Workflows, Spend, Skills & connectors. Every worker shows one status
+//! Home, the company's channels (its projects, for now) and the company's own pages: Bots,
+//! Org chart, Workflows, Skills, Connectors, Spend and Storefront. Every worker shows one status
 //! ([`WorkerState`]). Home answers, in order, what is happening, what needs you and what it
 //! costs: banners for paused workers, four tiles, then Needs you and Working now side by side.
 //! Everything shown is read off the UI thread by [`crate::data::load`] into
@@ -35,6 +35,8 @@ use crate::ui::scroll_area::ScrollArea;
 pub(in crate::shell) enum WorkerState {
     NeedsYou,
     Working,
+    /// Took a browser step in the last two minutes.
+    Browsing,
     Idle,
     Paused,
     OverBudget,
@@ -47,6 +49,7 @@ impl WorkerState {
         match self {
             Self::NeedsYou => "needs you",
             Self::Working => "working",
+            Self::Browsing => "browsing",
             Self::Idle => "idle",
             Self::Paused => "paused",
             Self::OverBudget => "over budget",
@@ -58,7 +61,7 @@ impl WorkerState {
     pub(in crate::shell) fn color(self, theme: &Theme) -> Hsla {
         match self {
             Self::NeedsYou | Self::OverBudget | Self::NoManager => brand::fox_orange(),
-            Self::Working => brand::working(),
+            Self::Working | Self::Browsing => brand::working(),
             Self::Paused | Self::Pending => brand::apricot(),
             Self::Idle => theme.muted_foreground,
         }
@@ -77,13 +80,26 @@ pub(in crate::shell) fn worker_state(fox: &FoxView, home: &HomeView) -> WorkerSt
         WorkerState::OverBudget
     } else if fox.paused_reason.is_some() {
         WorkerState::Paused
-    } else if runs().any(|run| run.needs_you) {
+    } else if runs().any(|run| run.needs_you) || browser_asks(fox, home) {
         WorkerState::NeedsYou
-    } else if runs().next().is_some() {
+    } else if home.browsing.get(&fox.id).is_some_and(|&last| loomfox_core::time::now_secs().saturating_sub(last) < BROWSING_FRESH) {
+        WorkerState::Browsing
+    } else if runs().any(|run| run.running(loomfox_core::time::now_secs())) {
         WorkerState::Working
     } else {
         WorkerState::Idle
     }
+}
+
+/// How long after its last browser step a bot shows as browsing.
+const BROWSING_FRESH: u64 = 120;
+
+/// A browser step of the worker's waits for your approval.
+pub(in crate::shell) fn browser_asks(fox: &FoxView, home: &HomeView) -> bool {
+    let now = loomfox_core::time::now_secs();
+    home.approvals.iter().any(|item| {
+        item.kind == Kind::Browser && item.waiting(now) && item.browser.as_ref().is_some_and(|step| step.fox == fox.id)
+    })
 }
 
 /// At its limit with a hard stop.
@@ -91,18 +107,37 @@ pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
     fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
 }
 
-/// The status component: a dot and its word, in the state's color.
-pub(in crate::shell) fn status_label(state: WorkerState, theme: &Theme) -> AnyElement {
-    let color = state.color(theme);
-    div()
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .text_xs()
-        .text_color(color)
-        .child(div().flex_none().size(px(6.0)).rounded_full().bg(color))
-        .child(state.label())
-        .into_any_element()
+/// The status component: a mark and its word, in the state's color. Working and needs you take
+/// the task states' shapes (the spinner, the question); the rest a dot. `id` names the spinner.
+pub(in crate::shell) fn status_label(state: WorkerState, id: impl Into<SharedString>, theme: &Theme, cx: &App) -> AnyElement {
+    use crate::shell::atoms::glyphs::Glyph;
+    let glyph = match state {
+        WorkerState::Working => Some(Glyph::Working),
+        WorkerState::NeedsYou => Some(Glyph::NeedsYou),
+        _ => None,
+    };
+    mark_label(glyph, state.color(theme), state.label(), id, theme, cx)
+}
+
+/// A mark (a task state's [`Glyph`](crate::shell::atoms::glyphs::Glyph), else a dot in `color`)
+/// and a word.
+pub(in crate::shell) fn mark_label(
+    glyph: Option<crate::shell::atoms::glyphs::Glyph>,
+    color: Hsla,
+    word: &str,
+    id: impl Into<SharedString>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let mark = match glyph {
+        Some(glyph) => crate::shell::pages::onboarding::probed(
+            format!("mark-{id}-{}", glyph.name()),
+            crate::shell::glyph_mark(glyph, 14.0, id.clone(), theme, cx),
+        ),
+        None => div().flex_none().size(px(6.0)).rounded_full().bg(color).into_any_element(),
+    };
+    div().flex().items_center().gap_1p5().text_xs().text_color(color).child(mark).child(word.to_string()).into_any_element()
 }
 
 /// "$184", or "$0.38" under ten dollars.
@@ -155,7 +190,7 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
 /// the zeros (None for a company with no workers).
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
     let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
-    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::NeedsYou)).count();
+    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou)).count();
     counts(&[(states.len(), "bot", "bots"), (working, "working", "working")])
 }
 
@@ -192,6 +227,9 @@ pub(in crate::shell) enum Page {
     Workflow,
     Spend,
     Skills,
+    Connectors,
+    /// What the company would sell on Loomfox Market.
+    Storefront,
     /// A task's own page (which one is in `Shell::tp`).
     Task,
     /// A channel's page, by name.
@@ -445,6 +483,8 @@ impl Shell {
             Page::Workflow => self.workflow_page(company, theme, window, cx),
             Page::Spend => self.spend_page(company, theme, cx),
             Page::Skills => self.skills_page(company, theme),
+            Page::Connectors => self.company_connectors_page(company, theme, cx),
+            Page::Storefront => self.storefront_page(company, theme, cx),
             Page::Task => self.task_page(company, theme, window, cx),
             Page::Channel(name) => self.channel_page(company, name, theme, cx),
             Page::Notes => self.notes_page(company, theme, cx),
@@ -631,9 +671,10 @@ impl Shell {
                         .child(nav("workers", "Bots".into(), Page::Workers, None, cx))
                         .child(nav("org", "Org chart".into(), Page::Org, None, cx))
                         .child(nav("workflows", "Workflows".into(), Page::Workflows, None, cx))
-                        // One page holds both; there is no separate Connectors page yet.
-                        .child(nav("skills", "Skills & connectors".into(), Page::Skills, None, cx))
-                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx)),
+                        .child(nav("skills", "Skills".into(), Page::Skills, None, cx))
+                        .child(nav("connectors", "Connectors".into(), Page::Connectors, None, cx))
+                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
+                        .child(nav("storefront", "Storefront".into(), Page::Storefront, None, cx)),
                 ),
             )
     }
@@ -725,10 +766,18 @@ impl Shell {
                         line.push(plural(hire.skills.len(), "skill", "skills"));
                     }
                 }
+                if let Some(step) = &item.browser {
+                    line.push(step.url.clone());
+                }
                 if let Some(by) = item.decide_by.as_deref().and_then(loomfox_core::time::parse_rfc3339) {
                     line.push(format!("decide by {}", crate::shell::organisms::home_work::day_word(by, now)));
                 }
-                let action = if item.kind == Kind::Hire { "Approve hire" } else { "Approve" };
+                let action = match item.kind {
+                    Kind::Hire => "Approve hire",
+                    Kind::Browser if item.browser.as_ref().is_some_and(|step| step.action == "signin") => "I signed in",
+                    Kind::Browser => "Allow once",
+                    _ => "Approve",
+                };
                 (
                     name_of(&item.requested_by),
                     portrait_of(&item.requested_by),
@@ -739,9 +788,9 @@ impl Shell {
             },
             Need::Question(run) => {
                 let who = run.fox.as_deref().map(name_of).unwrap_or_else(|| run.agent.clone());
-                let ask = run.detail.clone().unwrap_or_else(|| "is waiting for your answer".into());
                 let portrait = run.fox.as_deref().and_then(portrait_of);
-                (who.clone(), portrait, format!("Answer {who}: {ask}"), run_line(run, now), "Answer")
+                let action = run_need_actions(run, now).first().map_or("Open", |(label, _)| *label);
+                (who.clone(), portrait, run_need_title(run, &who, now), run_line(run, now), action)
             },
             Need::Mail(mail) => {
                 let who = mail_sender(mail);
@@ -795,7 +844,10 @@ impl Shell {
         // What the row and its button do.
         let (open, act): (Page, NeedAction) = match need {
             Need::Approval(item) => (Page::Approval(item.n), NeedAction::Approve(item.n)),
-            Need::Question(run) => (Page::Home, NeedAction::Answer((*run).clone())),
+            Need::Question(run) => (
+                Page::Home,
+                run_need_actions(run, now).into_iter().next().map_or_else(|| NeedAction::Answer((*run).clone()), |(_, act)| act),
+            ),
             Need::Mail(mail) if mail.kind == MailKind::Done => (Page::Inbox, NeedAction::Read((*mail).clone())),
             Need::Mail(mail) => (Page::Inbox, NeedAction::Reply((*mail).clone())),
             Need::Memory(run) => {
@@ -837,6 +889,14 @@ impl Shell {
             .hover(|this| this.bg(theme.accent))
             .child(
                 list_row(fox_badge(&who, portrait.as_ref(), 28.0), &title, &line, theme)
+                    // A session's question shows its state's shape by its button.
+                    .children(match need {
+                        Need::Question(run) => Some(probed(
+                            format!("{place}-glyph-{ix}-{}", crate::shell::atoms::glyphs::Glyph::of(&run.state).name()),
+                            crate::shell::state_glyph(&run.state, 14.0, format!("{place}-need-{ix}"), theme, cx),
+                        )),
+                        _ => None,
+                    })
                     .child(probed(format!("{place}-act-{ix}"), button)),
             )
             .on_click(cx.listener(move |this, _, window, cx| match &open_action {
@@ -889,6 +949,7 @@ impl Shell {
                 &run_line(run, now),
                 theme,
             )
+            .child(crate::shell::state_glyph(&run.state, 14.0, format!("home-run-{ix}"), theme, cx))
             .child(probed(format!("run-stop-{ix}"), stop)),
         )
     }
@@ -931,6 +992,12 @@ impl Shell {
                     self.go(Page::Worker(worker), cx);
                 }
             },
+            NeedAction::Review(run) => {
+                if let Some(key) = run.task_key.clone() {
+                    self.open_task_page(&run.project, &key, window, cx);
+                }
+            },
+            NeedAction::MarkDone(run) => self.mark_run_done(&run, cx),
             NeedAction::OpenTab(path, pane, ix) => {
                 if self.mode != CODE_MODE {
                     // The tab is in Code. Companies shows the task or project it belongs to.
@@ -985,6 +1052,40 @@ impl Shell {
         cx.notify();
     }
 
+    /// Finishes a session's task the way `loomfox done` does (the same report file, the task to
+    /// Review, its run ended, word to whoever handed it out), with the agent's last words as the
+    /// report: for a turn that ended without one.
+    pub(in crate::shell) fn mark_run_done(&mut self, run: &RunView, cx: &mut Context<Self>) {
+        let result = (|| {
+            let (company, mut dispatch) = loomfox_core::dispatch::by_session_file(&run.file)
+                .ok_or("This session wasn't started on a task, so there's no run to finish.")?;
+            if dispatch.ended.is_some() {
+                return Err("This run is already done.".to_string());
+            }
+            let view = loomfox_core::Company::open(&company).ok_or("The company is gone.")?;
+            let said = match &run.state {
+                loomfox_core::task_state::TaskState::StoppedNoReport { last_message: Some(text), .. } => text.clone(),
+                _ => String::new(),
+            };
+            let report = format!(
+                "Marked done by you: the agent's turn ended without a report.{}\n",
+                if said.is_empty() { String::new() } else { format!("\n\nIts last words:\n\n{said}") }
+            );
+            let file = std::env::temp_dir().join(format!("loomfox-report-{}-{}.md", std::process::id(), dispatch.n));
+            std::fs::write(&file, report).map_err(|error| error.to_string())?;
+            let done = loomfox_core::orchestrate::done(&view, &mut dispatch, Some(&file), &crate::shell::live_session_files());
+            let _ = std::fs::remove_file(&file);
+            done?;
+            if let Some(dir) = crate::host::dir() {
+                std::thread::spawn(move || crate::host::wake::deliver_all(&dir, &company, false));
+            }
+            Ok(())
+        })();
+        self.co.error = result.err();
+        self.reload(cx);
+        cx.notify();
+    }
+
     pub(in crate::shell) fn answer_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let open = self.co.answer.is_some();
         let (asked, input) = match &self.co.answer {
@@ -1035,6 +1136,18 @@ impl Shell {
     /// decline) its folder goes to the Trash.
     pub(in crate::shell) fn decide(&mut self, n: u32, status: Status, note: Option<&str>, cx: &mut Context<Self>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        self.decide_in(company, n, status, note, cx);
+    }
+
+    /// [`Self::decide`] for approval `n` of the company at `company`, selected or not.
+    pub(in crate::shell) fn decide_in(
+        &mut self,
+        company: std::path::PathBuf,
+        n: u32,
+        status: Status,
+        note: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let result = loomfox_core::approval::get(&company, &n.to_string()).and_then(|item| {
             let trash = crate::data::trash_for_discovery();
             if status == Status::Declined && item.kind == Kind::Hire && trash.is_none() {
@@ -1328,6 +1441,50 @@ pub(in crate::shell) enum NeedAction {
     Settle(String),
     /// Show a tab: its worktree, pane and place.
     OpenTab(PathBuf, crate::panes::PaneId, usize),
+    /// Open the session's task on its page.
+    Review(RunView),
+    /// Finish the session's task as `loomfox done` would.
+    MarkDone(RunView),
+}
+
+/// What a session in Needs you is about, in a line: "Sam asks: …", "bright-heron stopped
+/// without reporting", "bright-heron was interrupted 5m ago", "bright-heron failed: …".
+pub(in crate::shell) fn run_need_title(run: &RunView, who: &str, now: u64) -> String {
+    use loomfox_core::task_state::TaskState;
+    let what = run.task.clone().unwrap_or_else(|| who.to_string());
+    match &run.state {
+        TaskState::NeedsYou { question, .. } if !question.is_empty() => format!("{who} asks: {question}"),
+        TaskState::NeedsYou { .. } => format!("{who} is waiting for your answer"),
+        TaskState::StoppedNoReport { .. } => format!("{what} stopped without reporting"),
+        TaskState::Interrupted { since } => format!("{what} was interrupted {}", loomfox_core::time::ago(*since, now)),
+        TaskState::Failed { why, .. } => format!("{what} failed: {why}"),
+        other => format!("{what}: {}", other.face(now).label),
+    }
+}
+
+/// The buttons a session in Needs you offers, from its state's actions: Reply only while its
+/// program runs to read it.
+pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'static str, NeedAction)> {
+    use loomfox_core::task_state::{Action, TaskState};
+    let alive = run.reachable && !matches!(run.state, TaskState::Interrupted { .. });
+    run.state
+        .face(now)
+        .actions
+        .iter()
+        .filter_map(|action| {
+            let run = run.clone();
+            Some(match action {
+                Action::Answer => ("Answer", NeedAction::Answer(run)),
+                Action::Reply if alive => ("Reply", NeedAction::Answer(run)),
+                Action::Reply => return None,
+                Action::Review if run.task_key.is_some() => ("Review", NeedAction::Review(run)),
+                Action::Review => return None,
+                Action::MarkDone if run.task_key.is_some() => ("Mark done", NeedAction::MarkDone(run)),
+                Action::MarkDone => return None,
+                Action::OpenTerminal => ("Open terminal", NeedAction::Answer(run)),
+            })
+        })
+        .collect()
 }
 
 use loomfox_core::mail::Kind as MailKind;
@@ -1555,6 +1712,53 @@ mod tests {
         assert_eq!(elapsed(0, 125 * 60), "2 h 5 min");
         assert_eq!(and_list(&["Piper".into(), "Reed".into()]), "Piper and Reed");
         assert_eq!(and_list(&["Kit".into(), "Mika".into(), "Ren".into()]), "Kit, Mika and Ren");
+    }
+
+    #[test]
+    fn a_bot_shows_browsing_and_needs_you_for_its_browser_approvals() {
+        use super::{WorkerState, worker_state};
+        use loomfox_core::browser::{self, Gate, Outcome, Request, Step};
+        let root = tempfile::tempdir().unwrap();
+        let company = root.path().join("globes/demo/companies/acme");
+        std::fs::create_dir_all(company.join("foxes/rae")).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Acme\"\n").unwrap();
+        std::fs::write(company.join("foxes/rae/fox.toml"), "name = \"Rae\"\nreports_to = \"GOD\"\n").unwrap();
+        let state = || {
+            let companies = crate::data::load(Some(root.path().to_path_buf()));
+            let company = companies.iter().find(|view| view.path == company).expect("the company loads");
+            worker_state(company.profile("rae").expect("rae loads"), &company.home)
+        };
+        assert_eq!(state(), WorkerState::Idle);
+
+        let step = Step {
+            ts: loomfox_core::time::now(),
+            step: "open".into(),
+            action: "read".into(),
+            url: "https://shop.example.com/".into(),
+            detail: String::new(),
+            task: None,
+            project: None,
+            outcome: Outcome::Done,
+            approval: None,
+            note: String::new(),
+        };
+        browser::log_step(&company, "rae", &step).unwrap();
+        assert_eq!(state(), WorkerState::Browsing);
+
+        let asked = browser::gate(
+            &company,
+            &Request {
+                fox: "rae".into(),
+                action: "send".into(),
+                url: "https://shop.example.com/".into(),
+                detail: "Send with \u{201c}Request a quote\u{201d}".into(),
+                task: None,
+                project: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(asked, Gate::Waiting(_)), "{asked:?}");
+        assert_eq!(state(), WorkerState::NeedsYou);
     }
 
     /// A root with two companies, each with one worker past a $60 hard stop.

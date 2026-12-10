@@ -33,7 +33,6 @@ fn logo(id: &str) -> Option<Logo> {
         "copilot" => Logo::Mono(asset!("copilot.svg"), 0x000000),
         "opencode" => Logo::Mono(asset!("opencode.svg"), 0x000000),
         "qwen" => Logo::Mono(asset!("qwen.svg"), 0x6950EF),
-        "devin" => Logo::Mono(asset!("devin.svg"), 0x000000),
         "grok" => Logo::Color(asset!("grok.svg"), ImageFormat::Svg),
         "amp" => Logo::Color(asset!("amp.svg"), ImageFormat::Svg),
         "droid" => Logo::Color(asset!("droid.svg"), ImageFormat::Svg),
@@ -154,9 +153,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_builtin_but_crush_has_a_logo() {
+    fn every_builtin_but_crush_and_devin_has_a_logo() {
+        // Crush and Devin publish no mark we may use: they get the letter tile.
         for spec in loomfox_agents::catalog::builtins() {
-            assert_eq!(has_logo(&spec.id), spec.id != "crush", "{}", spec.id);
+            assert_eq!(has_logo(&spec.id), !matches!(spec.id.as_str(), "crush" | "devin"), "{}", spec.id);
         }
         assert!(!has_logo("my-custom-agent"));
     }

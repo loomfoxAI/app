@@ -89,6 +89,14 @@ pub fn approval_json(here: &Here, item: &Approval) -> Value {
             "budget_usd": hire.budget_usd,
             "why": hire.why,
         })),
+        "browser": item.browser.as_ref().map(|step| json!({
+            "worker": step.fox,
+            "action": step.action,
+            "host": step.host,
+            "url": step.url,
+            "detail": step.detail,
+            "used": step.used,
+        })),
         "body": item.body,
         "file": item.file,
     })
@@ -115,6 +123,15 @@ fn describe(here: &Here, item: &Approval) -> String {
             if hire.connectors.is_empty() { "none".into() } else { hire.connectors.join(", ") },
             hire.budget_usd.map(|usd| format!("${usd:.0} / month")).unwrap_or_else(|| "none".into()),
             hire.why,
+        ));
+    }
+    if let Some(step) = &item.browser {
+        text.push_str(&format!(
+            "Browser: {} on {}{}{}\n",
+            step.action,
+            if step.url.is_empty() { &step.host } else { &step.url },
+            if step.detail.is_empty() { String::new() } else { format!(" ({})", step.detail) },
+            if step.used { "; taken" } else { "" },
         ));
     }
     if !item.files.is_empty() {

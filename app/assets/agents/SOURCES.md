@@ -20,7 +20,6 @@ were fetched on 2026-12-03.
 | `kiro.svg` | Kiro CLI | https://kiro.dev/icon.svg | Full-colour app icon, unchanged. |
 | `goose.svg` | Goose | https://raw.githubusercontent.com/block/goose/main/ui/desktop/src/images/icon.svg | Goose desktop app icon from the official repo, unchanged. |
 | `aider.png` | Aider | https://raw.githubusercontent.com/Aider-AI/aider/main/aider/website/assets/icons/android-chrome-192x192.png | Aider's site icon from the official repo. Their only SVG logo is a wordmark in an embedded font, so the 192px PNG is used. |
-| `devin.svg` | Devin CLI | https://devin.ai/favicon.svg | Simple Icons has no Devin icon. Devin's own favicon, unchanged: one black path. Drawn light. Fetched on 2026-12-10. |
 
 No official mark was found for **Crush**: the charmbracelet/crush repo has no SVG logo and
 https://charm.land/favicon.svg is not an image. Crush keeps a letter tile, as do custom agents.

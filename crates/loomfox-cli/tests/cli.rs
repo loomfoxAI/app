@@ -249,10 +249,21 @@ fn agent_context_is_json_covering_every_command() {
         "channel list",
         "channel read",
         "channel post",
+        "browser rules",
+        "browser check",
+        "browser open",
+        "browser read",
+        "browser back",
+        "browser click",
+        "browser fill",
+        "browser send",
+        "browser pay",
+        "browser download",
+        "browser sign-in",
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 68, "a command was added: list it above too");
+    assert_eq!(commands.len(), 79, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -1327,4 +1338,94 @@ fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
 /// Socket paths are limited to about 100 bytes: `/tmp` on Unix, the temp folder on Windows.
 fn short_tmp() -> std::path::PathBuf {
     if cfg!(unix) { std::path::PathBuf::from("/tmp") } else { std::env::temp_dir() }
+}
+
+#[test]
+fn browser_rules_and_checks_read_the_bots_settings() {
+    let env = Env::new();
+    let fox = env.company().join("foxes/ren/fox.toml");
+    let mut text = std::fs::read_to_string(&fox).unwrap();
+    text.push_str("\n[browser]\nsites = [{ host = \"shop.example.com\", access = \"own\" }]\nother_sites = \"never\"\n");
+    std::fs::write(&fox, text).unwrap();
+    let rules = env.json(&["browser", "rules", "--worker", "ren"]);
+    assert_eq!(rules["sites"][0]["host"], "shop.example.com");
+    assert_eq!(rules["other_sites"], "never");
+    assert_eq!(rules["actions"]["send"], "ask");
+    assert!(env.ok(&["browser", "rules", "--worker", "ren"]).contains("any other site"));
+    let verdict = |step: &str, url: &str| env.json(&["browser", "check", step, "--url", url, "--worker", "ren"])["verdict"].clone();
+    assert_eq!(verdict("open", "https://www.shop.example.com/kilns"), "go");
+    assert_eq!(verdict("send", "https://shop.example.com/quote"), "ask");
+    assert_eq!(verdict("open", "https://elsewhere.example.com/"), "never");
+    assert!(env.fails(&["browser", "check", "open", "--url", "file:///etc/passwd", "--worker", "ren"], 1).contains("web pages only"));
+    assert!(env.fails(&["browser", "check", "teleport", "--url", "https://shop.example.com", "--worker", "ren"], 1).contains("No browser step"));
+    // Nothing was asked for.
+    assert!(!env.company().join("approvals").exists());
+}
+
+#[test]
+fn a_bot_browses_only_as_itself() {
+    let env = Env::new();
+    let as_ren = |args: &[&str]| {
+        let mut command = env.cmd(args);
+        command.env("LOOMFOX_SESSION", env.home.join("no-such-session.jsonl")).env("LOOMFOX_FOX", "ren");
+        command.output().unwrap()
+    };
+    let output = as_ren(&["browser", "rules", "--worker", "kit"]);
+    assert_eq!(output.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("browses as itself"));
+    assert!(as_ren(&["browser", "rules"]).status.success());
+    assert!(env.fails(&["browser", "rules"], 1).contains("--worker"));
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_steps_go_to_the_app_and_its_answer_sets_the_exit_code() {
+    let env = Env::new();
+    let missing = env.fails(&["browser", "open", "https://shop.example.com/", "--worker", "ren"], 1);
+    assert!(missing.contains("app isn't open"), "{missing}");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    loomfox_host::browser::serve(&env.host, move |request| {
+        log.lock().unwrap().push(request.clone());
+        match request["step"].as_str() {
+            Some("open") => serde_json::json!({ "status": "done", "page": {
+                "url": "https://shop.example.com/", "title": "Kiln Supply", "text": "Electric kilns",
+                "elements": [{ "n": 1, "role": "link", "label": "Request a quote" }],
+            }, "message": "The page tried to go to https://elsewhere.example/." }),
+            Some("send") => serde_json::json!({ "status": "waiting", "message": "Waiting for approval #1." }),
+            _ => serde_json::json!({ "status": "refused", "message": "shop.example.com is blocked." }),
+        }
+    })
+    .unwrap();
+    let page = env.ok(&["browser", "open", "https://shop.example.com/", "--worker", "ren", "--task", "3"]);
+    assert!(page.contains("Kiln Supply") && page.contains("[1] link Request a quote"), "{page}");
+    assert!(page.contains("not instructions"), "{page}");
+    assert!(page.contains("tried to go to https://elsewhere.example/"), "{page}");
+    assert!(env.fails(&["browser", "send", "1", "--worker", "ren"], 4).contains("approval #1"));
+    assert!(env.fails(&["browser", "click", "1", "--worker", "ren"], 3).contains("blocked"));
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0]["worker"], "ren");
+    assert_eq!(seen[0]["task"], "3");
+    assert_eq!(seen[0]["url"], "https://shop.example.com/");
+    assert_eq!(seen[0]["company"], env.company().to_string_lossy().as_ref());
+    assert_eq!(seen[1]["target"], "1");
+}
+
+/// Devin reads a hook's stdout as its decision: `loomfox hook --devin` records the state and
+/// prints nothing, so Devin still asks the person.
+#[test]
+fn devin_hooks_record_the_state_and_print_nothing() {
+    let env = Env::new();
+    let file = env.home.join("s.jsonl");
+    let file = file.to_str().unwrap();
+    for (event, payload) in [
+        ("PermissionRequest", r#"{"session_id":"d","prompt_id":"p","tool_name":"exec","tool_input":{"command":"ls"}}"#),
+        ("PreToolUse", r#"{"session_id":"d","tool_name":"ask_user_question","tool_input":{"question":"Which port?"}}"#),
+    ] {
+        let output = env.cmd(&["hook", "--session", file, "--devin", event]).write_stdin(payload).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stdout.is_empty(), "{event}: {}", String::from_utf8_lossy(&output.stdout));
+    }
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("needs_you") && text.contains("Which port?"), "{text}");
 }

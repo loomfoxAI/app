@@ -1,0 +1,221 @@
+//! A task state's shape: one 14px glyph per state, so a state reads without its colour. Each is
+//! one SVG that `svg()` tints; the dark marks inside (?, !, ×, the check, the stop square) are
+//! cut out of the shape, so what shows through is the row behind it.
+
+use gpui::Hsla;
+use loomfox_core::task_state::TaskState;
+
+use crate::tokens::brand;
+use crate::tokens::theme::Theme;
+
+/// The shapes, one per [`TaskState`] (Unverified has two: no fresh word, and after a restart).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Glyph {
+    Queued,
+    Working,
+    Monitoring,
+    NoUpdate,
+    AfterRestart,
+    NeedsYou,
+    Stopped,
+    Interrupted,
+    Failed,
+    Review,
+    Done,
+}
+
+impl Glyph {
+    pub(crate) fn of(state: &TaskState) -> Glyph {
+        match state {
+            TaskState::Queued | TaskState::NoSession => Glyph::Queued,
+            TaskState::Working { .. } => Glyph::Working,
+            TaskState::Monitoring { .. } => Glyph::Monitoring,
+            TaskState::Unverified { after_restart: false, .. } => Glyph::NoUpdate,
+            TaskState::Unverified { after_restart: true, .. } => Glyph::AfterRestart,
+            TaskState::NeedsYou { .. } => Glyph::NeedsYou,
+            TaskState::StoppedNoReport { .. } => Glyph::Stopped,
+            TaskState::Interrupted { .. } => Glyph::Interrupted,
+            TaskState::Failed { .. } => Glyph::Failed,
+            TaskState::Review => Glyph::Review,
+            TaskState::Done => Glyph::Done,
+        }
+    }
+
+    /// A session's status as a task state's shape (an idle one has none).
+    pub(crate) fn of_status(status: loomfox_agents::SessionStatus) -> Option<Glyph> {
+        use loomfox_agents::SessionStatus;
+        match status {
+            SessionStatus::Working => Some(Glyph::Working),
+            SessionStatus::NeedsYou => Some(Glyph::NeedsYou),
+            SessionStatus::Failed => Some(Glyph::Failed),
+            SessionStatus::Ready => Some(Glyph::Done),
+            SessionStatus::Idle => None,
+        }
+    }
+
+    /// An Activity chip's shape (All has none).
+    pub(crate) fn of_filter(filter: crate::activity::Filter) -> Option<Glyph> {
+        use crate::activity::Filter;
+        match filter {
+            Filter::All => None,
+            Filter::NeedsYou => Some(Glyph::NeedsYou),
+            Filter::Working => Some(Glyph::Working),
+            Filter::Failed => Some(Glyph::Failed),
+            Filter::Done => Some(Glyph::Done),
+        }
+    }
+
+    /// The word a row's pill says beside the shape.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Glyph::Queued => "queued",
+            Glyph::Working => "working",
+            Glyph::Monitoring => "monitoring",
+            Glyph::NoUpdate => "no update",
+            Glyph::AfterRestart => "after restart",
+            Glyph::NeedsYou | Glyph::Stopped => "needs you",
+            Glyph::Interrupted => "interrupted",
+            Glyph::Failed => "failed",
+            Glyph::Review => "in review",
+            Glyph::Done => "done",
+        }
+    }
+
+    /// Amber at work, orange waiting on you, red failed, blue in review, cream done, grey quiet.
+    pub(crate) fn color(self, theme: &Theme) -> Hsla {
+        match self {
+            Glyph::Queued | Glyph::NoUpdate | Glyph::AfterRestart => theme.muted_foreground,
+            Glyph::Working | Glyph::Monitoring => brand::working(),
+            Glyph::NeedsYou | Glyph::Stopped | Glyph::Interrupted => brand::fox_orange(),
+            Glyph::Failed => brand::failed(),
+            Glyph::Review => gpui::rgb(0x8AB4FF).into(),
+            Glyph::Done => brand::cream(),
+        }
+    }
+
+    /// The still shape (Working's is the spinner's ring, Monitoring's its dot and ring).
+    pub(crate) fn svg(self) -> &'static [u8] {
+        match self {
+            Glyph::Queued => QUEUED,
+            Glyph::Working => crate::tokens::icons::LOADER_CIRCLE,
+            Glyph::Monitoring => MONITORING,
+            Glyph::NoUpdate => NO_UPDATE,
+            Glyph::AfterRestart => AFTER_RESTART,
+            Glyph::NeedsYou => NEEDS_YOU,
+            Glyph::Stopped => STOPPED,
+            Glyph::Interrupted => INTERRUPTED,
+            Glyph::Failed => FAILED,
+            Glyph::Review => REVIEW,
+            Glyph::Done => DONE,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Glyph::Queued => "queued",
+            Glyph::Working => "working",
+            Glyph::Monitoring => "monitoring",
+            Glyph::NoUpdate => "no-update",
+            Glyph::AfterRestart => "after-restart",
+            Glyph::NeedsYou => "needs-you",
+            Glyph::Stopped => "stopped",
+            Glyph::Interrupted => "interrupted",
+            Glyph::Failed => "failed",
+            Glyph::Review => "review",
+            Glyph::Done => "done",
+        }
+    }
+}
+
+macro_rules! glyph {
+    ($body:expr) => {
+        concat!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 14 14">"#, $body, "</svg>").as_bytes()
+    };
+}
+
+/// A filled shape with a mark cut out of it.
+macro_rules! cut {
+    ($shape:literal, $mark:literal) => {
+        glyph!(concat!(
+            r##"<defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="14" height="14"><rect width="14" height="14" fill="#fff"/>"##,
+            $mark,
+            r#"</mask></defs><g mask="url(#m)">"#,
+            $shape,
+            "</g>"
+        ))
+    };
+}
+
+const QUEUED: &[u8] = glyph!(r##"<circle cx="7" cy="7" r="5.5" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
+const NO_UPDATE: &[u8] =
+    glyph!(r##"<circle cx="7" cy="7" r="5.5" fill="none" stroke="#fff" stroke-width="1.5" stroke-dasharray="2.2 2.2"/>"##);
+const AFTER_RESTART: &[u8] = glyph!(
+    r##"<path d="M11.5 7A4.5 4.5 0 1 1 9.9 3.6" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/><path d="M10.4 1.3v2.8H7.6" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+/// Monitoring's dot; its ring is [`MONITOR_RING`], drawn over it (and pulsing).
+pub(crate) const MONITOR_DOT: &[u8] = glyph!(r##"<circle cx="7" cy="7" r="2" fill="#fff"/>"##);
+pub(crate) const MONITOR_RING: &[u8] =
+    glyph!(r##"<circle cx="7" cy="7" r="5.5" fill="none" stroke="#fff" stroke-width="1.5"/>"##);
+const MONITORING: &[u8] = glyph!(
+    r##"<circle cx="7" cy="7" r="2" fill="#fff"/><circle cx="7" cy="7" r="5.5" fill="none" stroke="#fff" stroke-width="1.5"/>"##
+);
+const NEEDS_YOU: &[u8] = cut!(
+    r##"<circle cx="7" cy="7" r="6" fill="#fff"/>"##,
+    r##"<path d="M5.4 5.4a1.7 1.7 0 1 1 2.3 1.6c-.5.2-.7.5-.7 1v.3" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/><circle cx="7" cy="10.3" r=".8" fill="#000"/>"##
+);
+const STOPPED: &[u8] = cut!(
+    r##"<rect x="2" y="2" width="10" height="10" rx="2.5" fill="#fff"/>"##,
+    r##"<rect x="5" y="5" width="4" height="4" rx=".8" fill="#000"/>"##
+);
+const INTERRUPTED: &[u8] = cut!(
+    r##"<path d="M7 1.6 12.8 12H1.2z" fill="#fff" stroke="#fff" stroke-width="1" stroke-linejoin="round"/>"##,
+    r##"<path d="M7 5.2v3.2" stroke="#000" stroke-width="1.5" stroke-linecap="round"/><circle cx="7" cy="10.2" r=".8" fill="#000"/>"##
+);
+const FAILED: &[u8] = cut!(
+    r##"<circle cx="7" cy="7" r="6" fill="#fff"/>"##,
+    r##"<path d="M4.8 4.8l4.4 4.4M9.2 4.8l-4.4 4.4" stroke="#000" stroke-width="1.5" stroke-linecap="round"/>"##
+);
+const REVIEW: &[u8] = glyph!(
+    r##"<circle cx="7" cy="7" r="5.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M7 3.2a3.8 3.8 0 0 1 0 7.6z" fill="#fff"/>"##
+);
+const DONE: &[u8] = cut!(
+    r##"<circle cx="7" cy="7" r="6" fill="#fff"/>"##,
+    r##"<path d="M4.4 7.2l1.8 1.8 3.5-3.6" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"##
+);
+
+#[cfg(test)]
+mod tests {
+    use loomfox_core::task_state::{Kind, TaskState};
+
+    use super::Glyph;
+
+    /// Every state has a shape of its own, as every state has a label.
+    #[test]
+    fn every_state_has_its_own_glyph() {
+        let examples = [
+            TaskState::Queued,
+            TaskState::NoSession,
+            TaskState::Working { detail: None },
+            TaskState::NeedsYou { question: String::new(), since: 0 },
+            TaskState::StoppedNoReport { since: 0, last_message: None },
+            TaskState::Monitoring { commands: vec!["npm run dev".into()] },
+            TaskState::Failed { why: "exit 1".into(), since: 0 },
+            TaskState::Interrupted { since: 0 },
+            TaskState::Unverified { since: 0, after_restart: false },
+            TaskState::Unverified { since: 0, after_restart: true },
+            TaskState::Review,
+            TaskState::Done,
+        ];
+        for kind in Kind::ALL {
+            assert!(examples.iter().any(|state| state.kind() == kind), "no example of {kind:?}");
+        }
+        let glyphs: std::collections::HashSet<Glyph> = examples.iter().map(Glyph::of).collect();
+        // Queued and no agent on it share the hollow circle; every other state has its own.
+        assert_eq!(glyphs.len(), examples.len() - 1);
+        for glyph in glyphs {
+            let svg = std::str::from_utf8(glyph.svg()).unwrap();
+            assert!(svg.contains("<svg") || glyph == Glyph::Working, "{glyph:?}");
+            assert!(!glyph.name().is_empty());
+        }
+    }
+}

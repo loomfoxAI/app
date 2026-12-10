@@ -473,7 +473,7 @@ pub(crate) fn set_table_value(path: &Path, table: &str, key: &str, value: toml::
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn with_table_value(text: &str, table: &str, key: &str, value: toml::Value) -> String {
+pub(crate) fn with_table_value(text: &str, table: &str, key: &str, value: toml::Value) -> String {
     let line = format!("{key} = {value}");
     let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
     let header = format!("[{table}]");

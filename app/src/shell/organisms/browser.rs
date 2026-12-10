@@ -4,14 +4,16 @@
 //! (menu, dialog) would sit under it.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task, Window, canvas,
-    div, prelude::*, px,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task,
+    Window, canvas, div, prelude::*, px,
 };
 
+use crate::tokens::brand;
 use crate::tokens::theme::ActiveTheme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::input::{InputEvent, TextInput};
@@ -91,6 +93,64 @@ struct PageState {
     changed: bool,
 }
 
+/// The bot a Browser tab belongs to, when one drives it (`loomfox browser`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Driver {
+    pub company: PathBuf,
+    pub fox: String,
+    pub name: String,
+    pub task: Option<String>,
+}
+
+/// What a bot's tab lets a page do on its own: links and redirects follow the bot's rules.
+#[derive(Default)]
+struct Guard {
+    driver: Option<Driver>,
+    /// The site of the last step that opened a page or used an approval, which the pages it
+    /// leads to may stay on.
+    pass_host: Option<String>,
+    /// The last address the page was kept from going to.
+    blocked: Option<String>,
+}
+
+impl Guard {
+    fn allows(&mut self, url: &str) -> bool {
+        if !web_allowed(url) {
+            return false;
+        }
+        let Some(driver) = &self.driver else { return true };
+        let passed = self
+            .pass_host
+            .as_deref()
+            .is_some_and(|pass| loomfox_core::browser::host_of(url).is_ok_and(|host| host == pass));
+        let allowed = passed || loomfox_core::browser::may_go(&driver.company, &driver.fox, url);
+        if !allowed {
+            self.blocked = Some(url.to_string());
+        }
+        allowed
+    }
+}
+
+/// A browser step of the tab's bot that waits for the user (a browser approval).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    pub n: u32,
+    pub title: String,
+    pub detail: String,
+    /// The bot waits for the user to sign in on the page.
+    pub signs_in: bool,
+}
+
+/// What the user chose on the tab's approval strip.
+pub enum BrowserEvent {
+    Allow(u32),
+    Deny(u32),
+    /// The user does the step themselves: declined for the bot.
+    TakeOver(u32),
+}
+
+impl EventEmitter<BrowserEvent> for BrowserView {}
+
 pub struct BrowserView {
     url_bar: Entity<TextInput>,
     /// The page to show; None shows the blank page.
@@ -101,6 +161,9 @@ pub struct BrowserView {
     suppressed: Rc<Cell<bool>>,
     /// Why the page can't be embedded, if it can't.
     error: Rc<RefCell<Option<String>>>,
+    guard: Rc<RefCell<Guard>>,
+    /// The bot's steps waiting for the user, shown on the strip above the page.
+    asking: Vec<Asking>,
     focus: FocusHandle,
     _submit: Subscription,
     _poll: Task<()>,
@@ -117,6 +180,8 @@ impl BrowserView {
             if let InputEvent::Submit(text) = event
                 && let Some(url) = normalize_url(text)
             {
+                // The user may take a bot's tab anywhere by typing the address.
+                this.pass_host(loomfox_core::browser::host_of(&url).ok());
                 this.navigate(url, window, cx);
             }
         });
@@ -161,13 +226,95 @@ impl BrowserView {
             page,
             suppressed: Rc::default(),
             error: Rc::default(),
+            guard: Rc::default(),
+            asking: Vec::new(),
             focus: cx.focus_handle(),
             _submit: submit,
             _poll: poll,
         }
     }
 
+    /// A Browser tab a bot drives: links and redirects in it follow the bot's browser rules.
+    pub fn for_bot(driver: Driver, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view = Self::new(None, window, cx);
+        view.guard.borrow_mut().driver = Some(driver);
+        view
+    }
+
+    pub fn set_asking(&mut self, asking: Vec<Asking>, cx: &mut Context<Self>) {
+        if self.asking != asking {
+            self.asking = asking;
+            cx.notify();
+        }
+    }
+
+    pub fn driver(&self) -> Option<Driver> {
+        self.guard.borrow().driver.clone()
+    }
+
+    /// The task the bot browses for now (its approvals open sites for that task).
+    pub fn set_task(&self, task: Option<String>) {
+        if let Some(driver) = self.guard.borrow_mut().driver.as_mut() {
+            driver.task = task;
+        }
+    }
+
+    /// Lets the page go to `host` (redirects of a step the rules allowed), until the next step.
+    pub fn pass_host(&self, host: Option<String>) {
+        self.guard.borrow_mut().pass_host = host;
+    }
+
+    /// The address the page was last kept from going to, cleared.
+    pub fn take_blocked(&self) -> Option<String> {
+        self.guard.borrow_mut().blocked.take()
+    }
+
+    pub fn page_url(&self) -> Option<String> {
+        self.page.borrow().url.clone().filter(|url| !url.is_empty()).or_else(|| self.url.clone())
+    }
+
+    pub fn loading(&self) -> bool {
+        self.page.borrow().loading
+    }
+
+    pub fn embed_error(&self) -> Option<String> {
+        self.error.borrow().clone()
+    }
+
+    /// Runs `js` in the page; its result comes as JSON on the receiver. None without a page.
+    pub fn eval(&self, js: &str) -> Option<async_channel::Receiver<String>> {
+        let (send, receive) = async_channel::bounded(1);
+        let webview = self.webview.borrow();
+        webview
+            .as_ref()?
+            .evaluate_script_with_callback(js, move |result| {
+                let _ = send.try_send(result);
+            })
+            .ok()?;
+        Some(receive)
+    }
+
+    /// Builds the native page hidden if this tab hasn't shown yet, so a bot can use a tab it
+    /// isn't looking at. It shows when the tab is next drawn.
+    pub fn ensure_webview(&self, window: &mut Window) {
+        let Some(url) = self.url.clone() else { return };
+        if self.webview.borrow().is_some() {
+            return;
+        }
+        let bounds = Bounds::new(gpui::point(px(0.0), px(0.0)), gpui::size(px(1280.0), px(800.0)));
+        Self::place(bounds, &url, &self.webview, &self.page, &self.error, &self.guard, window);
+        self.hide();
+    }
+
     pub fn title(&self) -> String {
+        let title = self.page_title();
+        match self.guard.borrow().driver.as_ref() {
+            Some(driver) => format!("{} · {title}", driver.name),
+            None => title,
+        }
+    }
+
+    fn page_title(&self) -> String {
         let page = self.page.borrow();
         if let Some(title) = page.title.as_ref().filter(|title| !title.trim().is_empty()) {
             return title.clone();
@@ -198,7 +345,7 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn script(&self, js: &str) {
+    pub fn script(&self, js: &str) {
         if let Some(webview) = self.webview.borrow().as_ref() {
             let _ = webview.evaluate_script(js);
         }
@@ -235,6 +382,7 @@ impl BrowserView {
         slot: &Rc<RefCell<Option<wry::WebView>>>,
         page: &Rc<RefCell<PageState>>,
         error: &Rc<RefCell<Option<String>>>,
+        guard: &Rc<RefCell<Guard>>,
         window: &mut Window,
     ) {
         let rect = wry::Rect {
@@ -251,10 +399,11 @@ impl BrowserView {
         }
         let title_page = page.clone();
         let load_page = page.clone();
+        let guard = guard.clone();
         let built = wry::WebViewBuilder::new()
             .with_url(url)
             .with_bounds(rect)
-            .with_navigation_handler(|url| web_allowed(&url))
+            .with_navigation_handler(move |url| guard.borrow_mut().allows(&url))
             .with_document_title_changed_handler(move |title| {
                 let mut page = title_page.borrow_mut();
                 page.title = Some(title);
@@ -282,6 +431,64 @@ impl BrowserView {
                 *error.borrow_mut() = Some(message);
             },
         }
+    }
+}
+
+impl BrowserView {
+    /// Above a bot's page: whose tab it is, and its first step waiting for you with Allow once,
+    /// Take over and Deny.
+    fn strip(&self, driver: &Driver, theme: &crate::tokens::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let bar = div().flex_none().px_3().py_1p5().flex().items_center().gap_2().border_b_1().border_color(theme.border).text_xs();
+        let Some(first) = self.asking.first() else {
+            return bar
+                .text_color(theme.muted_foreground)
+                .child(format!("{}'s browser. Links and redirects follow its browser rules.", driver.name))
+                .into_any_element();
+        };
+        let n = first.n;
+        let more = self.asking.len() - 1;
+        let small = |id: &'static str, label: &'static str, variant: ButtonVariant| {
+            Button::new(id, label).variant(variant).size(ButtonSize::Xs)
+        };
+        bar.bg(brand::fox_orange().opacity(0.12))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(format!("{} asks: {} (#{n})", driver.name, first.title)),
+                    )
+                    .when(!first.detail.is_empty() || more > 0, |this| {
+                        let mut line = first.detail.clone();
+                        if more > 0 {
+                            if !line.is_empty() {
+                                line.push_str(" · ");
+                            }
+                            line.push_str(&format!("{more} more waiting"));
+                        }
+                        this.child(div().truncate().text_color(theme.muted_foreground).child(line))
+                    }),
+            )
+            .child(
+                small("web-ask-deny", "Deny", ButtonVariant::Ghost)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Deny(n)))),
+            )
+            .when(!first.signs_in, |this| {
+                this.child(
+                    small("web-ask-take", "Take over", ButtonVariant::Outline)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::TakeOver(n)))),
+                )
+            })
+            .child(
+                small("web-ask-allow", if first.signs_in { "I signed in" } else { "Allow once" }, ButtonVariant::Default)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Allow(n)))),
+            )
+            .into_any_element()
     }
 }
 
@@ -370,6 +577,7 @@ impl Render for BrowserView {
                 let slot = self.webview.clone();
                 let page = self.page.clone();
                 let error = self.error.clone();
+                let guard = self.guard.clone();
                 let suppressed = self.suppressed.clone();
                 let failure = self.error.borrow().clone();
                 div()
@@ -386,7 +594,7 @@ impl Render for BrowserView {
                                     }
                                     return;
                                 }
-                                Self::place(bounds, &url, &slot, &page, &error, window);
+                                Self::place(bounds, &url, &slot, &page, &error, &guard, window);
                             },
                         )
                         .size_full(),
@@ -405,6 +613,7 @@ impl Render for BrowserView {
                     .into_any_element()
             },
         };
+        let strip = self.guard.borrow().driver.clone().map(|driver| self.strip(&driver, &theme, cx));
         div()
             .track_focus(&self.focus)
             .flex_1()
@@ -413,6 +622,7 @@ impl Render for BrowserView {
             .flex()
             .flex_col()
             .bg(theme.background)
+            .children(strip)
             .child(toolbar)
             .child(body)
     }
@@ -432,6 +642,30 @@ mod tests {
         assert_eq!(normalize_url("c++").as_deref(), Some("https://www.google.com/search?q=c%2B%2B"));
         assert_eq!(normalize_url("   "), None);
         assert_eq!(normalize_url("0").as_deref(), Some("https://www.google.com/search?q=0"));
+    }
+
+    #[test]
+    fn a_bots_tab_goes_only_where_its_rules_allow() {
+        use loomfox_core::fox::{NewFox, create_fox};
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("acme");
+        std::fs::create_dir_all(company.join("foxes")).unwrap();
+        create_fox(&company, &NewFox { name: "rae".into(), role: "researcher".into(), ..NewFox::default() }).unwrap();
+        loomfox_core::browser::add_site(&company, "rae", "shop.example.com").unwrap();
+
+        let mut mine = Guard::default();
+        assert!(mine.allows("https://other.example.org/"), "a tab the user drives goes anywhere on the web");
+        assert!(!mine.allows("file:///etc/passwd"));
+
+        let driver = Driver { company, fox: "rae".into(), name: "Rae".into(), task: None };
+        let mut bots = Guard { driver: Some(driver), ..Guard::default() };
+        assert!(bots.allows("https://shop.example.com/kilns"));
+        assert!(bots.allows("about:blank"));
+        assert!(!bots.allows("https://other.example.org/login"));
+        assert_eq!(bots.blocked.take().as_deref(), Some("https://other.example.org/login"));
+        bots.pass_host = Some("other.example.org".into());
+        assert!(bots.allows("https://other.example.org/next"), "a step the rules let through keeps its redirects");
+        assert!(!bots.allows("file:///etc/passwd"));
     }
 
     #[test]

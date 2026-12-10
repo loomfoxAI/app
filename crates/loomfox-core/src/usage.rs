@@ -356,6 +356,53 @@ pub fn spend_by_session(company: &Path, month: &str) -> HashMap<String, f64> {
     out
 }
 
+/// What one project cost in a month.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectSpend {
+    pub usd: f64,
+    /// By fox; None for sessions of your own.
+    pub by_fox: HashMap<Option<String>, f64>,
+}
+
+/// Each project's dollars in `month`, by the project's folder name. Every line names its
+/// session's project; lines written before that (no project) count toward none.
+pub fn spend_by_project(company: &Path, month: &str) -> HashMap<String, ProjectSpend> {
+    let mut out: HashMap<String, ProjectSpend> = HashMap::new();
+    for line in read_month(company, month) {
+        let Some(usd) = line.usd else { continue };
+        if line.project.is_empty() {
+            continue;
+        }
+        let project = out.entry(line.project).or_default();
+        project.usd += usd;
+        *project.by_fox.entry(line.fox).or_insert(0.0) += usd;
+    }
+    out
+}
+
+/// Each task's dollars over every month, by (project, task key), for the tasks whose runs
+/// recorded usage: the sum [`task_runs`] gives, so None when a model is unpriced.
+pub fn spend_by_task(company: &Path) -> HashMap<(String, String), Option<f64>> {
+    let task_of: HashMap<String, (String, String)> = sessions(company)
+        .into_iter()
+        .filter(|session| session.agent != "shell")
+        .filter_map(|session| Some((session.id, (session.project, session.task?))))
+        .collect();
+    let mut out: HashMap<(String, String), Option<f64>> = HashMap::new();
+    for entry in crate::list_dir(&dir(company)) {
+        let Some(month) = entry.name.strip_suffix(".jsonl") else { continue };
+        for line in read_month(company, month) {
+            let Some(task) = task_of.get(&line.session) else { continue };
+            let sum = out.entry(task.clone()).or_insert(Some(0.0));
+            *sum = match (*sum, line.usd) {
+                (Some(sum), Some(usd)) => Some(sum + usd),
+                _ => None,
+            };
+        }
+    }
+    out
+}
+
 /// One agent session that worked on a task, with what it cost where that was recorded.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
@@ -691,6 +738,82 @@ mod tests {
         std::fs::write(&transcript, message("m1", 1_000_000) + "\n" + &message("m2", 0) + "\n").unwrap();
         assert_eq!(scanner.update(&company).len(), 1);
         assert_eq!(spend_by_fox(&company, "2026-12")["wren"], 28.0);
+        // The session ran in projects/booking, so its spend is that project's.
+        assert_eq!(lines[0].project, "booking");
+        let by_project = spend_by_project(&company, "2026-12");
+        assert_eq!(by_project["booking"].usd, 28.0);
+        assert_eq!(by_project["booking"].by_fox[&Some("wren".to_string())], 28.0);
+    }
+
+    #[test]
+    fn spend_is_split_by_project_and_fox() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        std::fs::create_dir_all(super::dir(company)).unwrap();
+        let lines = [
+            r#"{"fox":"wren","session":"s1","project":"shop","model":"m","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":1.5}"#,
+            r#"{"fox":"fern","session":"s2","project":"shop","model":"m","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":2.0}"#,
+            r#"{"fox":"wren","session":"s3","project":"blog","model":"m","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":0.25}"#,
+            // Yours: no fox.
+            r#"{"session":"s4","project":"shop","model":"m","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":0.5}"#,
+            // Unpriced: no dollars to add.
+            r#"{"fox":"wren","session":"s5","project":"shop","model":"m","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":null}"#,
+            // An older line, written before lines named their project.
+            r#"{"fox":"wren","session":"s6","model":"m","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":9.0}"#,
+        ];
+        std::fs::write(month_file(company, "2026-12"), lines.join("\n") + "\n").unwrap();
+        let by_project = spend_by_project(company, "2026-12");
+        assert_eq!(by_project.len(), 2, "the older line counts toward no project");
+        assert_eq!(by_project["shop"].usd, 4.0);
+        assert_eq!(by_project["shop"].by_fox[&Some("wren".to_string())], 1.5);
+        assert_eq!(by_project["shop"].by_fox[&Some("fern".to_string())], 2.0);
+        assert_eq!(by_project["shop"].by_fox[&None], 0.5);
+        assert_eq!(by_project["blog"].usd, 0.25);
+        assert!(spend_by_project(company, "2026-11").is_empty());
+    }
+
+    #[test]
+    fn a_tasks_spend_sums_its_runs_over_every_month() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        let session = |project: &str, id: &str, agent: &str, task: Option<&str>| {
+            let sessions = company.join("projects").join(project).join("sessions");
+            std::fs::create_dir_all(&sessions).unwrap();
+            let start = serde_json::json!({"ts":"2026-11-30T09:00:00Z","event":"start","agent":agent,"fox":"wren","task":task});
+            std::fs::write(sessions.join(format!("{id}.jsonl")), format!("{start}\n")).unwrap();
+        };
+        session("shop", "s1", "claude", Some("3"));
+        session("shop", "s2", "claude", Some("3"));
+        session("shop", "s3", "claude", Some("4"));
+        session("shop", "s4", "claude", None);
+        // The same key in another project is another task.
+        session("blog", "s5", "claude", Some("3"));
+        session("shop", "s6", "claude", Some("5"));
+        let line = |session: &str, project: &str, usd: Option<f64>| {
+            serde_json::json!({"fox":"wren","session":session,"project":project,"model":"m","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":usd}).to_string()
+        };
+        std::fs::create_dir_all(super::dir(company)).unwrap();
+        std::fs::write(month_file(company, "2026-11"), line("s1", "shop", Some(1.0)) + "\n").unwrap();
+        let december = [
+            line("s1", "shop", Some(0.5)),
+            line("s2", "shop", Some(2.0)),
+            line("s3", "shop", Some(0.75)),
+            line("s4", "shop", Some(8.0)),
+            line("s5", "blog", Some(4.0)),
+            line("s6", "shop", Some(1.0)),
+            line("s6", "shop", None),
+        ];
+        std::fs::write(month_file(company, "2026-12"), december.join("\n") + "\n").unwrap();
+        let by_task = spend_by_task(company);
+        let get = |project: &str, key: &str| by_task.get(&(project.to_string(), key.to_string())).copied();
+        assert_eq!(get("shop", "3"), Some(Some(3.5)), "both runs, both months");
+        assert_eq!(get("shop", "4"), Some(Some(0.75)));
+        assert_eq!(get("blog", "3"), Some(Some(4.0)));
+        assert_eq!(get("shop", "5"), Some(None), "an unpriced model leaves it unknown");
+        assert_eq!(by_task.len(), 4, "a run with no task counts toward none");
+        // The same total as the task's own page.
+        let runs = task_runs(company, "shop", "3");
+        assert_eq!(runs.iter().try_fold(0.0, |sum, run| run.usd.map(|usd| sum + usd)), Some(3.5));
     }
 
     #[test]

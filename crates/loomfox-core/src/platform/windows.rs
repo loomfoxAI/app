@@ -114,3 +114,18 @@ pub fn executable_names(command: &str) -> Vec<String> {
         .map(|ext| format!("{command}{}", ext.to_ascii_lowercase()))
         .collect()
 }
+
+#[cfg(not(test))]
+pub fn secret(_service: &str, _account: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+#[cfg(not(test))]
+pub fn set_secret(_service: &str, _account: &str, _secret: &str) -> Result<(), String> {
+    Err("Saved passwords need the macOS Keychain for now.".into())
+}
+
+#[cfg(not(test))]
+pub fn delete_secret(_service: &str, _account: &str) -> Result<(), String> {
+    Ok(())
+}

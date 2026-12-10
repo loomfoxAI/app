@@ -5,6 +5,7 @@
 //! their state through ([`hook`]).
 
 pub mod catalog;
+pub mod devin;
 pub mod front;
 pub mod hook;
 pub mod jobs;

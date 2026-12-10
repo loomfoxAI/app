@@ -74,6 +74,8 @@ struct Worker {
     portrait: Option<PathBuf>,
     budget: Option<Budget>,
     status: SessionStatus,
+    /// Its busiest row's task-state shape, shown before how busy it is.
+    glyph: Option<crate::shell::atoms::glyphs::Glyph>,
     /// Something runs in one of its rows.
     active: bool,
     live: String,
@@ -175,15 +177,38 @@ impl Shell {
                 let (doing, review, todo) =
                     (count(TaskStatus::Doing), count(TaskStatus::Review), count(TaskStatus::Todo));
                 // The row it is busiest in: the most urgent status, then the latest task.
+                // A task whose agent needs you or is at work counts without a tab: it stopped, its
+                // program is gone, or the host runs it with no tab open.
+                let at_work = |row: &WorktreeRow| {
+                    self.has_tabs(row)
+                        || self.task_run(&row.path).is_some_and(|run| {
+                            run.needs_you || run.state.face(loomfox_core::time::now_secs()).tone == loomfox_core::task_state::Tone::Live
+                        })
+                };
                 let lead = rows
                     .iter()
-                    .filter(|row| self.has_tabs(row))
+                    .filter(|row| at_work(row))
                     .map(|row| (*row, self.worktree_status(&row.path, cx)))
                     .min_by(|(a, a_status), (b, b_status)| {
                         let updated = |row: &WorktreeRow| row.task.as_ref().map(|task| task.updated.clone());
                         rank(*a_status).cmp(&rank(*b_status)).then_with(|| updated(b).cmp(&updated(a)))
                     });
                 let paused = self.workers.paused.contains(&id);
+                // Its busiest row's shape: a tab at work or asking, else that row's task state.
+                let glyph = lead.and_then(|(row, status)| {
+                    use crate::shell::atoms::glyphs::Glyph;
+                    let tab = |wanted| self.has_tab_status(&row.path, wanted, cx);
+                    match status {
+                        SessionStatus::Working if tab(SessionStatus::Working) => Some(Glyph::Working),
+                        SessionStatus::NeedsYou if tab(SessionStatus::NeedsYou) => Some(Glyph::NeedsYou),
+                        _ => self.task_run(&row.path).map(|run| Glyph::of(&run.state)).or(match status {
+                            SessionStatus::Working => Some(Glyph::Working),
+                            SessionStatus::NeedsYou => Some(Glyph::NeedsYou),
+                            SessionStatus::Failed => Some(Glyph::Failed),
+                            _ => None,
+                        }),
+                    }
+                });
                 let (status, live) = match lead {
                     Some((row, status)) => {
                         let agent = self
@@ -209,7 +234,7 @@ impl Shell {
                 };
                 let worktrees = rows.len();
                 let count_status = |wanted: SessionStatus| {
-                    rows.iter().filter(|row| self.has_tabs(row) && self.worktree_status(&row.path, cx) == wanted).count()
+                    rows.iter().filter(|row| at_work(row) && self.worktree_status(&row.path, cx) == wanted).count()
                 };
                 let (running, done) = (count_status(SessionStatus::Working), count_status(SessionStatus::Ready));
                 let exit = lead
@@ -222,6 +247,7 @@ impl Shell {
                     portrait,
                     budget,
                     status,
+                    glyph,
                     active: lead.is_some(),
                     live,
                     doing,
@@ -474,11 +500,22 @@ impl Shell {
                     )
                     .children(budget)
                     .children(summary.map(|line| {
+                        // Its busiest row's shape before how busy it is.
+                        let glyph = if self.workers.paused.contains(&worker.id) { None } else { worker.glyph };
                         div()
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
                             .font_family(self.mono.clone())
                             .text_size(px(11.0))
                             .text_color(summary_color)
+                            .when_some(glyph, |this, glyph| {
+                                this.child(crate::shell::pages::onboarding::probed(
+                                    format!("worker-glyph-{}-{}", if you { "you" } else { worker.id.as_str() }, glyph.name()),
+                                    crate::shell::glyph_mark(glyph, 14.0, format!("worker-{ix}"), theme, cx),
+                                ))
+                            })
                             .child(line)
                     }))
                     // The status says how it is, so no dot: the menu button shows over the

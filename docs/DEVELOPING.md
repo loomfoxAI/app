@@ -80,6 +80,36 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 
   `fox::validate_name` allows lowercase letters, digits, `-` and `_`. The name must start with a
   letter or a digit and must not already be used in the company.
+- `browser::browser(company, fox)` reads what a worker may do in the Loomfox browser, from
+  `[browser]` in its `fox.toml`: `sites` (`[{ host, access }]`, access `own` = allowed, `ask`,
+  `never` = blocked), `other_sites` (`ask` or `never`), `ask_each_password`,
+  `pause_for_password`, `sign_ins` (`[{ host, username }]`; each password is in the macOS
+  Keychain, service `Loomfox browser sign-in`, never in the file), and `[browser.actions]`
+  (`read`, `click`, `fill`, `send`, `pay`, `download`, each `own`, `ask` or `never`). Missing keys default to reading, clicking and filling
+  on its own, asking before sending, paying and downloading, and asking before opening any
+  unlisted site. Paying and unlisted sites can't be set to `own`; the setters refuse it and the
+  reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
+  host (lowercased, without `www.`). Settings › a bot › **Browser** edits these; in its Add a
+  site field, Return adds the site, and a site that can't be added shows its error under the field.
+  A listed site covers its subdomains (`example.com` covers `shop.example.com`), the most
+  specific entry winning; an IP address matches only itself. `Browser::check(host, action)`
+  says go, ask (the site asks first, the action asks, or both) or refuse.
+- `browser::gate(company, request)` applies those rules to one step a bot wants to take (its
+  action, page URL, a few words of detail, task and project). Only http and https pages have a
+  site (`about:blank` needs none; other schemes are refused). A step that asks goes ahead only
+  with an approved `browser` approval (`approval::Kind::Browser`, its step in a `[browser]`
+  table: `fox`, `action`, `host`, `url`, `detail`, `used`). One approval is one step of that
+  action on that site and task (`approval::mark_used` takes it), whether the site asks first,
+  the action asks, or both: Allow once means once, so the next step there asks again
+  (`approval::give_back` returns it when a sign-in then waits for the user). The pages an
+  approved step leads to may stay on its site unless reading pages asks or is blocked
+  (`browser::approval_opens`). Without
+  one, gate files the approval (or returns the one already waiting); a step declined in the last
+  day (`DECLINED_SECS`) is refused instead of asked again. Gate never
+  approves anything. `browser::STEPS` maps steps (`open`, `read`, `back`, `click`, `fill`,
+  `send`, `pay`, `download`) to the action whose rule they follow. `log_step` appends each step
+  (`ts`, `step`, `action`, `url`, `detail`, `task`, `outcome` done/asked/refused/failed,
+  `approval`, `note`) to `foxes/{id}/browser.jsonl`, and `steps(company, fox, task)` reads them.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
@@ -517,7 +547,8 @@ Built-in agents:
 | Claude Agent Teams | `claude` with `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` | Loomfox's hooks |
 | Codex | `codex` | `notify` |
 | Gemini CLI, Cursor Agent, Grok, OpenCode, Amp, Aider | `gemini`, `cursor-agent`, `grok`, `opencode`, `amp`, `aider` | the process (running or exited) |
-| Factory Droid, Qwen Code, Goose, GitHub Copilot CLI, Crush, Kiro CLI, Devin CLI | `droid`, `qwen`, `goose`, `copilot`, `crush`, `kiro-cli`, `devin` | the process (running or exited) |
+| Factory Droid, Qwen Code, Goose, GitHub Copilot CLI, Crush, Kiro CLI | `droid`, `qwen`, `goose`, `copilot`, `crush`, `kiro-cli` | the process (running or exited) |
+| Devin CLI | `devin --config <the tab's copy of the user's config>` | Loomfox's hooks |
 
 Commands and install lines come from each agent's README or docs (checked 2026-12-03). Cursor's
 installer now links `agent` and keeps `cursor-agent` as the older name; Loomfox looks for
@@ -619,7 +650,8 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `spend`, `task:<id>`, or `project:<n>` (the nth shown project's page).
+  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
+  project's page).
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
@@ -744,6 +776,23 @@ address and title).
     build (it has no Finder or open panel).
   - The spec asked for ⇧⌘N and ⌃⌘1–9; those were taken, so globes use ⌥⌘N and ⌥⌘1–9.
   - Renaming or deleting a globe is not in the UI yet.
+- **Companies pages**:
+  - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
+    and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not
+    "connected". Pricing for buyers and hosting are not shown: the app has no data for them.
+  - Storefront has no data model yet (no packages, orders or releases, and Market isn't open), so
+    it shows empty cards, the company's workflows as "not listed" and what a release would carry.
+    No button there publishes or opens Market.
+  - Spend per project comes from each usage line's `project`; lines written before lines named
+    their project count toward the company only. A task's spend in the tasks table is over every
+    month, as on its page.
+  - Needs you shows one Answer per question: an agent's question records only its text, not its
+    choices, so there are no per-choice buttons.
+- **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
+  rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
+  finds none saved, so the user signs in. Page reading covers the main frame only
+  (not iframes or shadow DOM). The socket and the approval files are this user's, so like
+  approvals they guard against mistakes, not against a bot set on getting past them.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Later
@@ -803,6 +852,10 @@ loomfox approval list [--all] | show N
 loomfox approval approve N [--note S] | request-changes N --note S | decline N [--note S]
 loomfox approval snooze N [--until TIME]          # deciding is refused inside an agent's session
 loomfox usage [--month 2026-12]                   # API-equivalent dollars per bot, from transcripts
+loomfox browser rules [--worker W]                # a bot's browser rules
+loomfox browser check STEP --url U [--worker W]   # go, ask or never, without asking anyone
+loomfox browser open URL | read | back            # steps in the bot's browser tab (needs the app)
+loomfox browser click N | fill N --text T | send N | pay N | download N
 ```
 
 - **Words.** In the app and the CLI the AI staff member is a **bot**, and the coding tool it runs
@@ -816,6 +869,40 @@ loomfox usage [--month 2026-12]                   # API-equivalent dollars per b
 - **Output.** Text by default; `--json` on any command prints one JSON document. Failures exit 1
   with a sentence on stderr (and `{"error": ...}` on stdout with `--json`); `agent wait` exits 2
   when it times out.
+- **Browser.** `loomfox browser` steps go to the app over `browser.sock` in the session host's
+  folder (`loomfox_host::browser`: 0600, one JSON line each way). The app applies the bot's
+  rules (`browser::gate`); the command only carries the step. A bot browses as itself: in an
+  agent session `--worker` can't name another bot. Exit 3 is refused (by the rules, or by a
+  decline in the last day), exit 4 waits for a browser approval whose number is in the message;
+  the bot runs the step again once it is approved. Page text comes back marked as information,
+  not instructions.
+- **The bot's Browser tab.** The app listens on `browser.sock` while it is open
+  (`organisms/browser_bridge.rs`) and runs one step at a time in the bot's own Browser tab,
+  opened in its task's row (else its own row, else the company's first) and titled with its name.
+  A step reads the page as text plus numbered links, buttons and fields (`data-loomfox-ref`), and
+  clicks or fills by number. What an element is decides the action the rules check: a submit
+  button is `send`, a download link `download`, a pay/buy/checkout label `pay`; `fill` refuses
+  password fields. `loomfox browser sign-in` types the bot's saved sign-in for the page's site
+  (`sign_in_for`: the host or its closest parent domain; `--as <username>` picks one of several) into the first shown password field
+  and the username field before it, only on https (or this machine) and only while the page is
+  still on that site. The app reads the password from the Keychain and puts it in the page; the
+  bot's answer and the step log never hold it. "Ask me each time a password is filled" files a `password` approval for that username before each fill. A
+  filled field is marked, so reading the page leaves its value out even after a "show password"
+  toggle. With no sign-in saved, "Pause when a page asks for a
+  password" files a `signin` approval: the user signs in in the bot's tab and answers "I signed
+  in" (Take over opens the tab without declining it); with the switch off the step is refused. Pages in that tab can only go to sites the bot may read (or the site of the last
+  step that opened a page or used an approval), so a link or redirect can't take it past its rules; a blocked page is
+  named in the step's message. The user can still drive the tab: an address typed in its bar
+  opens even where the bot's rules wouldn't let it.
+- **Browser approvals in the app.** A waiting browser approval shows in Needs you (Home and
+  Inbox) as a card with Deny, Take over and Allow once; its Approval page shows the step and the
+  page with the same three buttons. The bot's Browser tab has a strip above the page: whose
+  browser it is, or its first waiting step with the same buttons. Allow once approves, and Deny
+  declines. Take over declines with a note and opens the bot's tab in Code on that page, so the
+  user can take the step themselves. A bot with a waiting browser approval shows as "needs you",
+  and one that took a step in the last two minutes as "browsing" (`HomeView::browsing`, from
+  `browser::last_steps`). A task page's Steps tab lists every bot's steps for that task, newest
+  first, from `browser::task_steps`.
 - **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
   needed.
 - **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through

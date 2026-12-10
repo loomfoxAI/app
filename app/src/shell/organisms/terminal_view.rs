@@ -432,6 +432,8 @@ impl TerminalView {
             if let Err(error) = session::append(&session.path, SessionEvent::Exit { code }) {
                 eprintln!("loomfox: could not write {}: {error}", session.path.display());
             }
+            // A Devin tab's settings copy: what was changed in the tab goes back to the user's config.
+            loomfox_agents::devin::finish_session(&session.path);
         }
     }
 
@@ -777,6 +779,7 @@ impl TerminalView {
         let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none() && !terminal.is_remote());
         if running && let Some(session) = self.session.take() {
             let _ = session::append(&session.path, SessionEvent::Exit { code: None });
+            loomfox_agents::devin::finish_session(&session.path);
         }
     }
 }

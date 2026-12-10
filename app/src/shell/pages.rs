@@ -3,6 +3,7 @@
 
 pub(super) mod channels;
 pub(super) mod companies_pages;
+pub(super) mod connectors;
 pub(super) mod direct;
 pub(super) mod company_home;
 pub(super) mod hire_page;
@@ -13,5 +14,6 @@ pub(super) mod onboarding;
 pub(super) mod org_chart;
 pub(super) mod project_page;
 pub(super) mod settings_page;
+pub(super) mod storefront;
 pub(super) mod task_page;
 pub(super) mod workflows;

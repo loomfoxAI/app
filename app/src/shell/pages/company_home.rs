@@ -105,7 +105,7 @@ impl Shell {
 
         let mut needs = self.all_needs(company, now, cx);
         needs.retain(|need| !matches!(need, Need::Approval(item) if proposed.iter().any(|(own, _)| own.n == item.n)));
-        let working = count(WorkerState::Working) + count(WorkerState::NeedsYou);
+        let working = count(WorkerState::Working) + count(WorkerState::Browsing) + count(WorkerState::NeedsYou);
         let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();
         if has_work {
             let alerts = self.budget_alerts(&states, theme, cx);
@@ -584,12 +584,23 @@ impl Shell {
                         )
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
                                 .font_family(self.mono.clone())
                                 .text_size(px(12.0))
-                                .text_color(if matches!(state, WorkerState::Working | WorkerState::NeedsYou | WorkerState::Idle) {
+                                .text_color(if matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou | WorkerState::Idle) {
                                     brand::apricot()
                                 } else {
                                     theme.muted_foreground
+                                })
+                                .when(matches!(state, WorkerState::Working | WorkerState::NeedsYou), |this| {
+                                    use crate::shell::atoms::glyphs::Glyph;
+                                    let glyph = if state == WorkerState::Working { Glyph::Working } else { Glyph::NeedsYou };
+                                    this.child(probed(
+                                        format!("home-team-glyph-{ix}-{}", glyph.name()),
+                                        crate::shell::glyph_mark(glyph, 14.0, format!("home-team-{ix}"), theme, cx),
+                                    ))
                                 })
                                 .child(status),
                         ),

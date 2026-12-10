@@ -1,9 +1,7 @@
 //! Companies mode's pages besides Home: the Needs you inbox, an approval's card (a hire's
 //! card for a proposed worker, and either once decided), the Workers list, a worker's page
 //! (Overview and Budget), the org chart with each worker's live task and a reporting-line
-//! picker, Spend, Skills & connectors, and Workflows.
-
-use std::collections::BTreeMap;
+//! picker, Spend, Skills, and Workflows.
 
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
@@ -11,7 +9,7 @@ use loomfox_core::fox::GOD;
 use loomfox_core::task::TaskStatus;
 
 use crate::shell::templates::companies::{
-    InboxFilter, Page, WorkerState, card, dollars, error_line, heading, limit_usd, list_row, manager_name, month_name,
+    InboxFilter, Page, card, dollars, error_line, heading, limit_usd, list_row, manager_name, mark_label, month_name,
     over_budget, page_scroll, probed_wide, quiet, run_line, status_label, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
@@ -231,6 +229,7 @@ impl Shell {
             Kind::Hire => "Hire",
             Kind::Budget => "Budget",
             Kind::Decision => "Decision",
+            Kind::Browser => "Browser",
         };
         let mut asked = vec![format!("Asked by {who}"), format!("{kind} approval")];
         if let Some(created) = item.created.get(..10) {
@@ -268,6 +267,10 @@ impl Shell {
                     )
                     .child(status_chip(item.status, theme)),
             )
+            .when_some(item.browser.as_ref(), |this, step| {
+                this.when(!step.detail.is_empty(), |this| this.child(field("Step", step.detail.clone(), theme)))
+                    .when(!step.url.is_empty(), |this| this.child(field("Page", step.url.clone(), theme)))
+            })
             .when(!item.summary.is_empty(), |this| this.child(field("Summary", item.summary.clone(), theme)))
             .when(!item.on_approval.is_empty(), |this| {
                 this.child(field("If you approve", item.on_approval.clone(), theme))
@@ -360,6 +363,28 @@ impl Shell {
                 .when_some(item.decision_note.clone(), |this, note| {
                     this.child(div().text_color(theme.muted_foreground).child(format!("Your note: {note}")))
                 })
+        } else if item.kind == Kind::Browser {
+            div()
+                .flex()
+                .gap_2()
+                .on_children_prepainted(|bounds, _, _| crate::probe::record_all("card-action-", &bounds))
+                .child(
+                    Button::new(
+                        "card-approve",
+                        if item.browser.as_ref().is_some_and(|step| step.action == "signin") { "I signed in" } else { "Allow once" },
+                    )
+                        .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx))),
+                )
+                .child(
+                    Button::new("card-take-over", "Take over")
+                        .variant(ButtonVariant::Outline)
+                        .on_click(cx.listener(move |this, _, window, cx| this.take_over_browser(n, window, cx))),
+                )
+                .child(
+                    Button::new("card-decline", "Deny")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Declined, None, cx))),
+                )
         } else {
             let approve = if item.kind == Kind::Hire { "Approve hire" } else { "Approve" };
             div()
@@ -428,7 +453,7 @@ impl Shell {
                         .hover(|this| this.bg(theme.accent))
                         .child(
                             list_row(fox_badge(&fox.name, fox.portrait.as_ref(), 32.0), &fox.name, &line, theme)
-                                .child(status_label(state, theme)),
+                                .child(status_label(state, format!("workers-{ix}"), theme, cx)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.co.worker_tab = 0;
@@ -483,7 +508,7 @@ impl Shell {
                         fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "no role".into()),
                         manager_name(company, fox)
                     )))
-                    .child(status_label(state, theme)),
+                    .child(status_label(state, format!("profile-{}", fox.id), theme, cx)),
             );
         let tabs = Tabs::new("worker-tabs", self.co.worker_tab).tab("Overview").tab("Budget").on_select(cx.listener(
             |this, ix: &usize, _, cx| {
@@ -497,11 +522,16 @@ impl Shell {
                 .runs
                 .iter()
                 .filter(|run| run.fox.as_deref() == Some(&fox.id))
-                .map(|run| {
-                    let what = if run.needs_you { "asks you" } else { "working" };
+                .enumerate()
+                .map(|(n, run)| {
+                    // Where its task stands, from the one mapping: the spinner while it works.
+                    let face = run.state.face(now);
+                    let live = face.tone == loomfox_core::task_state::Tone::Live;
+                    let word = face.badge.map(|badge| badge.word()).unwrap_or(if live { "working" } else { "no update" });
+                    let glyph = crate::shell::atoms::glyphs::Glyph::of(&run.state);
                     list_row(
-                        status_label(if run.needs_you { WorkerState::NeedsYou } else { WorkerState::Working }, theme),
-                        &format!("{} · {what}", run.agent),
+                        mark_label(Some(glyph), glyph.color(theme), word, format!("profile-run-{n}"), theme, cx),
+                        &format!("{} · {}", run.agent, face.label),
                         &run_line(run, now),
                         theme,
                     )
@@ -836,16 +866,6 @@ impl Shell {
                 list_row(div().into_any_element(), &skill.name, &line, theme).into_any_element()
             }))
             .collect();
-        let mut connectors: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for fox in &company.profiles {
-            for connector in &fox.connectors {
-                connectors.entry(connector.clone()).or_default().push(fox.name.clone());
-            }
-        }
-        let connectors: Vec<AnyElement> = connectors
-            .into_iter()
-            .map(|(name, users)| list_row(div().into_any_element(), &name, &users.join(", "), theme).into_any_element())
-            .collect();
         page_scroll(
             "skills-scroll",
             div()
@@ -853,15 +873,8 @@ impl Shell {
                 .flex_col()
                 .gap_4()
                 .max_w(px(960.0))
-                .child(title("Skills & connectors"))
-                .child(heading("Skills", Some(skills.len()), None))
-                .child(card(skills, theme))
-                .child(heading("Connectors", Some(connectors.len()), None))
-                .child(if connectors.is_empty() {
-                    quiet("No bot uses a connector.", theme)
-                } else {
-                    card(connectors, theme)
-                }),
+                .child(title("Skills"))
+                .child(card(skills, theme)),
         )
     }
 }

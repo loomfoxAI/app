@@ -4,12 +4,14 @@
 //! ```text
 //! loomfox hook --session <file.jsonl> --claude <HookEvent>   # JSON from Claude Code on stdin
 //! loomfox hook --session <file.jsonl> --codex <payload-json> # Codex `notify` appends the payload
+//! loomfox hook --session <file.jsonl> --devin <HookEvent>    # JSON from Devin CLI on stdin
 //! loomfox hook --session <file.jsonl> --status needs_you [--detail <text>]
 //! ```
 //!
 //! Claude Code gets the hooks through `claude --settings <file>` with [`claude_settings`];
-//! Codex gets them through `codex -c notify=[...]` with [`codex_notify_override`]. Neither
-//! touches the user's own settings files.
+//! Codex gets them through `codex -c notify=[...]` with [`codex_notify_override`]; Devin CLI
+//! through `devin --config <copy>`, a per-tab copy of the user's config (see [`crate::devin`]).
+//! None of them touches the user's own settings files while the agent runs.
 
 use std::io::Read;
 use std::path::Path;
@@ -37,6 +39,40 @@ pub const CLAUDE_HOOKS: [(&str, SessionStatus); 8] = [
 
 pub fn claude_status(event: &str) -> Option<SessionStatus> {
     CLAUDE_HOOKS.iter().find(|(name, _)| *name == event).map(|(_, status)| *status)
+}
+
+/// The Devin CLI hook events Loomfox listens to, and the status each usually means. Devin has no
+/// Notification or StopFailure event; SessionTitle and SessionEnd change nothing (the exit is
+/// recorded when the program ends).
+pub const DEVIN_HOOKS: [(&str, SessionStatus); 7] = [
+    ("SessionStart", SessionStatus::Idle),
+    ("UserPromptSubmit", SessionStatus::Working),
+    // Except `ask_user_question`, which waits on the person: see [`devin_status`].
+    ("PreToolUse", SessionStatus::Working),
+    ("PostToolUse", SessionStatus::Working),
+    ("PostCompaction", SessionStatus::Working),
+    // The hook prints nothing, so Devin still asks the person: Loomfox never answers for them.
+    ("PermissionRequest", SessionStatus::NeedsYou),
+    ("Stop", SessionStatus::Ready),
+];
+
+/// The status and detail a Devin hook event reports, given its stdin JSON.
+pub fn devin_status(event: &str, payload: &Value) -> Option<(SessionStatus, String)> {
+    let status = DEVIN_HOOKS.iter().find(|(name, _)| *name == event).map(|(_, status)| *status)?;
+    let tool = payload.get("tool_name").and_then(Value::as_str);
+    if event == "PreToolUse" && tool == Some("ask_user_question") {
+        let input = payload.get("tool_input");
+        let question = input
+            .and_then(|input| input.get("question"))
+            .or_else(|| input.and_then(|input| input.get("questions")).and_then(|list| list.get(0)).and_then(|first| first.get("question")))
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty());
+        return Some((SessionStatus::NeedsYou, question.map(|text| truncate(text, 200)).unwrap_or_else(|| "ask_user_question".into())));
+    }
+    if event == "PermissionRequest" {
+        return Some((status, tool.unwrap_or(event).to_string()));
+    }
+    Some((status, event.to_string()))
 }
 
 /// Quotes `text` for a POSIX shell.
@@ -86,7 +122,7 @@ pub struct HookOutput {
     pub deliver_to: Option<std::path::PathBuf>,
 }
 
-/// Runs hook mode with the arguments after `hook`. Reads stdin only for `--claude`.
+/// Runs hook mode with the arguments after `hook`. Reads stdin only for `--claude` and `--devin`.
 ///
 /// Claude Code's Stop hook hands waiting mail over as the next turn: it prints
 /// `{"decision":"block","reason":<the messages>}`, having first marked the mail delivered. So it
@@ -96,6 +132,7 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
     let mut session = None;
     let mut claude = None;
     let mut codex = None;
+    let mut devin = None;
     let mut status = None;
     let mut detail = None;
     let mut args = args.iter();
@@ -105,6 +142,7 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
             "--session" => session = Some(value()?),
             "--claude" => claude = Some(value()?),
             "--codex" => codex = Some(value()?),
+            "--devin" => devin = Some(value()?),
             "--status" => status = Some(value()?),
             "--detail" => detail = Some(value()?),
             other => return Err(format!("unknown argument {other}")),
@@ -150,7 +188,42 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
         {
             return Ok(output);
         }
-        let detail = message.map(str::to_string).unwrap_or(event);
+        // Claude Code's own "needs your permission" notice after PermissionRequest (or a question)
+        // already said what: keep that.
+        if event == "Notification"
+            && payload.get("notification_type").and_then(Value::as_str) == Some("permission_prompt")
+            && session::read(Path::new(&session)).ok().as_deref().and_then(session::latest_status) == Some(SessionStatus::NeedsYou)
+        {
+            return Ok(output);
+        }
+        // A question for the person (Claude Code's AskUserQuestion) waits on them, though its
+        // tool call is about to run; a permission prompt says for which tool and on what.
+        let tool = payload.get("tool_name").and_then(Value::as_str);
+        let input = payload.get("tool_input").unwrap_or(&Value::Null);
+        if tool == Some("AskUserQuestion") && matches!(event.as_str(), "PreToolUse" | "PermissionRequest") {
+            let detail = question(input).unwrap_or_else(|| "A question for you".into());
+            SessionEvent::Status { status: SessionStatus::NeedsYou, detail: Some(detail) }
+        } else if event == "PermissionRequest"
+            && let Some(tool) = tool
+        {
+            let detail = match tool_preview(input) {
+                Some(what) => format!("Allow {tool}: {what}?"),
+                None => format!("Allow {tool}?"),
+            };
+            SessionEvent::Status { status, detail: Some(detail) }
+        } else {
+            let detail = message.map(str::to_string).unwrap_or(event);
+            SessionEvent::Status { status, detail: Some(detail) }
+        }
+    } else if let Some(event) = devin {
+        // Prints nothing, ever: Devin reads a hook's stdout as its decision.
+        if !DEVIN_HOOKS.iter().any(|(name, _)| *name == event) {
+            return Ok(output);
+        }
+        let mut input = String::new();
+        let _ = stdin.take(1 << 20).read_to_string(&mut input);
+        let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+        let Some((status, detail)) = devin_status(&event, &payload) else { return Ok(output) };
         SessionEvent::Status { status, detail: Some(detail) }
     } else if let Some(payload) = codex {
         let payload: Value = serde_json::from_str(&payload).map_err(|error| format!("codex payload: {error}"))?;
@@ -171,10 +244,39 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
             serde_json::from_value(Value::String(status.clone())).map_err(|_| format!("unknown status {status}"))?;
         SessionEvent::Status { status, detail }
     } else {
-        return Err("one of --claude, --codex or --status is required".into());
+        return Err("one of --claude, --codex, --devin or --status is required".into());
     };
     session::append(Path::new(&session), event).map_err(|error| format!("{session}: {error}"))?;
     Ok(output)
+}
+
+/// AskUserQuestion's first question with its options: "Which database? (Postgres / SQLite)",
+/// and "+N more" when it asks several.
+fn question(input: &Value) -> Option<String> {
+    let questions = input.get("questions")?.as_array()?;
+    let first = questions.first()?;
+    let text = first.get("question").and_then(Value::as_str)?.trim();
+    let options: Vec<&str> = first
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|options| options.iter().filter_map(|option| option.get("label").and_then(Value::as_str)).collect())
+        .unwrap_or_default();
+    let mut out = text.to_string();
+    if !options.is_empty() {
+        out.push_str(&format!(" ({})", options.join(" / ")));
+    }
+    if questions.len() > 1 {
+        out.push_str(&format!(" +{} more", questions.len() - 1));
+    }
+    Some(truncate(&out, 200))
+}
+
+/// What a tool call is about, in a few words: its command, file, URL or pattern.
+fn tool_preview(input: &Value) -> Option<String> {
+    let text = ["command", "file_path", "path", "url", "pattern", "description"]
+        .iter()
+        .find_map(|key| input.get(*key).and_then(Value::as_str).filter(|text| !text.trim().is_empty()))?;
+    Some(truncate(text.lines().next().unwrap_or(text).trim(), 80))
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -240,6 +342,38 @@ mod tests {
     }
 
     #[test]
+    fn a_question_or_a_permission_says_what_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let session = file.to_str().unwrap();
+        let last = || match &read(&file).unwrap().last().unwrap().event {
+            SessionEvent::Status { status, detail } => (*status, detail.clone().unwrap_or_default()),
+            other => panic!("{other:?}"),
+        };
+        let ask = r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_input":{"questions":[
+            {"question":"Which database?","header":"DB","multiSelect":false,"options":[{"label":"Postgres","description":"a"},{"label":"SQLite","description":"b"}]},
+            {"question":"Which port?","options":[]}]}}"#;
+        run(&args(&["--session", session, "--claude", "PreToolUse"]), ask.as_bytes()).unwrap();
+        assert_eq!(last(), (SessionStatus::NeedsYou, "Which database? (Postgres / SQLite) +1 more".into()));
+        // Answered: the tool ran.
+        run(&args(&["--session", session, "--claude", "PostToolUse"]), r#"{"tool_name":"AskUserQuestion"}"#.as_bytes()).unwrap();
+        assert_eq!(last().0, SessionStatus::Working);
+        let bash = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf build\necho done"}}"#;
+        let output = run(&args(&["--session", session, "--claude", "PermissionRequest"]), bash.as_bytes()).unwrap();
+        assert_eq!(last(), (SessionStatus::NeedsYou, "Allow Bash: rm -rf build?".into()));
+        assert_eq!(output.print, None, "Loomfox never answers a permission prompt");
+        let notice = r#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash","notification_type":"permission_prompt"}"#;
+        run(&args(&["--session", session, "--claude", "Notification"]), notice.as_bytes()).unwrap();
+        assert_eq!(last().1, "Allow Bash: rm -rf build?", "the generic notice doesn't replace it");
+        let edit = r#"{"tool_name":"Edit","tool_input":{"file_path":"src/main.rs"}}"#;
+        run(&args(&["--session", session, "--claude", "PermissionRequest"]), edit.as_bytes()).unwrap();
+        assert_eq!(last().1, "Allow Edit: src/main.rs?");
+        // Another tool's PreToolUse is still work.
+        run(&args(&["--session", session, "--claude", "PreToolUse"]), r#"{"tool_name":"Bash","tool_input":{"command":"ls"}}"#.as_bytes()).unwrap();
+        assert_eq!(last().0, SessionStatus::Working);
+    }
+
+    #[test]
     fn claude_hook_appends_status_with_the_message() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("s.jsonl");
@@ -273,6 +407,59 @@ mod tests {
             records.iter().filter(|record| matches!(record.event, SessionEvent::Transcript { .. })).collect();
         assert_eq!(transcripts.len(), 1);
         assert_eq!(records.len(), 3);
+    }
+
+    #[test]
+    fn devin_events_map_to_statuses() {
+        let none = Value::Null;
+        let status = |event: &str, payload: &Value| devin_status(event, payload).map(|(status, _)| status);
+        assert_eq!(status("SessionStart", &none), Some(SessionStatus::Idle));
+        assert_eq!(status("UserPromptSubmit", &json!({"prompt": "hi"})), Some(SessionStatus::Working));
+        assert_eq!(status("PreToolUse", &json!({"tool_name": "exec"})), Some(SessionStatus::Working));
+        assert_eq!(status("PostToolUse", &json!({"tool_name": "exec"})), Some(SessionStatus::Working));
+        assert_eq!(status("PostCompaction", &none), Some(SessionStatus::Working));
+        assert_eq!(status("PermissionRequest", &json!({"tool_name": "exec"})), Some(SessionStatus::NeedsYou));
+        assert_eq!(status("Stop", &json!({"stop_hook_active": false})), Some(SessionStatus::Ready));
+        for ignored in ["SessionTitle", "SessionEnd", "Notification", "StopFailure"] {
+            assert_eq!(status(ignored, &none), None, "{ignored}");
+        }
+        assert_eq!(
+            devin_status("PermissionRequest", &json!({"tool_name": "exec", "tool_input": {"command": "rm -rf x"}})),
+            Some((SessionStatus::NeedsYou, "exec".into()))
+        );
+        let ask = json!({"tool_name": "ask_user_question", "tool_input": {"question": "Which port?"}});
+        assert_eq!(devin_status("PreToolUse", &ask), Some((SessionStatus::NeedsYou, "Which port?".into())));
+        let asks = json!({"tool_name": "ask_user_question", "tool_input": {"questions": [{"question": "Ship it?"}]}});
+        assert_eq!(devin_status("PreToolUse", &asks), Some((SessionStatus::NeedsYou, "Ship it?".into())));
+        let bare = json!({"tool_name": "ask_user_question"});
+        assert_eq!(devin_status("PreToolUse", &bare), Some((SessionStatus::NeedsYou, "ask_user_question".into())));
+        // Answered: the tool's PostToolUse moves the tab back to Working.
+        assert_eq!(status("PostToolUse", &bare), Some(SessionStatus::Working));
+    }
+
+    #[test]
+    fn devin_hook_appends_status_and_prints_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("s.jsonl");
+        let session = file.to_str().unwrap();
+        let devin = |event: &str, stdin: &str| run(&args(&["--session", session, "--devin", event]), stdin.as_bytes()).unwrap();
+        assert_eq!(devin("UserPromptSubmit", r#"{"session_id":"d","prompt_id":"p","prompt":"hi"}"#), HookOutput::default());
+        let asked = devin("PreToolUse", r#"{"session_id":"d","tool_name":"ask_user_question","tool_input":{"question":"Which port?"}}"#);
+        assert_eq!(asked, HookOutput::default(), "Loomfox never answers for the person");
+        assert_eq!(
+            read(&file).unwrap().last().unwrap().event,
+            SessionEvent::Status { status: SessionStatus::NeedsYou, detail: Some("Which port?".into()) }
+        );
+        assert_eq!(devin("PermissionRequest", r#"{"tool_name":"exec"}"#), HookOutput::default());
+        assert_eq!(latest_status(&read(&file).unwrap()), Some(SessionStatus::NeedsYou));
+        devin("Stop", r#"{"stop_hook_active":false}"#);
+        assert_eq!(latest_status(&read(&file).unwrap()), Some(SessionStatus::Ready));
+        // Events with no status leave nothing, and bad stdin is no error.
+        let before = read(&file).unwrap().len();
+        devin("SessionTitle", r#"{"title":"x"}"#);
+        devin("SessionEnd", r#"{"reason":"exit"}"#);
+        devin("PostToolUse", "not json");
+        assert_eq!(read(&file).unwrap().len(), before + 1);
     }
 
     #[test]

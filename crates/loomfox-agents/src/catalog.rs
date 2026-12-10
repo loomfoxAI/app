@@ -14,6 +14,8 @@ pub enum Hooks {
     Claude,
     /// `codex -c notify=[...]`.
     Codex,
+    /// `devin --config <copy>`: the user's config with command hooks added (see [`crate::devin`]).
+    Devin,
     /// Nothing: running or exited only.
     None,
 }
@@ -76,7 +78,7 @@ pub fn builtins() -> Vec<AgentSpec> {
         builtin("copilot", "GitHub Copilot CLI", "copilot", Hooks::None),
         builtin("crush", "Crush", "crush", Hooks::None),
         builtin("kiro", "Kiro CLI", "kiro-cli", Hooks::None),
-        builtin("devin", "Devin CLI", "devin", Hooks::None),
+        builtin("devin", "Devin CLI", "devin", Hooks::Devin),
     ]
 }
 
@@ -211,10 +213,13 @@ fn posix_install_method(id: &str) -> Option<InstallMethod> {
         },
         // https://kiro.dev/docs/cli/: "Install on macOS, Linux, or Windows".
         "kiro" => method("curl -fsSL https://cli.kiro.dev/install | bash", "https://kiro.dev/docs/cli/", PRINTS),
-        // https://docs.devin.ai/cli: "Install Devin CLI", macOS / Linux / WSL.
-        "devin" => {
-            method("curl -fsSL https://cli.devin.ai/install.sh | bash", "https://docs.devin.ai/cli", "~/.local/bin/devin")
-        },
+        // https://docs.devin.ai/cli: the "macOS / Linux / WSL" tab. Its script links
+        // ~/.local/bin/devin to the version it downloads.
+        "devin" => method(
+            "curl -fsSL https://cli.devin.ai/install.sh | bash",
+            "https://docs.devin.ai/cli",
+            "~/.local/bin/devin",
+        ),
         _ => return None,
     })
 }

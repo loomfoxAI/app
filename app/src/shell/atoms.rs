@@ -2,6 +2,7 @@
 //! agent logos).
 
 pub(crate) mod changes;
+pub(crate) mod glyphs;
 pub(super) mod illustrations;
 pub(crate) mod list_motion;
 pub(crate) mod lights;

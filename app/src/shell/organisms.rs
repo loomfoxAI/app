@@ -5,6 +5,7 @@ pub(super) mod activity;
 pub(super) mod agent_cards;
 pub(super) mod agent_install;
 pub(crate) mod browser;
+pub(crate) mod browser_bridge;
 pub(super) mod commands_menu;
 pub(super) mod company_search;
 pub(crate) mod diff_view;
