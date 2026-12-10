@@ -16,8 +16,8 @@
 <h2 align="center">Tu idea, en buenas patas.</h2>
 
 <p align="center">
-  Una app de escritorio para dirigir equipos de agentes de IA. Contrata workers, asígnales tareas y mira quién hace qué.<br/>
-  Usa tus propios agentes: Claude Code, Codex, Gemini CLI y una docena más, en tu propia máquina.
+  Una app de escritorio para dirigir equipos de agentes de IA. Contrata agentes, asígnales tareas y mira quién hace qué.<br/>
+  Usa tus propios runtimes: Claude Code, Codex, Gemini CLI y una docena más, en tu propia máquina.
 </p>
 
 <h3 align="center"><a href="#install"><ins>Instalación</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>Sitio web</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Desarrollo</ins></a></h3>
@@ -32,11 +32,11 @@ Loomfox es una sola app con tres modos:
 
 | Modo | Para | Qué haces |
 | --- | --- | --- |
-| **Companies** (empresas) | fundadores y equipos | Monta una empresa de IA: workers en un organigrama, canales, tareas, aprobaciones y presupuestos. |
+| **Companies** (empresas) | fundadores y equipos | Monta una empresa de IA: agentes en un organigrama, canales, tareas, aprobaciones y presupuestos. |
 | **Code** (código) | desarrolladores | Programa con agentes: proyectos, un worktree por tarea, terminales, diffs y merges. |
-| **Market** (mercado) | _próximamente_ | Vende lo que hacen los workers de tu empresa. |
+| **Market** (mercado) | _próximamente_ | Vende lo que hacen los agentes de tu empresa. |
 
-Cada worker es un agente de código que ya usas, con nombre, rol, alma, skills y un presupuesto mensual.
+Cada agente funciona sobre un runtime que ya usas, con nombre, rol, alma, skills y un presupuesto mensual.
 Loomfox inicia sus sesiones, les pasa el trabajo de uno a otro y solo te muestra lo que necesita tu atención.
 
 ## Funciones
@@ -47,8 +47,8 @@ Loomfox inicia sus sesiones, les pasa el trabajo de uno a otro y solo te muestra
 
 ### Canales y un líder
 
-Publica en un canal como lo harías en Slack. Menciona a un worker con @ para pasarle el trabajo. Si no
-mencionas a nadie, tu worker líder lo reparte. Incluye respuestas, contadores de no leídos y chats directos con cada worker.
+Publica en un canal como lo harías en Slack. Menciona a un agente con @ para pasarle el trabajo. Si no
+mencionas a nadie, tu agente líder lo reparte. Incluye respuestas, contadores de no leídos y chats directos con cada agente.
 
 </td>
 <td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Un canal #launch donde una publicación sin destinatario muestra 'Reed will hand this out'" width="100%" /></td>
@@ -62,37 +62,37 @@ Cada tarea tiene su propia rama y su propia carpeta. Abre terminales, archivos, 
 revisa los cambios y luego haz merge o descártalos. Las sesiones de los agentes siguen corriendo aunque cierres o actualices la app.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Modo Code: workers y proyectos a la izquierda, la terminal de una tarea en el centro, archivos a la derecha" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Modo Code: agentes y proyectos a la izquierda, la terminal de una tarea en el centro, archivos a la derecha" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
 
-### Workers con alma
+### Agentes con alma
 
-Un worker es un agente más su identidad: un rol, un responsable, instrucciones, un `SOUL.md`, skills, conectores y un
-presupuesto. Describe el worker que quieres y Loomfox te prepara un borrador. Por defecto, los workers arrancan limpios, sin
+Un agente es un runtime más su identidad: un rol, un responsable, instrucciones, un `SOUL.md`, skills, conectores y un
+presupuesto. Describe el agente que quieres y Loomfox te prepara un borrador. Por defecto, los agentes arrancan limpios, sin
 tus plugins ni hooks personales, pero respetan tus reglas de permisos.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="La página de un worker con su rol, tareas, alma, skills y conectores" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="La página de un agente con su rol, tareas, alma, skills y conectores" width="100%" /></td>
 </tr>
 </table>
 
-- **Los agentes se pasan el trabajo entre sí.** Un líder crea una tarea, pone a un worker con ella y termina su turno. El
-  worker cierra con `loomfox done` y el informe despierta al líder. Sin polling.
+- **Los agentes se pasan el trabajo entre sí.** Un líder crea una tarea, pone a un agente con ella y termina su turno. El
+  agente cierra con `loomfox done` y el informe despierta al líder. Sin polling.
 - **Needs you.** Aprobaciones, preguntas, tareas bloqueadas y agentes esperando en un prompt se reúnen en una sola lista.
   Loomfox nunca responde por ti a un prompt de permisos o de confianza de un agente.
 - **Workflows.** Habla con tu líder para redactar un workflow repetible, haz una prueba en seco y luego prográmalo.
-- **Presupuestos.** Cada worker tiene un límite mensual. Loomfox avisa al 90 % y lo pausa al 100 %.
+- **Presupuestos.** Cada agente tiene un límite mensual. Loomfox avisa al 90 % y lo pausa al 100 %.
 - **El comando `loomfox`.** Todo lo que hace la app, personas y agentes pueden hacerlo desde una shell. Dos skills
   incluidas enseñan a los agentes a usarlo.
 
-## Agentes compatibles
+## Runtimes compatibles
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
 Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
 
-Puedes añadir cualquier otro agente de línea de comandos en Settings › Agents. Loomfox ejecuta los agentes que tienes
+Puedes añadir cualquier otro runtime de línea de comandos en Settings › Runtimes. Loomfox ejecuta los runtimes que tienes
 instalados y con sesión iniciada, cada uno con su propio inicio de sesión.
 
 ## Ligera incluso para un portátil de 8 GB
@@ -108,7 +108,7 @@ Loomfox dibuja su propia interfaz en la GPU en lugar de ejecutar un navegador.
 
 <sub>Medido el 4 de diciembre de 2026 en una MacBook Pro (M3 Max, macOS 26.2). Mediana de 5 arranques tras uno de calentamiento, cada app
 con un perfil nuevo. La memoria es la huella física de todos los procesos de la app 60 segundos después del arranque.
-Las shells y los agentes de código consumen lo mismo en ambas apps y no se cuentan. Tus cifras pueden variar.</sub>
+Las shells y los runtimes consumen lo mismo en ambas apps y no se cuentan. Tus cifras pueden variar.</sub>
 
 <a id="install"></a>
 ## Instalación
@@ -126,7 +126,7 @@ scripts/bundle-macos.sh --install   # compila Loomfox.app en /Applications y enl
 Las descargas firmadas y `cargo install loomfox` llegarán con la primera versión.
 
 Abre Loomfox y el asistente inicial te pregunta si vienes a montar una empresa o a programar, detecta tus
-agentes y te ofrece instalar el comando `loomfox` y sus skills. Tus datos viven en `~/loomfox` como archivos
+runtimes y te ofrece instalar el comando `loomfox` y sus skills. Tus datos viven en `~/loomfox` como archivos
 de texto plano (TOML y Markdown), así que puedes leerlos, hacer copias de seguridad o ponerlos bajo git.
 
 ## El comando `loomfox`
@@ -150,8 +150,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-El workspace es una app GPUI (`app/`) y cinco crates: `loomfox-core` (empresas, workers y tareas en disco),
-`loomfox-agents` (el catálogo de agentes y los registros de sesión), `loomfox-term` (terminales), `loomfox-host` (el
+El workspace es una app GPUI (`app/`) y cinco crates: `loomfox-core` (empresas, agentes y tareas en disco),
+`loomfox-agents` (el catálogo de runtimes y los registros de sesión), `loomfox-term` (terminales), `loomfox-host` (el
 host de sesiones que mantiene a los agentes en marcha) y `loomfox-cli`. La arquitectura, las notas de compilación y las herramientas de pruebas están en
 [docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md).
 

@@ -16,8 +16,8 @@
 <h2 align="center">Fikrin emin patilerde.</h2>
 
 <p align="center">
-  AI ajan ekiplerini yönetmek için tek bir masaüstü uygulaması. Çalışan işe al, görev ver, kimin ne yaptığını izle.<br/>
-  Kendi ajanlarını getir: Claude Code, Codex, Gemini CLI ve bir düzineden fazlası, kendi bilgisayarında.
+  AI ajan ekiplerini yönetmek için tek bir masaüstü uygulaması. Ajan işe al, görev ver, kimin ne yaptığını izle.<br/>
+  Kendi çalışma ortamlarını getir: Claude Code, Codex, Gemini CLI ve bir düzineden fazlası, kendi bilgisayarında.
 </p>
 
 <h3 align="center"><a href="#install"><ins>Kurulum</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>Web sitesi</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>Geliştirme</ins></a></h3>
@@ -32,11 +32,11 @@ Loomfox, üç modu olan tek bir uygulamadır:
 
 | Mod | Kimin için | Ne yaparsın |
 | --- | --- | --- |
-| **Companies** (Şirketler) | kurucular ve ekipler | Bir AI şirketi kur: organizasyon şemasında çalışanlar, kanallar, görevler, onaylar ve bütçeler. |
+| **Companies** (Şirketler) | kurucular ve ekipler | Bir AI şirketi kur: organizasyon şemasında ajanlar, kanallar, görevler, onaylar ve bütçeler. |
 | **Code** (Kod) | geliştiriciler | Ajanlarla kod yaz: projeler, her görev için bir worktree, terminaller, diff'ler ve merge'ler. |
-| **Market** (Pazar) | _yakında_ | Şirketindeki çalışanların yaptığı işi sat. |
+| **Market** (Pazar) | _yakında_ | Şirketindeki ajanların yaptığı işi sat. |
 
-Her çalışan, zaten kullandığın bir kodlama ajanıdır; bir adı, rolü, ruhu, becerileri ve aylık bütçesi vardır.
+Her ajan, zaten kullandığın bir çalışma ortamında çalışır; bir adı, rolü, ruhu, becerileri ve aylık bütçesi vardır.
 Loomfox oturumlarını başlatır, işi aralarında paylaştırır ve sana yalnızca seni bekleyen şeyleri gösterir.
 
 ## Özellikler
@@ -47,8 +47,8 @@ Loomfox oturumlarını başlatır, işi aralarında paylaştırır ve sana yaln�
 
 ### Kanallar ve bir lider
 
-Slack'te yazar gibi bir kanala mesaj at. İşi birine vermek için çalışanı @ ile an. Kimseyi anmazsan
-işi lider çalışanın dağıtır. Yanıtlar, okunmamış sayıları ve her çalışanla birebir sohbet hazır gelir.
+Slack'te yazar gibi bir kanala mesaj at. İşi birine vermek için ajanı @ ile an. Kimseyi anmazsan
+işi lider ajanın dağıtır. Yanıtlar, okunmamış sayıları ve her ajanla birebir sohbet hazır gelir.
 
 </td>
 <td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Kimseye yazılmamış bir mesajın altında 'Reed will hand this out' görünen #launch kanalı" width="100%" /></td>
@@ -62,38 +62,38 @@ Her görevin kendi branch'i ve klasörü olur. Terminalleri, dosyaları, tarayı
 değişiklikleri incele, sonra merge et ya da at. Uygulamadan çıksan veya güncellesen de ajan oturumları çalışmaya devam eder.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code modu: solda çalışanlar ve projeler, ortada bir görevin terminali, sağda dosyalar" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code modu: solda ajanlar ve projeler, ortada bir görevin terminali, sağda dosyalar" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
 
-### Ruhu olan çalışanlar
+### Ruhu olan ajanlar
 
-Çalışan, bir ajan artı onun kim olduğudur: rolü, yöneticisi, talimatları, `SOUL.md` dosyası, becerileri, bağlayıcıları ve
-bütçesi. İstediğin çalışanı tarif et, Loomfox senin için bir taslak hazırlasın. Çalışanlar varsayılan olarak temiz başlar,
+Ajan, bir çalışma ortamı artı onun kim olduğudur: rolü, yöneticisi, talimatları, `SOUL.md` dosyası, becerileri, bağlayıcıları ve
+bütçesi. İstediğin ajanı tarif et, Loomfox senin için bir taslak hazırlasın. Ajanlar varsayılan olarak temiz başlar,
 kişisel eklentilerin ve hook'ların olmadan, ama izin kurallarını korurlar.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="Rolü, görevleri, ruhu, becerileri ve bağlayıcılarıyla bir çalışanın sayfası" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="Rolü, görevleri, ruhu, becerileri ve bağlayıcılarıyla bir ajanın sayfası" width="100%" /></td>
 </tr>
 </table>
 
-- **Ajanlar işi birbirine devreder.** Lider bir görev oluşturur, bir çalışanı göreve başlatır ve sırasını bitirir.
-  Çalışan işi `loomfox done` ile tamamlar, rapor da lideri uyandırır. Polling yok.
+- **Ajanlar işi birbirine devreder.** Lider bir görev oluşturur, bir ajanı göreve başlatır ve sırasını bitirir.
+  Ajan işi `loomfox done` ile tamamlar, rapor da lideri uyandırır. Polling yok.
 - **Needs you.** Onaylar, sorular, tıkanmış görevler ve bir prompt'ta bekleyen ajanlar tek bir listede toplanır.
   Loomfox, bir ajanın izin ya da güven sorusunu asla senin yerine yanıtlamaz.
 - **İş akışları.** Tekrarlanabilir bir iş akışı taslağı için liderinle sohbet et, deneme çalıştırması yap, sonra bir zamanlamayla çalıştır.
-- **Bütçeler.** Her çalışanın aylık bir limiti vardır. Loomfox %90'da uyarır, %100'de durdurur.
+- **Bütçeler.** Her ajanın aylık bir limiti vardır. Loomfox %90'da uyarır, %100'de durdurur.
 - **`loomfox` komutu.** Uygulamanın yaptığı her şeyi insanlar da ajanlar da kabuktan yapabilir. Uygulamayla gelen iki
   beceri, ajanlara bu komutu kullanmayı öğretir.
 
-## Desteklenen ajanlar
+## Desteklenen çalışma ortamları
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
 Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
 
-Başka herhangi bir komut satırı ajanını Settings › Agents bölümünden ekleyebilirsin. Loomfox, kurulu olan ve
-oturum açtığın ajanları kendi oturumlarıyla çalıştırır.
+Başka herhangi bir komut satırı çalışma ortamını Settings › Runtimes bölümünden ekleyebilirsin. Loomfox, kurulu olan ve
+oturum açtığın çalışma ortamlarını kendi oturumlarıyla çalıştırır.
 
 ## 8 GB'lık bir dizüstü için bile yeterince hafif
 
@@ -108,7 +108,7 @@ Loomfox bir tarayıcı çalıştırmak yerine kendi arayüzünü GPU üzerinde �
 
 <sub>4 Aralık 2026'da bir MacBook Pro'da (M3 Max, macOS 26.2) ölçülmüştür. Bir ısınma turunun ardından 5 açılışın medyanıdır; her uygulama
 temiz bir profille açılmıştır. Bellek, açılıştan 60 saniye sonra uygulamanın tüm süreçlerinin fiziksel bellek kullanımıdır.
-Kabuklar ve kodlama ajanları iki uygulamada da aynı maliyete sahip olduğu için sayılmamıştır. Senin sonuçların farklı olabilir.</sub>
+Kabuklar ve çalışma ortamları iki uygulamada da aynı maliyete sahip olduğu için sayılmamıştır. Senin sonuçların farklı olabilir.</sub>
 
 <a id="install"></a>
 ## Kurulum
@@ -125,7 +125,7 @@ scripts/bundle-macos.sh --install   # Loomfox.app'i /Applications içine derler 
 
 İmzalı indirmeler ve `cargo install loomfox` ilk sürümle birlikte geliyor.
 
-Loomfox'u aç; ilk kurulum, şirket kurmak için mi yoksa kod yazmak için mi geldiğini sorar, ajanlarını bulur
+Loomfox'u aç; ilk kurulum, şirket kurmak için mi yoksa kod yazmak için mi geldiğini sorar, çalışma ortamlarını bulur
 ve `loomfox` komutuyla becerilerini kurmayı önerir. Verilerin `~/loomfox` içinde düz dosyalar (TOML ve Markdown)
 olarak durur; yani okuyabilir, yedekleyebilir ya da git'e koyabilirsin.
 
@@ -150,8 +150,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Workspace, bir GPUI uygulaması (`app/`) ve beş crate'ten oluşur: `loomfox-core` (şirketler, çalışanlar, görevler, diskte),
-`loomfox-agents` (ajan kataloğu ve oturum kayıtları), `loomfox-term` (terminaller), `loomfox-host` (ajanları çalışır
+Workspace, bir GPUI uygulaması (`app/`) ve beş crate'ten oluşur: `loomfox-core` (şirketler, ajanlar, görevler, diskte),
+`loomfox-agents` (çalışma ortamı kataloğu ve oturum kayıtları), `loomfox-term` (terminaller), `loomfox-host` (ajanları çalışır
 durumda tutan oturum sunucusu) ve `loomfox-cli`. Mimari, derleme notları ve test araçları
 [docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md) içinde.
 

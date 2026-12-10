@@ -16,8 +16,8 @@
 <h2 align="center">你的点子，交给靠谱的狐爪。</h2>
 
 <p align="center">
-  一个桌面应用，带起整支 AI 智能体团队。招募 worker、分派任务，谁在做什么一目了然。<br/>
-  自带你的智能体：Claude Code、Codex、Gemini CLI 等十几种，全部跑在你自己的电脑上。
+  一个桌面应用，带起整支 AI 智能体团队。招募智能体、分派任务，谁在做什么一目了然。<br/>
+  自带你的运行时：Claude Code、Codex、Gemini CLI 等十几种，全部跑在你自己的电脑上。
 </p>
 
 <h3 align="center"><a href="#install"><ins>安装</ins></a> &nbsp;·&nbsp; <a href="https://loomfox.ai"><ins>官网</ins></a> &nbsp;·&nbsp; <a href="https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md"><ins>开发</ins></a></h3>
@@ -32,11 +32,11 @@ Loomfox 是一个应用，有三种模式：
 
 | 模式 | 适合 | 你可以做什么 |
 | --- | --- | --- |
-| **Companies**（公司） | 创始人和团队 | 组建一家 AI 公司：组织架构里的 worker、频道、任务、审批和预算。 |
+| **Companies**（公司） | 创始人和团队 | 组建一家 AI 公司：组织架构里的智能体、频道、任务、审批和预算。 |
 | **Code**（编码） | 开发者 | 和智能体一起写代码：项目、每个任务一个 worktree、终端、diff 和 merge。 |
-| **Market**（市场） | _即将推出_ | 出售你公司里 worker 的工作成果。 |
+| **Market**（市场） | _即将推出_ | 出售你公司里智能体的工作成果。 |
 
-每个 worker 都是你已经在用的编程智能体，再加上名字、角色、灵魂（soul）、技能和月度预算。
+每个智能体都跑在你已经在用的运行时上，再加上名字、角色、灵魂（soul）、技能和月度预算。
 Loomfox 负责启动它们的会话、在它们之间交接工作，只把需要你处理的事情推到你面前。
 
 ## 功能
@@ -47,8 +47,8 @@ Loomfox 负责启动它们的会话、在它们之间交接工作，只把需要
 
 ### 频道与负责人
 
-像在 Slack 里一样往频道发消息。@ 某个 worker，就把活交给它。不 @ 任何人，
-负责人（lead）worker 会帮你分派。回复、未读数，以及和每个 worker 的私聊都是内置的。
+像在 Slack 里一样往频道发消息。@ 某个智能体，就把活交给它。不 @ 任何人，
+负责人（lead）智能体会帮你分派。回复、未读数，以及和每个智能体的私聊都是内置的。
 
 </td>
 <td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch 频道中，一条没有 @ 任何人的消息显示“Reed will hand this out”" width="100%" /></td>
@@ -62,37 +62,37 @@ Loomfox 负责启动它们的会话、在它们之间交接工作，只把需要
 审查改动，然后 merge 或丢弃。退出或更新应用时，智能体会话会继续运行。
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code 模式：左侧是 worker 和项目，中间是任务的终端，右侧是文件" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/code.png" alt="Code 模式：左侧是智能体和项目，中间是任务的终端，右侧是文件" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">
 
-### 有灵魂的 worker
+### 有灵魂的智能体
 
-worker 就是一个智能体，加上它的身份：角色、上级、指令、`SOUL.md`、技能、连接器和
-预算。描述你想要的 worker，Loomfox 会帮你起草一个。worker 默认以干净状态启动，不带
+智能体就是一个运行时，加上它的身份：角色、上级、指令、`SOUL.md`、技能、连接器和
+预算。描述你想要的智能体，Loomfox 会帮你起草一个。智能体默认以干净状态启动，不带
 你的个人插件和 hook，但会保留你的权限规则。
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="worker 页面，显示它的角色、任务、灵魂、技能和连接器" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/worker.png" alt="智能体页面，显示它的角色、任务、灵魂、技能和连接器" width="100%" /></td>
 </tr>
 </table>
 
-- **智能体之间互相交接工作。** 负责人创建任务、让某个 worker 开工，然后结束自己这一轮。
-  worker 用 `loomfox done` 收尾，报告会唤醒负责人。无需轮询。
+- **智能体之间互相交接工作。** 负责人创建任务、让某个智能体开工，然后结束自己这一轮。
+  智能体用 `loomfox done` 收尾，报告会唤醒负责人。无需轮询。
 - **Needs you。** 审批、提问、受阻的任务，以及停在提示符前等待的智能体，都汇总在一个列表里。
   Loomfox 绝不会替你回答智能体的权限或信任提示。
 - **工作流。** 和负责人聊天，起草一个可重复的工作流，先试运行，再按计划定时执行。
-- **预算。** 每个 worker 都有月度额度。用到 90% 时 Loomfox 会提醒，到 100% 时会暂停。
+- **预算。** 每个智能体都有月度额度。用到 90% 时 Loomfox 会提醒，到 100% 时会暂停。
 - **`loomfox` 命令。** 应用能做的一切，人和智能体都能在 shell 里完成。两个内置的
   技能会教智能体怎么用它。
 
-## 支持的智能体
+## 支持的运行时
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
 Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
 
-其他任何命令行智能体都可以在 Settings › Agents 里添加。Loomfox 运行的是你已安装并登录的智能体，
+其他任何命令行运行时都可以在 Settings › Runtimes 里添加。Loomfox 运行的是你已安装并登录的运行时，
 使用它们各自的登录凭证。
 
 ## 8 GB 笔记本也跑得动
@@ -108,7 +108,7 @@ Loomfox 在 GPU 上自绘界面，而不是跑一个浏览器。
 
 <sub>测试于 2026 年 12 月 4 日，MacBook Pro（M3 Max，macOS 26.2）。预热后启动 5 次取中位数，每个应用
 都使用全新的配置文件。内存为启动 60 秒后应用所有进程的物理内存占用（physical footprint）。
-shell 和编程智能体在两个应用中的开销相同，未计入。实际数值因机器而异。</sub>
+shell 和运行时在两个应用中的开销相同，未计入。实际数值因机器而异。</sub>
 
 <a id="install"></a>
 ## 安装
@@ -126,7 +126,7 @@ scripts/bundle-macos.sh --install   # 将 Loomfox.app 构建到 /Applications，
 签名的安装包和 `cargo install loomfox` 将随首个正式版本一起提供。
 
 打开 Loomfox，首次运行的引导会问你是来开公司还是来写代码，自动找到你的
-智能体，并提供安装 `loomfox` 命令及其技能。你的数据以普通文件（TOML 和 Markdown）的形式
+运行时，并提供安装 `loomfox` 命令及其技能。你的数据以普通文件（TOML 和 Markdown）的形式
 存放在 `~/loomfox` 中，可以直接阅读、备份，或纳入 git 管理。
 
 ## `loomfox` 命令
@@ -150,8 +150,8 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-整个 workspace 由一个 GPUI 应用（`app/`）和五个 crate 组成：`loomfox-core`（公司、worker、任务及磁盘存储）、
-`loomfox-agents`（智能体目录和会话记录）、`loomfox-term`（终端）、`loomfox-host`（让智能体持续运行的
+整个 workspace 由一个 GPUI 应用（`app/`）和五个 crate 组成：`loomfox-core`（公司、智能体、任务及磁盘存储）、
+`loomfox-agents`（运行时目录和会话记录）、`loomfox-term`（终端）、`loomfox-host`（让智能体持续运行的
 会话宿主）以及 `loomfox-cli`。架构、构建说明和测试工具见
 [docs/DEVELOPING.md](https://github.com/loomfoxAI/loomfox/blob/main/docs/DEVELOPING.md)。
 
