@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use loomfox_agents::SessionStatus;
@@ -112,10 +112,20 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     let prompt = devin_cloud::prompt(&task, repo.as_deref(), branch.as_deref());
     let title: String = task.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().chars().take(80).collect();
 
-    let client = connect(&api_key)?;
+    let client = Arc::new(connect(&api_key)?);
     // From here Stop (the tab closing, Ctrl-C) puts Devin's session to sleep rather than leaving it running.
     loomfox_core::platform::catch_stop();
     let started = client.create(&prompt, Some(&title))?;
+    // Watched on its own thread, so a slow poll doesn't hold Stop past the host's kill.
+    {
+        let (client, started) = (client.clone(), started.clone());
+        std::thread::spawn(move || loop {
+            if loomfox_core::platform::stop_requested() {
+                stop(&client, &started);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        });
+    }
     println!("Devin is on it: {}", started.url);
     match &repo {
         Some(repo) => println!("It works from {repo} on GitHub, so it sees what is pushed there."),
@@ -142,9 +152,6 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     let mut unreachable = false;
     let mut input = true;
     loop {
-        if loomfox_core::platform::stop_requested() {
-            stop(&client, &started);
-        }
         if Instant::now() >= next {
             next = Instant::now() + POLL;
             match client.get(&started.id).and_then(|remote| Ok((client.messages(&started.id)?, remote))) {

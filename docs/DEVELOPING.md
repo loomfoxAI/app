@@ -613,9 +613,10 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
   `LOOMFOX_DEVIN_API` points it at another server.
 - **Stop:** closing the tab (SIGHUP), SIGTERM or Ctrl-C archives the session
   (`POST …/sessions/{id}/archive`): Devin stops working and nothing is lost, and a message wakes
-  it. Each `curl` runs in a process group of its own, so the call finishes after the host's
-  2-second kill. Pause stays local: SIGSTOP can't be caught, so the session keeps working while
-  the tab is paused.
+  it. Stop is watched on its own thread, so a slow poll doesn't delay it, and each `curl` runs in
+  a process group of its own, so the call finishes after the host's 2-second kill. Pause stays
+  local: SIGSTOP can't be caught, so the session keeps working while the tab is paused. Closing
+  a paused tab still archives it: the host follows SIGHUP with SIGCONT, as a shell does.
 - **Status:** `running` is Working; `waiting_for_user` and `waiting_for_approval` are Needs You,
   with the session link (Loomfox never approves anything in Devin); `finished` and `exit` are
   Ready; `suspended` for inactivity or on request is Idle (a message wakes it); `error` and any
