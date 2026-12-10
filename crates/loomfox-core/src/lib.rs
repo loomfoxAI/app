@@ -22,6 +22,7 @@
 pub mod activity;
 pub mod agent_skill;
 pub mod agents;
+pub mod bots;
 pub mod browser;
 pub mod approval;
 pub mod channel;
