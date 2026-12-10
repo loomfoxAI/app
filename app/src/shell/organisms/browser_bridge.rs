@@ -557,7 +557,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     let detail = match step.as_str() {
         "open" | "read" => String::new(),
         "back" => "Go back a page".into(),
-        "sign-in" => "Fill a saved sign-in".into(),
+        "sign-in" => "Sign in on the page".into(),
         "fill" => format!("Type {} into {label}", quoted(&text)),
         _ => match action {
             "send" => format!("Send with {label}"),
