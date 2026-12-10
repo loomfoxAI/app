@@ -110,6 +110,12 @@ type TabPane = crate::panes::Pane<OpenTab>;
 pub struct Shell {
     root: Option<PathBuf>,
     companies: Vec<CompanyView>,
+    /// The globes on this Mac, for the switcher (the active one's companies are `companies`).
+    globes: Vec<data::GlobeView>,
+    /// The globe switcher at the top of the rail.
+    globe_menu: organisms::globes::GlobeMenu,
+    /// New globe, while it is open: a full page in place of the mode.
+    new_globe: Option<pages::new_globe::NewGlobeUi>,
     git: HashMap<PathBuf, GitStatus>,
     mono: SharedString,
     mode: usize,
@@ -185,6 +191,13 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(root: Option<PathBuf>, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The globe left active last time, else the first; set before anything is loaded.
+        let globes = data::globes(root.as_deref());
+        let saved = crate::ui_state::UiState::load().view.globe;
+        let active = saved
+            .and_then(|account| globes.iter().find(|globe| globe.account == account))
+            .or_else(|| globes.first());
+        data::set_active_globe(active.map(|globe| globe.account.clone()), active.map(|globe| globe.hue).unwrap_or(0));
         let companies = data::load(root.clone());
         let git = data::statuses(&companies);
         let activation = cx.observe_window_activation(window, |this, window, cx| {
@@ -231,6 +244,9 @@ impl Shell {
         let mut shell = Self {
             root,
             companies,
+            globes,
+            globe_menu: Default::default(),
+            new_globe: None,
             git,
             mono,
             mode: CODE_MODE,
@@ -418,6 +434,15 @@ impl Shell {
             }
         });
         shell._subscriptions.push(named);
+        // The first step's globe: the folder line follows it; Return goes on.
+        let globe_named = cx.subscribe_in(&shell.onboarding.globe_name, window, |this, _, event: &InputEvent, window, cx| {
+            match event {
+                InputEvent::Submit(_) if this.onboarding.open => this.setup_continue(window, cx),
+                InputEvent::Change(_) => cx.notify(),
+                _ => {},
+            }
+        });
+        shell._subscriptions.push(globe_named);
         // A clone is named for its URL: the line under it follows.
         let url = cx.subscribe(&shell.tasks.new_project.url, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change(_)) {
@@ -429,6 +454,13 @@ impl Shell {
             eprintln!("loomfox: started pid {} build {}", std::process::id(), crate::update::BUILD_ID);
         }
         shell.watch_for_updates(cx);
+        // The globe resolved above is the one kept (a fallback included), so a globe made later
+        // that sorts first never takes its place.
+        let active = data::active_account();
+        if active.is_some() && shell.projects.state.view.globe != active {
+            shell.projects.state.view.globe = active;
+            shell.projects.state.save();
+        }
         // References left from an earlier run to a project folder that is gone now.
         shell.forget_missing_projects(&[]);
         shell.restoring_now = true;
@@ -472,6 +504,7 @@ impl Shell {
             .collect();
         let task = cx.background_executor().spawn(async move {
             data::scan_usage(root.clone());
+            let globes = data::globes(root.as_deref());
             let companies = data::load(root);
             let git = data::statuses(&companies);
             let files: HashMap<PathBuf, char> = with_files
@@ -481,13 +514,14 @@ impl Shell {
                     statuses.into_iter().map(move |(letter, path)| (dir.join(path), letter))
                 })
                 .collect();
-            (companies, git, files)
+            (globes, companies, git, files)
         });
         cx.spawn(async move |this, cx| {
-            let (companies, git, files) = task.await;
+            let (globes, companies, git, files) = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.refreshing = false;
                 this.file_status = files;
+                this.globes = globes;
                 this.apply(companies, git, cx);
             });
         })
@@ -496,6 +530,14 @@ impl Shell {
 
     /// Takes newly read companies, keeping the selected company and worktree where they still exist.
     fn apply(&mut self, companies: Vec<CompanyView>, git: HashMap<PathBuf, GitStatus>, cx: &mut Context<Self>) {
+        // A load that began before a globe switch brings the other globe's companies: dropped.
+        let active = data::active_account();
+        if let Some(first) = companies.first()
+            && active.is_some()
+            && first.globe.file_name().map(|name| name.to_string_lossy().to_string()) != active
+        {
+            return;
+        }
         let company_path = self.current_company().map(|company| company.path.clone());
         let before = std::mem::replace(&mut self.companies, companies);
         self.git = git;
@@ -1233,7 +1275,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
+             globe={:?} globe_menu={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1322,6 +1364,9 @@ impl Shell {
             self.tasks.new_project.source,
             self.tasks.new_project.trust_hooks,
             self.tasks.assign_menu.is_some(),
+            data::active_account(),
+            self.globe_menu.open,
+            self.new_globe.as_ref().map(|new| new.step),
             self.tasks.assign_confirm.is_some(),
             self.onboarding.detail,
             self.user_label(),
@@ -1427,18 +1472,28 @@ impl Render for Shell {
         }
         self.sync_menus(window, cx);
         self.place_browsers(cx);
-        let body = if self.new_co.is_some() {
+        let body = if self.new_globe.is_some() {
+            self.new_globe_page(&theme, cx)
+        } else if self.new_co.is_some() {
             self.new_company_page(&theme, window, cx)
         } else if self.mode == MARKET_MODE {
             placeholder_mode(MODES[self.mode], &theme).into_any_element()
         } else if self.companies.is_empty() {
-            let root = self.root.as_deref().map(display_path).unwrap_or_else(|| "~/loomfox".into());
-            empty_state(
-                "No companies yet",
-                &format!("Loomfox reads companies from {root}/globes/{{account}}/companies/."),
-                &theme,
-            )
-            .into_any_element()
+            // The rail stays, so another globe is a click away.
+            let line = match self.active_globe() {
+                Some(globe) => format!("{} has no companies yet. Make one with + in the rail.", globe.name),
+                None => {
+                    let root = self.root.as_deref().map(display_path).unwrap_or_else(|| "~/loomfox".into());
+                    format!("Loomfox reads companies from {root}/globes/{{account}}/companies/.")
+                },
+            };
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .child(self.rail(&theme, cx))
+                .child(empty_state("No companies yet", &line, &theme))
+                .into_any_element()
         } else if self.mode == COMPANIES_MODE {
             self.companies_mode(&theme, window, cx)
         } else if self.agent_settings.open {
@@ -1454,8 +1509,9 @@ impl Render for Shell {
                 .when(self.projects.state.view.files_panel, |this| this.child(self.right_panel(&theme, cx)))
                 .into_any_element()
         };
-        // New company is the whole page: no status bar or setup card over it.
-        let code = self.mode == CODE_MODE && !self.companies.is_empty() && self.new_co.is_none();
+        // New company and New globe are the whole page: no status bar or setup card over them.
+        let code =
+            self.mode == CODE_MODE && !self.companies.is_empty() && self.new_co.is_none() && self.new_globe.is_none();
         let status_bar = self.projects.state.view.status_bar;
         let dialogs = self.menu_dialogs(&theme, window, cx);
         let root = self.menu_actions(div().track_focus(&self.root_focus), cx);

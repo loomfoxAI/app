@@ -135,11 +135,22 @@ pub struct AppView {
     pub zoom: f32,
     /// Project folders, newest first.
     pub recent: Vec<String>,
+    /// The globe the window shows, by account (`globes/{account}/`). None: the first one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub globe: Option<String>,
 }
 
 impl Default for AppView {
     fn default() -> Self {
-        Self { sidebar: true, files_panel: true, status_bar: true, menu_bar_icon: true, zoom: 1.0, recent: Vec::new() }
+        Self {
+            sidebar: true,
+            files_panel: true,
+            status_bar: true,
+            menu_bar_icon: true,
+            zoom: 1.0,
+            recent: Vec::new(),
+            globe: None,
+        }
     }
 }
 
@@ -490,6 +501,18 @@ mod tests {
         state.setup.as_mut().unwrap().path = Some(SetupRecord::CODER.into());
         let back: UiState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(back.setup.unwrap().path.as_deref(), Some("coder"));
+    }
+
+    #[test]
+    fn the_active_globe_is_kept_and_old_states_still_load() {
+        let old: UiState = serde_json::from_str(r#"{"view":{"sidebar":false,"zoom":1.0}}"#).unwrap();
+        assert_eq!(old.view.globe, None);
+        assert!(!old.view.sidebar);
+        assert!(!serde_json::to_string(&old).unwrap().contains("globe"));
+        let mut state = old;
+        state.view.globe = Some("client-work".into());
+        let back: UiState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(back.view.globe.as_deref(), Some("client-work"));
     }
 
     #[test]

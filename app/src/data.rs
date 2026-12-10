@@ -316,16 +316,95 @@ impl CompanyView {
     }
 }
 
-/// Every company of every globe under `root`.
+/// The globe the window shows, by account. Set by the Shell from the saved UI state before the
+/// first load, and on every switch; read by [`load`], which runs off the UI thread too.
+static ACTIVE_GLOBE: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+/// The active globe's hue, for the GOD's starburst wherever it is drawn.
+static ACTIVE_HUE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+
+pub fn set_active_globe(account: Option<String>, hue: u16) {
+    if let Ok(mut active) = ACTIVE_GLOBE.write() {
+        *active = account;
+    }
+    ACTIVE_HUE.store(hue, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn active_account() -> Option<String> {
+    ACTIVE_GLOBE.read().ok().and_then(|active| active.clone())
+}
+
+pub fn active_hue() -> u16 {
+    ACTIVE_HUE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The globe `wanted` names, else the first one (by account); None without globes.
+pub fn pick_globe(root: Option<&std::path::Path>, wanted: Option<&str>) -> Option<Globe> {
+    let globes = Loomfox::open(root?).ok()?.globes();
+    let named = wanted.and_then(|wanted| globes.iter().position(|globe| globe.account == wanted));
+    globes.into_iter().nth(named.unwrap_or(0))
+}
+
+/// Every company of the active globe under `root` (see [`load_globe`]).
 pub fn load(root: Option<PathBuf>) -> Vec<CompanyView> {
-    let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else {
+    load_globe(root, active_account().as_deref())
+}
+
+/// Every company of the globe `wanted` names under `root`, else of the first globe.
+pub fn load_globe(root: Option<PathBuf>, wanted: Option<&str>) -> Vec<CompanyView> {
+    let Some(globe) = pick_globe(root.as_deref(), wanted) else {
         return Vec::new();
     };
+    globe.companies().into_iter().map(|company| self::company(&globe, company)).collect()
+}
+
+/// A globe as the switcher shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GlobeView {
+    pub account: String,
+    pub name: String,
+    pub hue: u16,
+    pub path: PathBuf,
+    pub companies: usize,
+    /// Workers in all its companies.
+    pub workers: usize,
+}
+
+impl GlobeView {
+    /// "2 companies · 5 workers", or "Empty".
+    pub fn meta(&self) -> String {
+        if self.companies == 0 {
+            return "Empty".into();
+        }
+        let companies = if self.companies == 1 { "1 company".to_string() } else { format!("{} companies", self.companies) };
+        match self.workers {
+            0 => companies,
+            1 => format!("{companies} · 1 worker"),
+            workers => format!("{companies} · {workers} workers"),
+        }
+    }
+}
+
+/// Every globe under `root`, with its name, hue and counts. Reads folders only (no git).
+pub fn globes(root: Option<&std::path::Path>) -> Vec<GlobeView> {
+    let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else { return Vec::new() };
     loomfox
         .globes()
-        .iter()
-        .flat_map(|globe| globe.companies().into_iter().map(move |company| (globe.clone(), company)))
-        .map(|(globe, company)| self::company(&globe, company))
+        .into_iter()
+        .map(|globe| {
+            let companies = globe.companies();
+            let workers = companies
+                .iter()
+                .map(|company| loomfox_core::list_dir(&company.path.join("foxes")).iter().filter(|e| e.is_dir).count())
+                .sum();
+            GlobeView {
+                name: globe.name(),
+                hue: globe.hue(),
+                companies: companies.len(),
+                workers,
+                account: globe.account,
+                path: globe.path,
+            }
+        })
         .collect()
 }
 
@@ -633,6 +712,29 @@ mod tests {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn only_the_active_globe_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        for (globe, company) in [("client-work", "acme"), ("personal", "kitsune")] {
+            let path = dir.path().join("globes").join(globe).join("companies").join(company);
+            std::fs::create_dir_all(path.join("foxes/ren")).unwrap();
+            std::fs::write(path.join("company.toml"), format!("name = \"{company}\"\n")).unwrap();
+        }
+        let root = Some(dir.path().to_path_buf());
+        let names = |wanted: Option<&str>| -> Vec<String> {
+            super::load_globe(root.clone(), wanted).into_iter().map(|company| company.name).collect()
+        };
+        assert_eq!(names(Some("personal")), ["kitsune"]);
+        // A globe that is gone, or none chosen: the first by account.
+        assert_eq!(names(Some("gone")), ["acme"]);
+        assert_eq!(names(None), ["acme"]);
+        assert!(super::load_globe(Some(dir.path().join("nothing")), None).is_empty());
+        let globes = super::globes(root.as_deref());
+        let metas: Vec<String> = globes.iter().map(super::GlobeView::meta).collect();
+        assert_eq!(metas, ["1 company · 1 worker", "1 company · 1 worker"]);
+        assert_eq!(super::GlobeView::default().meta(), "Empty");
     }
 
     #[test]
