@@ -62,8 +62,29 @@ pub fn taken(root: &Path) -> Vec<String> {
     crate::list_dir(&root.join("globes")).into_iter().map(|entry| entry.name).collect()
 }
 
+/// What [`create`] made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub globe: Globe,
+    /// Linked skills left behind because their link led outside the source globe and the skill
+    /// library, by name.
+    pub skipped: Vec<String>,
+}
+
+/// The skill library's folders: the skills.sh store's `~/.agents/skills` and Loomfox's own
+/// `~/.loomfox/skills` (see [`crate::skills`]). A linked skill pointing into one stays a link.
+pub fn library_dirs() -> Vec<PathBuf> {
+    crate::skills::home()
+        .map(|home| vec![crate::skills::store(&home).join("skills"), home.join(".loomfox").join("skills")])
+        .unwrap_or_default()
+}
+
 /// Makes the globe under `root`. Refuses an empty name before touching anything.
-pub fn create(root: &Path, new: &NewGlobe) -> Result<Globe, String> {
+pub fn create(root: &Path, new: &NewGlobe) -> Result<Made, String> {
+    create_with(root, new, &library_dirs())
+}
+
+fn create_with(root: &Path, new: &NewGlobe, libraries: &[PathBuf]) -> Result<Made, String> {
     let name = new.name.trim();
     if name.is_empty() {
         return Err("Give the globe a name.".into());
@@ -82,8 +103,8 @@ pub fn create(root: &Path, new: &NewGlobe) -> Result<Globe, String> {
         }
     }
     std::fs::create_dir_all(root.join("globes")).map_err(|error| format!("{}: {error}", root.display()))?;
-    match fill(&dir, &account, name, new) {
-        Ok(()) => Ok(Globe { account, path: dir }),
+    match fill(&dir, &account, name, new, libraries) {
+        Ok(skipped) => Ok(Made { globe: Globe { account, path: dir }, skipped }),
         Err(error) => {
             // Only ever the folder made just now.
             let _ = std::fs::remove_dir_all(&dir);
@@ -92,7 +113,7 @@ pub fn create(root: &Path, new: &NewGlobe) -> Result<Globe, String> {
     }
 }
 
-fn fill(dir: &Path, account: &str, name: &str, new: &NewGlobe) -> Result<(), String> {
+fn fill(dir: &Path, account: &str, name: &str, new: &NewGlobe, libraries: &[PathBuf]) -> Result<Vec<String>, String> {
     fn io(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
         move |error| format!("{}: {error}", path.display())
     }
@@ -101,11 +122,13 @@ fn fill(dir: &Path, account: &str, name: &str, new: &NewGlobe) -> Result<(), Str
         Contents::Empty | Contents::CopyFrom(_) => std::fs::create_dir(dir).map_err(io(dir))?,
     }
     std::fs::create_dir_all(dir.join("companies")).map_err(io(dir))?;
-    if let Contents::CopyFrom(from) = &new.contents {
-        copy_settings(from, dir)?;
-    }
+    let skipped = match &new.contents {
+        Contents::CopyFrom(from) => copy_settings(from, dir, libraries)?,
+        _ => Vec::new(),
+    };
     fox::set_top_level(&dir.join("globe.toml"), "account", account)?;
-    set_identity(dir, name, new.hue)
+    set_identity(dir, name, new.hue)?;
+    Ok(skipped)
 }
 
 /// Sets the globe's `name` and `[avatar] hue` in its `globe.toml`, keeping everything else.
@@ -120,17 +143,32 @@ pub fn set_identity(globe: &Path, name: &str, hue: u16) -> Result<(), String> {
     fox::set_table_value(&file, "avatar", "hue", toml::Value::Integer(i64::from(hue % 360)))
 }
 
-/// The globe-level skills, worker profiles and agent settings, copied (links are not kept).
-fn copy_settings(from: &Path, to: &Path) -> Result<(), String> {
+/// The globe-level skills, worker profiles and agent settings. A skill folder or file is copied
+/// without following any link in it. A linked skill stays a link to the same skill when that
+/// lies inside the source globe or the skill library; any other link is skipped (and named in
+/// the result), so nothing outside them is reached or copied.
+fn copy_settings(from: &Path, to: &Path, libraries: &[PathBuf]) -> Result<Vec<String>, String> {
+    let inside: Vec<PathBuf> = std::iter::once(from.to_path_buf())
+        .chain(libraries.iter().cloned())
+        .filter_map(|dir| dir.real_path().ok())
+        .collect();
+    let skills = to.join("skills");
+    let mut skipped = Vec::new();
     for entry in crate::list_dir(&from.join("skills")) {
         let source = from.join("skills").join(&entry.name);
         let Ok(meta) = std::fs::symlink_metadata(&source) else { continue };
-        // A link whose skill is gone is skipped rather than failing the whole globe.
-        if meta.file_type().is_symlink() && source.real_path().is_err() {
+        if meta.file_type().is_symlink() {
+            match source.real_path() {
+                Ok(target) if inside.iter().any(|dir| target.starts_with(dir)) => {
+                    crate::skills::add_skill(to, &source, crate::skills::Mode::Link)?;
+                },
+                _ => skipped.push(entry.name.clone()),
+            }
             continue;
         }
-        // Copied, never linked: the new globe holds no links that lead out of it.
-        crate::skills::add_skill(to, &source, crate::skills::Mode::Copy)?;
+        std::fs::create_dir_all(&skills).map_err(|error| format!("{}: {error}", skills.display()))?;
+        crate::fs::copy_fresh(&source, &skills.join(&entry.name))
+            .map_err(|error| format!("copying {}: {error}", entry.name))?;
     }
     let foxes = from.join("foxes");
     if foxes.is_dir() {
@@ -140,7 +178,7 @@ fn copy_settings(from: &Path, to: &Path) -> Result<(), String> {
     if let Some(text) = crate::read_regular(&agents) {
         crate::write_atomic(&to.join("agents.toml"), text.as_bytes()).map_err(|error| error.to_string())?;
     }
-    Ok(())
+    Ok(skipped)
 }
 
 #[cfg(test)]
@@ -162,7 +200,7 @@ mod tests {
     fn an_empty_globe_has_its_toml_and_companies() {
         let dir = tempfile::tempdir().unwrap();
         let new = NewGlobe { name: "Client work".into(), hue: 175, contents: Contents::Empty };
-        let globe = create(dir.path(), &new).unwrap();
+        let globe = create(dir.path(), &new).unwrap().globe;
         assert_eq!(globe.account, "client-work");
         assert!(globe.path.join("companies").is_dir());
         assert_eq!(globe.name(), "Client work");
@@ -191,7 +229,7 @@ mod tests {
         write(root, "globes/mina/agents.toml", "[[agent]]\nid = \"gemini\"\nenabled = false\n");
         let from = root.join("globes/mina");
         let new = NewGlobe { name: "Side project".into(), hue: 40, contents: Contents::CopyFrom(from) };
-        let globe = create(root, &new).unwrap();
+        let globe = create(root, &new).unwrap().globe;
         assert!(globe.path.join("skills/review/SKILL.md").is_file());
         assert!(globe.path.join("skills/deploy/SKILL.md").is_file());
         assert!(globe.path.join("foxes/ren/fox.toml").is_file());
@@ -209,7 +247,7 @@ mod tests {
         let root = dir.path().join("loomfox");
         std::fs::create_dir_all(&root).unwrap();
         let new = NewGlobe { name: "Moved".into(), hue: 310, contents: Contents::Folder(elsewhere.clone()) };
-        let globe = create(&root, &new).unwrap();
+        let globe = create(&root, &new).unwrap().globe;
         assert_eq!(globe.account, "moved");
         assert_eq!(globe.companies().len(), 1);
         assert_eq!(globe.name(), "Moved");
@@ -233,7 +271,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
 
         let moved = NewGlobe { name: "Moved".into(), hue: 0, contents: Contents::Folder(elsewhere.clone()) };
-        let globe = create(&root, &moved).unwrap();
+        let globe = create(&root, &moved).unwrap().globe;
         for path in [globe.path.join("leak.txt"), globe.path.join("foxes/ren/leak.txt")] {
             assert!(std::fs::symlink_metadata(&path).is_err(), "{} came along", path.display());
         }
@@ -242,7 +280,7 @@ mod tests {
         assert!(globe.path.join("foxes/ren/fox.toml").is_file());
 
         let copied = NewGlobe { name: "Copied".into(), hue: 0, contents: Contents::CopyFrom(elsewhere.clone()) };
-        let globe = create(&root, &copied).unwrap();
+        let globe = create(&root, &copied).unwrap().globe;
         assert!(std::fs::symlink_metadata(globe.path.join("foxes/ren/leak.txt")).is_err());
 
         // A folder that is itself a link is refused.
@@ -251,6 +289,33 @@ mod tests {
         let linked = NewGlobe { name: "Linked".into(), hue: 0, contents: Contents::Folder(link) };
         assert!(create(&root, &linked).unwrap_err().contains("is a link"));
         assert!(!root.join("globes/linked").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_skill_stays_a_link_only_into_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("home/.agents/skills");
+        write(&library, "review/SKILL.md", "library review");
+        write(dir.path(), "home/.ssh/id_ed25519", "private key");
+        let from = dir.path().join("loomfox/globes/mina");
+        write(&from, "globe.toml", "account = \"mina\"\n");
+        write(&from, "skills/own/SKILL.md", "own skill");
+        crate::platform::symlink(&library.join("review"), &from.join("skills/review")).unwrap();
+        crate::platform::symlink(&dir.path().join("home/.ssh"), &from.join("skills/keys")).unwrap();
+        crate::platform::symlink(&dir.path().join("home/.ssh/id_ed25519"), &from.join("skills/own/leak.md")).unwrap();
+        let root = dir.path().join("loomfox");
+
+        let new = NewGlobe { name: "Copied".into(), hue: 0, contents: Contents::CopyFrom(from) };
+        let made = create_with(&root, &new, std::slice::from_ref(&library)).unwrap();
+        let skills = made.globe.path.join("skills");
+        let review = std::fs::symlink_metadata(skills.join("review")).unwrap();
+        assert!(review.file_type().is_symlink(), "a library skill stays a link");
+        assert_eq!(skills.join("review").real_path().unwrap(), library.join("review").real_path().unwrap());
+        assert!(std::fs::symlink_metadata(skills.join("keys")).is_err(), "a link out of both is skipped");
+        assert_eq!(made.skipped, ["keys"]);
+        assert!(skills.join("own/SKILL.md").is_file(), "an own skill is copied");
+        assert!(std::fs::symlink_metadata(skills.join("own/leak.md")).is_err(), "links inside it are not followed");
     }
 
     #[test]
