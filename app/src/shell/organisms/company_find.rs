@@ -366,7 +366,7 @@ impl Shell {
         }
     }
 
-    /// A task's folder in Code, when it has one.
+    /// A task's folder in Code, once it has been made.
     fn task_folder(&self, project: &str, key: &str) -> Option<std::path::PathBuf> {
         let company = self.current_company()?;
         company
@@ -376,6 +376,7 @@ impl Shell {
                 company.projects.get(row.project).is_some_and(|p| p.id == project)
                     && row.task.as_ref().is_some_and(|task| task.key == key)
             })
+            .filter(|row| row.exists)
             .map(|row| row.path.clone())
     }
 
