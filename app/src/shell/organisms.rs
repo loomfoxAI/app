@@ -13,6 +13,7 @@ pub(crate) mod markdown;
 pub(super) mod menu;
 pub(super) mod menu_bar;
 pub(super) mod new_worktree;
+pub(super) mod notifications;
 pub(super) mod pane_view;
 pub(super) mod plans;
 pub(super) mod projects;

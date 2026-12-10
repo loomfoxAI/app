@@ -966,7 +966,16 @@ impl Shell {
                 this.assign_task(path.clone(), to.clone(), label.clone(), window, cx);
             })));
         }
-        menu.into_any_element()
+        let path = row.path.clone();
+        let muted = self.is_muted(&path);
+        menu.separator()
+            .item(MenuItem::new(if muted { "Unmute Notifications" } else { "Mute Notifications" }).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    this.tasks.assign_menu = None;
+                    this.toggle_mute(&path, cx);
+                },
+            )))
+            .into_any_element()
     }
 
     /// Assigns the task at `path` to `to` (None: You). A started task with a live agent asks
@@ -1617,7 +1626,7 @@ impl Shell {
                     },
                     Err(error) => {
                         let text = format!("Merge stopped: {error}");
-                        this.log_activity(&path, crate::activity::Kind::MergeFailed, text, None);
+                        this.log_activity(&path, crate::activity::Kind::MergeFailed, text, None, None);
                         this.tasks.merge.error = Some(error.to_string());
                     },
                 }

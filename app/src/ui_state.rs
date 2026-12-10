@@ -69,6 +69,40 @@ pub struct UiState {
     /// The user's own name and portrait, from setup's first step.
     #[serde(default, skip_serializing_if = "Profile::is_empty")]
     pub profile: Profile,
+    /// Settings › Notifications.
+    #[serde(default)]
+    pub notifications: NotificationSettings,
+    /// Worktrees (by folder) whose agents send no notifications: Mute Notifications on a row.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub muted: std::collections::BTreeSet<String>,
+}
+
+/// Settings › Notifications, as Orca's: which agent events reach the system's notifications,
+/// and the Dock's unread count. Defaults are Orca's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationSettings {
+    pub enabled: bool,
+    pub needs_input: bool,
+    /// A finished turn, and a failed one.
+    pub task_complete: bool,
+    pub terminal_bell: bool,
+    /// Nothing for the tab you are looking at while the window is in front.
+    pub suppress_focused: bool,
+    pub dock_badge: bool,
+}
+
+impl Default for NotificationSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            needs_input: true,
+            task_complete: true,
+            terminal_bell: false,
+            suppress_focused: true,
+            dock_badge: false,
+        }
+    }
 }
 
 /// Who uses this app: shown where a label would otherwise say "You" (the top of the org chart,
@@ -136,10 +170,11 @@ impl UiState {
     /// Forgets pane layouts and quick-command approvals for folders that are gone (a removed
     /// or trashed project, a merged task). Returns whether anything changed.
     pub fn prune_missing(&mut self) -> bool {
-        let before = (self.layouts.len(), self.approved_commands.len());
+        let before = (self.layouts.len(), self.approved_commands.len(), self.muted.len());
         self.layouts.retain(|path, _| std::path::Path::new(path).exists());
         self.approved_commands.retain(|path, _| std::path::Path::new(path).exists());
-        before != (self.layouts.len(), self.approved_commands.len())
+        self.muted.retain(|path| std::path::Path::new(path).exists());
+        before != (self.layouts.len(), self.approved_commands.len(), self.muted.len())
     }
 }
 
@@ -192,9 +227,12 @@ pub struct CompanyUi {
     pub hide_outside: std::collections::BTreeSet<String>,
     /// Projects (by id) whose archived tasks are listed (after Done).
     pub show_archived: std::collections::BTreeSet<String>,
-    /// Code's bell: on, the flat task list with messages on top; off, each worktree as a card
-    /// with its agents.
+    /// View options › Layout: on, the flat task list with messages on top; off, each worktree
+    /// as a card with its agents. (Named for the bell that used to switch it, so saved
+    /// choices still load.)
     pub notify: bool,
+    /// The Activity view's options.
+    pub activity: ActivityOptions,
     /// When you last opened each channel, your notes and each Direct conversation (Unix
     /// seconds), by unread key (see `loomfox_core::unread`).
     pub read: BTreeMap<String, u64>,
@@ -357,6 +395,53 @@ impl ViewOptions {
     }
 }
 
+/// How the Activity view groups its agents (Orca's choices).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ActivityGroup {
+    #[default]
+    None,
+    Status,
+    Project,
+    Worktree,
+    Agent,
+}
+
+impl ActivityGroup {
+    pub const ALL: [ActivityGroup; 5] =
+        [ActivityGroup::None, ActivityGroup::Status, ActivityGroup::Project, ActivityGroup::Worktree, ActivityGroup::Agent];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ActivityGroup::None => "None",
+            ActivityGroup::Status => "Status",
+            ActivityGroup::Project => "Project",
+            ActivityGroup::Worktree => "Worktree",
+            ActivityGroup::Agent => "Agent",
+        }
+    }
+}
+
+/// Activity options: Filters and View, as Orca's menu has them.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActivityOptions {
+    pub unread_only: bool,
+    /// Only these projects (by id); empty for all.
+    pub projects: Vec<String>,
+    pub group: ActivityGroup,
+    /// One line per agent.
+    pub compact: bool,
+    pub show_search: bool,
+}
+
+impl ActivityOptions {
+    /// How many filters narrow the list (the options button's dot and tooltip).
+    pub fn filters(&self) -> usize {
+        usize::from(self.unread_only) + usize::from(!self.projects.is_empty())
+    }
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -437,5 +522,35 @@ mod tests {
         assert_eq!((old.projects_collapsed, old.view.group), (true, GroupBy::Status));
         assert!(old.workers.show_idle && !old.workers_collapsed);
         assert_eq!(state_dir(), None, "tests keep nothing");
+    }
+
+    #[test]
+    fn activity_options_notifications_and_mutes_round_trip() {
+        let mut state = UiState::default();
+        assert!(state.notifications.enabled && state.notifications.suppress_focused);
+        assert!(!state.notifications.terminal_bell && !state.notifications.dock_badge, "off by default, as Orca's");
+        let activity = ActivityOptions {
+            unread_only: true,
+            projects: vec!["site".into()],
+            group: ActivityGroup::Worktree,
+            compact: true,
+            show_search: true,
+        };
+        assert_eq!(activity.filters(), 2);
+        state.companies.insert("/l/c".into(), CompanyUi { activity: activity.clone(), notify: true, ..Default::default() });
+        state.notifications.dock_badge = true;
+        state.muted.insert("/l/c/projects/site/work/1-fix".into());
+        let back: UiState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(back.companies["/l/c"].activity, activity);
+        assert!(back.companies["/l/c"].notify, "the cards/list choice keeps its old name");
+        assert!(back.notifications.dock_badge);
+        assert_eq!(back.muted, state.muted);
+        // Older files load with the defaults, and a muted folder that is gone is forgotten.
+        let old: UiState = serde_json::from_str(r#"{"companies":{"/l/c":{"notify":true}}}"#).unwrap();
+        assert_eq!(old.companies["/l/c"].activity, ActivityOptions::default());
+        assert_eq!(old.notifications, NotificationSettings::default());
+        let mut pruned = back;
+        assert!(pruned.prune_missing());
+        assert!(pruned.muted.is_empty());
     }
 }

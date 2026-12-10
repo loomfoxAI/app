@@ -1,6 +1,7 @@
 //! What the app does differently on Windows (the rest is in `loomfox_core::platform`): pausing
 //! a tab's program, which file an entry or executable is, and the Trash. `unix.rs` keeps what
-//! macOS and Linux always did; `windows.rs` is the Windows side.
+//! macOS and Linux always did; `windows.rs` is the Windows side. Notifications and the Dock's
+//! badge are macOS only (`macos.rs`); elsewhere they do nothing.
 
 use std::path::Path;
 
@@ -13,6 +14,9 @@ use unix as sys;
 mod windows;
 #[cfg(windows)]
 use windows as sys;
+
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// SIGSTOPs (or SIGCONTs) the process group `pid` leads, as a paused tab does. Only a program
 /// leading its own group (as a PTY's does, after `setsid`): never Loomfox's group nor the
@@ -44,3 +48,27 @@ pub fn exe_id(path: &Path) -> Option<(u64, u64, u64, i64, i64)> {
 pub fn trash_context() -> trash::TrashContext {
     sys::trash_context()
 }
+
+/// Posts a notification to Notification Center (through GPUI's, which needs the app bundle:
+/// run from `cargo run` nothing shows). `tag` replaces an earlier one with the same tag.
+#[cfg(target_os = "macos")]
+pub fn notify(cx: &gpui::App, tag: &str, title: &str, body: &str) {
+    cx.show_system_notification(gpui::SystemNotification {
+        tag: tag.to_string().into(),
+        title: title.to_string().into(),
+        body: body.to_string().into(),
+        actions: Vec::new(),
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn notify(_cx: &gpui::App, _tag: &str, _title: &str, _body: &str) {}
+
+/// The number on the Dock icon; None takes it off.
+#[cfg(target_os = "macos")]
+pub fn set_dock_badge(count: Option<usize>) {
+    macos::set_dock_badge(count)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_dock_badge(_count: Option<usize>) {}

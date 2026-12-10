@@ -889,7 +889,7 @@ fn rule_name(rule: Rule) -> &'static str {
     }
 }
 
-fn switch_row(
+pub(in crate::shell) fn switch_row(
     id: &'static str,
     on: bool,
     title: &str,
