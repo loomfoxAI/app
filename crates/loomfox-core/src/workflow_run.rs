@@ -220,6 +220,16 @@ pub fn claim(company: &Path, workflow: &Workflow, slot: Option<&str>) -> Result<
 
 /// The day before `date` (`YYYY-MM-DD`).
 fn day_before(date: &str) -> Option<String> {
+    day_shift(date, -1)
+}
+
+/// The day after `date` (`YYYY-MM-DD`).
+fn day_after(date: &str) -> Option<String> {
+    day_shift(date, 1)
+}
+
+/// `date` (`YYYY-MM-DD`) moved by `by` days.
+fn day_shift(date: &str, by: i64) -> Option<String> {
     let mut parts = date.splitn(3, '-').map(|part| part.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
     // Howard Hinnant's days-from-civil, then back with time::civil.
@@ -228,7 +238,7 @@ fn day_before(date: &str) -> Option<String> {
     let yoe = y - era * 400;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468 - 1;
+    let days = era * 146_097 + doe - 719_468 + by;
     (days >= 0).then(|| time::civil(days as u64 * 86_400).0)
 }
 
@@ -284,9 +294,33 @@ pub fn missed(workflow: &Workflow, runs: &[Run], now: &Local, created: &Local) -
     if since {
         return None;
     }
-    let day = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][weekday % 7];
-    let label = format!("{day} {}", &slot[11..]);
+    let label = format!("{} {}", SHORT_DAYS[weekday % 7], &slot[11..]);
     Some((slot, label))
+}
+
+const SHORT_DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// The workflow's next slot after `now`, within a week, as (slot, its label `Mon 09:00`). None
+/// for one that runs only when you run it.
+pub fn next(workflow: &Workflow, now: &Local) -> Option<(String, String)> {
+    let (time, day) = match &workflow.when {
+        When::Manual => return None,
+        When::Weekly { day, time } => (time, Some(day.as_str())),
+        When::Daily { time } => (time, None),
+    };
+    if !workflow::valid_time(time) {
+        return None;
+    }
+    let (mut date, mut weekday) = (now.date.clone(), now.weekday);
+    for ahead in 0..=7 {
+        let on = day.is_none_or(|day| DAYS.get(weekday).copied() == Some(day));
+        if on && (ahead > 0 || time.as_str() > now.hm.as_str()) {
+            return Some((format!("{date} {time}"), format!("{} {time}", SHORT_DAYS[weekday])));
+        }
+        date = day_after(&date)?;
+        weekday = (weekday + 1) % 7;
+    }
+    None
 }
 
 /// Which of `options` (ids, with `names` for each) the hand-off `text` names: a `Next:` line
@@ -881,6 +915,22 @@ mod tests {
         assert_eq!(due(&daily, &at("2026-12-09", 2, "07:30"), &made).as_deref(), Some("2026-12-09 07:30"));
         assert_eq!(due(&Workflow { when: When::Manual, ..weekly() }, &at("2026-12-07", 0, "09:00"), &made), None);
         assert_eq!(slot_id("2026-12-07 09:00"), "s2026-12-07-0900");
+    }
+
+    #[test]
+    fn the_next_slot_is_the_first_one_after_now() {
+        let workflow = weekly();
+        let next_at = |now: Local| next(&workflow, &now);
+        assert_eq!(next_at(at("2026-12-07", 0, "08:59")), Some(("2026-12-07 09:00".to_string(), "Mon 09:00".to_string())));
+        // At its time it is due, not next: the next is a week on.
+        assert_eq!(next_at(at("2026-12-07", 0, "09:00")).map(|(slot, _)| slot).as_deref(), Some("2026-12-14 09:00"));
+        assert_eq!(next_at(at("2026-12-10", 3, "12:00")).map(|(slot, _)| slot).as_deref(), Some("2026-12-14 09:00"));
+        // Across a month and a year.
+        assert_eq!(next_at(at("2026-12-29", 1, "12:00")).map(|(slot, _)| slot).as_deref(), Some("2027-01-04 09:00"));
+        assert_eq!(day_after("2024-02-28").as_deref(), Some("2024-02-29"));
+        let daily = Workflow { when: When::Daily { time: "07:30".into() }, ..weekly() };
+        assert_eq!(next(&daily, &at("2026-12-09", 2, "08:00")), Some(("2026-12-10 07:30".to_string(), "Thu 07:30".to_string())));
+        assert_eq!(next(&Workflow { when: When::Manual, ..weekly() }, &at("2026-12-07", 0, "08:00")), None);
     }
 
     #[test]

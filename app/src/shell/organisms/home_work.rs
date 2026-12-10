@@ -1,7 +1,7 @@
-//! Home once the company has work: the goal line, a banner for a worker near its budget, the
-//! Tasks card (a status bar, then the open tasks with who, the latest word, a status and the
-//! one thing to do), and on the right four tiles, Needs you and Recent activity. The ideas come
-//! from Paperclip's dashboard; none of its code is used.
+//! Home once the company has work: the goal line, a banner for a worker near its budget, four
+//! tiles, then Needs you and the Tasks card (a status bar, then the open tasks with who, the
+//! latest word, a status and the one thing to do) on the left, and Working now and Recent
+//! activity on the right. The ideas come from Paperclip's dashboard; none of its code is used.
 
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::activity::{Event, verb};
@@ -10,7 +10,9 @@ use loomfox_core::fox::GOD;
 use loomfox_core::task::TaskStatus;
 use loomfox_core::task_state::{Badge, Tone};
 
-use crate::shell::templates::companies::{Need, NeedAction, Page, WorkerState, dollars, limit_usd, month_name, probed_wide, quiet};
+use crate::shell::templates::companies::{
+    Need, NeedAction, Page, WorkerState, dollars, limit_usd, list_row, month_name, over_budget, probed_wide, quiet,
+};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::Shell;
 use crate::tokens::brand;
@@ -753,10 +755,10 @@ impl Shell {
                 Some(Page::Inbox),
             ),
         ];
-        // An even 2×2 grid: equal columns, and each row as tall as its taller tile.
+        // One row of four equal tiles.
         div()
             .grid()
-            .grid_cols(2)
+            .grid_cols(4)
             .gap_3()
             .children(tiles.into_iter().map(|tile| div().min_w_0().child(tile)))
             .into_any_element()
@@ -1133,6 +1135,95 @@ impl Shell {
     }
 }
 
+impl Shell {
+    /// Working now: each live run with Stop, then each paused bot, then who is idle and the next
+    /// scheduled workflow run.
+    pub(in crate::shell) fn working_card(
+        &self,
+        company: &CompanyView,
+        states: &[(&FoxView, WorkerState)],
+        now: u64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut rows: Vec<AnyElement> = company
+            .home
+            .runs
+            .iter()
+            .filter(|run| !run.needs_you)
+            .enumerate()
+            .map(|(ix, run)| self.run_row(ix, company, run, now, theme, cx))
+            .collect();
+        rows.extend(states.iter().filter(|(_, state)| matches!(state, WorkerState::Paused | WorkerState::OverBudget)).map(|(fox, _)| {
+            let title = match fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label) {
+                Some(role) => format!("{} · {role}", fox.name),
+                None => fox.name.clone(),
+            };
+            probed_wide(
+                format!("home-paused-{}", fox.id),
+                list_row(crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 28.0), &title, &paused_line(fox), theme),
+            )
+        }));
+        let idle: Vec<String> =
+            states.iter().filter(|(_, state)| *state == WorkerState::Idle).map(|(fox, _)| fox.name.clone()).collect();
+        let today = crate::shell::organisms::workflow_runs::local_now();
+        let next = company
+            .workflows
+            .iter()
+            .filter_map(|workflow| loomfox_core::workflow_run::next(workflow, &today).map(|(slot, label)| (slot, workflow.name.clone(), label)))
+            .min();
+        let footer = idle_line(&idle, next.as_ref().map(|(_, name, label)| (name.as_str(), label.as_str())));
+        let body = if rows.is_empty() {
+            vec![div().px_4().py_3().child(quiet("When a bot starts a task it shows here, with Stop.", theme)).into_any_element()]
+        } else {
+            rows
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel_raised())
+                    .child(div().px_4().py_3().font_weight(FontWeight::SEMIBOLD).child("Working now"))
+                    .child(div().border_t_1().border_color(theme.border).py_1().children(body)),
+            )
+            .children(footer.map(|line| probed("home-idle", div().px_1().text_sm().text_color(theme.muted_foreground).child(line))))
+            .into_any_element()
+    }
+}
+
+/// "Paused · over budget", or the reason the bot was paused.
+fn paused_line(fox: &FoxView) -> String {
+    if over_budget(fox) || fox.paused_reason.as_deref() == Some("budget") {
+        return "Paused · over budget".into();
+    }
+    match fox.paused_reason.as_deref() {
+        Some(reason) if !reason.is_empty() => format!("Paused · {reason}"),
+        _ => "Paused".into(),
+    }
+}
+
+/// "Piper and Reed are idle. Next scheduled run: Weekly episode, Mon 09:00." Either half alone,
+/// or None when no one is idle and nothing is scheduled.
+pub(in crate::shell) fn idle_line(idle: &[String], next: Option<(&str, &str)>) -> Option<String> {
+    let who = match idle {
+        [] => None,
+        [one] => Some(format!("{one} is idle.")),
+        [first, second] => Some(format!("{first} and {second} are idle.")),
+        [first, second, third] => Some(format!("{first}, {second} and {third} are idle.")),
+        [first, second, rest @ ..] => Some(format!("{first}, {second} and {} more are idle.", rest.len())),
+    };
+    let next = next.map(|(name, when)| format!("Next scheduled run: {name}, {when}."));
+    match (who, next) {
+        (None, None) => None,
+        (who, next) => Some([who, next].into_iter().flatten().collect::<Vec<_>>().join(" ")),
+    }
+}
+
 #[derive(Clone)]
 enum TaskAction {
     Open,
@@ -1163,6 +1254,21 @@ pub(in crate::shell) fn target_icon(size: f32) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_idle_line_names_who_is_idle_and_the_next_run() {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let next = Some(("Weekly episode", "Mon 09:00"));
+        assert_eq!(
+            idle_line(&names(&["Piper", "Reed"]), next).as_deref(),
+            Some("Piper and Reed are idle. Next scheduled run: Weekly episode, Mon 09:00.")
+        );
+        assert_eq!(idle_line(&names(&["Piper"]), None).as_deref(), Some("Piper is idle."));
+        assert_eq!(idle_line(&names(&["A", "B", "C"]), None).as_deref(), Some("A, B and C are idle."));
+        assert_eq!(idle_line(&names(&["A", "B", "C", "D", "E"]), None).as_deref(), Some("A, B and 3 more are idle."));
+        assert_eq!(idle_line(&[], next).as_deref(), Some("Next scheduled run: Weekly episode, Mon 09:00."));
+        assert_eq!(idle_line(&[], None), None);
+    }
 
     #[test]
     fn days_read_relative_in_local_time() {

@@ -115,8 +115,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_5()
-                .child(self.work_tiles(company, &states, &needs, now, theme, cx))
-                .child(self.needs_card(company, &needs, now, theme, cx))
+                .child(self.working_card(company, &states, now, theme, cx))
                 .child(self.activity_card(company, now, theme, cx));
             let left = div()
                 .w(relative(0.6))
@@ -125,7 +124,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_5()
-                .child(self.home_composer(company, theme, cx))
+                .child(self.needs_card(company, &needs, now, theme, cx))
                 .child(self.tasks_card(company, now, theme, cx));
             return page_scroll(
                 "home-scroll",
@@ -141,6 +140,8 @@ impl Shell {
                     .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                     .children(banners)
                     .children(alerts)
+                    .child(self.home_composer(company, theme, cx))
+                    .child(self.work_tiles(company, &states, &needs, now, theme, cx))
                     .child(div().flex().items_start().gap_5().child(left).child(right)),
             );
         }
@@ -152,13 +153,6 @@ impl Shell {
             .map(|(ix, need)| self.need_row("home", ix, company, need, now, theme, cx))
             .collect();
         let need_count = needs.len();
-        let working_rows: Vec<AnyElement> = home
-            .runs
-            .iter()
-            .filter(|run| !run.needs_you)
-            .enumerate()
-            .map(|(ix, run)| self.run_row(ix, company, run, now, theme, cx))
-            .collect();
 
         let see_all = (need_count > 0).then(|| {
             probed(
@@ -181,12 +175,7 @@ impl Shell {
                 "Approvals and questions from your team land here: publishing, hiring, spending past a budget.",
                 theme,
             ))
-            .child(section(
-                heading("Working now", None, None),
-                working_rows,
-                "When a bot starts a task it shows here, with Stop.",
-                theme,
-            ))
+            .child(self.working_card(company, &states, now, theme, cx))
             .child(self.this_month(company, theme, cx));
         let left = div()
             .w(relative(0.6))

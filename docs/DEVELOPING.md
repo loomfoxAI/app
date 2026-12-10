@@ -857,6 +857,11 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+  - Home, once a company has work: the task box, four tiles, then Needs you and Tasks beside
+    Working now and Recent activity. Working now lists live runs with Stop, then paused workers,
+    then a line naming idle workers and the next scheduled workflow run (`workflow_run::next`;
+    schedules run only while the app is open). Needs you has no "reconnect a connector" item:
+    Loomfox can't tell when a connector's sign-in expires.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
   rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
   finds none saved, so the user signs in. Page reading covers the main frame only
