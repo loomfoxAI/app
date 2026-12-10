@@ -22,7 +22,7 @@ use crate::ui::popover::Side;
 
 const STEPS: [&str; 4] = ["Name", "What you’re building", "First team", "Connect"];
 const PREVIEW_W: f32 = 520.0;
-const CEO_NAME: &str = "Morgan";
+const CEO_NAME: &str = "Reed";
 const STARTERS: [&str; 5] =
     ["Ship a new app", "Grow a newsletter", "Run support for a product", "Research a market", "Maintain an open-source repo"];
 /// Connectors shown as rows before More.
@@ -916,7 +916,7 @@ impl Shell {
                 TeamChoice::Ceo,
                 0,
                 "Hire a CEO to start",
-                "Recommended. Morgan reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve.",
+                "Recommended. Reed reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve.",
                 Some(ceo),
             ))
             .child(option(TeamChoice::Pick, 1, "Pick workers myself", "Opens Hire a worker, with your goal filled in.", None))

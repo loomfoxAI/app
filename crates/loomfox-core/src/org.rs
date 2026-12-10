@@ -183,10 +183,10 @@ mod tests {
 
     #[test]
     fn a_line_that_comes_back_round_is_a_loop() {
-        let foxes = vec![fox("morgan", GOD), fox("fern", "morgan"), fox("wren", "fern")];
-        assert!(would_loop(&foxes, "morgan", "wren"));
+        let foxes = vec![fox("reed", GOD), fox("fern", "reed"), fox("wren", "fern")];
+        assert!(would_loop(&foxes, "reed", "wren"));
         assert!(would_loop(&foxes, "fern", "fern"));
-        assert!(!would_loop(&foxes, "wren", "morgan"));
+        assert!(!would_loop(&foxes, "wren", "reed"));
         assert!(!would_loop(&foxes, "fern", GOD));
     }
 

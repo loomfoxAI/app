@@ -29,7 +29,7 @@ pub(in crate::shell) struct DirectUi {
     pub draft: Option<Workflow>,
     /// The steps the last reply changed.
     pub changed: Vec<usize>,
-    /// "Morgan is drafting…" while a reply is on its way.
+    /// "Reed is drafting…" while a reply is on its way.
     pub busy: Option<String>,
     /// Why the last reply couldn't be read; Try again asks again.
     pub error: Option<String>,
@@ -633,9 +633,9 @@ mod tests {
 
     #[test]
     fn the_post_goes_without_its_mention() {
-        assert_eq!(strip_mention("@morgan every Monday, send the numbers", "morgan", "Morgan"), "every Monday, send the numbers");
-        assert_eq!(strip_mention("@Morgan: a weekly report", "morgan", "Morgan"), "a weekly report");
-        assert_eq!(strip_mention("please @morgan set it up", "morgan", "Morgan"), "please @morgan set it up");
+        assert_eq!(strip_mention("@reed every Monday, send the numbers", "reed", "Reed"), "every Monday, send the numbers");
+        assert_eq!(strip_mention("@Reed: a weekly report", "reed", "Reed"), "a weekly report");
+        assert_eq!(strip_mention("please @reed set it up", "reed", "Reed"), "please @reed set it up");
     }
 
     #[test]

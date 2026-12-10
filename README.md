@@ -51,7 +51,7 @@ Post to a channel like you would in Slack. @-mention a worker to hand them the w
 your lead worker hands it out. Replies, unread counts and direct chats with every worker are built in.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="A #launch channel where a post to no one shows 'Morgan will hand this out'" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="A #launch channel where a post to no one shows 'Reed will hand this out'" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

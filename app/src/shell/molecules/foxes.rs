@@ -139,7 +139,7 @@ pub(in crate::shell) fn set_you_picture(file: &std::path::Path) -> Result<(), St
 
 /// Names a new worker starts with, so hiring never waits on naming: short and neutral.
 const SUGGESTED_NAMES: [&str; 12] =
-    ["Morgan", "Riley", "Sage", "Quinn", "Avery", "Rowan", "Emery", "Parker", "Reese", "Jordan", "Casey", "Skyler"];
+    ["Reed", "Riley", "Sage", "Quinn", "Avery", "Rowan", "Emery", "Parker", "Reese", "Jordan", "Casey", "Skyler"];
 
 /// The first suggested name no worker in the company has yet; past the list, "Worker N".
 pub(in crate::shell) fn suggested_name(taken: &[String]) -> String {
@@ -468,8 +468,8 @@ mod tests {
 
     #[test]
     fn a_new_worker_starts_with_a_free_neutral_name() {
-        assert_eq!(suggested_name(&[]), "Morgan");
-        assert_eq!(suggested_name(&["morgan".into(), "Riley".into()]), "Sage");
+        assert_eq!(suggested_name(&[]), "Reed");
+        assert_eq!(suggested_name(&["reed".into(), "Riley".into()]), "Sage");
         let all: Vec<String> = super::SUGGESTED_NAMES.iter().map(|name| name.to_string()).collect();
         assert_eq!(suggested_name(&all), "Worker 2");
     }

@@ -51,7 +51,7 @@ Postez dans un canal comme vous le feriez sur Slack. Mentionnez un worker avec @
 mentionner personne, et votre worker lead répartit le travail. Réponses, compteurs de non-lus et messages directs avec chaque worker sont intégrés.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Un canal #launch où un message adressé à personne affiche « Morgan will hand this out »" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Un canal #launch où un message adressé à personne affiche « Reed will hand this out »" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

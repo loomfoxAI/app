@@ -350,7 +350,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let company = tmp.path().join("companies/co");
-        for (id, extra) in [("fern", ""), ("wren", "paused_reason = \"budget\"\n"), ("morgan", "")] {
+        for (id, extra) in [("fern", ""), ("wren", "paused_reason = \"budget\"\n"), ("reed", "")] {
             let fox = company.join("foxes").join(id);
             std::fs::create_dir_all(&fox).unwrap();
             std::fs::write(fox.join("fox.toml"), format!("name = \"{}{}\"\nreports_to = \"GOD\"\n{extra}", id[..1].to_uppercase(), &id[1..])).unwrap();
@@ -398,8 +398,8 @@ mod tests {
         assert_eq!(wake(&host, &company, &channel, &post, "wren", stub()).unwrap_err(), "Wren is paused · over budget");
         // No link and no goal with a single project: never a guess.
         let loose = channel::create(&company.path, &NewChannel { name: "random".into(), ..Default::default() }).unwrap();
-        let (post, _) = mention(&host, &company, &loose, "@morgan hi");
-        assert_eq!(wake(&host, &company, &loose, &post, "morgan", stub()).unwrap_err(), "Link #random to a project so workers can be woken");
+        let (post, _) = mention(&host, &company, &loose, "@reed hi");
+        assert_eq!(wake(&host, &company, &loose, &post, "reed", stub()).unwrap_err(), "Link #random to a project so workers can be woken");
         assert!(dispatch::list(&company).is_empty(), "nothing was started or recorded");
         assert!(live_files(&host).is_empty());
     }

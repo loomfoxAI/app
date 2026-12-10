@@ -17,8 +17,8 @@
 //! parent = "KTS-1"            # the task it was split from
 //! deps = ["KTS-2"]            # tasks it waits for (blocked by)
 //! labels = ["shop", "copy"]
-//! reviewer = "morgan"         # who reviews it before you
-//! by = "morgan"               # who made it: a fox id, or GOD
+//! reviewer = "reed"         # who reviews it before you
+//! by = "reed"               # who made it: a fox id, or GOD
 //! started = "2026-12-04T09:20:00Z"
 //! blocked = { by = "you", reason = "Which tone?" }   # waiting on you, a worker or a task
 //! +++
@@ -1184,24 +1184,24 @@ pub(crate) mod tests {
         let (_dir, project) = setup();
         let company_path = project.path.parent().unwrap().parent().unwrap().to_path_buf();
         let company = crate::Company { id: "kitsune".into(), name: "Kitsune".into(), path: company_path.clone() };
-        for (id, to) in [("morgan", GOD), ("fern", "morgan"), ("wren", "fern")] {
+        for (id, to) in [("reed", GOD), ("fern", "reed"), ("wren", "fern")] {
             let new = NewFox { id: id.into(), name: id.into(), reports_to: to.into(), ..NewFox::default() };
             create_fox(&company_path, &new).unwrap();
         }
         // A line that would come back round is refused.
-        assert!(set_reports_to(&company_path, "morgan", "wren").unwrap_err().contains("wren reports to"));
+        assert!(set_reports_to(&company_path, "reed", "wren").unwrap_err().contains("wren reports to"));
         let new = NewTask { title: "Signup".into(), fox: Some("fern".into()), ..NewTask::default() };
         let running = start(&project, &create(&project, &new).unwrap()).unwrap();
         let removed = crate::org::remove(&company, "fern", true, None).unwrap();
-        assert_eq!(removed.manager, "morgan");
+        assert_eq!(removed.manager, "reed");
         assert_eq!(removed.reports, vec!["wren".to_string()]);
         assert_eq!(removed.tasks.len(), 1);
         let foxes = company.foxes();
         assert!(!foxes.iter().any(|fox| fox.id == "fern"));
-        assert_eq!(foxes.iter().find(|fox| fox.id == "wren").unwrap().reports_to, "morgan");
+        assert_eq!(foxes.iter().find(|fox| fox.id == "wren").unwrap().reports_to, "reed");
         let ids: Vec<String> = foxes.iter().map(|fox| fox.id.clone()).collect();
         let handed = get(&project, &ids, &running.key).unwrap();
-        assert_eq!(handed.fox.as_deref(), Some("morgan"));
+        assert_eq!(handed.fox.as_deref(), Some("reed"));
         // Its folder and branch stay; its skills and memory are in the archive.
         assert!(handed.dir.is_dir() && git::has_branch(&project.path.join("repo"), running.branch.as_deref().unwrap()));
         assert!(removed.moved_to.starts_with(company_path.join("archive/foxes")) && removed.moved_to.join("fox.toml").is_file());

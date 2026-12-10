@@ -51,7 +51,7 @@ Loomfox запускает их сессии, передаёт работу от
 задачу раздаст ведущий работник. Ответы, счётчики непрочитанного и личные чаты с каждым работником — из коробки.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Канал #launch: под сообщением без адресата видно «Morgan will hand this out»" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Канал #launch: под сообщением без адресата видно «Reed will hand this out»" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

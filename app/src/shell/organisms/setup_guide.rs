@@ -528,7 +528,7 @@ mod tests {
         let mut company = CompanyView::default();
         assert_eq!((Progress::of(&company).worker.is_none(), Progress::of(&company).done()), (true, 0));
         // A hire waiting for approval isn't a worker yet.
-        company.profiles.push(FoxView { id: "morgan".into(), pending: true, ..FoxView::default() });
+        company.profiles.push(FoxView { id: "reed".into(), pending: true, ..FoxView::default() });
         assert_eq!(Progress::of(&company).done(), 0);
         company.profiles[0].pending = false;
         assert_eq!(Progress::of(&company).done(), 1);
@@ -555,7 +555,7 @@ mod tests {
         company.rows.push(WorktreeRow {
             project: 0,
             kind: loomfox_core::WorktreeKind::Linked,
-            fox: Some("morgan".into()),
+            fox: Some("reed".into()),
             label: String::new(),
             path: Default::default(),
             exists: true,

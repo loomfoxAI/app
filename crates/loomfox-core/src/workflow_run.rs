@@ -829,7 +829,7 @@ mod tests {
         std::fs::create_dir_all(path.join("projects/shop")).unwrap();
         std::fs::write(path.join("company.toml"), "name = \"Co\"\n").unwrap();
         std::fs::write(path.join("projects/shop/project.toml"), "name = \"Shop\"\nkind = \"folder\"\n").unwrap();
-        for (id, name, to) in [("morgan", "Morgan", GOD), ("ren", "Ren", "morgan"), ("sora", "Sora", "morgan")] {
+        for (id, name, to) in [("reed", "Reed", GOD), ("ren", "Ren", "reed"), ("sora", "Sora", "reed")] {
             create_fox(&path, &NewFox { id: id.into(), name: name.into(), reports_to: to.into(), ..NewFox::default() }).unwrap();
         }
         let company = Company::open(&path).unwrap();
@@ -845,7 +845,7 @@ mod tests {
             when: When::Weekly { day: "monday".into(), time: "09:00".into() },
             works_in: WorksIn { project: Some("shop".into()), channel: None },
             steps: vec![
-                Step { title: "Read".into(), rule: "Last week's orders.".into(), who: Who::Worker { id: "morgan".into() } },
+                Step { title: "Read".into(), rule: "Last week's orders.".into(), who: Who::Worker { id: "reed".into() } },
                 Step {
                     title: "Fix".into(),
                     rule: "If small.".into(),
@@ -951,20 +951,20 @@ mod tests {
         crate::workflow::create(&company, &workflow).ok();
         let workflow = crate::workflow::list(&company.path).into_iter().next().unwrap_or(workflow);
         let (mut run, next) = start_now(&company, &workflow).unwrap();
-        // Step 1: a task for Morgan, with the rule as the brief; nothing mailed yet.
+        // Step 1: a task for Reed, with the rule as the brief; nothing mailed yet.
         let Next::Dispatch { worker, project, task, prompt } = next else { panic!("{next:?}") };
-        assert_eq!((worker.as_str(), project.as_str()), ("morgan", "shop"));
+        assert_eq!((worker.as_str(), project.as_str()), ("reed", "shop"));
         assert!(prompt.contains("step 1 of 3") && prompt.contains("Last week's orders.") && prompt.contains("`Next: <id>`"), "{prompt}");
         assert!(!company.path.join("mail").exists());
         record_dispatch(&mut run, 7).unwrap();
-        // Morgan's `done`: the report is the hand-off, mailed to Sora, whom it names.
+        // Reed's `done`: the report is the hand-off, mailed to Sora, whom it names.
         let (_, run, next) = step_done(&company, 7, "Top complaint: the CSS of the checkout.\nNext: sora").unwrap().unwrap();
         let Next::Dispatch { worker, task: same, prompt, .. } = next else { panic!("{next:?}") };
         assert_eq!((worker.as_str(), same.as_str()), ("sora", task.as_str()));
         assert!(prompt.contains("the CSS of the checkout"), "{prompt}");
         let waiting = mail::waiting(&company.path, &Mailbox::Worker("sora".into()));
         assert_eq!(waiting.len(), 1);
-        assert_eq!((waiting[0].from.as_str(), waiting[0].from_name.as_str()), ("dispatch:7", "Morgan"));
+        assert_eq!((waiting[0].from.as_str(), waiting[0].from_name.as_str()), ("dispatch:7", "Reed"));
         assert!(waiting[0].subject.contains("step 2 of 3") && waiting[0].body.contains("CSS"), "{:?}", waiting[0]);
         // Sora's `done`: a step for you, in Needs you.
         let mut run = get(&company.path, &workflow.id, &run.id).unwrap();

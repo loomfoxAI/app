@@ -582,7 +582,7 @@ mod tests {
         Offer {
             company: "Kitsune".into(),
             workers: vec![
-                ("morgan".into(), "Morgan".into(), "ceo".into()),
+                ("reed".into(), "Reed".into(), "ceo".into()),
                 ("fern".into(), "Fern".into(), "backend".into()),
                 ("wren".into(), "Wren".into(), "frontend".into()),
             ],
@@ -598,7 +598,7 @@ mod tests {
             when: When::Weekly { day: "monday".into(), time: "09:00".into() },
             works_in: WorksIn { project: Some("shop-site".into()), channel: Some("shop-launch".into()) },
             steps: vec![
-                Step { title: "Read orders and emails".into(), rule: "Last week's.".into(), who: Who::Worker { id: "morgan".into() } },
+                Step { title: "Read orders and emails".into(), rule: "Last week's.".into(), who: Who::Worker { id: "reed".into() } },
                 Step {
                     title: "Fix it if small".into(),
                     rule: "Under a day, \"else\" file it.\nNo more.".into(),
@@ -688,17 +688,17 @@ mod tests {
         let offer = offer();
         let reply = r##"Sure:
 {"name": "Weekly top complaint", "when": {"kind": "weekly", "day": "Monday", "time": "09:00"}, "budget_per_run": 10,
- "steps": [{"title": "Read", "rule": "Last week", "who": {"kind": "worker", "id": "Morgan"}},
+ "steps": [{"title": "Read", "rule": "Last week", "who": {"kind": "worker", "id": "Reed"}},
            {"title": "Fix", "rule": "Small only", "who": {"kind": "by_where", "options": ["fern", "Wren"], "rule": "By where the fix is"}},
            {"title": "Approve", "who": {"kind": "you"}}],
  "project": "shop-site", "channel": "#shop-launch"}"##;
         let draft = parse_draft(reply, &offer).unwrap();
         assert_eq!(draft.when, When::Weekly { day: "monday".into(), time: "09:00".into() });
-        assert_eq!(draft.steps[0].who, Who::Worker { id: "morgan".into() });
+        assert_eq!(draft.steps[0].who, Who::Worker { id: "reed".into() });
         assert_eq!(draft.steps[1].who.workers(), ["fern", "wren"]);
         assert_eq!(draft.works_in.channel.as_deref(), Some("shop-launch"));
         assert_eq!(parse_draft("no idea", &offer).unwrap_err(), "the reply wasn't a workflow");
-        let ghost = reply.replace("\"Morgan\"", "\"Ivy\"");
+        let ghost = reply.replace("\"Reed\"", "\"Ivy\"");
         assert_eq!(parse_draft(&ghost, &offer).unwrap_err(), "step 1 names Ivy, who isn't a worker here");
         let free = reply.replace("\"budget_per_run\": 10", "\"budget_per_run\": 0");
         assert_eq!(parse_draft(&free, &offer).unwrap_err(), "set a budget per run above $0");

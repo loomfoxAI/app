@@ -477,7 +477,7 @@ mod tests {
         let path = dir.path().join("co");
         std::fs::create_dir_all(path.join("projects")).unwrap();
         std::fs::write(path.join("company.toml"), "name = \"Co\"\n").unwrap();
-        for (id, to) in [("morgan", GOD), ("fern", "morgan"), ("sam", "fern")] {
+        for (id, to) in [("reed", GOD), ("fern", "reed"), ("sam", "fern")] {
             create_fox(&path, &NewFox { id: id.into(), name: id.to_uppercase(), reports_to: to.into(), ..NewFox::default() }).unwrap();
         }
         let company = Company::open(&path).unwrap();
@@ -511,18 +511,18 @@ mod tests {
     fn questions_go_to_whoever_handed_out_the_work_then_up_the_line() {
         let (_dir, company) = company();
         let sam = run(&company, 1, "sam", Some("fern"));
-        // Fern handed it out but isn't running; Morgan (Fern's manager) isn't either: you.
+        // Fern handed it out but isn't running; Reed (Fern's manager) isn't either: you.
         assert_eq!(upward(&company, &sam, &[]), GOD);
-        // Morgan is running: it goes there.
-        let morgan = run(&company, 2, "morgan", None);
-        let live = vec![morgan.session_file.clone()];
-        // `upward` reads runs from disk; with none saved it can't see Morgan's, so save it.
+        // Reed is running: it goes there.
+        let reed = run(&company, 2, "reed", None);
+        let live = vec![reed.session_file.clone()];
+        // `upward` reads runs from disk; with none saved it can't see Reed's, so save it.
         let project = company.path.join("projects/p");
         std::fs::create_dir_all(project.join("sessions/runs")).unwrap();
-        let mut saved = morgan.clone();
+        let mut saved = reed.clone();
         saved.file = project.join("sessions/runs/2.toml");
         dispatch::save(&saved).unwrap();
-        assert_eq!(upward(&company, &sam, &live), "worker:morgan");
+        assert_eq!(upward(&company, &sam, &live), "worker:reed");
         // A loop in reports_to can't hang it.
         let odd = run(&company, 3, "sam", Some("sam"));
         assert_eq!(upward(&company, &odd, &[]), GOD);

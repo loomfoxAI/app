@@ -51,7 +51,7 @@ Poste num canal como você faria no Slack. Mencione um worker com @ para passar 
 mencionar ninguém e o seu worker líder distribui a tarefa. Respostas, contagem de não lidas e conversas diretas com cada worker já vêm prontas.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Um canal #launch em que um post sem destinatário mostra 'Morgan will hand this out'" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Um canal #launch em que um post sem destinatário mostra 'Reed will hand this out'" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

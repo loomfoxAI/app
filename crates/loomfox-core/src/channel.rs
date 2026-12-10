@@ -605,7 +605,7 @@ mod tests {
     fn company() -> (tempfile::TempDir, Company) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("companies/co");
-        for (id, name, reports) in [("fern", "Fern", "GOD"), ("wren", "Wren", "fern"), ("morgan", "Morgan", "GOD")] {
+        for (id, name, reports) in [("fern", "Fern", "GOD"), ("wren", "Wren", "fern"), ("reed", "Reed", "GOD")] {
             let fox = path.join("foxes").join(id);
             std::fs::create_dir_all(&fox).unwrap();
             std::fs::write(fox.join("fox.toml"), format!("name = \"{name}\"\nreports_to = \"{reports}\"\n")).unwrap();
@@ -680,17 +680,17 @@ mod tests {
         // No CEO: no rule, the post calls nobody.
         let plain = post(&company, &channel, &Sender::You, "We should sell gift cards.", None, &[]).unwrap();
         assert!(plain.calls.is_empty() && plain.post.lead.is_none());
-        let toml = company.path.join("foxes/morgan/fox.toml");
-        std::fs::write(&toml, "name = \"Morgan\"\nrole = \"CEO\"\nreports_to = \"GOD\"\n").unwrap();
-        assert_eq!(lead(&company).map(|fox| fox.id).as_deref(), Some("morgan"));
-        // With one: Morgan is called, as an @-mention would, and the post says so.
+        let toml = company.path.join("foxes/reed/fox.toml");
+        std::fs::write(&toml, "name = \"Reed\"\nrole = \"CEO\"\nreports_to = \"GOD\"\n").unwrap();
+        assert_eq!(lead(&company).map(|fox| fox.id).as_deref(), Some("reed"));
+        // With one: Reed is called, as an @-mention would, and the post says so.
         let posted = post(&company, &channel, &Sender::You, "We should sell gift cards.", None, &[]).unwrap();
-        assert_eq!(posted.post.lead.as_deref(), Some("morgan"));
-        assert!(matches!(&posted.calls[0].outcome, Outcome::Wake(id) if id == "morgan"), "{:?}", posted.calls);
-        let prompt = wake_prompt(&channel, &posts(&channel), &posted.post, "Morgan");
+        assert_eq!(posted.post.lead.as_deref(), Some("reed"));
+        assert!(matches!(&posted.calls[0].outcome, Outcome::Wake(id) if id == "reed"), "{:?}", posted.calls);
+        let prompt = wake_prompt(&channel, &posts(&channel), &posted.post, "Reed");
         assert!(prompt.contains("posted to you as the company's lead") && prompt.contains("loomfox task create"), "{prompt}");
-        // Morgan's run going: the post lands in its inbox, saying why it came.
-        let mut started = run(&company, 1, "morgan");
+        // Reed's run going: the post lands in its inbox, saying why it came.
+        let mut started = run(&company, 1, "reed");
         started.started = crate::time::now();
         crate::dispatch::save(&started).unwrap();
         post(&company, &channel, &Sender::You, "And a spring sale.", None, &[]).unwrap();
@@ -756,14 +756,14 @@ mod tests {
     fn an_agent_calling_past_its_reach_or_the_whole_channel_waits_for_you() {
         use crate::mail::waiting;
         let (_dir, company) = company();
-        let channel = create(&company.path, &new("shop-launch", &["fern", "wren", "morgan"])).unwrap();
+        let channel = create(&company.path, &new("shop-launch", &["fern", "wren", "reed"])).unwrap();
         let wren = Sender::Run(Box::new(run(&company, 2, "wren")));
         // Fern is up Wren's line: reached freely, by message (an agent never wakes anyone).
-        // Morgan isn't: held for your approval.
-        let posted = post(&company, &channel, &wren, "@fern what does the endpoint return? @Morgan fyi", None, &[]).unwrap();
+        // Reed isn't: held for your approval.
+        let posted = post(&company, &channel, &wren, "@fern what does the endpoint return? @Reed fyi", None, &[]).unwrap();
         assert!(matches!(posted.calls[0].outcome, Outcome::Sent(Sent::Posted(_))), "{:?}", posted.calls);
         assert!(matches!(posted.calls[1].outcome, Outcome::Sent(Sent::Approval(_))));
-        assert!(waiting(&company.path, &Mailbox::Worker("morgan".into())).is_empty());
+        assert!(waiting(&company.path, &Mailbox::Worker("reed".into())).is_empty());
         // @channel from an agent: always your call.
         let all = post(&company, &channel, &wren, "@channel standup in 5", None, &[]).unwrap();
         assert!(matches!(all.calls[0].outcome, Outcome::Sent(Sent::Approval(_))));

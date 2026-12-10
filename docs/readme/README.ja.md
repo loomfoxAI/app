@@ -51,7 +51,7 @@ Slack と同じ感覚でチャンネルに投稿できます。ワーカーを @
 リードのワーカーが振り分けます。返信、未読数、各ワーカーとのダイレクトチャットも最初から使えます。
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch チャンネル。宛先なしの投稿に「Morgan will hand this out」と表示されている" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch チャンネル。宛先なしの投稿に「Reed will hand this out」と表示されている" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

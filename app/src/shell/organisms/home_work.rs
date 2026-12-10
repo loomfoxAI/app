@@ -992,9 +992,9 @@ mod tests {
         let name = |id: &str| if id == GOD { "You".to_string() } else { id.to_uppercase() };
         let event = Event { verb: verb::STARTED.into(), by: GOD.into(), task: Some("ALX-4".into()), fox: Some("sam".into()), ..Event::default() };
         assert_eq!(event_words(&event, &name), ("SAM started ".into(), Some("ALX-4".into()), String::new()));
-        let event = Event { verb: verb::REVIEW.into(), by: "morgan".into(), task: Some("ALX-3".into()), fox: Some("morgan".into()), ..Event::default() };
+        let event = Event { verb: verb::REVIEW.into(), by: "reed".into(), task: Some("ALX-3".into()), fox: Some("reed".into()), ..Event::default() };
         assert_eq!(event_words(&event, &name).2, " for your review");
-        let event = Event { verb: verb::HIRE_PROPOSED.into(), by: "morgan".into(), detail: Some("Rio".into()), ..Event::default() };
-        assert_eq!(event_words(&event, &name).0, "MORGAN proposed hiring Rio");
+        let event = Event { verb: verb::HIRE_PROPOSED.into(), by: "reed".into(), detail: Some("Rio".into()), ..Event::default() };
+        assert_eq!(event_words(&event, &name).0, "REED proposed hiring Rio");
     }
 }

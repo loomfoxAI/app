@@ -51,7 +51,7 @@ Slack에서처럼 채널에 글을 올리세요. 워커를 @멘션하면 그 워
 리드 워커가 일을 나눠 줍니다. 답글, 읽지 않은 메시지 수, 모든 워커와의 1:1 대화가 기본으로 들어 있습니다.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch 채널에서 아무도 지정하지 않은 글에 'Morgan will hand this out'이 표시된 모습" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch 채널에서 아무도 지정하지 않은 글에 'Reed will hand this out'이 표시된 모습" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

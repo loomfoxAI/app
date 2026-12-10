@@ -56,7 +56,7 @@ pub struct Made {
     pub ceo: Option<String>,
 }
 
-/// The CEO's brief: the goal, in its memory, where onboarding's "Send to Morgan" puts it.
+/// The CEO's brief: the goal, in its memory, where onboarding's "Send to Reed" puts it.
 pub const BRIEF_FILE: &str = "brief.md";
 
 /// A channel name from a sentence: its first two words that say something, lowercase, joined
@@ -406,7 +406,7 @@ mod tests {
             icon: Some(ProjectIcon { kind: IconKind::Letters, value: String::new(), color: Some("orange".into()) }),
             goal: "Launch the mug shop".into(),
             channel: "#launch-shop".into(),
-            team: Team::Ceo { name: "Morgan".into(), agent: "claude".into(), portrait: None },
+            team: Team::Ceo { name: "Reed".into(), agent: "claude".into(), portrait: None },
             monthly_usd: Some(100.0),
             connectors: vec!["github".into()],
             ..NewCompany::default()
@@ -546,23 +546,23 @@ mod tests {
                 name: "Clayworks".into(),
                 goal: "Launch the mug shop".into(),
                 channel: "launch-shop".into(),
-                team: Team::Ceo { name: "Morgan".into(), agent: "claude".into(), portrait: None },
+                team: Team::Ceo { name: "Reed".into(), agent: "claude".into(), portrait: None },
                 ..NewCompany::default()
             },
         )
         .unwrap();
-        let prompt = kickoff_prompt("Clayworks", "Launch the mug shop", &["Morgan".into()]);
-        assert!(prompt.contains("Launch the mug shop") && prompt.contains("Morgan"), "{prompt}");
+        let prompt = kickoff_prompt("Clayworks", "Launch the mug shop", &["Reed".into()]);
+        assert!(prompt.contains("Launch the mug shop") && prompt.contains("Reed"), "{prompt}");
         assert!(parse_kickoff("no plan here").is_err());
         assert!(parse_kickoff("{\"hires\": [], \"tasks\": []}").is_err());
         let reply = "Sure.\n{\"hires\": [{\"name\": \"Fern\", \"role\": \"frontend\", \"why\": \"Builds the shop.\"}, \
-                     {\"name\": \"Morgan\", \"role\": \"twin\"}, {\"name\": \"\"}], \
+                     {\"name\": \"Reed\", \"role\": \"twin\"}, {\"name\": \"\"}], \
                      \"tasks\": [{\"title\": \"Pick a shop platform\", \"who\": \"Fern\", \"why\": \"Everything waits on it.\"}]}";
         let kickoff = parse_kickoff(reply).unwrap();
         assert_eq!(kickoff.hires.len(), 2, "the blank name is dropped");
         let ceo = made.ceo.unwrap();
         let filed = file_kickoff(&made.dir, &ceo, &kickoff, first_channel(&made.dir).as_deref(), None).unwrap();
-        assert_eq!(filed, 2, "Morgan's name is taken, so that hire is skipped");
+        assert_eq!(filed, 2, "Reed's name is taken, so that hire is skipped");
         let approvals = crate::approval::list(&made.dir);
         let hire = approvals.iter().find(|item| item.kind == crate::approval::Kind::Hire).unwrap();
         assert_eq!(hire.requested_by, ceo);

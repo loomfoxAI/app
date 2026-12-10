@@ -51,7 +51,7 @@ Loomfox 负责启动它们的会话、在它们之间交接工作，只把需要
 负责人（lead）worker 会帮你分派。回复、未读数，以及和每个 worker 的私聊都是内置的。
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch 频道中，一条没有 @ 任何人的消息显示“Morgan will hand this out”" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="#launch 频道中，一条没有 @ 任何人的消息显示“Reed will hand this out”" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

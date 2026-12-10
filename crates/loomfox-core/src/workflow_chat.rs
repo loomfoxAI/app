@@ -1,14 +1,14 @@
-//! Drafting a workflow by talking to the lead worker (the CEO, Morgan): your messages and its
+//! Drafting a workflow by talking to the lead worker (the CEO, Reed): your messages and its
 //! replies, and the draft as it stands, in `companies/{co}/direct/{fox}/` (beside `notes/`, so
 //! no worker lists or reads it). Each of your messages is one no-tools call (the same as
 //! Generate); the reply says something back, may update the draft, and may ask a few short
 //! clarifying questions that the app shows as quick replies.
 //!
 //! ```text
-//! direct/morgan/messages.jsonl   {"ts":"…","by":"GOD","text":"Every Monday …"}
-//!                                {"ts":"…","by":"morgan","text":"Which project?","questions":["Website","Clinic portal"]}
-//! direct/morgan/draft.toml       the draft (a workflow, not yet saved)
-//! direct/morgan/saved_as         once Create saved it: the workflow's id
+//! direct/reed/messages.jsonl   {"ts":"…","by":"GOD","text":"Every Monday …"}
+//!                                {"ts":"…","by":"reed","text":"Which project?","questions":["Website","Clinic portal"]}
+//! direct/reed/draft.toml       the draft (a workflow, not yet saved)
+//! direct/reed/saved_as         once Create saved it: the workflow's id
 //! ```
 //!
 //! Any other worker's Direct conversation is kept the same way, without a draft: each of your
@@ -185,7 +185,7 @@ struct RawReply {
 }
 
 /// Reads a reply: the first JSON object in it. Anything else is an error (the reason, for
-/// "Morgan couldn't answer that: …"), and nothing is written.
+/// "Reed couldn't answer that: …"), and nothing is written.
 pub fn parse_reply(reply: &str, offer: &Offer) -> Result<Reply, String> {
     if reply.trim().is_empty() {
         return Err("the reply was empty".into());
@@ -304,7 +304,7 @@ mod tests {
     fn offer() -> Offer {
         Offer {
             company: "Kitsune Studio".into(),
-            workers: vec![("morgan".into(), "Morgan".into(), "ceo".into()), ("ren".into(), "Ren".into(), "backend".into())],
+            workers: vec![("reed".into(), "Reed".into(), "ceo".into()), ("ren".into(), "Ren".into(), "backend".into())],
             projects: vec!["booking".into()],
             channels: vec!["launch".into()],
         }
@@ -357,11 +357,11 @@ mod tests {
     #[test]
     fn a_long_conversation_keeps_the_last_twenty_and_sums_up_the_rest_in_a_line() {
         let turns: Vec<Turn> = (0..25)
-            .map(|n| Turn { by: if n % 2 == 0 { GOD.into() } else { "morgan".into() }, text: format!("message {n}"), ..Turn::default() })
+            .map(|n| Turn { by: if n % 2 == 0 { GOD.into() } else { "reed".into() }, text: format!("message {n}"), ..Turn::default() })
             .collect();
-        let text = prompt(&offer(), "Morgan", &turns, None);
+        let text = prompt(&offer(), "Reed", &turns, None);
         assert!(text.contains("(Earlier, 5 messages; the user said: message 0 / message 2 / message 4)"), "{text}");
-        assert!(!text.contains("User: message 4\n") && text.contains("Morgan: message 5") && text.contains("User: message 24"), "{text}");
+        assert!(!text.contains("User: message 4\n") && text.contains("Reed: message 5") && text.contains("User: message 24"), "{text}");
     }
 
     #[test]
@@ -371,43 +371,43 @@ mod tests {
         let after = Workflow { steps: vec![step("A"), step("B2"), step("C")], ..Workflow::default() };
         assert_eq!(changed_steps(Some(&before), &after), vec![1, 2]);
         assert_eq!(changed_steps(None, &after), vec![0, 1, 2]);
-        assert!(reads_like_a_workflow("@Morgan every Monday send me the numbers"));
-        assert!(reads_like_a_workflow("@Morgan can you set up a workflow for refunds?"));
-        assert!(!reads_like_a_workflow("@Morgan what's the status of the checkout fix?"));
-        assert!(!reads_like_a_workflow("@Morgan everyone liked it"), "whole words");
+        assert!(reads_like_a_workflow("@Reed every Monday send me the numbers"));
+        assert!(reads_like_a_workflow("@Reed can you set up a workflow for refunds?"));
+        assert!(!reads_like_a_workflow("@Reed what's the status of the checkout fix?"));
+        assert!(!reads_like_a_workflow("@Reed everyone liked it"), "whole words");
     }
 
     #[test]
     fn the_conversation_and_its_draft_are_kept_beside_notes_and_go_on_start_over() {
         let dir = tempfile::tempdir().unwrap();
         let company = dir.path();
-        assert!(say(company, "morgan", "  ").is_err());
-        say(company, "morgan", "Every Monday, fix the top complaint.").unwrap();
+        assert!(say(company, "reed", "  ").is_err());
+        say(company, "reed", "Every Monday, fix the top complaint.").unwrap();
         let reply = parse_reply(
             r#"{"reply": "Drafted.", "questions": ["Ask me first"], "draft": {"name": "Top complaint", "budget_per_run": 5, "steps": [{"title": "Fix", "rule": "", "who": {"kind": "worker", "id": "ren"}}]}}"#,
             &offer(),
         )
         .unwrap();
         assert_eq!(reply.draft_error, None);
-        let turn = answer(company, "morgan", &reply).unwrap();
+        let turn = answer(company, "reed", &reply).unwrap();
         assert!(turn.drafted && !turn.yours());
-        let all = turns(company, "morgan");
+        let all = turns(company, "reed");
         assert_eq!(all.len(), 2);
         assert!(all[0].yours() && all[1].questions == vec!["Ask me first"]);
-        assert_eq!(draft(company, "morgan").unwrap().name, "Top complaint");
+        assert_eq!(draft(company, "reed").unwrap().name, "Top complaint");
         // The prompt carries the conversation and the draft.
-        let text = prompt(&offer(), "Morgan", &all, draft(company, "morgan").as_ref());
-        assert!(text.contains("User: Every Monday, fix the top complaint.") && text.contains("Morgan: Drafted.") && text.contains("Top complaint"), "{text}");
+        let text = prompt(&offer(), "Reed", &all, draft(company, "reed").as_ref());
+        assert!(text.contains("User: Every Monday, fix the top complaint.") && text.contains("Reed: Drafted.") && text.contains("Top complaint"), "{text}");
         assert!(text.contains("ren (Ren, backend)") && text.contains("one of booking"), "{text}");
         // A reply with no draft keeps the one before.
-        answer(company, "morgan", &parse_reply(r#"{"reply": "Anything else?"}"#, &offer()).unwrap()).unwrap();
-        assert_eq!(draft(company, "morgan").unwrap().name, "Top complaint");
+        answer(company, "reed", &parse_reply(r#"{"reply": "Anything else?"}"#, &offer()).unwrap()).unwrap();
+        assert_eq!(draft(company, "reed").unwrap().name, "Top complaint");
         // Once saved as a workflow, the draft keeps its id through later replies.
-        let saved = Workflow { id: "top-complaint".into(), ..draft(company, "morgan").unwrap() };
-        save_draft(company, "morgan", &saved).unwrap();
-        answer(company, "morgan", &reply).unwrap();
-        assert_eq!(draft(company, "morgan").unwrap().id, "top-complaint");
-        clear(company, "morgan").unwrap();
-        assert!(turns(company, "morgan").is_empty() && draft(company, "morgan").is_none());
+        let saved = Workflow { id: "top-complaint".into(), ..draft(company, "reed").unwrap() };
+        save_draft(company, "reed", &saved).unwrap();
+        answer(company, "reed", &reply).unwrap();
+        assert_eq!(draft(company, "reed").unwrap().id, "top-complaint");
+        clear(company, "reed").unwrap();
+        assert!(turns(company, "reed").is_empty() && draft(company, "reed").is_none());
     }
 }

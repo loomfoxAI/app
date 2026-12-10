@@ -68,7 +68,7 @@ const ENTREPRENEUR_ORDER: [usize; 6] = [NAME, COMPANY, PATH, AGENTS, CEO, DONE];
 const CODER_ORDER: [usize; 6] = [NAME, COMPANY, PATH, AGENTS, BRING, DONE];
 /// The CEO every company starts with on the entrepreneur's path, and the sample portrait it wears
 /// (the fox in the suit).
-const CEO_NAME: &str = "Morgan";
+const CEO_NAME: &str = "Reed";
 const CEO_ROLE: &str = "CEO";
 const CEO_PORTRAIT: usize = 0;
 /// The CEO step's examples: a chip's label, and the brief it fills in.
@@ -1188,7 +1188,7 @@ impl Shell {
         Some((company, fox))
     }
 
-    /// Hires the CEO the entrepreneur's company starts with, unless it has one: Morgan, in the
+    /// Hires the CEO the entrepreneur's company starts with, unless it has one: Reed, in the
     /// suit, reporting to you, on the recommended agent.
     fn ensure_ceo(&mut self, cx: &mut Context<Self>) {
         if self.ceo().is_some() {
@@ -1212,7 +1212,7 @@ impl Shell {
         self.reload(cx);
     }
 
-    /// "Send to Morgan": the brief, kept in the CEO's memory (`memories/brief.md`) until there is
+    /// "Send to Reed": the brief, kept in the CEO's memory (`memories/brief.md`) until there is
     /// somewhere for it to work. Nothing runs. An empty brief sends nothing.
     pub(in crate::shell) fn send_brief(&mut self, cx: &mut Context<Self>) -> bool {
         let text = self.onboarding.brief.read(cx).text().trim().to_string();
@@ -3940,8 +3940,8 @@ mod tests {
     #[test]
     fn the_brief_lives_in_the_ceos_memory() {
         assert_eq!(
-            brief_path(Path::new("/c"), "morgan"),
-            Path::new("/c/foxes/morgan/memories/brief.md")
+            brief_path(Path::new("/c"), "reed"),
+            Path::new("/c/foxes/reed/memories/brief.md")
         );
     }
 

@@ -116,16 +116,16 @@ mod tests {
     #[test]
     fn events_append_and_read_back_newest_first() {
         let dir = tempfile::tempdir().unwrap();
-        append(dir.path(), &Event::new(verb::CREATED).task(Some("ALX-1".into()), "Plan").fox(Some("morgan")));
-        append(dir.path(), &Event::new(verb::STARTED).task(Some("ALX-1".into()), "Plan").fox(Some("morgan")));
+        append(dir.path(), &Event::new(verb::CREATED).task(Some("ALX-1".into()), "Plan").fox(Some("reed")));
+        append(dir.path(), &Event::new(verb::STARTED).task(Some("ALX-1".into()), "Plan").fox(Some("reed")));
         std::fs::OpenOptions::new().append(true).open(file(dir.path())).unwrap().write_all(b"not json\n").unwrap();
         let events = recent(dir.path(), 10);
         assert_eq!(events.len(), 2);
         assert_eq!(events[0].verb, "started");
         assert_eq!(events[1].task.as_deref(), Some("ALX-1"));
         assert_eq!(events[0].by, "GOD");
-        assert!(has_since(dir.path(), verb::STARTED, "morgan", "2000-01-01T00:00:00Z"));
+        assert!(has_since(dir.path(), verb::STARTED, "reed", "2000-01-01T00:00:00Z"));
         assert!(!has_since(dir.path(), verb::STARTED, "sam", "2000-01-01T00:00:00Z"));
-        assert!(!has_since(dir.path(), verb::STARTED, "morgan", "9999-01-01T00:00:00Z"));
+        assert!(!has_since(dir.path(), verb::STARTED, "reed", "9999-01-01T00:00:00Z"));
     }
 }

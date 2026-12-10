@@ -51,7 +51,7 @@ Slack'te yazar gibi bir kanala mesaj at. İşi birine vermek için çalışanı 
 işi lider çalışanın dağıtır. Yanıtlar, okunmamış sayıları ve her çalışanla birebir sohbet hazır gelir.
 
 </td>
-<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Kimseye yazılmamış bir mesajın altında 'Morgan will hand this out' görünen #launch kanalı" width="100%" /></td>
+<td width="50%"><img src="https://raw.githubusercontent.com/loomfoxAI/loomfox/main/docs/assets/readme/channel.png" alt="Kimseye yazılmamış bir mesajın altında 'Reed will hand this out' görünen #launch kanalı" width="100%" /></td>
 </tr>
 <tr>
 <td width="50%" valign="middle">

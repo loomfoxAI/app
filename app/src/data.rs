@@ -73,7 +73,7 @@ pub enum Origin {
 }
 
 impl Origin {
-    /// "↳ handed off by Morgan · task ALX-7", "↳ woken in #launch · 4m", "↳ woken by sora's mail · 4m".
+    /// "↳ handed off by Reed · task ALX-7", "↳ woken in #launch · 4m", "↳ woken by sora's mail · 4m".
     pub fn line(&self, now: u64) -> String {
         let ago = |at: u64| loomfox_core::time::age(at, now);
         match self {
@@ -761,10 +761,10 @@ mod tests {
             memory_conflict: None,
             file: company.join("r.toml"),
         };
-        let name = |id: &str| if id == "morgan" { "Morgan".to_string() } else { id.to_string() };
+        let name = |id: &str| if id == "reed" { "Reed".to_string() } else { id.to_string() };
         let now = loomfox_core::time::parse_rfc3339("2026-12-08T09:04:00Z").unwrap();
-        let handed = super::origin(company, &run(1, "morgan", Some("launch")), name).unwrap();
-        assert_eq!(handed.line(now), "↳ handed off by Morgan · task ALX-7");
+        let handed = super::origin(company, &run(1, "reed", Some("launch")), name).unwrap();
+        assert_eq!(handed.line(now), "↳ handed off by Reed · task ALX-7");
         assert_eq!(super::origin(company, &run(2, "GOD", Some("launch")), name).unwrap().line(now), "↳ woken in #launch · 4m");
         assert_eq!(super::origin(company, &run(3, "GOD", None), name), None, "no mail: no line");
         let sent = |at: &str, from: &str| {
