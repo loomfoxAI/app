@@ -411,7 +411,9 @@ pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live)
     if let Some(moved) = crate::workflow_run::step_done(company, run.n, &text) {
         let (workflow, flow, next) = moved?;
         run.ended = Some(crate::time::now());
-        dispatch::save(run)?;
+        // The workflow already advanced on disk; don't abort the hand-off if saving the old
+        // dispatch fails, or the next worker would never be launched.
+        let _ = dispatch::save(run);
         let sent_to = match &next {
             crate::workflow_run::Next::Dispatch { worker, .. } => format!("worker:{worker}"),
             crate::workflow_run::Next::Asked(_) => GOD.to_string(),

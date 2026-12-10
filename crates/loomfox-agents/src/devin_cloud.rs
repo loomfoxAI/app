@@ -399,6 +399,35 @@ impl Typed {
                         out.extend_from_slice(b"\x08 \x08");
                     }
                 },
+                // Ctrl+U: erase the current line.
+                0x15 if !self.pasting => {
+                    self.pending.drain(..1);
+                    let erased = self.current.chars().count();
+                    self.current.clear();
+                    if let Some(out) = echo.as_deref_mut() {
+                        for _ in 0..erased {
+                            out.extend_from_slice(b"\x08 \x08");
+                        }
+                    }
+                },
+                // Ctrl+W: erase the last word (and any trailing spaces before it).
+                0x17 if !self.pasting => {
+                    self.pending.drain(..1);
+                    let mut erased = 0;
+                    while self.current.chars().next_back().is_some_and(char::is_whitespace) {
+                        self.current.pop();
+                        erased += 1;
+                    }
+                    while self.current.chars().next_back().is_some_and(|ch| !ch.is_whitespace()) {
+                        self.current.pop();
+                        erased += 1;
+                    }
+                    if let Some(out) = echo.as_deref_mut() {
+                        for _ in 0..erased {
+                            out.extend_from_slice(b"\x08 \x08");
+                        }
+                    }
+                },
                 0x1b => {
                     self.pending.drain(..1);
                 },
@@ -486,8 +515,10 @@ mod tests {
             got.extend(typed.push(chunk));
         }
         assert_eq!(got, vec![long, "Please continue".into()]);
-        // Backspace edits outside a paste, and split markers/UTF-8 reassemble.
+        // Backspace, Ctrl+W and Ctrl+U edit outside a paste, and split markers/UTF-8 reassemble.
         assert_eq!(typed.push(b"helx\x7flo\n"), vec!["hello"]);
+        assert_eq!(typed.push(b"Use production\x17staging\r"), vec!["Use staging"]);
+        assert_eq!(typed.push(b"wrong line\x15right\r"), vec!["right"]);
         assert!(typed.push(b"\x1b[20").is_empty());
         assert!(typed.push(b"0~a\xed\x95").is_empty());
         assert_eq!(typed.push(b"\x9c\x1b[201~\r"), vec!["a한"]);

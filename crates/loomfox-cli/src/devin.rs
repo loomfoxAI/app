@@ -124,6 +124,16 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     let started = client.create(&prompt, Some(&title))?;
     // Noncanonical stdin so long pasted answers from the task page aren't truncated at MAX_CANON.
     let raw_stdin = Arc::new(Mutex::new(Some(loomfox_core::platform::RawStdin::enter())));
+    struct RestoreRaw(Arc<Mutex<Option<loomfox_core::platform::RawStdin>>>);
+    impl Drop for RestoreRaw {
+        fn drop(&mut self) {
+            if let Ok(mut guard) = self.0.lock() {
+                drop(guard.take());
+            }
+        }
+    }
+    // Restores stdin on every return from `follow`, even though the stop watcher holds an Arc.
+    let _restore_stdin = RestoreRaw(raw_stdin.clone());
     // Held while a message is sent or a finished run is reported, so Stop doesn't archive under
     // a message (which would wake the session) or exit halfway through the report.
     let busy = Arc::new(Mutex::new(()));
