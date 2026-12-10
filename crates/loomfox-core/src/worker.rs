@@ -176,6 +176,10 @@ pub struct Connector {
     /// A remote server.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
+    /// A remote server that takes a bearer token: the environment variable that holds it,
+    /// read from your shell by the agent (the token never lands in a file).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bearer_env: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Shown as "asks before writes".
@@ -186,8 +190,20 @@ pub struct Connector {
 /// How a session reaches a connector.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Server {
-    Http { url: String },
+    Http { url: String, bearer_env: Option<String> },
     Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String>, secrets: Vec<String> },
+}
+
+/// Devin's MCP server (<https://docs.devin.ai/work-with-devin/devin-mcp>): workers can start
+/// and check Devin cloud sessions and read DeepWiki, with the Devin API key in `DEVIN_API_KEY`.
+pub fn devin_connector() -> Connector {
+    Connector {
+        id: "devin".into(),
+        name: "Devin".into(),
+        url: "https://mcp.devin.ai/mcp".into(),
+        bearer_env: crate::devin_cloud::KEY_ENV.into(),
+        ..Connector::default()
+    }
 }
 
 impl Connector {
@@ -215,12 +231,13 @@ impl Connector {
                         secrets: local.secrets.clone(),
                     })
                 },
-                _ if !entry.server.url.is_empty() => Some(Server::Http { url: entry.server.url.clone() }),
+                _ if !entry.server.url.is_empty() => Some(Server::Http { url: entry.server.url.clone(), bearer_env: None }),
                 _ => None,
             };
         }
         if !self.url.is_empty() {
-            return Some(Server::Http { url: self.url.clone() });
+            let bearer_env = Some(self.bearer_env.clone()).filter(|name| !name.is_empty());
+            return Some(Server::Http { url: self.url.clone(), bearer_env });
         }
         (!self.command.is_empty()).then(|| Server::Stdio {
             command: self.command.clone(),
@@ -703,7 +720,11 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                 .iter()
                 .filter_map(|(connector, read_only)| {
                     let server = match connector.server()? {
-                        Server::Http { url } => json!({ "type": "http", "url": url }),
+                        // Claude Code fills `${NAME}` in headers from its own environment too.
+                        Server::Http { url, bearer_env: Some(name) } => {
+                            json!({ "type": "http", "url": url, "headers": { "Authorization": format!("Bearer ${{{name}}}") } })
+                        },
+                        Server::Http { url, bearer_env: None } => json!({ "type": "http", "url": url }),
                         Server::Stdio { command, args, mut env, secrets } => {
                             env.insert("LOOMFOX_ACCESS".into(), access(*read_only));
                             // Claude Code fills `${NAME}` from its own environment: the secret
@@ -747,7 +768,13 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             for (connector, read_only) in &connectors {
                 let key = format!("mcp_servers.{}", connector.id);
                 match connector.server() {
-                    Some(Server::Http { url }) => args.extend(["-c".to_string(), format!("{key}.url={}", quote(&url))]),
+                    Some(Server::Http { url, bearer_env }) => {
+                        args.extend(["-c".to_string(), format!("{key}.url={}", quote(&url))]);
+                        if let Some(name) = bearer_env {
+                            // Codex reads the token from its own environment.
+                            args.extend(["-c".to_string(), format!("{key}.bearer_token_env_var={}", quote(&name))]);
+                        }
+                    },
                     Some(Server::Stdio { command, args: server_args, mut env, secrets }) => {
                         env.insert("LOOMFOX_ACCESS".into(), access(*read_only));
                         let list: Vec<String> = server_args.iter().map(|arg| quote(arg)).collect();
@@ -890,7 +917,7 @@ mod tests {
         assert!(stripe.logo_svg.starts_with("<svg"));
         assert_eq!(
             Connector::from_entry(stripe, false).server(),
-            Some(Server::Http { url: "https://mcp.stripe.com".into() })
+            Some(Server::Http { url: "https://mcp.stripe.com".into(), bearer_env: None })
         );
         let Some(Server::Stdio { command, args, secrets, .. }) = Connector::from_entry(stripe, true).server() else { panic!() };
         assert_eq!(command, "npx");
@@ -992,6 +1019,24 @@ mod tests {
         assert!(set_soul(&co, "fern", "").is_err());
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "not yours");
         assert_eq!(settings(&co, "fern").unwrap().soul, "", "a link isn't read either");
+    }
+
+    #[test]
+    fn the_devin_connector_takes_its_key_from_the_shell() {
+        let (dir, co) = company();
+        add_connector(&co, devin_connector()).unwrap();
+        assert_eq!(connectors(&co), [devin_connector()]);
+        set_connector(&co, "fern", "devin", true).unwrap();
+        let claude = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
+        let config = &claude[claude.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+        let config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(config).unwrap()).unwrap();
+        assert_eq!(
+            config["mcpServers"]["devin"],
+            json!({ "type": "http", "url": "https://mcp.devin.ai/mcp", "headers": { "Authorization": "Bearer ${DEVIN_API_KEY}" } })
+        );
+        let codex = session_args(&co, "fern", "codex", &dir.path().join("s"), None).unwrap();
+        assert!(codex.contains(&"mcp_servers.devin.url=\"https://mcp.devin.ai/mcp\"".to_string()), "{codex:?}");
+        assert!(codex.contains(&"mcp_servers.devin.bearer_token_env_var=\"DEVIN_API_KEY\"".to_string()), "{codex:?}");
     }
 
     #[test]

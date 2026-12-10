@@ -6,6 +6,7 @@
 
 pub mod catalog;
 pub mod devin;
+pub mod devin_cloud;
 pub mod front;
 pub mod hook;
 pub mod jobs;

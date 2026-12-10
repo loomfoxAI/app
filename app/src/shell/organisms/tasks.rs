@@ -2428,7 +2428,7 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
 
 /// `spec` with the task as its first prompt, for agents that take one as an argument.
 pub(in crate::shell) fn with_prompt(mut spec: AgentSpec, title: &str, body: &str) -> AgentSpec {
-    if matches!(spec.id.as_str(), "claude" | "codex") {
+    if loomfox_agents::catalog::takes_prompt(&spec.id) {
         let prompt = if body.trim().is_empty() { title.to_string() } else { format!("{title}\n\n{}", body.trim()) };
         spec.args.push(prompt);
     }

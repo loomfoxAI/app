@@ -118,8 +118,8 @@ pub fn start(host: &Arc<Host>, company: &Company, spec: AgentSpec, start: Start)
     if spec.id == "codex" {
         spec.args.splice(0..0, loomfox_core::worker::codex_trust_args(project, &folder));
     }
-    // Claude and Codex take the first prompt as an argument; others get it typed in.
-    let typed = if matches!(spec.id.as_str(), "claude" | "codex") {
+    // Claude, Codex and Devin cloud take the first prompt as an argument; others get it typed in.
+    let typed = if loomfox_agents::catalog::takes_prompt(&spec.id) {
         spec.args.push(prompt);
         None
     } else {
