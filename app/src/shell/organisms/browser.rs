@@ -9,10 +9,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task, Window, canvas,
-    div, prelude::*, px,
+    App, Bounds, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, SharedString, Subscription, Task,
+    Window, canvas, div, prelude::*, px,
 };
 
+use crate::tokens::brand;
 use crate::tokens::theme::ActiveTheme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::input::{InputEvent, TextInput};
@@ -129,6 +130,24 @@ impl Guard {
     }
 }
 
+/// A browser step of the tab's bot that waits for the user (a browser approval).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asking {
+    pub n: u32,
+    pub title: String,
+    pub detail: String,
+}
+
+/// What the user chose on the tab's approval strip.
+pub enum BrowserEvent {
+    Allow(u32),
+    Deny(u32),
+    /// The user does the step themselves: declined for the bot.
+    TakeOver(u32),
+}
+
+impl EventEmitter<BrowserEvent> for BrowserView {}
+
 pub struct BrowserView {
     url_bar: Entity<TextInput>,
     /// The page to show; None shows the blank page.
@@ -140,6 +159,8 @@ pub struct BrowserView {
     /// Why the page can't be embedded, if it can't.
     error: Rc<RefCell<Option<String>>>,
     guard: Rc<RefCell<Guard>>,
+    /// The bot's steps waiting for the user, shown on the strip above the page.
+    asking: Vec<Asking>,
     focus: FocusHandle,
     _submit: Subscription,
     _poll: Task<()>,
@@ -203,6 +224,7 @@ impl BrowserView {
             suppressed: Rc::default(),
             error: Rc::default(),
             guard: Rc::default(),
+            asking: Vec::new(),
             focus: cx.focus_handle(),
             _submit: submit,
             _poll: poll,
@@ -214,6 +236,13 @@ impl BrowserView {
         let view = Self::new(None, window, cx);
         view.guard.borrow_mut().driver = Some(driver);
         view
+    }
+
+    pub fn set_asking(&mut self, asking: Vec<Asking>, cx: &mut Context<Self>) {
+        if self.asking != asking {
+            self.asking = asking;
+            cx.notify();
+        }
     }
 
     pub fn driver(&self) -> Option<Driver> {
@@ -402,6 +431,62 @@ impl BrowserView {
     }
 }
 
+impl BrowserView {
+    /// Above a bot's page: whose tab it is, and its first step waiting for you with Allow once,
+    /// Take over and Deny.
+    fn strip(&self, driver: &Driver, theme: &crate::tokens::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let bar = div().flex_none().px_3().py_1p5().flex().items_center().gap_2().border_b_1().border_color(theme.border).text_xs();
+        let Some(first) = self.asking.first() else {
+            return bar
+                .text_color(theme.muted_foreground)
+                .child(format!("{}'s browser. Links and redirects follow its browser rules.", driver.name))
+                .into_any_element();
+        };
+        let n = first.n;
+        let more = self.asking.len() - 1;
+        let small = |id: &'static str, label: &'static str, variant: ButtonVariant| {
+            Button::new(id, label).variant(variant).size(ButtonSize::Xs)
+        };
+        bar.bg(brand::fox_orange().opacity(0.12))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .truncate()
+                            .child(format!("{} asks: {} (#{n})", driver.name, first.title)),
+                    )
+                    .when(!first.detail.is_empty() || more > 0, |this| {
+                        let mut line = first.detail.clone();
+                        if more > 0 {
+                            if !line.is_empty() {
+                                line.push_str(" · ");
+                            }
+                            line.push_str(&format!("{more} more waiting"));
+                        }
+                        this.child(div().truncate().text_color(theme.muted_foreground).child(line))
+                    }),
+            )
+            .child(
+                small("web-ask-deny", "Deny", ButtonVariant::Ghost)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Deny(n)))),
+            )
+            .child(
+                small("web-ask-take", "Take over", ButtonVariant::Outline)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::TakeOver(n)))),
+            )
+            .child(
+                small("web-ask-allow", "Allow once", ButtonVariant::Default)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Allow(n)))),
+            )
+            .into_any_element()
+    }
+}
+
 impl Drop for BrowserView {
     fn drop(&mut self) {
         self.hide();
@@ -523,6 +608,7 @@ impl Render for BrowserView {
                     .into_any_element()
             },
         };
+        let strip = self.guard.borrow().driver.clone().map(|driver| self.strip(&driver, &theme, cx));
         div()
             .track_focus(&self.focus)
             .flex_1()
@@ -531,6 +617,7 @@ impl Render for BrowserView {
             .flex()
             .flex_col()
             .bg(theme.background)
+            .children(strip)
             .child(toolbar)
             .child(body)
     }

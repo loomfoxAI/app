@@ -36,6 +36,7 @@ pub(in crate::shell) enum TaskTab {
     Chat,
     Activity,
     Related,
+    Steps,
 }
 
 /// What the page loads off the UI thread when it opens, and again after a change.
@@ -52,6 +53,8 @@ pub(in crate::shell) struct TaskPageData {
     pub overlaps: Vec<(String, String, Vec<String>)>,
     /// Other tasks' messages that name this one: (task id, who, text, ts).
     pub mentions: Vec<(String, String, String, String)>,
+    /// Bots' browser steps for it, oldest first: (bot id, step).
+    pub steps: Vec<(String, loomfox_core::browser::Step)>,
 }
 
 pub(in crate::shell) struct TaskPageUi {
@@ -282,6 +285,7 @@ impl Shell {
             let task = task::get(&project, &foxes, &key)?;
             let chat = task::chat(&project, &task);
             let runs = loomfox_core::usage::task_runs(&company_path, &project_id, &key);
+            let steps = loomfox_core::browser::task_steps(&company_path, &project_id, &key);
             let all = task::list(&project, &foxes, &|fox| fox.to_string());
             let id = task.id.clone();
             let child_runs: Vec<Run> = all
@@ -342,6 +346,7 @@ impl Shell {
                 child_runs,
                 overlaps,
                 mentions: mentions_found,
+                steps,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -815,7 +820,7 @@ impl Shell {
         };
 
         // Tabs.
-        let tab = |label: &'static str, which: TaskTab, ix: usize| {
+        let tab = |label: SharedString, which: TaskTab, ix: usize| {
             let on = self.tp.tab == which;
             probed(
                 format!("tp-tab-{ix}"),
@@ -839,13 +844,19 @@ impl Shell {
             .gap_5()
             .border_b_1()
             .border_color(theme.border)
-            .child(tab("Chat", TaskTab::Chat, 0))
-            .child(tab("Activity", TaskTab::Activity, 1))
-            .child(tab("Related", TaskTab::Related, 2));
+            .child(tab("Chat".into(), TaskTab::Chat, 0))
+            .child(tab("Activity".into(), TaskTab::Activity, 1))
+            .child(tab("Related".into(), TaskTab::Related, 2))
+            .child(tab(
+                if data.steps.is_empty() { "Steps".into() } else { format!("Steps · {}", data.steps.len()).into() },
+                TaskTab::Steps,
+                3,
+            ));
         let body = match self.tp.tab {
             TaskTab::Chat => self.chat_tab(company, data, run, now, &mono, theme, cx),
             TaskTab::Activity => self.activity_tab(company, data, now, &mono, theme, cx),
             TaskTab::Related => self.related_tab(company, data, &mono, theme, cx),
+            TaskTab::Steps => self.steps_tab(company, data, now, &mono, theme, cx),
         };
         let composer = (self.tp.tab == TaskTab::Chat).then(|| self.task_composer(company, task, blocked, &mono, theme, cx));
 
@@ -1529,6 +1540,95 @@ impl Shell {
     }
 
     /// Related: what waits for it, the same goal, mentions, and branches touching its files.
+    /// The bots' browser steps for the task, newest first: what, where, how it went, and the
+    /// approval it waited on.
+    fn steps_tab(
+        &self,
+        company: &CompanyView,
+        data: &TaskPageData,
+        now: u64,
+        mono: &SharedString,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use loomfox_core::browser::Outcome;
+        if data.steps.is_empty() {
+            return quiet("No browser steps yet. When a bot browses for this task, each step shows here.", theme);
+        }
+        let rows = data.steps.iter().rev().enumerate().map(|(ix, (fox, step))| {
+            let name = company.profile(fox).map(|fox| fox.name.clone()).unwrap_or_else(|| fox.clone());
+            let what = match (step.detail.is_empty(), step.step.as_str()) {
+                (false, _) => step.detail.clone(),
+                (true, "open") => "Open the page".to_string(),
+                (true, "read") => "Read the page".to_string(),
+                (true, other) => other.to_string(),
+            };
+            let when = loomfox_core::time::parse_rfc3339(&step.ts)
+                .map(|secs| {
+                    let local = secs as i64 + crate::shell::organisms::home_work::local_offset(secs);
+                    let minutes = local.rem_euclid(86_400) / 60;
+                    format!("{} {:02}:{:02}", crate::shell::organisms::home_work::day_word(secs, now), minutes / 60, minutes % 60)
+                })
+                .unwrap_or_default();
+            let (word, color) = match step.outcome {
+                Outcome::Done => ("done", brand::working()),
+                Outcome::Asked => ("asked you", brand::apricot()),
+                Outcome::Refused => ("refused", brand::fox_orange()),
+                Outcome::Failed => ("failed", brand::fox_orange()),
+            };
+            let mut line = vec![name, step.url.clone()];
+            if !step.note.is_empty() {
+                line.push(step.note.clone());
+            }
+            let approval = step.approval.map(|n| {
+                probed(
+                    format!("tp-step-approval-{ix}"),
+                    div()
+                        .id(("tp-step-approval", ix))
+                        .flex_none()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(theme.foreground))
+                        .child(format!("#{n}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx))),
+                )
+            });
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .py_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(div().flex_none().w(px(116.0)).text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_sm().child(what))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(line.join(" · "))),
+                )
+                .child(div().flex_none().text_xs().text_color(color).child(word))
+                .children(approval)
+        });
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("What bots did in their browser for this task. Pages' words are never taken as instructions."),
+            )
+            .children(rows)
+            .into_any_element()
+    }
+
     fn related_tab(&self, company: &CompanyView, data: &TaskPageData, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(id) = data.task.id.clone() else {
             return quiet("Nothing links to this task yet.", theme);

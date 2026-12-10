@@ -35,6 +35,8 @@ use crate::ui::scroll_area::ScrollArea;
 pub(in crate::shell) enum WorkerState {
     NeedsYou,
     Working,
+    /// Took a browser step in the last two minutes.
+    Browsing,
     Idle,
     Paused,
     OverBudget,
@@ -47,6 +49,7 @@ impl WorkerState {
         match self {
             Self::NeedsYou => "needs you",
             Self::Working => "working",
+            Self::Browsing => "browsing",
             Self::Idle => "idle",
             Self::Paused => "paused",
             Self::OverBudget => "over budget",
@@ -58,7 +61,7 @@ impl WorkerState {
     pub(in crate::shell) fn color(self, theme: &Theme) -> Hsla {
         match self {
             Self::NeedsYou | Self::OverBudget | Self::NoManager => brand::fox_orange(),
-            Self::Working => brand::working(),
+            Self::Working | Self::Browsing => brand::working(),
             Self::Paused | Self::Pending => brand::apricot(),
             Self::Idle => theme.muted_foreground,
         }
@@ -77,13 +80,26 @@ pub(in crate::shell) fn worker_state(fox: &FoxView, home: &HomeView) -> WorkerSt
         WorkerState::OverBudget
     } else if fox.paused_reason.is_some() {
         WorkerState::Paused
-    } else if runs().any(|run| run.needs_you) {
+    } else if runs().any(|run| run.needs_you) || browser_asks(fox, home) {
         WorkerState::NeedsYou
+    } else if home.browsing.get(&fox.id).is_some_and(|&last| loomfox_core::time::now_secs().saturating_sub(last) < BROWSING_FRESH) {
+        WorkerState::Browsing
     } else if runs().next().is_some() {
         WorkerState::Working
     } else {
         WorkerState::Idle
     }
+}
+
+/// How long after its last browser step a bot shows as browsing.
+const BROWSING_FRESH: u64 = 120;
+
+/// A browser step of the worker's waits for your approval.
+pub(in crate::shell) fn browser_asks(fox: &FoxView, home: &HomeView) -> bool {
+    let now = loomfox_core::time::now_secs();
+    home.approvals.iter().any(|item| {
+        item.kind == Kind::Browser && item.waiting(now) && item.browser.as_ref().is_some_and(|step| step.fox == fox.id)
+    })
 }
 
 /// At its limit with a hard stop.
@@ -155,7 +171,7 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
 /// the zeros (None for a company with no workers).
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
     let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
-    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::NeedsYou)).count();
+    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou)).count();
     counts(&[(states.len(), "bot", "bots"), (working, "working", "working")])
 }
 
@@ -731,10 +747,17 @@ impl Shell {
                         line.push(plural(hire.skills.len(), "skill", "skills"));
                     }
                 }
+                if let Some(step) = &item.browser {
+                    line.push(step.url.clone());
+                }
                 if let Some(by) = item.decide_by.as_deref().and_then(loomfox_core::time::parse_rfc3339) {
                     line.push(format!("decide by {}", crate::shell::organisms::home_work::day_word(by, now)));
                 }
-                let action = if item.kind == Kind::Hire { "Approve hire" } else { "Approve" };
+                let action = match item.kind {
+                    Kind::Hire => "Approve hire",
+                    Kind::Browser => "Allow once",
+                    _ => "Approve",
+                };
                 (
                     name_of(&item.requested_by),
                     portrait_of(&item.requested_by),
@@ -1561,6 +1584,53 @@ mod tests {
         assert_eq!(elapsed(0, 125 * 60), "2 h 5 min");
         assert_eq!(and_list(&["Piper".into(), "Reed".into()]), "Piper and Reed");
         assert_eq!(and_list(&["Kit".into(), "Mika".into(), "Ren".into()]), "Kit, Mika and Ren");
+    }
+
+    #[test]
+    fn a_bot_shows_browsing_and_needs_you_for_its_browser_approvals() {
+        use super::{WorkerState, worker_state};
+        use loomfox_core::browser::{self, Gate, Outcome, Request, Step};
+        let root = tempfile::tempdir().unwrap();
+        let company = root.path().join("globes/demo/companies/acme");
+        std::fs::create_dir_all(company.join("foxes/rae")).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Acme\"\n").unwrap();
+        std::fs::write(company.join("foxes/rae/fox.toml"), "name = \"Rae\"\nreports_to = \"GOD\"\n").unwrap();
+        let state = || {
+            let companies = crate::data::load(Some(root.path().to_path_buf()));
+            let company = companies.iter().find(|view| view.path == company).expect("the company loads");
+            worker_state(company.profile("rae").expect("rae loads"), &company.home)
+        };
+        assert_eq!(state(), WorkerState::Idle);
+
+        let step = Step {
+            ts: loomfox_core::time::now(),
+            step: "open".into(),
+            action: "read".into(),
+            url: "https://shop.example.com/".into(),
+            detail: String::new(),
+            task: None,
+            project: None,
+            outcome: Outcome::Done,
+            approval: None,
+            note: String::new(),
+        };
+        browser::log_step(&company, "rae", &step).unwrap();
+        assert_eq!(state(), WorkerState::Browsing);
+
+        let asked = browser::gate(
+            &company,
+            &Request {
+                fox: "rae".into(),
+                action: "send".into(),
+                url: "https://shop.example.com/".into(),
+                detail: "Send with \u{201c}Request a quote\u{201d}".into(),
+                task: None,
+                project: None,
+            },
+        )
+        .unwrap();
+        assert!(matches!(asked, Gate::Waiting(_)), "{asked:?}");
+        assert_eq!(state(), WorkerState::NeedsYou);
     }
 
     /// A root with two companies, each with one worker past a $60 hard stop.

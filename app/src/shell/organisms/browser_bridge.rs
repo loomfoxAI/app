@@ -8,11 +8,13 @@
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, AsyncApp, Entity, WindowHandle};
+use loomfox_core::approval::{Kind, Status};
 use loomfox_core::browser::{self, Element, Gate, Outcome, Step};
 use serde_json::{Value, json};
 
 use crate::shell::Shell;
-use crate::shell::organisms::browser::{BrowserView, Driver};
+use crate::shell::organisms::browser::{Asking, BrowserEvent, BrowserView, Driver};
+use crate::shell::templates::companies::NeedAction;
 use crate::tabs::{OpenTab, Tab};
 
 /// How long a step waits for its page to settle.
@@ -180,7 +182,12 @@ impl Shell {
     }
 
     /// The bot's Browser tab, made in the row of its task (else its own row) if it has none.
-    fn bot_browser(&mut self, driver: Driver, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> Result<Entity<BrowserView>, String> {
+    pub(in crate::shell) fn bot_browser(
+        &mut self,
+        driver: Driver,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> Result<Entity<BrowserView>, String> {
         let existing = self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser).find(|view| {
             view.read(cx).driver().is_some_and(|own| own.company == driver.company && own.fox == driver.fox)
         });
@@ -200,11 +207,84 @@ impl Shell {
         let fox = driver.fox.clone();
         let view = cx.new(|cx| BrowserView::for_bot(driver, window, cx));
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&view, window, |this, _, event: &BrowserEvent, _, cx| match *event {
+            BrowserEvent::Allow(n) => this.decide(n, Status::Approved, None, cx),
+            BrowserEvent::Deny(n) => this.decide(n, Status::Declined, None, cx),
+            BrowserEvent::TakeOver(n) => this.decide(n, Status::Declined, Some(TOOK_OVER), cx),
+        })
+        .detach();
         self.push_tab(&path, OpenTab { tab: Tab::Browser(view.clone()), fox: Some(fox), name: None }, cx);
+        self.sync_browser_asks(cx);
         cx.notify();
         Ok(view)
     }
+
+    /// Puts each bot's waiting browser approvals on the strip of its Browser tab.
+    pub(in crate::shell) fn sync_browser_asks(&mut self, cx: &mut gpui::Context<Self>) {
+        let now = loomfox_core::time::now_secs();
+        let views: Vec<Entity<BrowserView>> =
+            self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser).cloned().collect();
+        for view in views {
+            let Some(driver) = view.read(cx).driver() else { continue };
+            let asking: Vec<Asking> = self
+                .companies
+                .iter()
+                .find(|company| company.path == driver.company)
+                .map(|company| {
+                    let mut asking: Vec<Asking> = company
+                        .home
+                        .approvals
+                        .iter()
+                        .filter(|item| item.kind == Kind::Browser && item.waiting(now))
+                        .filter_map(|item| {
+                            let step = item.browser.as_ref().filter(|step| step.fox == driver.fox)?;
+                            Some(Asking { n: item.n, title: item.title.clone(), detail: step.detail.clone() })
+                        })
+                        .collect();
+                    asking.sort_by_key(|ask| ask.n);
+                    asking
+                })
+                .unwrap_or_default();
+            view.update(cx, |view, cx| view.set_asking(asking, cx));
+        }
+    }
+
+    /// Take over on a browser approval: the bot's step is declined, and its Browser tab opens
+    /// in Code on the step's page for you to do it yourself.
+    pub(in crate::shell) fn take_over_browser(&mut self, n: u32, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let Some(item) = company.home.approvals.iter().find(|item| item.n == n).cloned() else { return };
+        let Some(step) = item.browser.clone() else { return };
+        let name = company.profile(&step.fox).map(|fox| fox.name.clone()).unwrap_or_else(|| step.fox.clone());
+        let driver = Driver { company: company.path.clone(), fox: step.fox.clone(), name, task: item.task.clone() };
+        self.decide(n, Status::Declined, Some(TOOK_OVER), cx);
+        let view = match self.bot_browser(driver, window, cx) {
+            Ok(view) => view,
+            Err(why) => {
+                self.co.error = Some(why);
+                return;
+            },
+        };
+        if view.read(cx).page_url().is_none() && !step.url.is_empty() {
+            view.update(cx, |view, cx| {
+                view.pass_host(browser::host_of(&step.url).ok());
+                view.navigate(step.url.clone(), window, cx);
+            });
+        }
+        let found = self.tab_sets.iter().find_map(|(path, set)| {
+            set.panes.iter().find_map(|(pane, tabs)| {
+                tabs.tabs.iter().position(|tab| tab.browser() == Some(&view)).map(|ix| (path.clone(), *pane, ix))
+            })
+        });
+        if let Some((path, pane, ix)) = found {
+            self.set_mode(crate::shell::CODE_MODE, window, cx);
+            self.need_action(NeedAction::OpenTab(path, pane, ix), window, cx);
+        }
+    }
 }
+
+/// The note on a browser approval the user took over.
+const TOOK_OVER: &str = "The user took over the browser to do this step.";
 
 /// Runs `js` in the bot's page and returns its result (a JSON string, decoded).
 async fn eval(view: &Entity<BrowserView>, window: WindowHandle<Shell>, js: &str, cx: &mut AsyncApp) -> Option<Value> {
@@ -239,6 +319,7 @@ async fn settle(view: &Entity<BrowserView>, window: WindowHandle<Shell>, cx: &mu
 /// A step as it goes in the bot's step log.
 struct Entry<'a> {
     driver: &'a Driver,
+    project: Option<&'a str>,
     step: &'a str,
     action: &'a str,
     url: &'a str,
@@ -253,6 +334,7 @@ fn log(entry: &Entry, outcome: Outcome, approval: Option<u32>, note: &str) {
         url: entry.url.into(),
         detail: entry.detail.into(),
         task: entry.driver.task.clone(),
+        project: entry.project.map(String::from),
         outcome,
         approval,
         note: note.into(),
@@ -313,10 +395,11 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
         },
         None => None,
     };
+    let project = request["project"].as_str();
     let action = match browser::step_action(&step, element.as_ref()) {
         Ok(action) => action,
         Err(why) => {
-            let entry = Entry { driver: &driver, step: &step, action: "", url: &url, detail: "" };
+            let entry = Entry { driver: &driver, project, step: &step, action: "", url: &url, detail: "" };
             log(&entry, Outcome::Refused, None, &why);
             return reply("refused", why);
         },
@@ -333,7 +416,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             _ => format!("Click {label}"),
         },
     };
-    let entry = Entry { driver: &driver, step: &step, action, url: &url, detail: &detail };
+    let entry = Entry { driver: &driver, project, step: &step, action, url: &url, detail: &detail };
     let gate = browser::gate(
         &driver.company,
         &browser::Request {
@@ -342,7 +425,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             url: url.clone(),
             detail: detail.clone(),
             task: driver.task.clone(),
-            project: request["project"].as_str().map(String::from),
+            project: project.map(String::from),
         },
     );
     let approval = match gate {
@@ -360,6 +443,8 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
                 item.n, item.title
             );
             log(&entry, Outcome::Asked, Some(item.n), "");
+            // Needs you and the tab's strip show it now.
+            let _ = window.update(cx, |shell, _, cx| shell.reload(cx));
             return json!({ "status": "waiting", "message": message, "approval": item.n });
         },
         Ok(Gate::Go { approval }) => approval,

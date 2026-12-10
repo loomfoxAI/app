@@ -267,6 +267,10 @@ impl Shell {
                     )
                     .child(status_chip(item.status, theme)),
             )
+            .when_some(item.browser.as_ref(), |this, step| {
+                this.when(!step.detail.is_empty(), |this| this.child(field("Step", step.detail.clone(), theme)))
+                    .when(!step.url.is_empty(), |this| this.child(field("Page", step.url.clone(), theme)))
+            })
             .when(!item.summary.is_empty(), |this| this.child(field("Summary", item.summary.clone(), theme)))
             .when(!item.on_approval.is_empty(), |this| {
                 this.child(field("If you approve", item.on_approval.clone(), theme))
@@ -359,6 +363,25 @@ impl Shell {
                 .when_some(item.decision_note.clone(), |this, note| {
                     this.child(div().text_color(theme.muted_foreground).child(format!("Your note: {note}")))
                 })
+        } else if item.kind == Kind::Browser {
+            div()
+                .flex()
+                .gap_2()
+                .on_children_prepainted(|bounds, _, _| crate::probe::record_all("card-action-", &bounds))
+                .child(
+                    Button::new("card-approve", "Allow once")
+                        .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx))),
+                )
+                .child(
+                    Button::new("card-take-over", "Take over")
+                        .variant(ButtonVariant::Outline)
+                        .on_click(cx.listener(move |this, _, window, cx| this.take_over_browser(n, window, cx))),
+                )
+                .child(
+                    Button::new("card-decline", "Deny")
+                        .variant(ButtonVariant::Ghost)
+                        .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Declined, None, cx))),
+                )
         } else {
             let approve = if item.kind == Kind::Hire { "Approve hire" } else { "Approve" };
             div()
