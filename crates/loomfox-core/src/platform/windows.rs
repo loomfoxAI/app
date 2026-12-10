@@ -6,12 +6,12 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
 };
-use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
 pub fn home() -> Option<OsString> {
     std::env::var_os("HOME").filter(|home| !home.is_empty()).or_else(|| std::env::var_os("USERPROFILE"))
@@ -67,6 +67,17 @@ pub fn file_id(path: &Path) -> Option<i64> {
 /// Its own process group, and no console window flashing up when the app starts it.
 pub fn own_group(command: &mut Command) -> &mut Command {
     command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+}
+
+/// Breaks away from the terminal's Job Object so a Stop cleanup request survives the host's kill;
+/// falls back to [`own_group`] if an outer job forbids breakaway.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+    match command.spawn() {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => own_group(command).spawn(),
+        result => result,
+    }
 }
 
 /// A program in System32 by its full path (`%SystemRoot%\\System32\\name`): a bare name would

@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
@@ -47,6 +47,13 @@ pub fn file_id(path: &Path) -> Option<i64> {
 /// Starts `command` in a process group of its own, so [`kill_group`] ends what it starts too.
 pub fn own_group(command: &mut Command) -> &mut Command {
     sys::own_group(command)
+}
+
+/// Starts `command` apart from this process's group and terminal job, so it outlives the
+/// terminal closing (a Stop cleanup request). Falls back to [`own_group`] if an outer job on
+/// Windows disallows breakaway.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    sys::spawn_detached(command)
 }
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -327,5 +334,20 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the group outlived kill_group");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_detached_command_runs_and_exits() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/c", "exit 0"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exit 0"]);
+            command
+        };
+        let status = spawn_detached(&mut command).unwrap().wait().unwrap();
+        assert!(status.success());
     }
 }

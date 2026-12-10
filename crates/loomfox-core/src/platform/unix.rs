@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 pub fn home() -> Option<OsString> {
     std::env::var_os("HOME")
@@ -43,6 +43,10 @@ pub fn file_id(path: &Path) -> Option<i64> {
 
 pub fn own_group(command: &mut Command) -> &mut Command {
     command.process_group(0)
+}
+
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    own_group(command).spawn()
 }
 
 pub fn kill_group(pid: u32) {

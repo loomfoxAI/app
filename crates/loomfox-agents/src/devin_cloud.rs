@@ -27,8 +27,9 @@ pub trait Transport {
 }
 
 /// Requests through `curl`, which macOS, Windows and Linux all have. The key and the body go to
-/// curl on its standard input (`--config -`), so neither shows in the process list. Each curl is
-/// in a process group of its own, so a request sent on Stop finishes after the tab is gone.
+/// curl on its standard input (`--config -`), so neither shows in the process list. Each curl runs
+/// apart from the tab's process group and job, so a request sent on Stop finishes after the tab is
+/// gone.
 pub struct Curl;
 
 impl Transport for Curl {
@@ -39,14 +40,14 @@ impl Transport for Curl {
             config.push_str(&format!("data-binary = \"{}\"\n", config_quote(&body.to_string())));
         }
         let mut command = Command::new("curl");
-        let mut child = loomfox_core::platform::own_group(&mut command)
+        command
             .args(["--silent", "--show-error", "--max-time", "60", "--config", "-", "--request", method])
             .args(["--write-out", "\n%{http_code}", "--", url])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("Couldn't run curl: {error}"))?;
+            .stderr(Stdio::piped());
+        let mut child =
+            loomfox_core::platform::spawn_detached(&mut command).map_err(|error| format!("Couldn't run curl: {error}"))?;
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(config.as_bytes()).map_err(|error| format!("Couldn't run curl: {error}"))?;
         }
