@@ -211,6 +211,11 @@ pub struct RunView {
     /// What its hooks last said it was doing or asking.
     pub detail: Option<String>,
     pub usd: f64,
+    /// What [`state`](Self::state) was derived from, kept so [`rederive`] needs no file: the
+    /// task's status (None for a session of no open task), its session and its open jobs.
+    pub status: Option<TaskStatus>,
+    pub session: usage::Session,
+    pub open_jobs: Vec<String>,
 }
 
 impl RunView {
@@ -696,7 +701,7 @@ fn home(
     let spend_by_fox = usage::spend_by_fox(company, &month);
     let by_session = usage::spend_by_session(company, &month);
     let now = loomfox_core::time::now_secs();
-    let app_started = if stub_sessions() { 0 } else { *APP_STARTED.get_or_init(|| now) };
+    let app_started = app_started(now);
     let sessions: Vec<usage::Session> = usage::sessions(company).into_iter().filter(|session| session.agent != "shell").collect();
     // Each open task's latest session speaks for it; older ones and those of finished tasks are over.
     let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
@@ -726,16 +731,12 @@ fn home(
             if session.exited && key.as_ref().is_none_or(|key| !statuses.contains_key(key)) {
                 return None;
             }
-            let state = task_state::derive(task_status, &[facts(session)], app_started, now);
+            let facts = facts(session);
+            let open_jobs = facts.open_jobs.clone();
+            let state = task_state::derive(task_status, &[facts], app_started, now);
             let face = state.face(now);
             let tasked = key.as_ref().is_some_and(|key| statuses.contains_key(key));
-            // A session of no task: only while it runs, or asks within a day.
-            let shown = if tasked {
-                face.running || face.needs_you
-            } else {
-                face.running && !matches!(state, TaskState::NeedsYou { since, .. } if now.saturating_sub(since) >= QUESTION_FRESH)
-            };
-            shown.then(|| RunView {
+            shown(tasked, &state, now).then(|| RunView {
                 file: session.file.clone(),
                 worktree: session.worktree.clone(),
                 usd: by_session.get(&session.id).copied().unwrap_or(0.0),
@@ -750,6 +751,9 @@ fn home(
                 reachable: !session.exited && liveness(&session.file) != Liveness::Gone,
                 state,
                 detail: session.detail.clone(),
+                status: tasked.then_some(task_status),
+                session: session.clone(),
+                open_jobs,
             })
         })
         .collect();
@@ -785,6 +789,48 @@ fn home(
         conflicts: loomfox_core::Company::open(company).map(|view| loomfox_core::dispatch::conflicts(&view)).unwrap_or_default(),
         browsing: loomfox_core::browser::last_steps(company),
     }
+}
+
+/// Evidence from before this app started is told as such; screenshot builds have no host to ask.
+fn app_started(now: u64) -> u64 {
+    if stub_sessions() { 0 } else { *APP_STARTED.get_or_init(|| now) }
+}
+
+/// Whether Home lists a run: a task's while it runs or needs you; a session of no task only
+/// while it runs, or asks within a day.
+fn shown(tasked: bool, state: &TaskState, now: u64) -> bool {
+    let face = state.face(now);
+    if tasked {
+        face.running || face.needs_you
+    } else {
+        face.running && !matches!(state, TaskState::NeedsYou { since, .. } if now.saturating_sub(*since) >= QUESTION_FRESH)
+    }
+}
+
+/// Re-derives each listed run's state from what the last load read, the session host's latest
+/// word and the clock, reading no file: what only time changes ("No update in 1h") shows
+/// without a reload. True when a state changed or a run left the list.
+pub fn rederive(companies: &mut [CompanyView]) -> bool {
+    let now = loomfox_core::time::now_secs();
+    let app_started = app_started(now);
+    let mut changed = false;
+    for company in companies {
+        let before = company.home.runs.len();
+        company.home.runs.retain_mut(|run| {
+            let liveness = liveness(&run.session.file);
+            let facts = SessionFacts { session: &run.session, liveness, open_jobs: run.open_jobs.clone() };
+            let state = task_state::derive(run.status.unwrap_or(TaskStatus::Doing), &[facts], app_started, now);
+            if state != run.state {
+                run.needs_you = state.face(now).needs_you;
+                run.state = state;
+                changed = true;
+            }
+            run.reachable = !run.session.exited && liveness != Liveness::Gone;
+            shown(run.status.is_some(), &run.state, now)
+        });
+        changed |= company.home.runs.len() != before;
+    }
+    changed
 }
 
 /// What [`task_state::derive`] reads of a session: the host's word on its program, and the
@@ -1082,5 +1128,62 @@ mod tests {
         let companies = super::load(Some(dir.path().to_path_buf()));
         assert_eq!(companies[0].fox_name("sora"), "sora");
         assert_eq!(companies[0].profiles[0].id, "sora");
+    }
+}
+
+#[cfg(test)]
+mod rederive_tests {
+    use super::*;
+
+    fn run(status: Option<TaskStatus>, session_status: &str, last: u64, state: TaskState) -> RunView {
+        let session = usage::Session {
+            id: "2026-12-10-090000-0e".into(),
+            agent: "claude".into(),
+            started: last,
+            last,
+            status: Some(session_status.into()),
+            file: PathBuf::from("/nowhere/sessions/2026-12-10-090000-0e.jsonl"),
+            ..usage::Session::default()
+        };
+        RunView {
+            file: session.file.clone(),
+            worktree: None,
+            fox: None,
+            project: "app".into(),
+            task: None,
+            task_key: None,
+            agent: "claude".into(),
+            started: last,
+            last,
+            needs_you: state.face(last).needs_you,
+            state,
+            reachable: true,
+            detail: None,
+            usd: 0.0,
+            status,
+            session,
+            open_jobs: Vec::new(),
+        }
+    }
+
+    /// Nothing on disk changes; only the clock moves on.
+    #[test]
+    fn time_alone_moves_a_quiet_run_on() {
+        let now = loomfox_core::time::now_secs();
+        let mut company = CompanyView::default();
+        company.home.runs = vec![
+            // Said "working" two hours ago and nothing since: no longer Working.
+            run(Some(TaskStatus::Doing), "working", now - 2 * 3600, TaskState::Working { detail: None }),
+            // A session of no task that asked two days ago: no longer listed.
+            run(None, "needs_you", now - 2 * 86_400, TaskState::NeedsYou { question: String::new(), since: now - 2 * 86_400 }),
+        ];
+        let mut companies = vec![company];
+        assert!(rederive(&mut companies));
+        let runs = &companies[0].home.runs;
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(runs[0].state, TaskState::Unverified { .. }), "{:?}", runs[0].state);
+        assert!(runs[0].running(now));
+        // Again with nothing new: nothing changes.
+        assert!(!rederive(&mut companies));
     }
 }
