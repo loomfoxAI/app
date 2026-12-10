@@ -175,9 +175,10 @@ impl Shell {
                 let (doing, review, todo) =
                     (count(TaskStatus::Doing), count(TaskStatus::Review), count(TaskStatus::Todo));
                 // The row it is busiest in: the most urgent status, then the latest task.
+                // A task whose agent needs you counts without a tab: it stopped, or its program is gone.
                 let lead = rows
                     .iter()
-                    .filter(|row| self.has_tabs(row))
+                    .filter(|row| self.has_tabs(row) || self.task_run(&row.path).is_some_and(|run| run.needs_you))
                     .map(|row| (*row, self.worktree_status(&row.path, cx)))
                     .min_by(|(a, a_status), (b, b_status)| {
                         let updated = |row: &WorktreeRow| row.task.as_ref().map(|task| task.updated.clone());

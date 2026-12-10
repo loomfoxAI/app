@@ -387,6 +387,25 @@ impl Shell {
                 let old = change.previous.clone().filter(|_| change.changed()).map(line);
                 changes::crossfade(&key, change.generation, old, line(sub))
             })
+            // Where its task stands, when no tab can say: stopped without reporting, interrupted,
+            // failed, no update in a while, monitoring, or after a restart.
+            .children(self.task_run(&path).and_then(|run| {
+                use loomfox_core::task_state::Kind;
+                let face = run.state.face(loomfox_core::time::now_secs());
+                matches!(run.state.kind(), Kind::StoppedNoReport | Kind::Interrupted | Kind::Failed | Kind::Unverified | Kind::Monitoring)
+                    .then(|| {
+                        wide(
+                            format!("card-state-{project}-{k}"),
+                            div()
+                                .w_full()
+                                .pl(px(19.0))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(crate::shell::tone_color(face.tone, theme))
+                                .child(face.label),
+                        )
+                    })
+            }))
             // Named for its state too ("card-open-…", "card-shut-…"), for the checks.
             .child(wide(format!("card-fold-{project}-{k}"), wide(format!("card-{}-{project}-{k}", if open { "open" } else { "shut" }), fold)))
             .children(body)

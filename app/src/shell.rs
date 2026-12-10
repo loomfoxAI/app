@@ -1075,9 +1075,28 @@ impl Shell {
         }
     }
 
+    /// A worktree's status: its tabs' most urgent, and its task's state where that is more
+    /// urgent (a turn that ended without a report, a program gone mid-work: no tab says so).
     fn worktree_status(&self, path: &Path, cx: &App) -> SessionStatus {
         let statuses = self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs().filter_map(|tab| tab.status(cx)));
-        SessionStatus::most_urgent(statuses)
+        let task = self.task_run(path).and_then(|run| {
+            let face = run.state.face(loomfox_core::time::now_secs());
+            match (&run.state, face.needs_you) {
+                (loomfox_core::task_state::TaskState::Failed { .. }, _) => Some(SessionStatus::Failed),
+                (_, true) => Some(SessionStatus::NeedsYou),
+                _ => None,
+            }
+        });
+        SessionStatus::most_urgent(statuses.chain(task))
+    }
+
+    /// The session that speaks for the task whose folder is `path`, with where it stands.
+    pub(in crate::shell) fn task_run(&self, path: &Path) -> Option<&crate::data::RunView> {
+        let company = self.current_company()?;
+        let row = company.rows.iter().find(|row| row.path == path)?;
+        let task = row.task.as_ref()?;
+        let project = &company.projects.get(row.project)?.id;
+        company.home.runs.iter().find(|run| &run.project == project && run.task_key.as_deref() == Some(task.key.as_str()))
     }
 
     /// The agent shown in a worktree's sidebar line: its first agent tab's, else the shell.
@@ -1711,6 +1730,18 @@ fn profile_target(
 }
 
 /// A session's color: amber working, emerald done, orange needs you, red failed, dim idle.
+/// The colour of a task state's tone ([`loomfox_core::task_state::Tone`]).
+pub(in crate::shell) fn tone_color(tone: loomfox_core::task_state::Tone, theme: &crate::tokens::theme::Theme) -> Hsla {
+    use loomfox_core::task_state::Tone;
+    match tone {
+        Tone::Live => brand::working(),
+        Tone::Attention => brand::fox_orange(),
+        Tone::Failed => brand::failed(),
+        Tone::Quiet => theme.muted_foreground,
+        Tone::Finished => brand::ready(),
+    }
+}
+
 fn status_color(status: SessionStatus) -> Hsla {
     match status {
         SessionStatus::NeedsYou => brand::fox_orange(),
