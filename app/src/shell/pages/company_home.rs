@@ -105,7 +105,7 @@ impl Shell {
 
         let mut needs = self.all_needs(company, now, cx);
         needs.retain(|need| !matches!(need, Need::Approval(item) if proposed.iter().any(|(own, _)| own.n == item.n)));
-        let working = count(WorkerState::Working) + count(WorkerState::NeedsYou);
+        let working = count(WorkerState::Working) + count(WorkerState::Browsing) + count(WorkerState::NeedsYou);
         let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();
         if has_work {
             let alerts = self.budget_alerts(&states, theme, cx);
@@ -586,7 +586,7 @@ impl Shell {
                             div()
                                 .font_family(self.mono.clone())
                                 .text_size(px(12.0))
-                                .text_color(if matches!(state, WorkerState::Working | WorkerState::NeedsYou | WorkerState::Idle) {
+                                .text_color(if matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou | WorkerState::Idle) {
                                     brand::apricot()
                                 } else {
                                     theme.muted_foreground

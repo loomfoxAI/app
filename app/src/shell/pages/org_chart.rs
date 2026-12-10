@@ -381,7 +381,7 @@ impl Shell {
                 WorkerState::Pending => (None, "Waiting for you".to_string(), brand::fox_orange()),
                 WorkerState::NoManager => (None, "No manager · can't take tasks".to_string(), brand::apricot()),
                 _ => {
-                    let color = if matches!(state, WorkerState::Working | WorkerState::NeedsYou) {
+                    let color = if matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou) {
                         brand::fox_orange()
                     } else {
                         brand::apricot()
@@ -389,7 +389,7 @@ impl Shell {
                     (fox.role.as_deref().filter(|role| !role.is_empty()).map(crate::shell::organisms::workflow_chat::role_label), state.label().to_string(), color)
                 },
             };
-            let working = matches!(state, WorkerState::Working | WorkerState::NeedsYou);
+            let working = matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou);
             let dim = matches!(state, WorkerState::Paused | WorkerState::OverBudget);
             let border = match state {
                 WorkerState::Pending | WorkerState::NoManager => waiting_color(),
@@ -712,7 +712,7 @@ impl Shell {
         let working = company
             .profiles
             .iter()
-            .filter(|fox| matches!(worker_state(fox, &company.home), WorkerState::Working | WorkerState::NeedsYou))
+            .filter(|fox| matches!(worker_state(fox, &company.home), WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou))
             .count();
         let waiting = company.profiles.iter().filter(|fox| fox.pending).count();
         let summary = crate::shell::templates::companies::counts(&[

@@ -583,6 +583,7 @@ impl Shell {
             self.ensure_tabs(cx);
         }
         self.enforce_budgets(cx);
+        self.sync_browser_asks(cx);
         // The page you are on in Companies is read as things arrive; counting begins on the
         // first load.
         let page = (self.mode == COMPANIES_MODE).then(|| self.co.page.clone());

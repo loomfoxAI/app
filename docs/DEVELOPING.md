@@ -783,13 +783,10 @@ address and title).
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
-  rules, with browser approvals and the step log. Approvals are answered from the Approvals page
-  or `loomfox approval`; the approval strip on the Browser tab, a browsing status on the bot and
-  the task's Steps panel aren't built yet. Sign-ins per site and saved passwords (Keychain) aren't
-  built: bots can't fill password fields, so the user signs in in the bot's tab. Page reading
-  covers the main frame only (not iframes or shadow DOM). The socket and the approval files are
-  this user's, so like approvals they guard against mistakes, not against a bot set on getting
-  past them.
+  rules. Sign-ins per site and saved passwords (Keychain) aren't built: bots can't fill
+  password fields, so the user signs in in the bot's tab. Page reading covers the main frame only
+  (not iframes or shadow DOM). The socket and the approval files are this user's, so like
+  approvals they guard against mistakes, not against a bot set on getting past them.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Later
@@ -883,6 +880,15 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   with the rules' leave), so a link or redirect can't take it past its rules; a blocked page is
   named in the step's message. The user can still drive the tab: an address typed in its bar
   opens even where the bot's rules wouldn't let it.
+- **Browser approvals in the app.** A waiting browser approval shows in Needs you (Home and
+  Inbox) as a card with Deny, Take over and Allow once; its Approval page shows the step and the
+  page with the same three buttons. The bot's Browser tab has a strip above the page: whose
+  browser it is, or its first waiting step with the same buttons. Allow once approves, and Deny
+  declines. Take over declines with a note and opens the bot's tab in Code on that page, so the
+  user can take the step themselves. A bot with a waiting browser approval shows as "needs you",
+  and one that took a step in the last two minutes as "browsing" (`HomeView::browsing`, from
+  `browser::last_steps`). A task page's Steps tab lists every bot's steps for that task, newest
+  first, from `browser::task_steps`.
 - **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
   needed.
 - **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through

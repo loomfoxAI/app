@@ -783,6 +783,81 @@ impl Shell {
                         )
                         .into_any_element()
                 },
+                Need::Approval(item) if item.kind == Kind::Browser && item.browser.is_some() => {
+                    let step = item.browser.as_ref().expect("checked above");
+                    let n = item.n;
+                    let who = name_of(&step.fox);
+                    let tag = div()
+                        .flex_none()
+                        .px_2()
+                        .py(px(1.0))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .text_color(theme.muted_foreground)
+                        .child("Browser");
+                    let about: Vec<String> =
+                        [step.detail.clone(), step.url.clone()].into_iter().filter(|part| !part.is_empty()).collect();
+                    let deny = Button::new(("home-browser-deny", ix), "Deny")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Declined, None, cx)));
+                    let take = Button::new(("home-browser-take", ix), "Take over")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .on_click(cx.listener(move |this, _, window, cx| this.take_over_browser(n, window, cx)));
+                    let allow = crate::shell::pages::onboarding::chalk_button(
+                        ("home-browser-allow", ix),
+                        "Allow once",
+                        cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx)),
+                    );
+                    div()
+                        .id(("home-browser", ix))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)))
+                        .child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap_3()
+                                .child(face_of(&step.fox, 32.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(tag)
+                                                .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(format!("{who} asks: {}", item.title))),
+                                        )
+                                        .child(div().text_size(px(13.0)).text_color(theme.muted_foreground).truncate().child(about.join(" · "))),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(probed(format!("home-browser-deny-{ix}"), deny))
+                                .child(probed(format!("home-browser-take-{ix}"), take))
+                                .child(probed(format!("home-browser-allow-{ix}"), allow)),
+                        )
+                        .into_any_element()
+                },
                 Need::Question(run) => {
                     let who = run.fox.as_deref().map(name_of).unwrap_or_else(|| run.agent.clone());
                     let ask = run.detail.clone().unwrap_or_else(|| "is waiting for your answer".into());

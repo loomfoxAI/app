@@ -453,6 +453,9 @@ pub struct Step {
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
+    /// The project the task is in (task keys repeat across projects).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub outcome: Outcome,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<u32>,
@@ -480,6 +483,37 @@ pub fn steps(company: &Path, id: &str, task: Option<&str>) -> Vec<Step> {
         .filter_map(|line| serde_json::from_str::<Step>(line).ok())
         .filter(|step| task.is_none_or(|task| step.task.as_deref() == Some(task)))
         .collect()
+}
+
+/// Every worker's browser steps for `task` (its key) in `project`, oldest first: (worker id, step).
+pub fn task_steps(company: &Path, project: &str, task: &str) -> Vec<(String, Step)> {
+    let mut all: Vec<(String, Step)> = worker_ids(company)
+        .into_iter()
+        .flat_map(|id| {
+            steps(company, &id, Some(task))
+                .into_iter()
+                .filter(|step| step.project.as_deref() == Some(project))
+                .map(move |step| (id.clone(), step))
+        })
+        .collect();
+    all.sort_by(|a, b| a.1.ts.cmp(&b.1.ts));
+    all
+}
+
+/// When each worker last took a browser step, in seconds since the epoch.
+pub fn last_steps(company: &Path) -> std::collections::HashMap<String, u64> {
+    worker_ids(company)
+        .into_iter()
+        .filter_map(|id| {
+            let last = steps(company, &id, None).iter().filter_map(|step| crate::time::parse_rfc3339(&step.ts)).max()?;
+            Some((id, last))
+        })
+        .collect()
+}
+
+fn worker_ids(company: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(company.join("foxes")) else { return Vec::new() };
+    entries.flatten().filter_map(|entry| entry.file_name().to_str().map(String::from)).collect()
 }
 
 fn fox_toml(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
@@ -905,6 +939,7 @@ mod tests {
             url: "https://example.com/".into(),
             detail: String::new(),
             task: Some(task.into()),
+            project: None,
             outcome,
             approval: None,
             note: String::new(),
@@ -969,5 +1004,39 @@ mod tests {
         // When reading itself asks, no page goes anywhere on its own.
         set_action(&co, "rae", "read", Policy::Ask).unwrap();
         assert!(!may_go(&co, "rae", task, "https://shop.example.com/kilns"));
+    }
+
+    #[test]
+    fn a_tasks_steps_come_from_every_worker_in_order() {
+        let (_dir, co) = company();
+        create_fox(&co, &NewFox { name: "ivo".into(), role: "researcher".into(), ..NewFox::default() }).unwrap();
+        let step = |ts: &str, task: &str, url: &str| Step {
+            ts: ts.into(),
+            step: "open".into(),
+            action: "read".into(),
+            url: url.into(),
+            detail: String::new(),
+            task: Some(task.into()),
+            project: Some("kiln".into()),
+            outcome: Outcome::Done,
+            approval: None,
+            note: String::new(),
+        };
+        log_step(&co, "rae", &step("2026-01-02T10:00:00Z", "3-quote", "https://a.example/")).unwrap();
+        log_step(&co, "ivo", &step("2026-01-02T09:00:00Z", "3-quote", "https://b.example/")).unwrap();
+        log_step(&co, "ivo", &step("2026-01-02T11:00:00Z", "4-other", "https://c.example/")).unwrap();
+        let elsewhere = Step { project: Some("shop".into()), ..step("2026-01-02T08:00:00Z", "3-quote", "https://d.example/") };
+        log_step(&co, "rae", &elsewhere).unwrap();
+        let unplaced = Step { project: None, ..step("2026-01-02T07:00:00Z", "3-quote", "https://e.example/") };
+        log_step(&co, "rae", &unplaced).unwrap();
+        let mine: Vec<(String, String)> =
+            task_steps(&co, "kiln", "3-quote").into_iter().map(|(fox, step)| (fox, step.url)).collect();
+        assert_eq!(
+            mine,
+            [("ivo".to_string(), "https://b.example/".to_string()), ("rae".to_string(), "https://a.example/".to_string())]
+        );
+        let last = last_steps(&co);
+        assert_eq!(last.get("ivo"), crate::time::parse_rfc3339("2026-01-02T11:00:00Z").as_ref());
+        assert_eq!(last.get("rae"), crate::time::parse_rfc3339("2026-01-02T10:00:00Z").as_ref());
     }
 }

@@ -141,6 +141,8 @@ pub struct HomeView {
     pub chats: Vec<ChatLine>,
     /// Runs whose memory changes clash with another's, waiting for you to settle.
     pub conflicts: Vec<loomfox_core::dispatch::Run>,
+    /// When each bot last took a browser step, in seconds.
+    pub browsing: HashMap<String, u64>,
 }
 
 /// A line from a task's chat (`tasks/{stem}.chat.jsonl`), for the Inbox's Messages.
@@ -678,6 +680,7 @@ fn home(company: &std::path::Path, rows: &[WorktreeRow], titles: &HashMap<(Strin
         },
         chats: chat_lines(company),
         conflicts: loomfox_core::Company::open(company).map(|view| loomfox_core::dispatch::conflicts(&view)).unwrap_or_default(),
+        browsing: loomfox_core::browser::last_steps(company),
     }
 }
 
