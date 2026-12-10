@@ -694,7 +694,12 @@ pub fn ask_password(company: &Path, request: &Request) -> Result<Gate, String> {
     let now = time::now_secs();
     let since = now.saturating_sub(GRANT_SECS);
     let mine = browser_approvals(company, &request.fox, request.task.as_deref(), &host);
-    let mine: Vec<_> = mine.into_iter().filter(|(_, step)| step.action == request.action).collect();
+    let detail: String = request.detail.chars().filter(|c| !c.is_control()).take(200).collect();
+    // A password approval is for one account: its detail names the username.
+    let mine: Vec<_> = mine
+        .into_iter()
+        .filter(|(_, step)| step.action == request.action && (request.action == "signin" || step.detail == detail))
+        .collect();
     if let Some((item, _)) = mine.iter().find(|(item, step)| item.status == Status::Approved && !step.used) {
         approval::mark_used(item)?;
         return Ok(Gate::Go { approval: Some(item.n) });
@@ -737,7 +742,7 @@ pub fn ask_password(company: &Path, request: &Request) -> Result<Gate, String> {
                 action: request.action.clone(),
                 host: host.clone(),
                 url: request.url.chars().filter(|c| !c.is_control()).take(2000).collect(),
-                detail: request.detail.chars().filter(|c| !c.is_control()).take(200).collect(),
+                detail,
                 used: false,
             }),
             ..NewApproval::default()
@@ -1242,7 +1247,12 @@ mod tests {
         approval::decide(&co, &next, Status::Declined, None, None).unwrap();
         assert!(matches!(ask_password(&co, &request).unwrap(), Gate::Refused(_)));
         // A fill approval is a different question from a sign-in one.
-        let fill = Request { action: "password".into(), ..request };
-        assert!(matches!(ask_password(&co, &fill).unwrap(), Gate::Waiting(_)));
+        let fill = Request { action: "password".into(), detail: "Fill the saved sign-in for ren".into(), ..request };
+        let Gate::Waiting(ren) = ask_password(&co, &fill).unwrap() else { panic!("asks before a fill") };
+        approval::decide(&co, &ren, Status::Approved, None, None).unwrap();
+        // Approving ren's password doesn't fill another account's.
+        let other = Request { detail: "Fill the saved sign-in for ivo".into(), ..fill.clone() };
+        assert!(matches!(ask_password(&co, &other).unwrap(), Gate::Waiting(item) if item.n != ren.n));
+        assert_eq!(ask_password(&co, &fill).unwrap(), Gate::Go { approval: Some(ren.n) });
     }
 }
