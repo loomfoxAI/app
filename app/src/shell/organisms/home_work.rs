@@ -642,7 +642,7 @@ impl Shell {
         let tiles = [
             tile(
                 0,
-                "Workers".into(),
+                "Agents".into(),
                 big(format!("{active} active")).into_any_element(),
                 small(line(&[(running, "running"), (paused, "paused")], 1)).into_any_element(),
                 Some(Page::Org),
