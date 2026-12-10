@@ -11,6 +11,7 @@ pub(super) mod globe_settings;
 pub(super) mod new_globe;
 pub(super) mod onboarding;
 pub(super) mod org_chart;
+pub(super) mod project_page;
 pub(super) mod settings_page;
 pub(super) mod task_page;
 pub(super) mod workflows;

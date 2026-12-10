@@ -16,7 +16,7 @@ use crate::shell::templates::companies::{
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
-use crate::shell::{CODE_MODE, Shell};
+use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::data::{CompanyView, FoxView};
 use crate::tokens::theme::Theme;
@@ -465,7 +465,6 @@ impl Shell {
         let now = loomfox_core::time::now_secs();
         let state = worker_state(fox, &company.home);
         let spent = company.home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0);
-        let open_id = fox.id.clone();
         let header = div()
             .flex()
             .items_center()
@@ -485,17 +484,7 @@ impl Shell {
                         manager_name(company, fox)
                     )))
                     .child(status_label(state, theme)),
-            )
-            .child(probed(
-                "worker-open-code",
-                Button::new("worker-open-code", "Open its tasks").variant(ButtonVariant::Outline).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.mode = CODE_MODE;
-                        this.select_worker(open_id.clone(), window, cx);
-                        cx.notify();
-                    }),
-                ),
-            ));
+            );
         let tabs = Tabs::new("worker-tabs", self.co.worker_tab).tab("Overview").tab("Budget").on_select(cx.listener(
             |this, ix: &usize, _, cx| {
                 this.co.worker_tab = *ix;

@@ -605,6 +605,12 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens New fox, and `LOOMFOX_SCREENSHOT_REPORTS=1` also opens its
   Reports to menu. Any other value creates a fox of that name through the dialog, with role
   "tester", the first skill ticked and "Add to {project}" on.
+- `LOOMFOX_SCREENSHOT_HIRE=1` opens Settings › Hire a worker filled in (name, role, both
+  documents, three skills, three connectors and a budget).
+- `LOOMFOX_SCREENSHOT_NEW_TASK_FOR=<fox id>` opens New task for that worker, as its menu does
+  (only Project and the task are asked). `LOOMFOX_SCREENSHOT_WORKER=<fox id>` opens its settings.
+- `LOOMFOX_SCREENSHOT_SCROLL=<points>` scrolls the Settings page down that far, and
+  `LOOMFOX_SCREENSHOT_SIZE=1440x1010` sets the window's size (the screen caps its height).
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
   prints the tab list.
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
@@ -612,6 +618,8 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
+- `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
+  `spend`, `task:<id>`, or `project:<n>` (the nth shown project's page).
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.

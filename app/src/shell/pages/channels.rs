@@ -435,6 +435,40 @@ impl Shell {
         )
     }
 
+    /// The "+ New channel" row under the channels.
+    pub(in crate::shell) fn new_channel_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        probed(
+            "co-channel-new-row",
+            div()
+                .id("co-channel-new-row")
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
+                .child("+ New channel")
+                .on_click(cx.listener(|this, _, _, cx| this.open_new_channel(cx))),
+        )
+    }
+
+    /// The "+" by the Projects heading, which opens the add-project menu.
+    pub(in crate::shell) fn add_project_button(&self, theme: &Theme) -> AnyElement {
+        probed(
+            "co-project-add",
+            div()
+                .id("co-project-add")
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
+                .child("+"),
+        )
+    }
+
     fn open_new_channel(&mut self, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let members = company.profiles.iter().filter(|fox| !fox.pending).map(|fox| fox.id.clone()).collect();

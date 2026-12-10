@@ -1188,6 +1188,88 @@ impl Shell {
         }
     }
 
+    /// Opens Hire a worker filled in as a person would: a name, role, both documents, three
+    /// skills, the company's three connectors (one read only) and a budget.
+    pub fn show_hire_filled(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_fox(window, cx);
+        let text = [
+            (&self.new_fox.name, "Wren"),
+            (&self.new_fox.role, "backend engineer"),
+            (&self.new_fox.memory, "We deploy on Tuesdays and Thursdays only."),
+            (&self.hire.brief, "A backend engineer for our API, careful with migrations"),
+            (&self.hire.instructions, "Owns the server code: APIs, data and jobs.\n\n- Write a test before the fix.\n- Run the tests before handing work back."),
+            (&self.hire.soul, "Calm and exact. Explains a change in two sentences, then shows the diff."),
+            (&self.hire.monthly, "200"),
+            (&self.hire.per_task, "15"),
+        ];
+        for (input, value) in text {
+            input.update(cx, |input, cx| input.set_text(value, window, cx));
+        }
+        self.new_fox.agent = Some("claude".into());
+        self.hire.library = ["tdd", "code-review", "diagnosing-bugs"].into_iter().map(String::from).collect();
+        self.hire.connectors = ["gh", "linear", "slack"].into_iter().map(String::from).collect();
+        self.hire.read_only = vec!["slack".into()];
+        cx.notify();
+    }
+
+    /// Opens New task for the worker `fox` in the first code project, as its menu's "New task
+    /// for {name}" does.
+    pub fn show_new_task_for(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.current_company().and_then(|company| company.code_projects().next().map(|(ix, _)| ix));
+        if let Some(project) = project {
+            self.open_new_task(project, window, cx);
+            self.assign_new_worktree(Some(fox.to_string()), cx);
+        }
+    }
+
+    /// Opens Settings for the worker `fox` (an id), as its menu's "Manage worker" does.
+    pub fn show_worker_settings(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_worker_settings(fox.to_string(), window, cx);
+    }
+
+    /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
+    /// `workflows`, `workflow`, `spend`, `skills`, `task:{short id}`, `channel:{name}`, `notes`,
+    /// `direct:{worker id}` or `project:{n}` (the nth project, 0 first).
+    pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use templates::companies::Page;
+        self.set_mode(COMPANIES_MODE, window, cx);
+        let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
+        match kind {
+            "task" => self.open_task_id(arg, window, cx),
+            "project" => {
+                let id = self.current_company().and_then(|company| {
+                    company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())
+                });
+                if let Some(id) = id {
+                    self.open_project_page(&id, cx);
+                }
+            },
+            _ => {
+                let page = match kind {
+                    "inbox" => Page::Inbox,
+                    "workers" => Page::Workers,
+                    "worker" => Page::Worker(arg.to_string()),
+                    "org" => Page::Org,
+                    "workflows" => Page::Workflows,
+                    "workflow" => Page::Workflow,
+                    "spend" => Page::Spend,
+                    "skills" => Page::Skills,
+                    "channel" => Page::Channel(arg.to_string()),
+                    "notes" => Page::Notes,
+                    "direct" => Page::Direct(arg.to_string()),
+                    _ => Page::Home,
+                };
+                self.go(page, cx);
+            },
+        }
+    }
+
+    /// Scrolls the Settings page `y` points down, to see a long page in parts.
+    pub fn scroll_settings(&mut self, y: f32, cx: &mut Context<Self>) {
+        self.ws.scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(-y)));
+        cx.notify();
+    }
+
     /// Adds `fox` to the selected project, as "+ Add fox to project" does.
     /// Opens New task for the selected row's project (else the first code project).
     pub fn show_new_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1517,10 +1599,12 @@ impl Render for Shell {
                 },
             };
             div().flex_1().min_h_0().flex().child(self.rail(&theme, cx)).child(body).into_any_element()
+        } else if self.agent_settings.open {
+            // Settings opens over whichever mode you are in and closes back to it; only the top
+            // bar (and the menu's own mode items) change the mode.
+            self.settings_page(&theme, cx)
         } else if self.mode == COMPANIES_MODE {
             self.companies_mode(&theme, window, cx)
-        } else if self.agent_settings.open {
-            self.settings_page(&theme, cx)
         } else {
             div()
                 .flex_1()

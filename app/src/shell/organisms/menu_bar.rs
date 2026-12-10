@@ -476,7 +476,14 @@ impl Shell {
         }))
     }
 
-    fn set_mode(&mut self, mode: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// The top bar's Companies / Code / Market, and the View menu's items: the only way the
+    /// mode changes by choice. Settings is closed (it shows over any mode, so it would stay).
+    pub(in crate::shell) fn set_mode(&mut self, mode: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_settings.open && mode != self.mode {
+            // Leaving through the top bar, not back to where Settings was opened from.
+            self.hire.back = None;
+            self.close_settings(cx);
+        }
         self.mode = mode;
         if mode == CODE_MODE {
             self.focus_active(window, cx);

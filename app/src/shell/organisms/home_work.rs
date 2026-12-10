@@ -11,7 +11,7 @@ use loomfox_core::task::TaskStatus;
 
 use crate::shell::templates::companies::{Need, NeedAction, Page, WorkerState, dollars, limit_usd, month_name, probed_wide, quiet};
 use crate::shell::pages::onboarding::probed;
-use crate::shell::{CODE_MODE, Shell};
+use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::data::{CompanyView, FoxView, RunView, TaskRow, WorktreeRow};
 use crate::tokens::theme::Theme;
@@ -69,6 +69,13 @@ impl Flow {
             other => other.color(),
         }
     }
+}
+
+/// The page of the company's only visible project, if it has just one.
+fn sole_project_page(company: &CompanyView) -> Option<Page> {
+    let mut visible = company.projects.iter().filter(|project| !project.hidden);
+    let only = visible.next()?;
+    visible.next().is_none().then(|| Page::Project(only.id.clone()))
 }
 
 /// A task as Home shows it.
@@ -379,7 +386,6 @@ impl Shell {
                     n => format!("{n} sessions from before tasks"),
                 };
                 let who = fox.as_deref().map(name_of);
-                let path = paths[0].clone();
                 probed_wide(
                     format!("home-legacy-{ix}"),
                     div()
@@ -392,16 +398,10 @@ impl Shell {
                         .py(px(11.0))
                         .border_t_1()
                         .border_color(theme.border)
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme.accent))
                         .text_color(theme.muted_foreground)
                         .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).child("—"))
-                        .child(div().flex_1().min_w_0().truncate().child(join(&[Some(words), who])))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.mode = CODE_MODE;
-                            this.select_worktree(Some(path.clone()), window, cx);
-                            cx.notify();
-                        })),
+                        // They have no task page: their folder is in Code.
+                        .child(div().flex_1().min_w_0().truncate().child(join(&[Some(words), who, Some("in Code".into())]))),
                 )
             })
             .collect();
@@ -506,20 +506,21 @@ impl Shell {
                 (key, probed_wide(format!("home-taskrow-{ix}"), row))
             })
             .collect();
-        let all = probed(
-            "home-all-tasks",
-            div()
-                .id("home-all-tasks")
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .cursor_pointer()
-                .hover(|this| this.text_color(theme.foreground))
-                .child("All tasks →")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.mode = CODE_MODE;
-                    cx.notify();
-                })),
-        );
+        // Tasks live in projects: with one project the link opens it; with several, the
+        // sidebar's Projects list is the way in.
+        let all = sole_project_page(company).map(|page| {
+            probed(
+                "home-all-tasks",
+                div()
+                    .id("home-all-tasks")
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(theme.foreground))
+                    .child("All tasks →")
+                    .on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx))),
+            )
+        });
         div()
             .rounded(px(12.0))
             .border_1()
@@ -533,7 +534,7 @@ impl Shell {
                     .px_4()
                     .py_3()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Tasks"))
-                    .child(all),
+                    .children(all),
             )
             .child(div().flex().flex_col().gap_2().px_4().pb_3().child(bar).child(legend))
             // A task whose status changes moves to its new place; new ones come in.
@@ -609,18 +610,14 @@ impl Shell {
                     .border_1()
                     .border_color(theme.border)
                     .bg(brand::panel_raised())
-                    .cursor_pointer()
-                    .hover(|this| this.border_color(theme.ring))
                     .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(label))
                     .child(value)
                     .child(under)
-                    .on_click(cx.listener(move |this, _, _, cx| match target.clone() {
-                        Some(page) => this.go(page, cx),
-                        None => {
-                            this.mode = CODE_MODE;
-                            cx.notify();
-                        },
-                    })),
+                    .when_some(target, |this, page| {
+                        this.cursor_pointer()
+                            .hover(|this| this.border_color(theme.ring))
+                            .on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx)))
+                    }),
             )
         };
         let big = |text: String| div().text_size(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(text);
@@ -655,7 +652,7 @@ impl Shell {
                 "Tasks".into(),
                 big(format!("{open} open")).into_any_element(),
                 small(line(&[(doing, "doing"), (blocked, "blocked")], 1)).into_any_element(),
-                None,
+                sole_project_page(company),
             ),
             tile(
                 2,

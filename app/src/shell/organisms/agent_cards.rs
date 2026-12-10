@@ -18,7 +18,7 @@ use loomfox_core::task::TaskStatus;
 use crate::shell::Shell;
 use crate::shell::atoms::changes;
 use crate::ui::motion;
-use crate::shell::templates::companies::{Need, NeedAction, NeedParts};
+use crate::shell::templates::companies::{Need, NeedParts};
 use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::templates::companies::probed_wide as wide;
 use crate::shell::pages::onboarding::probed;
@@ -722,13 +722,8 @@ impl Shell {
                 None => format!("{who} → you"),
             };
             let button = Button::new(("msg-act", ix), action).variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    // Settling a memory is a worker's page, in Companies.
-                    if matches!(act, NeedAction::Settle(_)) {
-                        this.mode = crate::shell::COMPANIES_MODE;
-                    }
-                    this.need_action(act.clone(), window, cx);
-                },
+                // Settle opens the worker's settings here (need_action keeps to the mode).
+                move |this, _, window, cx| this.need_action(act.clone(), window, cx),
             ));
             out.push(wide(
                 format!("msg-{ix}"),

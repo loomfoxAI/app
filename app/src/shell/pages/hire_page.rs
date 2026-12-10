@@ -14,11 +14,13 @@ use loomfox_core::skills::{self, LevelSkill};
 use loomfox_core::worker::{self, ASK_BEFORE};
 
 use crate::shell::Shell;
-use crate::shell::pages::onboarding::{chalk_button, probed};
+use crate::shell::pages::onboarding::{chalk_button, pill_button, probed};
 use crate::shell::pages::settings_page::SettingsSection;
-use crate::shell::organisms::worker_settings::{AGENTS, initials_tile, models, row, section, suggested, tag, text_row};
+use crate::shell::organisms::worker_settings::{
+    AGENTS, agent_choice, field, field_row, initials_tile, models, pill_chip, row, section, select_trigger, suggested, tag, text_row,
+};
 use crate::tokens::brand;
-use crate::tokens::icons::{CHEVRON_DOWN, SPARKLES, icon};
+use crate::tokens::icons::{SPARKLES, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
@@ -26,6 +28,9 @@ use crate::ui::input::TextInput;
 use crate::ui::popover::Side;
 use crate::ui::switch::Switch;
 use crate::ui::textarea::Textarea;
+
+/// The width of the Hire page's column, footer included.
+pub(in crate::shell) const HIRE_COLUMN: f32 = 720.0;
 
 /// How long a draft may take.
 pub(in crate::shell) const DRAFT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -175,7 +180,6 @@ impl Shell {
         if !self.agent_settings.open {
             self.hire.back = Some(self.mode);
         }
-        self.go_code(cx);
         self.open_settings_section(SettingsSection::Hire, window, cx);
         self.new_fox.open = true;
         let handle = gpui::Focusable::focus_handle(self.hire.brief.read(cx), cx);
@@ -425,8 +429,8 @@ impl Shell {
         let describe = div()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
+            .gap_4()
+            .p_5()
             .rounded(px(12.0))
             .border_1()
             .border_color(gpui::rgb(0x5a4630))
@@ -441,35 +445,19 @@ impl Shell {
                     .child(div().text_xs().text_color(theme.muted_foreground).child("AI fills in everything below")),
             )
             .child(div().h(px(72.0)).child(probed("hire-brief", self.hire.brief.clone())))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child("Try:"))
-                    .children(TRIES.iter().enumerate().map(|(ix, text)| {
-                        probed(
-                            format!("hire-try-{ix}"),
-                            div()
-                                .id(("hire-try", ix))
-                                .px_2()
-                                .h(px(24.0))
-                                .flex()
-                                .items_center()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_xs()
-                                .cursor_pointer()
-                                .hover(|style| style.bg(brand::panel_raised()))
-                                .child(*text)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.hire.brief.update(cx, |input, cx| input.set_text(*text, window, cx));
-                                })),
-                        )
-                    })),
-            )
+            .child(field(
+                "Try:",
+                None,
+                div().flex().flex_wrap().gap_2().children(TRIES.iter().enumerate().map(|(ix, text)| {
+                    probed(
+                        format!("hire-try-{ix}"),
+                        pill_chip(("hire-try", ix), *text, false, theme).on_click(cx.listener(move |this, _, window, cx| {
+                            this.hire.brief.update(cx, |input, cx| input.set_text(*text, window, cx));
+                        })),
+                    )
+                })),
+                theme,
+            ))
             .child(
                 div()
                     .flex()
@@ -495,30 +483,18 @@ impl Shell {
                     )),
             )
             .children(self.hire.error.clone().map(|error| probed("hire-error", div().text_xs().text_color(theme.destructive).child(error))));
-        let roles = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Or start from a role"))
-            .child(div().flex().flex_wrap().gap_2().children(ROLES.iter().enumerate().map(|(ix, (role, _))| {
+        let roles = field(
+            "Or start from a role",
+            None,
+            div().flex().flex_wrap().gap_2().children(ROLES.iter().enumerate().map(|(ix, (role, _))| {
                 probed(
                     format!("hire-role-{ix}"),
-                    div()
-                        .id(("hire-role", ix))
-                        .px_3()
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(brand::panel_raised()))
-                        .child(*role)
+                    pill_chip(("hire-role", ix), *role, false, theme)
                         .on_click(cx.listener(move |this, _, window, cx| this.hire_start_from(ix, window, cx))),
                 )
-            })));
+            })),
+            theme,
+        );
         // While it generates, each section is a placeholder shaped like it; the filled form
         // then fades in where they were.
         let form: AnyElement = if busy {
@@ -534,14 +510,16 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .gap_6()
+                .gap_8()
                 .children(shapes.iter().enumerate().map(|(ix, bars)| placeholder(&format!("hire-{ix}"), bars, 10.0, cx)))
                 .into_any_element()
         } else {
+            // Sections 32px apart, 12px from a heading to what it heads: a heading belongs to
+            // the section under it.
             div()
                 .flex()
                 .flex_col()
-                .gap_6()
+                .gap_8()
                 .child(self.hire_identity(company, theme, cx))
                 .child(self.hire_agent(theme, cx))
                 .child(self.hire_skills(&mono, theme, cx))
@@ -549,7 +527,7 @@ impl Shell {
                 .child(
                     section("First memory", None, theme)
                         .child(div().text_xs().text_color(theme.muted_foreground).child("Optional. Something it should always remember."))
-                        .child(div().h(px(56.0)).child(probed("hire-memory", self.new_fox.memory.clone()))),
+                        .child(div().h(px(64.0)).child(probed("hire-memory", self.new_fox.memory.clone()))),
                 )
                 .child(self.hire_budget(theme, cx))
                 .into_any_element()
@@ -558,8 +536,8 @@ impl Shell {
         div()
             .flex()
             .flex_col()
-            .gap_6()
-            .pb_4()
+            .gap_8()
+            .pb_8()
             .child(describe)
             .child(roles)
             .child(form)
@@ -567,28 +545,15 @@ impl Shell {
     }
 
     fn hire_identity(&self, company: &crate::data::CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
         let small = |id: &'static str, text: &'static str| {
-            Button::new(id, text).variant(ButtonVariant::Ghost).size(ButtonSize::Sm)
+            Button::new(id, text).variant(ButtonVariant::Ghost).size(ButtonSize::Xs)
         };
         let manager = company.profile(&self.new_fox.reports_to).map(|fox| fox.name.clone()).unwrap_or_else(|| "You".into());
-        let trigger = div()
-            .id("hire-reports")
-            .h(px(32.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .child(div().text_sm().child(manager))
-            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut reports = DropdownMenu::new("hire-reports-menu", self.new_fox.reports_open)
+            .full_width(true)
             .side(Side::Bottom)
             .width(px(200.0))
-            .trigger(probed("hire-reports", trigger))
+            .trigger(probed("hire-reports", select_trigger("hire-reports", manager, theme)))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.new_fox.reports_open = *open;
                 cx.notify();
@@ -603,66 +568,42 @@ impl Shell {
                 cx.notify();
             })));
         }
+        let suggest = probed(
+            "hire-suggest",
+            small("hire-suggest", "Suggest").on_click(cx.listener(|this, _, window, cx| this.hire_suggest_name(window, cx))),
+        );
+        let write = probed(
+            "hire-write",
+            small("hire-write", "Write for me").on_click(cx.listener(|this, _, window, cx| {
+                if this.hire.busy.is_none() {
+                    this.hire_write_instructions(window, cx);
+                }
+            })),
+        );
         section("Identity", None, theme)
             .child(self.portrait_picker(&self.new_fox.portrait, |this| &mut this.new_fox.portrait, theme, cx))
+            // Name, Role and Reports to on one row of three: the grid the Agent and Budget rows
+            // below keep.
             .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div().h(px(24.0)).flex().items_center().justify_between().child(label("Name")).child(probed(
-                                    "hire-suggest",
-                                    small("hire-suggest", "Suggest")
-                                        .on_click(cx.listener(|this, _, window, cx| this.hire_suggest_name(window, cx))),
-                                )),
-                            )
-                            .child(probed("hire-name", self.new_fox.name.clone())),
-                    )
-                    .child(
-                        div().flex_1().flex().flex_col().gap_1().child(div().h(px(24.0)).flex().items_center().child(label("Role"))).child(
-                            probed("hire-role", self.new_fox.role.clone()),
-                        ),
-                    ),
+                field_row(3)
+                    .child(field("Name", Some(suggest.into_any_element()), probed("hire-name", self.new_fox.name.clone()), theme))
+                    .child(field("Role", None, probed("hire-role", self.new_fox.role.clone()), theme))
+                    .child(field("Reports to", None, reports, theme)),
             )
-            .child(div().flex().flex_col().gap_1().child(label("Reports to")).child(div().flex().child(reports)))
             .child(
-                div().flex().gap_3().child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div().h(px(24.0)).flex().items_center().justify_between().child(label("Instructions · written to AGENTS.md")).child(
-                            probed(
-                                "hire-write",
-                                small("hire-write", "Write for me").on_click(cx.listener(|this, _, window, cx| {
-                                    if this.hire.busy.is_none() {
-                                        this.hire_write_instructions(window, cx);
-                                    }
-                                })),
-                            ),
-                        ),
-                    )
-                    .child(div().h(px(96.0)).child(probed("hire-instructions", self.hire.instructions.clone()))),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().h(px(24.0)).flex().items_center().child(label("Soul · written to SOUL.md")))
-                        .child(div().h(px(96.0)).child(probed("hire-soul", self.hire.soul.clone()))),
-                ),
+                field_row(2)
+                    .child(field(
+                        "Instructions · written to AGENTS.md",
+                        Some(write.into_any_element()),
+                        div().h(px(96.0)).child(probed("hire-instructions", self.hire.instructions.clone())),
+                        theme,
+                    ))
+                    .child(field(
+                        "Soul · written to SOUL.md",
+                        None,
+                        div().h(px(96.0)).child(probed("hire-soul", self.hire.soul.clone())),
+                        theme,
+                    )),
             )
             .into_any_element()
     }
@@ -671,49 +612,21 @@ impl Shell {
         let agent = self.new_fox.agent.clone().unwrap_or_else(|| "claude".into());
         let chips = AGENTS.iter().enumerate().map(|(ix, id)| {
             let label = self.agent_label(id);
-            let on = agent == *id;
             probed(
                 format!("hire-agent-{ix}"),
-                div()
-                    .id(("hire-agent", ix))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .h(px(36.0))
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(if on { brand::fox_orange() } else { theme.border })
-                    .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
-                    .cursor_pointer()
-                    .child(crate::shell::atoms::logos::agent_mark(id, &label, 18.0))
-                    .child(div().text_sm().child(label))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.new_fox.agent = Some(id.to_string());
-                        this.hire.model.clear();
-                        cx.notify();
-                    })),
+                agent_choice(("hire-agent", ix), id, &label, agent == *id, theme).on_click(cx.listener(move |this, _, _, cx| {
+                    this.new_fox.agent = Some(id.to_string());
+                    this.hire.model.clear();
+                    cx.notify();
+                })),
             )
         });
         let shown = models(&agent).iter().find(|(id, _)| *id == self.hire.model).map(|(_, label)| label.to_string()).unwrap_or_default();
-        let trigger = div()
-            .id("hire-model")
-            .h(px(32.0))
-            .w(px(140.0))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .child(div().flex_1().text_sm().child(shown))
-            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut menu = DropdownMenu::new("hire-model-menu", self.hire.model_open)
+            .full_width(true)
             .side(Side::Bottom)
             .width(px(200.0))
-            .trigger(probed("hire-model", trigger))
+            .trigger(probed("hire-model", select_trigger("hire-model", shown, theme)))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.hire.model_open = *open;
                 cx.notify();
@@ -732,21 +645,22 @@ impl Shell {
                 cx.notify();
             }))
         };
+        // As tall as the inputs beside it, so the row's controls share one centre line.
+        let runs = div()
+            .h(px(32.0))
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(probed("hire-max-down", stepper("−", "hire-max-down", -1)))
+            .child(div().w(px(20.0)).text_center().text_sm().child(max.to_string()))
+            .child(probed("hire-max-up", stepper("+", "hire-max-up", 1)))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(if max == 1 { "task at once" } else { "tasks at once" }));
         section("Agent", None, theme)
             .child(div().flex().flex_wrap().gap_2().children(chips))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(div().text_sm().child("Model"))
-                    .child(menu)
-                    .child(div().w(px(24.0)))
-                    .child(div().text_sm().child("Runs at most"))
-                    .child(probed("hire-max-down", stepper("−", "hire-max-down", -1)))
-                    .child(div().w(px(20.0)).text_center().text_sm().child(max.to_string()))
-                    .child(probed("hire-max-up", stepper("+", "hire-max-up", 1)))
-                    .child(div().text_sm().child(if max == 1 { "task at once" } else { "tasks at once" })),
+                field_row(3)
+                    .child(field("Model", None, menu, theme))
+                    .child(field("Runs at most", None, runs, theme)),
             )
             .when(agent == "claude", |this| {
                 this.child(user_setup_toggle(
@@ -882,50 +796,27 @@ impl Shell {
             let on = self.hire.ask_before.iter().any(|item| item == key);
             probed(
                 format!("hire-ask-{ix}"),
-                div()
-                    .id(("hire-ask", ix))
-                    .px_3()
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(if on { brand::fox_orange() } else { theme.border })
-                    .when(on, |this| this.bg(gpui::rgb(0x1d1711)))
-                    .text_xs()
-                    .cursor_pointer()
-                    .child(*label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.hire.ask_before.retain(|item| item != key);
-                        if !on {
-                            this.hire.ask_before.push(key.to_string());
-                        }
-                        cx.notify();
-                    })),
+                pill_chip(("hire-ask", ix), *label, on, theme).on_click(cx.listener(move |this, _, _, cx| {
+                    this.hire.ask_before.retain(|item| item != key);
+                    if !on {
+                        this.hire.ask_before.push(key.to_string());
+                    }
+                    cx.notify();
+                })),
             )
         });
-        let field = |label: &'static str, id: &'static str, input: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_xs().text_color(theme.muted_foreground).child(label))
-                .child(div().w(px(120.0)).child(probed(id, input)))
-        };
         section("Budget and approvals", None, theme)
             .child(
-                div()
-                    .flex()
-                    .gap_6()
-                    .child(field("Monthly budget ($)", "hire-monthly", self.hire.monthly.clone().into_any_element()))
-                    .child(field("Per task limit ($)", "hire-per-task", self.hire.per_task.clone().into_any_element())),
+                field_row(3)
+                    .child(field("Monthly budget ($)", None, probed("hire-monthly", self.hire.monthly.clone()), theme))
+                    .child(field("Per task limit ($)", None, probed("hire-per-task", self.hire.per_task.clone()), theme)),
             )
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Ask before"))
-            .child(div().flex().flex_wrap().gap_2().children(chips))
+            .child(field("Ask before", None, div().flex().flex_wrap().gap_2().children(chips), theme))
             .into_any_element()
     }
 
-    /// The sticky footer: what is being hired, Cancel, and Hire {name} ⌘↵.
+    /// The sticky footer: what is being hired, Cancel, and Hire {name} ⌘↵. Its row is the page's
+    /// column, so the summary starts where the form starts and Hire ends where it ends.
     pub(in crate::shell) fn hire_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else { return div().into_any_element() };
         let name = self.new_fox.name.read(cx).text().trim().to_string();
@@ -947,46 +838,65 @@ impl Shell {
         if let Ok(Some(usd)) = dollars(&self.hire.monthly.read(cx).text()) {
             summary.push_str(&format!(" · ${usd} a month"));
         }
-        let label = if self.new_fox.busy { "Hiring…".to_string() } else { format!("Hire {} ⌘↵", if name.is_empty() { "bot" } else { &name }) };
+        let busy = self.new_fox.busy;
+        let label = if busy { "Hiring…".to_string() } else { format!("Hire {}", if name.is_empty() { "bot" } else { &name }) };
         div()
             .flex_none()
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_8()
-            .py_3()
             .border_t_1()
             .border_color(theme.border)
             .bg(brand::panel())
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .w_full()
+                    .max_w(px(HIRE_COLUMN))
+                    .mx_auto()
                     .flex()
-                    .flex_col()
-                    .child(probed(
-                        format!("hire-footer-skills-{skills}"),
-                        div().truncate().text_sm().text_color(theme.muted_foreground).child(summary),
-                    ))
-                    .children(self.new_fox.error.clone().map(|error| {
-                        probed("hire-footer-error", div().text_xs().text_color(theme.destructive).child(error))
-                    })),
+                    .items_center()
+                    .gap_6()
+                    .px_8()
+                    .py_3()
+                    .child(
+                        // Takes only the width the buttons leave (min 0, clipped), so it wraps
+                        // rather than running under them; the budget at its end is part of the check.
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .flex_col()
+                            .child(probed(
+                                format!("hire-footer-skills-{skills}"),
+                                div().w_full().text_sm().text_color(theme.muted_foreground).child(summary),
+                            ))
+                            .children(self.new_fox.error.clone().map(|error| {
+                                probed("hire-footer-error", div().text_xs().text_color(theme.destructive).child(error))
+                            })),
+                    )
+                    .child(
+                        // The buttons never shrink: the summary gives way to them.
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(probed(
+                                "hire-cancel",
+                                Button::new("hire-cancel", "Cancel").variant(ButtonVariant::Ghost).on_click(
+                                    cx.listener(|this, _, _, cx| this.close_settings(cx)),
+                                ),
+                            ))
+                            .child(probed(
+                                "hire-save",
+                                pill_button("hire-save", label, !busy, {
+                                    let this = cx.entity().downgrade();
+                                    move |_, window, cx| {
+                                        let _ = this.update(cx, |this, cx| this.create_new_fox(window, cx));
+                                    }
+                                })
+                                .when(busy, |this| this.opacity(0.6).cursor_default()),
+                            )),
+                    ),
             )
-            .child(probed(
-                "hire-cancel",
-                Button::new("hire-cancel", "Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
-                    cx.listener(|this, _, _, cx| this.close_settings(cx)),
-                ),
-            ))
-            .child(probed(
-                "hire-save",
-                chalk_button("hire-save", label, {
-                    let this = cx.entity().downgrade();
-                    move |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| this.create_new_fox(window, cx));
-                    }
-                }),
-            ))
             .into_any_element()
     }
 }
@@ -1010,7 +920,14 @@ pub(in crate::shell) fn user_setup_toggle(
                 .child(probed(probe, Switch::new(probe, on).on_toggle(toggle)))
                 .child(div().text_sm().child("Use my Claude Code setup")),
         )
-        .child(div().text_xs().text_color(theme.muted_foreground).child("Off: your Claude Code plugins, hooks and MCP servers aren't loaded."))
+        // Under the label, not the switch: the switch's 32px and the 8px gap.
+        .child(
+            div()
+                .pl(px(40.0))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Off: your Claude Code plugins, hooks and MCP servers aren't loaded."),
+        )
         .into_any_element()
 }
 

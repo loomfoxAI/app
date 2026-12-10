@@ -1,0 +1,699 @@
+//! A project's own page in Companies mode: what it is, how its tasks stand, who is on it and
+//! what waits on you. It is where a project in the sidebar leads, so nothing here changes the
+//! mode: a task opens its Task page, a channel its channel, and what only Code can show (a
+//! terminal, a diff) is named in a hint that points at the top bar.
+
+use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use loomfox_core::activity::verb;
+use loomfox_core::fox::GOD;
+
+use crate::data::{CompanyView, ProjectView};
+use crate::shell::atoms::logos::agent_mark;
+use crate::shell::molecules::foxes::fox_badge;
+use crate::shell::organisms::home_work::{Flow, HomeTask, home_tasks};
+use crate::shell::pages::onboarding::{chalk_button, probed};
+use crate::shell::pages::settings_page::SettingsSection;
+use crate::shell::templates::companies::{
+    Need, NeedAction, NeedParts, Page, dollars, elapsed, month_name, page_scroll, plural, quiet, status_label, unread_badge, worker_state,
+};
+use crate::shell::Shell;
+use crate::tokens::brand;
+use crate::tokens::icons::{FOLDER, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::tabs::Tabs;
+
+/// The page's tabs. The Overview shows a bit of each of the others.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum ProjectTab {
+    #[default]
+    Overview,
+    Tasks,
+    Agents,
+    Runs,
+    Spend,
+}
+
+impl ProjectTab {
+    const ALL: [ProjectTab; 5] = [Self::Overview, Self::Tasks, Self::Agents, Self::Runs, Self::Spend];
+
+    fn from_index(ix: usize) -> Self {
+        Self::ALL.get(ix).copied().unwrap_or_default()
+    }
+}
+
+/// Done within this long counts as recent on the Overview.
+const RECENT: u64 = 7 * 24 * 60 * 60;
+
+/// The columns of the tasks table that have a fixed width; Task takes the rest.
+const ID_W: f32 = 52.0;
+const AGENT_W: f32 = 100.0;
+const RUNTIME_W: f32 = 112.0;
+const STATUS_W: f32 = 92.0;
+const SPEND_W: f32 = 56.0;
+/// The right-hand column.
+const SIDE_W: f32 = 340.0;
+/// The left column's width before the right one drops below it.
+const MAIN_MIN_W: f32 = 600.0;
+
+/// The status chip's text colour: the quiet states stay muted.
+fn flow_color(flow: Flow, theme: &Theme) -> Hsla {
+    match flow {
+        Flow::Backlog | Flow::Todo => theme.muted_foreground,
+        Flow::Done => theme.foreground,
+        other => other.color(),
+    }
+}
+
+fn chip(label: impl Into<SharedString>, flow: Flow, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .px_2()
+        .py(px(2.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(flow_color(flow, theme))
+        .child(label.into())
+}
+
+fn heading(text: impl Into<SharedString>) -> Div {
+    div().font_weight(FontWeight::SEMIBOLD).child(text.into())
+}
+
+/// A bordered card with a title row (and what sits at its right end) over its body.
+fn panel(title: Div, body: Vec<AnyElement>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_4()
+        .py_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(brand::panel_raised())
+        .child(title.flex().items_center().gap_2())
+        .children(body)
+}
+
+fn stat(ix: usize, value: String, label: &'static str, color: Option<Hsla>, theme: &Theme) -> AnyElement {
+    probed(
+        format!("project-stat-{ix}"),
+        div()
+            .flex_1()
+            .min_w(px(120.0))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_4()
+            .py_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
+            .child(div().text_sm().text_color(theme.muted_foreground).child(label))
+            .child(div().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).text_color(color.unwrap_or(theme.foreground)).child(value)),
+    )
+}
+
+/// What one task row of the table shows.
+struct TaskLine {
+    key: String,
+    title: String,
+    fox: Option<String>,
+    runtime: Option<String>,
+    flow: Flow,
+    spend: Option<f64>,
+}
+
+impl Shell {
+    /// Opens `project`'s page (from the sidebar, a hook or a link).
+    pub(in crate::shell) fn open_project_page(&mut self, project: &str, cx: &mut Context<Self>) {
+        self.co.project_tab = ProjectTab::Overview;
+        self.go(Page::Project(project.to_string()), cx);
+    }
+
+    pub(in crate::shell) fn company_project_page(&self, company: &CompanyView, id: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ix) = company.projects.iter().position(|project| project.id == id) else {
+            return page_scroll("project-scroll", div().child(quiet("This project is gone.", theme)));
+        };
+        let project = &company.projects[ix];
+        let now = loomfox_core::time::now_secs();
+        let tasks: Vec<HomeTask> = home_tasks(company, now).into_iter().filter(|item| item.row.project == ix).collect();
+        let needs: Vec<Need> = crate::shell::templates::companies::needs(company, now)
+            .into_iter()
+            .filter(|need| match need {
+                Need::Question(run) => run.project == project.id,
+                Need::Approval(item) => item.project.as_deref() == Some(project.id.as_str()),
+                _ => false,
+            })
+            .collect();
+        let running = company.home.runs.iter().filter(|run| run.project == project.id).count();
+        let open = tasks.iter().filter(|item| item.flow != Flow::Done).count();
+        let agents = self.project_agents(company, ix, &tasks);
+        let channels: Vec<&loomfox_core::channel::Channel> =
+            company.channels.iter().filter(|channel| channel.project.as_deref() == Some(project.id.as_str())).collect();
+
+        let tab = self.co.project_tab;
+        let header = self.project_page_header(company, project, ix, &agents, &channels, theme, cx);
+        let tabs = Tabs::new("project-tabs", tab as usize)
+            .tab("Overview")
+            .tab(format!("Tasks {}", tasks.len()))
+            .tab(format!("Agents {}", agents.len()))
+            .tab("Runs")
+            .tab("Spend")
+            .on_select(cx.listener(|this, ix: &usize, _, cx| {
+                this.co.project_tab = ProjectTab::from_index(*ix);
+                cx.notify();
+            }));
+
+        // Spend is read per company and month, not per project, so the tile says so.
+        let stats = div()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .child(stat(0, open.to_string(), "Open tasks", None, theme))
+            .child(stat(1, running.to_string(), "Running now", (running > 0).then(brand::fox_orange), theme))
+            .child(stat(2, needs.len().to_string(), "Needs you", (!needs.is_empty()).then(brand::apricot), theme))
+            .child(stat(3, dollars(company.home.spend), "Spent this month", None, theme));
+
+        let shown: Vec<&HomeTask> = match tab {
+            ProjectTab::Overview => tasks
+                .iter()
+                .filter(|item| item.flow != Flow::Done || (item.updated > 0 && now.saturating_sub(item.updated) < RECENT))
+                .collect(),
+            _ => tasks.iter().collect(),
+        };
+        let lines: Vec<TaskLine> = shown
+            .iter()
+            .map(|item| TaskLine {
+                key: item.task.key.clone(),
+                title: item.task.title.clone(),
+                fox: item.row.fox.clone(),
+                runtime: item.task.agent.clone().or_else(|| item.run.map(|run| run.agent.clone())),
+                flow: item.flow,
+                spend: item.run.map(|run| run.usd),
+            })
+            .collect();
+
+        // The cards a tab gives the whole left column; the right one keeps the rest.
+        let table = self.tasks_table(company, project, lines, tab == ProjectTab::Overview, theme, cx);
+        let runs = self.project_runs(company, project, now, tab == ProjectTab::Overview, theme, cx);
+        let agents_card = self.project_agents_card(company, project, &agents, theme);
+        let needs_card = self.project_needs(company, &needs, now, theme, cx);
+        let channels_card = self.project_channels(company, &channels, theme, cx);
+        let spend_card = self.project_spend(company, theme);
+
+        let (main, side): (Vec<AnyElement>, Vec<AnyElement>) = match tab {
+            ProjectTab::Overview => (
+                vec![stats.into_any_element(), table, runs],
+                vec![needs_card.into_any_element(), agents_card.into_any_element(), channels_card.into_any_element(), spend_card.into_any_element()],
+            ),
+            ProjectTab::Tasks => (
+                vec![stats.into_any_element(), table],
+                vec![needs_card.into_any_element(), agents_card.into_any_element(), channels_card.into_any_element(), spend_card.into_any_element()],
+            ),
+            ProjectTab::Agents => (
+                vec![agents_card.into_any_element()],
+                vec![needs_card.into_any_element(), channels_card.into_any_element(), spend_card.into_any_element()],
+            ),
+            ProjectTab::Runs => (
+                vec![runs],
+                vec![needs_card.into_any_element(), agents_card.into_any_element(), channels_card.into_any_element(), spend_card.into_any_element()],
+            ),
+            ProjectTab::Spend => (
+                vec![spend_card.into_any_element()],
+                vec![needs_card.into_any_element(), agents_card.into_any_element(), channels_card.into_any_element()],
+            ),
+        };
+
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().flex_none().px_4().border_b_1().border_color(theme.border).child(probed("project-tabs", tabs)))
+            .child(page_scroll(
+                "project-scroll",
+                div().flex().flex_wrap().items_start().gap_5().child(div().flex_1().min_w(px(MAIN_MIN_W)).flex().flex_col().gap_4().children(main)).child(
+                    div().flex_none().w(px(SIDE_W)).flex().flex_col().gap_4().children(side),
+                ),
+            ))
+            .into_any_element()
+    }
+
+    /// The name, then goal · repo · branch; at the right the agents, their channel, New task and
+    /// the project's settings.
+    #[allow(clippy::too_many_arguments)]
+    fn project_page_header(
+        &self,
+        company: &CompanyView,
+        project: &ProjectView,
+        ix: usize,
+        agents: &[String],
+        channels: &[&loomfox_core::channel::Channel],
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let goal = channels
+            .iter()
+            .find_map(|channel| channel.goal)
+            .and_then(|n| company.home.goals.iter().find(|goal| goal.n == n))
+            .map(|goal| goal.title.clone());
+        let repo = project.external.as_ref().or(project.repo.as_ref()).map(|path| crate::shell::display_path(path));
+        let branch = company.rows.iter().find(|row| row.project == ix && row.task.is_none()).map(|row| row.label.clone());
+        let line = [goal, repo, branch].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+
+        let faces = agents.iter().filter_map(|id| company.profile(id)).take(4).enumerate().fold(div().flex().items_center(), |row, (n, fox)| {
+            row.child(div().when(n > 0, |this| this.ml(px(-6.0))).child(fox_badge(&fox.name, fox.portrait.as_ref(), 22.0)))
+        });
+        let channel = channels.first().map(|channel| {
+            let name = channel.name.clone();
+            probed(
+                "project-channel-chip",
+                Button::new("project-channel-chip", format!("# {}", channel.name)).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                    cx.listener(move |this, _, _, cx| this.open_channel(&name, cx)),
+                ),
+            )
+        });
+
+        div()
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .px_6()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(FOLDER).size(px(16.0)).text_color(theme.muted_foreground))
+                            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(project.name.clone())),
+                    )
+                    .when(!line.is_empty(), |this| {
+                        this.child(div().text_xs().font_family(mono).text_color(theme.muted_foreground).truncate().child(line))
+                    }),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .when(!agents.is_empty(), |this| {
+                        this.child(faces).child(div().text_sm().text_color(theme.muted_foreground).child(plural(agents.len(), "agent", "agents")))
+                    })
+                    .children(channel)
+                    .child(probed(
+                        "project-new-task",
+                        Button::new("project-new-task", "New task").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                            cx.listener(move |this, _, window, cx| this.open_new_task(ix, window, cx)),
+                        ),
+                    ))
+                    .child(probed(
+                        "project-settings",
+                        Button::new("project-settings", "⋯").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                            cx.listener(move |this, _, window, cx| this.open_settings_section(SettingsSection::Project(ix), window, cx)),
+                        ),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    /// Who is on the project: whoever holds one of its tasks or has a live run in it, by id.
+    fn project_agents(&self, company: &CompanyView, ix: usize, tasks: &[HomeTask]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let id = company.projects[ix].id.as_str();
+        let mut add = |fox: &str| {
+            if fox != GOD && company.profile(fox).is_some() && !out.iter().any(|seen| seen == fox) {
+                out.push(fox.to_string());
+            }
+        };
+        for item in tasks.iter().filter(|item| item.flow != Flow::Done) {
+            if let Some(fox) = &item.row.fox {
+                add(fox);
+            }
+        }
+        for run in company.home.runs.iter().filter(|run| run.project == id) {
+            if let Some(fox) = &run.fox {
+                add(fox);
+            }
+        }
+        out
+    }
+
+    /// ID, Task, Agent, Runtime, Status and Spend: a row opens the task's page.
+    fn tasks_table(&self, company: &CompanyView, project: &ProjectView, lines: Vec<TaskLine>, overview: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let head = |text: &'static str| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_2()
+            .child(head("ID").w(px(ID_W)).flex_none())
+            .child(head("TASK").flex_1().min_w_0())
+            .child(head("AGENT").w(px(AGENT_W)).flex_none())
+            .child(head("RUNTIME").w(px(RUNTIME_W)).flex_none())
+            .child(head("STATUS").w(px(STATUS_W)).flex_none())
+            .child(head("SPEND").w(px(SPEND_W)).flex_none().flex().justify_end());
+        let empty = lines.is_empty();
+        let rows: Vec<AnyElement> = lines
+            .into_iter()
+            .enumerate()
+            .map(|(ix, line)| {
+                let fox = line.fox.as_deref().and_then(|id| company.profile(id));
+                let agent = match fox {
+                    Some(fox) => div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(fox_badge(&fox.name, fox.portrait.as_ref(), 18.0))
+                        .child(div().truncate().child(fox.name.clone())),
+                    None => div().truncate().text_color(theme.muted_foreground).child("Nobody yet"),
+                };
+                let runtime = match line.runtime.as_deref() {
+                    Some(id) => {
+                        let name = self.agent_label(id);
+                        div().flex().items_center().gap_2().min_w_0().child(agent_mark(id, &name, 18.0)).child(div().truncate().text_color(theme.muted_foreground).child(name))
+                    },
+                    None => div().text_color(theme.muted_foreground).child("—"),
+                };
+                let project_id = project.id.clone();
+                let key = line.key.clone();
+                probed(
+                    format!("project-task-{ix}"),
+                    div()
+                        .id(("project-task", ix))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py(px(10.0))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.accent))
+                        .child(div().w(px(ID_W)).flex_none().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.key))
+                        .child(div().flex_1().min_w_0().child(line.title))
+                        .child(agent.w(px(AGENT_W)).flex_none())
+                        .child(runtime.w(px(RUNTIME_W)).flex_none())
+                        .child(div().w(px(STATUS_W)).flex_none().flex().child(chip(line.flow.label(), line.flow, theme)))
+                        .child(
+                            div()
+                                .w(px(SPEND_W))
+                                .flex_none()
+                                .flex()
+                                .justify_end()
+                                .text_xs()
+                                .font_family(mono.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(line.spend.map(dollars).unwrap_or_else(|| "–".into())),
+                        )
+                        // The task's page, in Companies.
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_task_page(&project_id, &key, window, cx))),
+                )
+            })
+            .collect();
+        let all = overview.then(|| {
+            div().ml_auto().child(probed(
+                "project-all-tasks",
+                Button::new("project-all-tasks", "All tasks").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.co.project_tab = ProjectTab::Tasks;
+                        cx.notify();
+                    }),
+                ),
+            ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
+            .overflow_hidden()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .pt_3()
+                    .pb_1()
+                    .child(heading("Tasks"))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child("open first"))
+                    .children(all),
+            )
+            .child(header)
+            .children(rows)
+            .when(empty, |this| {
+                this.child(
+                    div().px_4().py_4().border_t_1().border_color(theme.border).text_color(theme.muted_foreground).child("No tasks yet. New task starts one."),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// Live runs first, then what happened to its tasks lately.
+    fn project_runs(&self, company: &CompanyView, project: &ProjectView, now: u64, overview: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let task_ids: Vec<String> = company
+            .rows
+            .iter()
+            .filter(|row| company.projects.get(row.project).is_some_and(|other| other.id == project.id))
+            .filter_map(|row| row.task.as_ref().and_then(|task| task.id.clone()))
+            .collect();
+        let who = |id: &str| -> (String, Option<std::path::PathBuf>) {
+            if id == GOD {
+                ("You".to_string(), None)
+            } else {
+                company.profile(id).map(|fox| (fox.name.clone(), fox.portrait.clone())).unwrap_or_else(|| (id.to_string(), None))
+            }
+        };
+        let line = |dot: Hsla, name: String, portrait: Option<std::path::PathBuf>, text: String, when: String| {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_none().size(px(6.0)).rounded_full().bg(dot))
+                .child(fox_badge(&name, portrait.as_ref(), 18.0))
+                .child(div().flex_none().child(name))
+                .child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(text))
+                .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(when))
+                .into_any_element()
+        };
+        // All of it on the Runs tab; a few lines on the Overview.
+        let events = if overview { 3 } else { 30 };
+        let mut rows: Vec<AnyElement> = Vec::new();
+        for run in company.home.runs.iter().filter(|run| run.project == project.id) {
+            let (name, portrait) = run.fox.as_deref().map(&who).unwrap_or_else(|| (run.agent.clone(), None));
+            let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| "working".into());
+            let state = if run.needs_you { "asking you".to_string() } else { format!("working for {}", elapsed(run.started, now)) };
+            let dot = if run.needs_you { brand::apricot() } else { brand::fox_orange() };
+            rows.push(line(dot, name, portrait, format!("{what} · {state} · {}", dollars(run.usd)), "now".into()));
+        }
+        for event in company.home.activity.iter().filter(|event| event.task.as_ref().is_some_and(|id| task_ids.contains(id))).take(events) {
+            let (label, flow) = match event.verb.as_str() {
+                verb::DONE => ("finished", Flow::Done),
+                verb::REVIEW => ("sent for review", Flow::Review),
+                verb::STARTED => ("started", Flow::Doing),
+                verb::CREATED => ("created", Flow::Todo),
+                verb::DISCARDED => ("discarded", Flow::Backlog),
+                other => (if other == verb::ASSIGNED { "assigned" } else { "updated" }, Flow::Todo),
+            };
+            let when = loomfox_core::time::parse_rfc3339(&event.ts).map(|at| loomfox_core::time::ago(at, now)).unwrap_or_default();
+            let (name, portrait) = who(&event.by);
+            let dot = match flow {
+                Flow::Done => gpui::rgb(0x7AD9A0).into(),
+                other => flow_color(other, theme),
+            };
+            rows.push(line(dot, name, portrait, format!("{} · {label}", event.title.clone().unwrap_or_default()), when));
+        }
+        if rows.is_empty() {
+            rows.push(quiet("Nothing has run here yet.", theme));
+        }
+        let all = overview.then(|| {
+            div().ml_auto().child(probed(
+                "project-all-runs",
+                Button::new("project-all-runs", "All runs").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
+                    this.co.project_tab = ProjectTab::Runs;
+                    cx.notify();
+                })),
+            ))
+        });
+        panel(heading("Recent runs").children(all), rows, theme).into_any_element()
+    }
+
+    fn project_channels(&self, company: &CompanyView, channels: &[&loomfox_core::channel::Channel], theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let rows: Vec<AnyElement> = channels
+            .iter()
+            .enumerate()
+            .map(|(ix, channel)| {
+                let name = channel.name.clone();
+                let unread = self.unread(company, &loomfox_core::unread::channel_key(&channel.name));
+                probed(
+                    format!("project-channel-{ix}"),
+                    div()
+                        .id(("project-channel", ix))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .hover(|this| this.text_color(theme.foreground))
+                        .child(div().flex_none().child("#"))
+                        .child(div().flex_1().min_w_0().truncate().child(channel.name.clone()))
+                        .children(unread_badge(unread, format!("project-unread-{ix}"), cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_channel(&name, cx))),
+                )
+            })
+            .collect();
+        let body = if rows.is_empty() { vec![quiet("No channel is tied to this project.", theme)] } else { rows };
+        panel(heading("Channels"), body, theme)
+    }
+
+    fn project_agents_card(&self, company: &CompanyView, project: &ProjectView, agents: &[String], theme: &Theme) -> Div {
+        let rows: Vec<AnyElement> = agents
+            .iter()
+            .filter_map(|id| company.profile(id))
+            .enumerate()
+            .map(|(ix, fox)| {
+                let state = worker_state(fox, &company.home);
+                let role = fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label);
+                probed(
+                    format!("project-agent-{ix}"),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(fox_badge(&fox.name, fox.portrait.as_ref(), 24.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_baseline()
+                                .gap_2()
+                                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
+                                .children(role.map(|role| div().truncate().text_sm().text_color(theme.muted_foreground).child(role))),
+                        )
+                        .child(status_label(state, theme)),
+                )
+            })
+            .collect();
+        let body = if rows.is_empty() { vec![quiet("No agent is on it yet.", theme)] } else { rows };
+        panel(heading(format!("Agents on {}", project.name)), body, theme)
+    }
+
+    /// Each ask with its answer beside it: the action (Approve, Answer…) runs from here, and an
+    /// approval can be opened first.
+    fn project_needs(&self, company: &CompanyView, needs: &[Need], now: u64, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let count = needs.len();
+        let rows: Vec<AnyElement> = needs
+            .iter()
+            .enumerate()
+            .map(|(ix, need)| {
+                let NeedParts { who, portrait, title, line, action, open, act } = self.need_parts(company, need, now);
+                let approval = matches!(act, NeedAction::Approve(_));
+                let primary = act.clone();
+                let buttons = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .mt_1()
+                    .child(probed(
+                        format!("project-need-act-{ix}"),
+                        chalk_button(
+                            (SharedString::from("project-need-act"), ix),
+                            action,
+                            cx.listener(move |this, _, window, cx| this.need_action(primary.clone(), window, cx)),
+                        ),
+                    ))
+                    .when(approval, |this| {
+                        this.child(
+                            Button::new(("project-need-open", ix), "Open").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                                cx.listener(move |this, _, _, cx| this.go(open.clone(), cx)),
+                            ),
+                        )
+                    });
+                probed(
+                    format!("project-need-{ix}"),
+                    div()
+                        .w_full()
+                        .flex()
+                        .gap_3()
+                        .when(ix > 0, |this| this.pt_2().border_t_1().border_color(theme.border))
+                        .child(fox_badge(&who, portrait.as_ref(), 24.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().child(title))
+                                .child(div().text_sm().text_color(theme.muted_foreground).child(line))
+                                .child(buttons),
+                        ),
+                )
+            })
+            .collect();
+        let badge = (count > 0).then(|| {
+            div().px_2().rounded_full().bg(gpui::rgb(0x3A2A1A)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(brand::apricot()).child(count.to_string())
+        });
+        let body = if rows.is_empty() { vec![quiet("Nothing waits on you here.", theme)] } else { rows };
+        panel(heading("Needs you").children(badge), body, theme).when(count > 0, |this| this.border_color(gpui::rgb(0x5A4630)))
+    }
+
+    /// The month's spend against the budget. It is the company's: spend isn't recorded by
+    /// project.
+    fn project_spend(&self, company: &CompanyView, theme: &Theme) -> Div {
+        let home = &company.home;
+        let limits: f64 = company.profiles.iter().filter_map(crate::shell::templates::companies::limit_usd).sum();
+        let budget = home.budget.map(|budget| budget.monthly_usd).or((limits > 0.0).then_some(limits));
+        let share = budget.filter(|budget| *budget > 0.0).map(|budget| (home.spend / budget).clamp(0.0, 1.0)).unwrap_or(0.0);
+        let used = match budget {
+            Some(budget) => format!("{} of {}", dollars(home.spend), dollars(budget)),
+            None => dollars(home.spend),
+        };
+        let bar = div()
+            .h(px(6.0))
+            .rounded(px(6.0))
+            .overflow_hidden()
+            .bg(gpui::rgb(0x232326))
+            .child(div().h_full().bg(brand::fox_orange()).w(gpui::relative(share as f32)));
+        let title = div().child(heading(format!("Spend · {}", month_name(&home.month)))).child(div().ml_auto().text_xs().text_color(theme.muted_foreground).child(used));
+        panel(
+            title,
+            vec![
+                bar.into_any_element(),
+                div().text_xs().text_color(theme.muted_foreground).child("The company's spend; it isn't split by project.").into_any_element(),
+                div().text_xs().text_color(theme.muted_foreground).child("To see the code, switch to Code in the top bar.").into_any_element(),
+            ],
+            theme,
+        )
+    }
+}

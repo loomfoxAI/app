@@ -232,7 +232,10 @@ impl Shell {
             &ui.view,
             cx,
         );
-        let add = self.add_project_menu(theme, cx);
+        let add = self.add_project_menu(
+            icon_button("add-project-button", "hdr-addproject".into(), FOLDER_PLUS, "Add project".into(), theme).into_any_element(),
+            cx,
+        );
         let new_task = div()
             .id("header-new-task")
             .on_click(cx.listener(|this, _, window, cx| {
@@ -384,18 +387,12 @@ impl Shell {
     }
 
     /// Folder-plus: Browse folder…, Clone from URL…, Create new project….
-    fn add_project_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::shell) fn add_project_menu(&self, trigger: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         DropdownMenu::new("add-project", self.projects.add_open)
             .side(Side::Bottom)
             .align(Align::Start)
             .width(px(220.0))
-            .trigger(icon_button(
-                "add-project-button",
-                "hdr-addproject".into(),
-                FOLDER_PLUS,
-                "Add project".into(),
-                theme,
-            ))
+            .trigger(trigger)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 this.projects.add_open = *open;
                 cx.notify();
