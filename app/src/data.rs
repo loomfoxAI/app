@@ -113,6 +113,12 @@ pub struct HomeView {
     /// The company's dollars this month, and each worker's.
     pub spend: f64,
     pub spend_by_fox: HashMap<String, f64>,
+    /// Each project's dollars this month, by its folder name, and each task's over every month,
+    /// by (project, task key).
+    pub spend_by_project: HashMap<String, usage::ProjectSpend>,
+    pub spend_by_task: HashMap<(String, String), Option<f64>>,
+    /// Tokens this month, by bot (None: your own sessions).
+    pub tokens_by_fox: HashMap<Option<String>, u64>,
     /// `company.toml` `[budget]`.
     pub budget: Option<BudgetSettings>,
     /// Every approval, newest first ([`Approval::waiting`] for those waiting on you).
@@ -643,11 +649,19 @@ fn home(company: &std::path::Path, rows: &[WorktreeRow], titles: &HashMap<(Strin
         })
         .collect();
     let tasks = || rows.iter().filter_map(|row| row.task.as_ref());
+    let lines = usage::read_month(company, &month);
+    let mut tokens_by_fox: HashMap<Option<String>, u64> = HashMap::new();
+    for line in &lines {
+        *tokens_by_fox.entry(line.fox.clone()).or_insert(0) += line.tokens();
+    }
     HomeView {
-        spend: usage::read_month(company, &month).iter().filter_map(|line| line.usd).sum(),
+        spend: lines.iter().filter_map(|line| line.usd).sum(),
+        tokens_by_fox,
         budget: usage::budget_settings(&company.join("company.toml")),
         approvals: approval::list(company).into_iter().rev().collect(),
         spend_by_fox,
+        spend_by_project: usage::spend_by_project(company, &month),
+        spend_by_task: usage::spend_by_task(company),
         runs,
         doing: tasks().filter(|task| task.status == TaskStatus::Doing).count(),
         review: tasks().filter(|task| task.status == TaskStatus::Review).count(),

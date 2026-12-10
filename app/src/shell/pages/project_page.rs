@@ -169,7 +169,7 @@ impl Shell {
                 cx.notify();
             }));
 
-        // Spend is read per company and month, not per project, so the tile says so.
+        let spent = company.home.spend_by_project.get(&project.id).map(|spend| spend.usd).unwrap_or(0.0);
         let stats = div()
             .flex()
             .flex_wrap()
@@ -177,7 +177,7 @@ impl Shell {
             .child(stat(0, open.to_string(), "Open tasks", None, theme))
             .child(stat(1, running.to_string(), "Running now", (running > 0).then(brand::fox_orange), theme))
             .child(stat(2, needs.len().to_string(), "Needs you", (!needs.is_empty()).then(brand::apricot), theme))
-            .child(stat(3, dollars(company.home.spend), "Spent this month", None, theme));
+            .child(stat(3, dollars(spent), "Spent this month", None, theme));
 
         let shown: Vec<&HomeTask> = match tab {
             ProjectTab::Overview => tasks
@@ -194,7 +194,7 @@ impl Shell {
                 fox: item.row.fox.clone(),
                 runtime: item.task.agent.clone().or_else(|| item.run.map(|run| run.agent.clone())),
                 flow: item.flow,
-                spend: item.run.map(|run| run.usd),
+                spend: company.home.spend_by_task.get(&(project.id.clone(), item.task.key.clone())).copied().flatten(),
             })
             .collect();
 
@@ -204,7 +204,7 @@ impl Shell {
         let agents_card = self.project_agents_card(company, project, &agents, theme);
         let needs_card = self.project_needs(company, &needs, now, theme, cx);
         let channels_card = self.project_channels(company, &channels, theme, cx);
-        let spend_card = self.project_spend(company, theme);
+        let spend_card = self.project_spend(company, project, tab == ProjectTab::Spend, theme);
 
         let (main, side): (Vec<AnyElement>, Vec<AnyElement>) = match tab {
             ProjectTab::Overview => (
@@ -668,16 +668,18 @@ impl Shell {
         panel(heading("Needs you").children(badge), body, theme).when(count > 0, |this| this.border_color(gpui::rgb(0x5A4630)))
     }
 
-    /// The month's spend against the budget. It is the company's: spend isn't recorded by
-    /// project.
-    fn project_spend(&self, company: &CompanyView, theme: &Theme) -> Div {
+    /// The project's spend this month against the company's budget; on the Spend tab, also who
+    /// spent it.
+    fn project_spend(&self, company: &CompanyView, project: &ProjectView, full: bool, theme: &Theme) -> Div {
         let home = &company.home;
+        let mine = home.spend_by_project.get(&project.id);
+        let spent = mine.map(|spend| spend.usd).unwrap_or(0.0);
         let limits: f64 = company.profiles.iter().filter_map(crate::shell::templates::companies::limit_usd).sum();
         let budget = home.budget.map(|budget| budget.monthly_usd).or((limits > 0.0).then_some(limits));
-        let share = budget.filter(|budget| *budget > 0.0).map(|budget| (home.spend / budget).clamp(0.0, 1.0)).unwrap_or(0.0);
+        let share = budget.filter(|budget| *budget > 0.0).map(|budget| (spent / budget).clamp(0.0, 1.0)).unwrap_or(0.0);
         let used = match budget {
-            Some(budget) => format!("{} of {}", dollars(home.spend), dollars(budget)),
-            None => dollars(home.spend),
+            Some(budget) => format!("{} of {}", dollars(spent), dollars(budget)),
+            None => dollars(spent),
         };
         let bar = div()
             .h(px(6.0))
@@ -686,14 +688,35 @@ impl Shell {
             .bg(gpui::rgb(0x232326))
             .child(div().h_full().bg(brand::fox_orange()).w(gpui::relative(share as f32)));
         let title = div().child(heading(format!("Spend · {}", month_name(&home.month)))).child(div().ml_auto().text_xs().text_color(theme.muted_foreground).child(used));
-        panel(
-            title,
-            vec![
-                bar.into_any_element(),
-                div().text_xs().text_color(theme.muted_foreground).child("The company's spend; it isn't split by project.").into_any_element(),
-                div().text_xs().text_color(theme.muted_foreground).child("To see the code, switch to Code in the top bar.").into_any_element(),
-            ],
-            theme,
-        )
+        let note = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text).into_any_element();
+        let mut body = vec![bar.into_any_element()];
+        if full {
+            let mut by_fox: Vec<(Option<&str>, f64)> =
+                mine.map(|spend| spend.by_fox.iter().map(|(fox, usd)| (fox.as_deref(), *usd)).collect()).unwrap_or_default();
+            by_fox.sort_by(|a, b| b.1.total_cmp(&a.1));
+            for (ix, (fox, usd)) in by_fox.into_iter().enumerate() {
+                let (name, portrait) = match fox {
+                    Some(id) => company.profile(id).map(|fox| (fox.name.clone(), fox.portrait.clone())).unwrap_or_else(|| (id.to_string(), None)),
+                    None => ("You".to_string(), None),
+                };
+                body.push(probed(
+                    format!("project-spend-{ix}"),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(fox_badge(&name, portrait.as_ref(), 18.0))
+                        .child(div().flex_1().min_w_0().truncate().child(name))
+                        .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(dollars(usd))),
+                ));
+            }
+            if mine.is_none() {
+                body.push(note("Nothing was spent on this project this month.".into()));
+            }
+            body.push(note(format!("The whole company spent {} this month; Spend shows every bot.", dollars(home.spend))));
+        }
+        body.push(note("To see the code, switch to Code in the top bar.".into()));
+        panel(title, body, theme)
     }
 }
