@@ -144,7 +144,6 @@ impl Shell {
     /// Opens Settings at worker `id`'s page.
     pub(in crate::shell) fn open_worker_settings(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         self.workers.menu = None;
-        self.go_code(cx);
         self.ws.worker = id;
         self.open_settings_section(SettingsSection::Worker, window, cx);
     }
@@ -459,19 +458,21 @@ impl Shell {
                     )
                     .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.join(" · "))),
             )
-            .child(probed(
-                "ws-open-page",
-                Button::new("ws-open-page", format!("Open {name}'s page")).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
-                    cx.listener({
-                        let id = fox.id.clone();
-                        move |this, _, _, cx| {
-                            this.close_settings(cx);
-                            this.mode = crate::shell::COMPANIES_MODE;
-                            this.go(crate::shell::templates::companies::Page::Worker(id.clone()), cx);
-                        }
-                    }),
-                ),
-            ));
+            // The worker's page is in Companies; Settings never switches there on its own.
+            .when(self.mode == crate::shell::COMPANIES_MODE, |this| {
+                this.child(probed(
+                    "ws-open-page",
+                    Button::new("ws-open-page", format!("Open {name}'s page")).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                        cx.listener({
+                            let id = fox.id.clone();
+                            move |this, _, _, cx| {
+                                this.close_settings(cx);
+                                this.go(crate::shell::templates::companies::Page::Worker(id.clone()), cx);
+                            }
+                        }),
+                    ),
+                ))
+            });
         let counts = [None, None, Some(self.ws_skill_rows(fox).len()), Some(worker::connectors(&company.path).len()), None, None, None];
         let tabs = div()
             .flex()

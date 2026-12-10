@@ -1,5 +1,4 @@
-//! A workflow's approval shows what the run changed: "3 files changed · +24 −7" and Review
-//! changes, which opens the run task's diff in Code; or "No changes in this run".
+//! A workflow's approval shows what the run changed: "3 files changed · +24 −7" and a hint to switch to Code for the diff; or "No changes in this run".
 
 use gpui::{AnyElement, Context, div, prelude::*};
 use loomfox_core::approval::Approval;
@@ -8,14 +7,13 @@ use loomfox_core::git::FileDiff;
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::theme::Theme;
-use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 
 /// What a run's task changed, as the approval shows it.
 #[derive(Clone, Debug)]
 pub(in crate::shell) enum Review {
     Loading,
-    /// Files changed, lines added and removed, and the task's folder (for the diff).
-    Ready { files: usize, added: usize, removed: usize, dir: std::path::PathBuf },
+    /// Files changed, and lines added and removed.
+    Ready { files: usize, added: usize, removed: usize },
     Failed(String),
 }
 
@@ -56,7 +54,7 @@ impl Shell {
             let task = loomfox_core::orchestrate::find_task(&home, &[], &key)?;
             let files = loomfox_core::task::diff(&home, &task)?;
             let (added, removed) = line_counts(&files);
-            Ok::<_, String>(Review::Ready { files: files.len(), added, removed, dir: task.dir })
+            Ok::<_, String>(Review::Ready { files: files.len(), added, removed })
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -71,7 +69,7 @@ impl Shell {
     }
 
     /// The approval's changes line and Review changes, for a workflow's approval with a task.
-    pub(in crate::shell) fn review_line(&self, item: &Approval, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::shell) fn review_line(&self, item: &Approval, theme: &Theme, _cx: &mut Context<Self>) -> Option<AnyElement> {
         item.workflow.as_ref()?;
         item.task.as_ref()?;
         let review = self.co.review.as_ref().filter(|(n, _)| *n == item.n).map(|(_, review)| review.clone()).unwrap_or(Review::Loading);
@@ -82,19 +80,13 @@ impl Shell {
                 Review::Loading => row.child(line("Checking what changed…".into())),
                 Review::Failed(why) => row.child(line(format!("Couldn't read the changes: {}", why.trim_end_matches('.')))),
                 Review::Ready { files: 0, .. } => row.child(line("No changes in this run".into())),
-                Review::Ready { files, added, removed, dir } => row
+                // The diff itself is in Code, which only the top bar switches to.
+                Review::Ready { files, added, removed, .. } => row
+                    .child(line(summary(files, added, removed)))
                     .child(probed(
                         "approval-review",
-                        Button::new("approval-review", "Review changes").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.mode = crate::shell::CODE_MODE;
-                                this.select_worktree(Some(dir.clone()), window, cx);
-                                this.review_changes(dir.clone(), window, cx);
-                                cx.notify();
-                            },
-                        )),
-                    ))
-                    .child(line(summary(files, added, removed))),
+                        div().text_sm().text_color(theme.muted_foreground).child("To review the changes, switch to Code in the top bar."),
+                    )),
             }
             .into_any_element(),
         )

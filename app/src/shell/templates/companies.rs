@@ -22,6 +22,7 @@ use crate::ui::motion;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::{CODE_MODE, SIDEBAR, Shell};
 use crate::tokens::brand;
+use crate::tokens::icons::{FOLDER, icon};
 use crate::data::{CompanyView, FoxView, HomeView, RunView};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -150,16 +151,16 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The Companies sidebar's line under the company name: "2 workers · 1 working", leaving out
+/// The Companies sidebar's line under the company name: "2 agents · 1 working", leaving out
 /// the zeros (None for a company with no workers).
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
     let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
     let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::NeedsYou)).count();
-    counts(&[(states.len(), "worker", "workers"), (working, "working", "working")])
+    counts(&[(states.len(), "agent", "agents"), (working, "working", "working")])
 }
 
-/// Counts joined with " · ", leaving out the zero ones: "2 workers · 1 working", never
-/// "0 workers". None when every count is zero, so the label is left out whole.
+/// Counts joined with " · ", leaving out the zero ones: "2 agents · 1 working", never
+/// "0 agents". None when every count is zero, so the label is left out whole.
 pub(in crate::shell) fn counts(parts: &[(usize, &str, &str)]) -> Option<String> {
     let shown: Vec<String> =
         parts.iter().filter(|(n, ..)| *n > 0).map(|(n, one, many)| plural(*n, one, many)).collect();
@@ -199,6 +200,9 @@ pub(in crate::shell) enum Page {
     Notes,
     /// Your conversation with the lead about a workflow (Direct › the lead), by worker id.
     Direct(String),
+    /// A project's own page in Companies mode, by project id (an index would point at another
+    /// project after the projects are reordered or one is hidden).
+    Project(String),
 }
 
 /// What the Needs you inbox lists.
@@ -278,6 +282,8 @@ pub(in crate::shell) struct CompaniesUi {
     pub launch_refused: Option<String>,
     /// Task folders whose agents were paused from the task page.
     pub task_paused: HashSet<PathBuf>,
+    /// The Project page's tab.
+    pub project_tab: crate::shell::pages::project_page::ProjectTab,
 }
 
 /// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
@@ -443,6 +449,7 @@ impl Shell {
             Page::Channel(name) => self.channel_page(company, name, theme, cx),
             Page::Notes => self.notes_page(company, theme, cx),
             Page::Direct(fox) => self.direct_page(company, fox, theme, cx),
+            Page::Project(id) => self.company_project_page(company, id, theme, cx),
         };
         div()
             .flex_1()
@@ -457,6 +464,7 @@ impl Shell {
             .child(self.org_dialogs(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
             .child(self.new_channel_dialog(theme, cx))
+            .child(self.new_project_dialog(theme, cx))
             .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
             .into_any_element()
     }
@@ -524,29 +532,27 @@ impl Shell {
             spend.map(|spend| div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element());
         let projects =
             company.projects.iter().enumerate().filter(|(_, project)| !project.hidden).map(|(ix, project)| {
-                let main =
-                    company.rows.iter().find(|row| row.project == ix && row.task.is_none()).map(|row| row.path.clone());
+                let id = project.id.clone();
+                let selected = page == Page::Project(project.id.clone());
                 probed(
                     format!("co-project-{ix}"),
                     div()
                         .id(("co-project", ix))
                         .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .px_2()
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
                         .text_color(theme.muted_foreground)
+                        .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
                         .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
-                        .truncate()
-                        .child(project.name.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            // A project's work is in Code mode, on the project.
-                            this.mode = CODE_MODE;
-                            if let Some(path) = main.clone() {
-                                this.select_worktree(Some(path), window, cx);
-                            }
-                            cx.notify();
-                        })),
+                        .child(icon(FOLDER).size(px(14.0)).flex_none().text_color(if selected { theme.accent_foreground } else { theme.muted_foreground }))
+                        .child(div().flex_1().min_w_0().truncate().child(project.name.clone()))
+                        // A project's page is in Companies; its folder and terminals are in Code.
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_project_page(&id, cx))),
                 )
             });
         let projects: Vec<AnyElement> = projects.collect();
@@ -558,6 +564,14 @@ impl Shell {
             .pr_1()
             .child(section("Channels"))
             .child(div().pt_3().child(self.new_channel_button(theme, cx)));
+        let new_channel = self.new_channel_row(theme, cx);
+        let projects_heading = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pr_1()
+            .child(section("Projects"))
+            .child(div().pt_3().child(self.add_project_menu(self.add_project_button(theme), cx)));
         div()
             .flex_none()
             .w(px(SIDEBAR))
@@ -607,16 +621,19 @@ impl Shell {
                         .child(nav("home", "Home".into(), Page::Home, None, cx))
                         .child(channels_heading)
                         .children(channels)
+                        .child(new_channel)
                         .child(section("Direct"))
                         .child(self.notes_row(company, theme, cx))
                         .children(self.direct_rows(company, theme, cx))
-                        .when(!projects.is_empty(), |this| this.child(section("Projects")).children(projects))
+                        .child(projects_heading)
+                        .children(projects)
                         .child(section("Company"))
-                        .child(nav("workers", "Workers".into(), Page::Workers, None, cx))
+                        .child(nav("workers", "Agents".into(), Page::Workers, None, cx))
                         .child(nav("org", "Org chart".into(), Page::Org, None, cx))
                         .child(nav("workflows", "Workflows".into(), Page::Workflows, None, cx))
-                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
-                        .child(nav("skills", "Skills & connectors".into(), Page::Skills, None, cx)),
+                        // One page holds both; there is no separate Connectors page yet.
+                        .child(nav("skills", "Skills & connectors".into(), Page::Skills, None, cx))
+                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx)),
                 ),
             )
     }
@@ -880,12 +897,19 @@ impl Shell {
         match action {
             NeedAction::Approve(n) => self.decide(n, Status::Approved, None, cx),
             NeedAction::Answer(run) => {
-                // The question is in its session: Code mode, on its folder.
-                self.mode = CODE_MODE;
-                if let Some(path) = run.worktree.clone() {
-                    self.select_worktree(Some(path), window, cx);
+                if self.mode == CODE_MODE {
+                    // The question is in its session, on its folder.
+                    if let Some(path) = run.worktree.clone() {
+                        self.select_worktree(Some(path), window, cx);
+                    }
+                    cx.notify();
+                } else {
+                    // Stay in Companies: the task's page shows the question; the live session is in Code.
+                    match run.task_key.clone() {
+                        Some(key) => self.open_task_page(&run.project, &key, window, cx),
+                        None => self.open_project_page(&run.project.clone(), cx),
+                    }
                 }
-                cx.notify();
             },
             NeedAction::Raise(id, limit) => self.raise_and_resume(&id, loomfox_core::usage::suggested_raise(limit), cx),
             NeedAction::Reply(mail) => {
@@ -900,11 +924,19 @@ impl Shell {
                 cx.notify();
             },
             NeedAction::Settle(worker) => {
-                self.co.worker_tab = 0;
-                self.go(Page::Worker(worker), cx);
+                if self.mode == CODE_MODE {
+                    self.open_worker_settings(worker, window, cx);
+                } else {
+                    self.co.worker_tab = 0;
+                    self.go(Page::Worker(worker), cx);
+                }
             },
             NeedAction::OpenTab(path, pane, ix) => {
-                self.mode = CODE_MODE;
+                if self.mode != CODE_MODE {
+                    // The tab is in Code. Companies shows the task or project it belongs to.
+                    self.open_row_page(&path, window, cx);
+                    return;
+                }
                 self.select_worktree(Some(path.clone()), window, cx);
                 if let Some(set) = self.tab_sets.get_mut(&path)
                     && let Some(tabs) = set.panes.get_mut(&pane)
@@ -1503,9 +1535,9 @@ mod tests {
 
     #[test]
     fn counts_leave_out_zeros() {
-        let none = counts(&[(0, "worker", "workers"), (0, "working", "working")]);
+        let none = counts(&[(0, "agent", "agents"), (0, "working", "working")]);
         assert_eq!(none, None);
-        assert_eq!(counts(&[(2, "worker", "workers"), (0, "working", "working")]).as_deref(), Some("2 workers"));
+        assert_eq!(counts(&[(2, "agent", "agents"), (0, "working", "working")]).as_deref(), Some("2 agents"));
         assert_eq!(
             counts(&[(1, "project", "projects"), (3, "worker", "workers")]).as_deref(),
             Some("1 project · 3 workers")

@@ -820,6 +820,11 @@ mod screenshot {
             if let Some(fox) = env("LOOMFOX_SCREENSHOT_SKILLS") {
                 let _ = window.update(cx, |shell, window, cx| shell.show_skills_sheet(&fox, window, cx));
             }
+            if let Some(page) = env("LOOMFOX_SCREENSHOT_PAGE") {
+                let _ = window.update(cx, |shell, window, cx| shell.show_company_page(&page, window, cx));
+                // Pages that read the disk (a task's chat and runs) need a moment.
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+            }
             if let Some(fox) = env("LOOMFOX_SCREENSHOT_WORKER") {
                 let _ = window.update(cx, |shell, window, cx| shell.show_worker_settings(&fox, window, cx));
             }

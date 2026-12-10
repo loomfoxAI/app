@@ -40,10 +40,7 @@ pub(in crate::shell) fn empty_state(title: &str, line: &str, theme: &Theme) -> D
 impl Shell {
     pub(in crate::shell) fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let switcher = MODES.iter().fold(Tabs::new("mode", self.mode), |tabs, mode| tabs.tab(*mode)).on_select(
-            cx.listener(|this, ix: &usize, _, cx| {
-                this.mode = *ix;
-                cx.notify();
-            }),
+            cx.listener(|this, ix: &usize, window, cx| this.set_mode(*ix, window, cx)),
         );
         div()
             .flex_none()

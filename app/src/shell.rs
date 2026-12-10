@@ -1162,6 +1162,43 @@ impl Shell {
         self.open_worker_settings(fox.to_string(), window, cx);
     }
 
+    /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
+    /// `workflows`, `workflow`, `spend`, `skills`, `task:{short id}`, `channel:{name}`, `notes`,
+    /// `direct:{worker id}` or `project:{n}` (the nth project, 0 first).
+    pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use templates::companies::Page;
+        self.set_mode(COMPANIES_MODE, window, cx);
+        let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
+        match kind {
+            "task" => self.open_task_id(arg, window, cx),
+            "project" => {
+                let id = self.current_company().and_then(|company| {
+                    company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())
+                });
+                if let Some(id) = id {
+                    self.open_project_page(&id, cx);
+                }
+            },
+            _ => {
+                let page = match kind {
+                    "inbox" => Page::Inbox,
+                    "workers" => Page::Workers,
+                    "worker" => Page::Worker(arg.to_string()),
+                    "org" => Page::Org,
+                    "workflows" => Page::Workflows,
+                    "workflow" => Page::Workflow,
+                    "spend" => Page::Spend,
+                    "skills" => Page::Skills,
+                    "channel" => Page::Channel(arg.to_string()),
+                    "notes" => Page::Notes,
+                    "direct" => Page::Direct(arg.to_string()),
+                    _ => Page::Home,
+                };
+                self.go(page, cx);
+            },
+        }
+    }
+
     /// Scrolls the Settings page `y` points down, to see a long page in parts.
     pub fn scroll_settings(&mut self, y: f32, cx: &mut Context<Self>) {
         self.ws.scroll.set_offset(gpui::point(gpui::px(0.0), gpui::px(-y)));
@@ -1484,10 +1521,12 @@ impl Render for Shell {
                 &theme,
             )
             .into_any_element()
+        } else if self.agent_settings.open {
+            // Settings opens over whichever mode you are in and closes back to it; only the top
+            // bar (and the menu's own mode items) change the mode.
+            self.settings_page(&theme, cx)
         } else if self.mode == COMPANIES_MODE {
             self.companies_mode(&theme, window, cx)
-        } else if self.agent_settings.open {
-            self.settings_page(&theme, cx)
         } else {
             div()
                 .flex_1()

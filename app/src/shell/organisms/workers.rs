@@ -569,7 +569,6 @@ impl Shell {
                 })))
                 .item(MenuItem::new("Your profile and settings…").on_select(cx.listener(move |this, _, window, cx| {
                     close(this);
-                    this.go_code(cx);
                     this.open_settings_section(crate::shell::pages::settings_page::SettingsSection::You, window, cx);
                 })))
                 .into_any_element();

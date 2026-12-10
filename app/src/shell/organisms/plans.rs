@@ -251,7 +251,6 @@ impl Shell {
                     .size(ButtonSize::Xs)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.plans.open = false;
-                        this.mode = crate::shell::CODE_MODE;
                         this.open_agent_settings(cx);
                         cx.notify();
                     })),

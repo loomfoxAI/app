@@ -180,7 +180,6 @@ impl Shell {
         if !self.agent_settings.open {
             self.hire.back = Some(self.mode);
         }
-        self.go_code(cx);
         self.open_settings_section(SettingsSection::Hire, window, cx);
         self.new_fox.open = true;
         let handle = gpui::Focusable::focus_handle(self.hire.brief.read(cx), cx);

@@ -18,7 +18,7 @@ use crate::shell::templates::companies::{Page, dollars, limit_usd, quiet};
 use crate::shell::organisms::home_work::Flow;
 use loomfox_core::time::{age, ago};
 use crate::shell::pages::onboarding::probed;
-use crate::shell::{CODE_MODE, COMPANIES_MODE, Shell};
+use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::data::{CompanyView, TaskRow, WorktreeRow};
 use crate::tokens::icons::{CHEVRON_DOWN, ELLIPSIS, icon};
@@ -225,7 +225,6 @@ impl Shell {
             self.tp.reply_to = None;
             self.tp.notice = None;
         }
-        self.mode = COMPANIES_MODE;
         self.co.page = Page::Task;
         self.co.error = None;
         window.focus(&self.tp.focus, cx);
@@ -233,7 +232,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Opens the task whose folder is `path` on its page; a row with no task opens in Code.
+    /// Opens the task whose folder is `path` on its page; a row with no task opens its project's page.
     pub(in crate::shell) fn open_task_at(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_company().and_then(|company| {
             let row = company.rows.iter().find(|row| row.path == path)?;
@@ -241,11 +240,22 @@ impl Shell {
         });
         match found {
             Some((project, key)) => self.open_task_page(&project, &key, window, cx),
-            None => {
-                self.mode = CODE_MODE;
-                self.select_worktree(Some(path.to_path_buf()), window, cx);
-                cx.notify();
-            },
+            None => self.open_row_page(path, window, cx),
+        }
+    }
+
+    /// The Companies page of the row whose folder is `path`: its task's page, or its project's
+    /// page for a row with no task. Never changes the mode: the folder itself is in Code.
+    pub(in crate::shell) fn open_row_page(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.current_company().and_then(|company| {
+            let row = company.rows.iter().find(|row| row.path == path)?;
+            let project = company.projects.get(row.project)?.id.clone();
+            Some((project, row.task.as_ref().map(|task| task.key.clone())))
+        });
+        match found {
+            Some((project, Some(key))) => self.open_task_page(&project, &key, window, cx),
+            Some((project, None)) => self.open_project_page(&project, cx),
+            None => {},
         }
     }
 
@@ -378,7 +388,7 @@ impl Shell {
     }
 
     /// Opens the task with short id `id`, if the company has it.
-    fn open_task_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_task_id(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let found = Self::task_order(company).into_iter().find(|(other, _, _)| other == id);
         if let Some((_, project, key)) = found {
@@ -532,20 +542,11 @@ impl Shell {
                 .child(div().size(px(6.0)).rounded_full().bg(gpui::rgb(0xFF9A4B)))
                 .child(format!("Live · working {}", age(run.started, now)))
         });
+        // The diff and the terminal are in Code, which only the top bar switches to.
         let review = (task.status == TaskStatus::Review).then(|| {
-            let path = task.dir.clone();
             probed(
                 "tp-review",
-                crate::shell::pages::onboarding::pill_button(
-                    "tp-review",
-                    "Review the changes".into(),
-                    false,
-                    cx.listener(move |this, _, window, cx| {
-                        this.mode = CODE_MODE;
-                        this.select_worktree(Some(path.clone()), window, cx);
-                        cx.notify();
-                    }),
-                ),
+                div().text_xs().text_color(theme.muted_foreground).child("To review the changes, switch to Code in the top bar."),
             )
         });
         let title_row = div()
@@ -1079,7 +1080,6 @@ impl Shell {
             let agent = self.agent_label(&session.agent);
             if live_file.as_ref() == Some(&session.file) && !session.exited && session.status.as_deref() != Some("needs_you") {
                 let stop_run = run.cloned().expect("live run");
-                let open_path = task.dir.clone();
                 items.push((
                     session.started,
                     card()
@@ -1092,18 +1092,10 @@ impl Shell {
                                 .child(div().text_sm().child(format!("Working for {} · {agent}", duration(now.saturating_sub(session.started)))))
                                 .when_some(session.detail.clone(), |this, detail| {
                                     this.child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(format!("{detail}…")))
-                                }),
+                                })
+                                // The live terminal is in Code, which only the top bar switches to.
+                                .child(div().text_xs().text_color(theme.muted_foreground).child("Its terminal is in Code (top bar).")),
                         )
-                        .child(probed(
-                            "tp-open-terminal",
-                            Button::new("tp-open-terminal", "Open terminal").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.mode = CODE_MODE;
-                                    this.select_worktree(Some(open_path.clone()), window, cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        ))
                         .child(probed(
                             "tp-stop",
                             Button::new("tp-stop", "Stop").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(
@@ -1124,7 +1116,6 @@ impl Shell {
             };
             let summary = session.detail.clone().unwrap_or_else(|| "—".into());
             let transcript = session.transcripts.first().cloned();
-            let task_dir = task.dir.clone();
             items.push((
                 session.started,
                 card()
@@ -1142,12 +1133,9 @@ impl Shell {
                     .when_some(transcript, |this, path| {
                         this.child(probed(
                             format!("tp-transcript-{n}"),
-                            Button::new(("tp-transcript", n), "Transcript").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    this.mode = CODE_MODE;
-                                    this.select_worktree(Some(task_dir.clone()), window, cx);
-                                    this.open_file(path.clone(), window, cx);
-                                    cx.notify();
+                            Button::new(("tp-transcript", n), "Copy transcript path").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                                cx.listener(move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
                                 }),
                             ),
                         ))
@@ -1414,7 +1402,6 @@ impl Shell {
             let cost = run.usd.map(dollars).unwrap_or_else(|| "—".into());
             let length = if running { now.saturating_sub(session.started) } else { session.last.saturating_sub(session.started) };
             let transcript = session.transcripts.first().cloned();
-            let task_dir = data.task.dir.clone();
             let stop = running.then(|| company.home.runs.iter().find(|live| live.file == session.file).cloned()).flatten();
             div()
                 .flex()
@@ -1444,12 +1431,9 @@ impl Shell {
                     ),
                     (None, Some(path)) => Some(probed(
                         format!("tp-run-transcript-{n}"),
-                        Button::new(("tp-run-transcript", n), "Transcript").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                this.mode = CODE_MODE;
-                                this.select_worktree(Some(task_dir.clone()), window, cx);
-                                this.open_file(path.clone(), window, cx);
-                                cx.notify();
+                        Button::new(("tp-run-transcript", n), "Copy transcript path").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                            cx.listener(move |_, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
                             }),
                         ),
                     )),

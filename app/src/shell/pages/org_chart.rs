@@ -13,7 +13,7 @@ use loomfox_core::fox::{self, GOD};
 
 use crate::shell::templates::companies::{Page, WorkerState, elapsed, error_line, worker_state};
 use crate::shell::pages::onboarding::probed;
-use crate::shell::{CODE_MODE, Shell};
+use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::data::{CompanyView, FoxView, RunView};
 use crate::tokens::icons::{ELLIPSIS, MINUS, PLUS, icon};
@@ -866,11 +866,9 @@ impl Shell {
         let k = move |value: f32| px(value * scale);
         let project = company.projects.iter().position(|project| project.id == run.project);
         let channel = project.map(|p| company.projects[p].name.clone()).unwrap_or_else(|| run.project.clone());
-        let main = project.and_then(|p| {
-            company.rows.iter().find(|row| row.project == p && row.task.is_none()).map(|row| row.path.clone())
-        });
         let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| channel.clone());
         let task = run.task_key.clone().map(|key| (run.project.clone(), key));
+        let project_id = run.project.clone();
         let card = div()
             .id(SharedString::from(format!("org-task-{ix}-{n}")))
             .w(k(w))
@@ -894,16 +892,10 @@ impl Shell {
                     .truncate()
                     .child(format!("# {channel} · {}", elapsed(run.started, now))),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some((project, key)) = &task {
-                    this.open_task_page(project, key, window, cx);
-                    return;
-                }
-                this.mode = CODE_MODE;
-                if let Some(path) = main.clone() {
-                    this.select_worktree(Some(path), window, cx);
-                }
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| match &task {
+                Some((project, key)) => this.open_task_page(project, key, window, cx),
+                // No task: the project's page, still in Companies.
+                None => this.open_project_page(&project_id, cx),
             }));
         div().absolute().left(k(x)).top(k(y)).child(probed(format!("org-task-{ix}-{n}"), card)).into_any_element()
     }
