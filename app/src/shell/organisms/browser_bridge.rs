@@ -459,7 +459,10 @@ fn sign_in_js(saved: &browser::SignIn, password: &str) -> String {
   if (here !== host && !here.endsWith('.' + host)) return JSON.stringify('This page isn\'t on ' + host + ' anymore.');
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   if (location.protocol !== 'https:' && !local) return JSON.stringify('Loomfox fills passwords only on https pages.');
-  const shown = (el) => {{ const box = el.getBoundingClientRect(); return box.width > 0 && box.height > 0 && !el.disabled; }};
+  const shown = (el) => {{
+    const box = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return box.width > 0 && box.height > 0 && !el.disabled && style.visibility !== 'hidden' && Number(style.opacity) > 0;
+  }};
   const field = Array.from(document.querySelectorAll('input[type=password]')).find(shown);
   if (!field) return JSON.stringify('There is no password field on this page.');
   const scope = field.form || document;
