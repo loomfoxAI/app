@@ -88,7 +88,7 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   on its own, asking before sending, paying and downloading, and asking before opening any
   unlisted site. Paying and unlisted sites can't be set to `own`; the setters refuse it and the
   reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
-  host (lowercased, without `www.`). Settings › a worker › **Browser** edits these.
+  host (lowercased, without `www.`). Settings › a bot › **Browser** edits these.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
@@ -766,8 +766,8 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
-- **Browser rules**: Settings › a worker › Browser saves sites, actions and the password
-  switches, but workers can't drive the Loomfox browser yet, so nothing reads them. Sign-ins per
+- **Browser rules**: Settings › a bot › Browser saves sites, actions and the password
+  switches, but bots can't drive the Loomfox browser yet, so nothing reads them. Sign-ins per
   site, saved passwords (Keychain), the approval strip and the task's Steps panel from the design
   aren't built.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.

@@ -1328,7 +1328,7 @@ impl Shell {
         };
         section("Browser", None, theme)
             .child(note(format!(
-                "What {name} may do in the Loomfox browser, in tabs you can watch and take over. Workers can't browse yet; these rules apply once they can."
+                "What {name} may do in the Loomfox browser, in tabs you can watch and take over. Bots can't browse yet; these rules apply once they can."
             )))
             .child(
                 div()
@@ -1371,7 +1371,7 @@ impl Shell {
             )).child(switch_row(
                 "ws-browser-ask-password",
                 "Ask me each time a password is filled",
-                "Passwords stay in your Mac's Keychain. Workers never see them.".into(),
+                "Passwords stay in your Mac's Keychain. Bots never see them.".into(),
                 rules.ask_each_password,
                 false,
                 cx,
