@@ -6,12 +6,12 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
 };
-use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
 
 pub fn home() -> Option<OsString> {
     std::env::var_os("HOME").filter(|home| !home.is_empty()).or_else(|| std::env::var_os("USERPROFILE"))
@@ -23,6 +23,59 @@ pub fn state_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| home().filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join("AppData").join("Local")))?;
     Some(local.join("Loomfox"))
+}
+
+pub fn catch_stop() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    unsafe extern "system" fn on_stop(_: u32) -> windows_sys::core::BOOL {
+        super::STOP.store(true, Ordering::SeqCst);
+        // Windows ends the program when this returns, so wait (briefly) for it to tidy up.
+        let until = Instant::now() + Duration::from_secs(4);
+        while !super::STOP_DONE.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        1
+    }
+    // SAFETY: the handler only touches atomics and sleeps.
+    unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_stop), 1) };
+}
+
+pub struct RawStdin(Option<(windows_sys::Win32::Foundation::HANDLE, u32)>);
+
+// SAFETY: a console standard-input handle may be restored from any thread.
+unsafe impl Send for RawStdin {}
+
+impl RawStdin {
+    pub fn enter() -> Self {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        // SAFETY: STD_INPUT_HANDLE is a standard handle id; GetConsoleMode fails cleanly on pipes.
+        let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Self(None);
+        }
+        let mut saved = 0u32;
+        if unsafe { GetConsoleMode(handle, &mut saved) } == 0 {
+            return Self(None);
+        }
+        let raw = saved & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT);
+        if unsafe { SetConsoleMode(handle, raw) } == 0 {
+            return Self(None);
+        }
+        Self(Some((handle, saved)))
+    }
+}
+
+impl Drop for RawStdin {
+    fn drop(&mut self) {
+        if let Some((handle, saved)) = self.0.take() {
+            // SAFETY: restores the console mode captured in `enter`.
+            unsafe { windows_sys::Win32::System::Console::SetConsoleMode(handle, saved) };
+        }
+    }
 }
 
 pub fn local_offset(at: u64) -> i64 {
@@ -51,6 +104,17 @@ pub fn file_id(path: &Path) -> Option<i64> {
 /// Its own process group, and no console window flashing up when the app starts it.
 pub fn own_group(command: &mut Command) -> &mut Command {
     command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
+}
+
+/// Breaks away from the terminal's Job Object so a Stop cleanup request survives the host's kill;
+/// falls back to [`own_group`] if an outer job forbids breakaway.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB);
+    match command.spawn() {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => own_group(command).spawn(),
+        result => result,
+    }
 }
 
 /// A program in System32 by its full path (`%SystemRoot%\\System32\\name`): a bare name would

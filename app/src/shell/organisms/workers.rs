@@ -874,6 +874,7 @@ mod tests {
                 legacy: false,
                 updated: String::new(),
                 pr: None,
+                merges_on_github: false,
                 archived: false,
             }),
         }

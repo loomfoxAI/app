@@ -2129,6 +2129,7 @@ mod tests {
             updated: String::new(),
             merged_commit: None,
             pr: None,
+            merges_on_github: false,
             body: String::new(),
             dir: PathBuf::new(),
             file: None,

@@ -598,6 +598,56 @@ enabled = true       # optional, defaults to true
 
 The format is defined in `crates/loomfox-core/src/agents.rs`.
 
+### Devin cloud
+
+"Devin (cloud)" (`devin-cloud`) is a built-in agent that runs a task as a session in Devin's
+cloud instead of a local terminal. Its command is `loomfox devin run`, so it starts, takes a
+prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/src/devin_cloud.rs`
+(the API client, over `curl`), `crates/loomfox-cli/src/devin.rs` (the commands) and
+`crates/loomfox-core/src/devin_cloud.rs` (the key).
+
+- **Key:** a Devin API key (a service user's key or a personal access token). Agent settings →
+  "Devin cloud" saves it in the Keychain (service "Loomfox Devin cloud"), and Check asks Devin
+  which organization it belongs to. `loomfox devin login` (reads the key from a pipe, never from a
+  terminal, which would show it), `status` and `logout` do the same from a terminal.
+  `DEVIN_API_KEY` in the environment wins over the Keychain. The organization comes from `GET /v3/self`, or from `DEVIN_ORG_ID` when set. The key goes to
+  `curl` on its stdin, never on a command line, and is never printed.
+- **Run:** `loomfox devin run [prompt]` creates a session (`POST /v3/organizations/{org}/sessions`,
+  tagged `loomfox`) with the prompt plus the folder's `origin` and its branch when `origin` has it,
+  prints its link, then checks it every 10 seconds. Devin's messages are printed as they arrive; a
+  line typed in the tab is sent to Devin, and a bracketed paste (an answer from the task page) is sent as one message.
+  `LOOMFOX_DEVIN_API` points it at another server.
+- **Stop:** closing the tab (SIGHUP), SIGTERM or Ctrl-C archives the session
+  (`POST …/sessions/{id}/archive`): Devin stops working and nothing is lost, and a message wakes
+  it. Stop is watched on its own thread, so a slow poll doesn't delay it, and each `curl` runs in
+  a process group of its own, so the call finishes after the host's 2-second kill. Stop waits
+  (up to 1.5 seconds) for a message being sent or a finished run being reported, so it doesn't
+  archive under a message (which would wake the session) or exit halfway through the report.
+  Pause stays
+  local: SIGSTOP can't be caught, so the session keeps working while the tab is paused. Closing
+  a paused tab still archives it: the host follows SIGHUP with SIGCONT, as a shell does.
+- **Status:** `running` is Working; `waiting_for_user` and `waiting_for_approval` are Needs You,
+  with the session link (Loomfox never approves anything in Devin); `finished` and `exit` are
+  Ready; `suspended` for inactivity or on request is Idle (a message wakes it); `error` and any
+  other suspension are Failed.
+- **Tasks:** on a task in a GitHub repository it needs `gh`, signed in (it says so and doesn't
+  start otherwise): the task merges on GitHub, and only `gh` shows its pull request and sees it
+  merge. When started for a dispatch, a pull request Devin opens on the project's GitHub repo
+  is attached to the task (if it has none) and marked `merges_on_github`, and when the session finishes, Devin's last message,
+  its pull requests and the link are the report, handed to the same step as `loomfox done`.
+  Devin's commits are on its pull request's branch, not the task's, so such a task merges on
+  GitHub: the task page hides Review changes and Merge… (the PR button opens the PR),
+  `task::merge` and `loomfox task merge` refuse it, and the PR check marks it Done when GitHub
+  merges it.
+
+Devin's MCP server is offered on the company's Connectors page as "Devin". Adding it writes a
+`connectors.toml` entry with `url = "https://mcp.devin.ai/mcp"`, `bearer_env = "DEVIN_API_KEY"`
+and `header_env = { X-Org-Id = "DEVIN_ORG_ID" }`: Claude Code gets an
+`Authorization: Bearer ${DEVIN_API_KEY}` header and an `X-Org-Id: ${DEVIN_ORG_ID:-}` header, and
+Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key and the
+organization from its own environment and the key never lands in a file. A key in more than one
+organization needs `DEVIN_ORG_ID` set.
+
 ### Keyboard
 
 - ⌘T: a new terminal for the selected row (you or a fox).
@@ -710,6 +760,17 @@ address and title).
   version with the dark palette edited.
 
 ## Stubbed and known gaps
+
+- **Devin cloud**:
+  - A session is followed only while its tab is open; closing the tab archives it. Reopening
+    doesn't pick it up again, and pausing the tab doesn't pause Devin.
+  - Devin's commits aren't fetched into the task's branch, so they can't be reviewed in Loomfox;
+    they are reviewed and merged on GitHub.
+  - The transcript is the tab's text; there is no separate Devin transcript pane.
+  - Bots using the Devin connector need `DEVIN_API_KEY` in their shell; the saved Keychain key
+    isn't passed to them.
+  - Only Devin's v3 organization API is used; a key with no organization of its own (for
+    example an enterprise-wide one) needs `DEVIN_ORG_ID`.
 
 - **Agent state**:
   - Claude Code doesn't report the moment you answer a permission prompt; the next

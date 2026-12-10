@@ -260,10 +260,14 @@ fn agent_context_is_json_covering_every_command() {
         "browser pay",
         "browser download",
         "browser sign-in",
+        "devin login",
+        "devin logout",
+        "devin status",
+        "devin run",
     ] {
         assert!(commands.contains(&format!("loomfox {expected}").as_str()), "agent-context lacks {expected}");
     }
-    assert_eq!(commands.len(), 79, "a command was added: list it above too");
+    assert_eq!(commands.len(), 83, "a command was added: list it above too");
     let merge = context["commands"].as_array().unwrap().iter().find(|c| c["command"] == "loomfox task merge").unwrap();
     assert!(merge["args"].as_array().unwrap().iter().any(|arg| arg["long"] == "--commit-all"));
     assert!(context["global_options"].as_array().unwrap().iter().any(|arg| arg["long"] == "--json"));
@@ -1428,4 +1432,151 @@ fn devin_hooks_record_the_state_and_print_nothing() {
     }
     let text = std::fs::read_to_string(file).unwrap();
     assert!(text.contains("needs_you") && text.contains("Which port?"), "{text}");
+}
+
+#[test]
+fn devin_on_a_task_needs_gh_since_the_task_merges_on_github() {
+    let env = Env::new();
+    env.booking();
+    env.ok(&["task", "create", "--project", "booking", "--title", "Fix login", "--start"]);
+    let folder = PathBuf::from(env.json(&["task", "show", "1"])["folder"].as_str().unwrap().to_string());
+    let repo = env.company().join("projects/booking/repo");
+    git(&repo, &["remote", "add", "origin", "https://github.com/kitsune/booking.git"]);
+
+    let output = env
+        .cmd(&["devin", "run", "Fix the login bug"])
+        .current_dir(&folder)
+        .env("DEVIN_API_KEY", "cog_test")
+        .env("DEVIN_ORG_ID", "org-test")
+        // Nothing listens here: no session is made.
+        .env("LOOMFOX_DEVIN_API", "http://127.0.0.1:9")
+        .env("LOOMFOX_TASK", "1")
+        .output()
+        .unwrap();
+
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && said.contains("gh auth login"), "{said}");
+}
+
+/// A long single-line bracketed paste over a real PTY (larger than Unix's canonical line buffer)
+/// reaches Devin intact, and a plain message after it still goes through.
+#[cfg(unix)]
+#[test]
+fn devin_accepts_a_long_pasted_reply_over_a_pty_followed_by_a_plain_message() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}", listener.local_addr().unwrap());
+    let received: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let server_received = received.clone();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break None,
+                    Ok(n) => {
+                        raw.extend_from_slice(&chunk[..n]);
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break Some(pos + 4);
+                        }
+                    },
+                }
+            };
+            let Some(header_end) = header_end else { continue };
+            let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+            let content_len: usize = headers
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok())?
+                })
+                .unwrap_or(0);
+            while raw.len() < header_end + content_len {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let first = headers.lines().next().unwrap_or_default();
+            let body = &raw[header_end..(header_end + content_len).min(raw.len())];
+            let reply = if first.starts_with("POST ") && first.contains("/messages") {
+                if let Ok(json) = serde_json::from_slice::<Value>(body)
+                    && let Some(msg) = json["message"].as_str()
+                {
+                    server_received.lock().unwrap().push(msg.to_string());
+                }
+                r#"{"ok":true}"#
+            } else if first.starts_with("POST ") && first.contains("/sessions") {
+                r#"{"session_id":"devin-1","url":"https://app.devin.ai/sessions/1","status":"running"}"#
+            } else if first.starts_with("GET ") && first.contains("/messages") {
+                r#"{"items":[]}"#
+            } else {
+                r#"{"session_id":"devin-1","url":"https://app.devin.ai/sessions/1","status":"running","status_detail":"waiting_for_user"}"#
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                reply.len(),
+                reply
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+
+    let env = Env::new();
+    let spec = loomfox_term::SpawnSpec {
+        program: assert_cmd::cargo::cargo_bin!("loomfox").to_string_lossy().into_owned(),
+        args: vec!["devin".into(), "run".into(), "Start".into()],
+        cwd: env.home.clone(),
+        env: [
+            ("LOOMFOX_ROOT".into(), env.root.to_string_lossy().into_owned()),
+            ("DEVIN_API_KEY".into(), "cog_test".into()),
+            ("DEVIN_ORG_ID".into(), "org-test".into()),
+            ("LOOMFOX_DEVIN_API".into(), api),
+        ]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let pty = loomfox_term::HostPty::spawn(&spec, loomfox_term::GridSize::default()).unwrap();
+    let mut output = pty.output().unwrap();
+    let ready = Arc::new(Mutex::new(String::new()));
+    let seen = ready.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = output.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            seen.lock().unwrap().push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+    });
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while !ready.lock().unwrap().contains("Type a line and press Return") {
+        assert!(Instant::now() < deadline, "devin run never became ready: {}", ready.lock().unwrap());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let long = "j".repeat(6000);
+    let mut input = pty.input().unwrap();
+    let mut payload = b"\x1b[200~".to_vec();
+    payload.extend_from_slice(long.as_bytes());
+    payload.extend_from_slice(b"\x1b[201~\r");
+    input.write_all(&payload).unwrap();
+    input.write_all(b"Please continue\r").unwrap();
+    input.flush().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while received.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "only received {} message(s)", received.lock().unwrap().len());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    pty.process().kill();
+    let msgs = received.lock().unwrap();
+    assert_eq!(msgs[0], long);
+    assert_eq!(msgs[1], "Please continue");
 }
