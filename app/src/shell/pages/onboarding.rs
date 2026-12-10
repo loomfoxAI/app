@@ -2103,7 +2103,7 @@ impl Shell {
             .gap_2()
             .child(title_line("Connect your runtimes"))
             .child(div().text_color(theme.muted_foreground).child(
-                "Connecting teaches a runtime the Loomfox skills (loomfox-cli and loomfox-orchestration), so it can take tasks from your agents and report back.",
+                "Connecting teaches a runtime the Loomfox skills (loomfox-cli and loomfox-orchestration), so your agents can run on it, take tasks and report back.",
             ));
         let Some(status) = &self.onboarding.status else {
             return div().flex().flex_col().gap_5().child(head).child(checking(theme)).into_any_element();

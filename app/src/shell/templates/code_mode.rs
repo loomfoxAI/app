@@ -569,7 +569,7 @@ impl Shell {
                 )
             })
             .collect();
-        // Nothing waiting and no workers show nothing: no "nothing", no "All 0 workers".
+        // Nothing waiting and no workers show nothing: no "nothing", no "All 0 agents".
         let needs = (!needs.is_empty()).then(|| needs.join(", "));
         let foxes = company.foxes.len();
         // Up to four faces, overlapping, in front of "All N foxes".
@@ -600,7 +600,7 @@ impl Shell {
             }))
             .when(foxes > 0, |this| {
                 this.child(
-                    Button::new("all-foxes", format!("All {foxes} worker{}", if foxes == 1 { "" } else { "s" }))
+                    Button::new("all-foxes", format!("All {foxes} agent{}", if foxes == 1 { "" } else { "s" }))
                         .leading(faces)
                         .variant(ButtonVariant::Ghost)
                         .size(ButtonSize::Xs)
