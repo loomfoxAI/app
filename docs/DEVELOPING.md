@@ -377,7 +377,8 @@ workers, memories and sign-ins. The window shows one globe at a time.
   3. **Ready**: Start a company, Open a code project (in an empty globe this makes a company
      named after the globe first), or Later. Skipped linked skills are listed here.
 
-  Escape or Cancel goes back to the globe you came from.
+  Escape or Cancel before Create globe leaves the current globe as it was; after it, Later or
+  Escape stays in the new globe.
 - **The command line** sees every globe's companies. `LOOMFOX_GLOBE=<folder or name>` keeps it to
   one globe.
 
