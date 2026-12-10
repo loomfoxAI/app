@@ -40,8 +40,9 @@ fn connect(api_key: &str) -> Result<Client<Curl>> {
 
 fn login() -> Result<Out> {
     let stdin = std::io::stdin();
+    // A terminal would show the key, and other bots can read a Loomfox tab's screen.
     if stdin.is_terminal() {
-        eprint!("Paste a Devin API key (cog_…) and press Return: ");
+        return Err("Pipe the key in (`loomfox devin login < file`), or paste it in Agent settings › Devin cloud.".into());
     }
     let mut line = String::new();
     stdin.lock().read_line(&mut line).map_err(|error| error.to_string())?;

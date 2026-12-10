@@ -750,8 +750,8 @@ pub enum AgentCommand {
 #[derive(Subcommand, Debug)]
 pub enum DevinCommand {
     /// Saves a Devin API key (a service user's key or a personal access token, cog_…), read
-    /// from standard input, after checking it with Devin. It is kept in the Keychain;
-    /// DEVIN_API_KEY in the environment wins over it.
+    /// from a pipe (never a terminal, which would show it), after checking it with Devin. It is
+    /// kept in the Keychain; DEVIN_API_KEY in the environment wins over it.
     Login,
     /// Forgets the saved Devin API key.
     Logout,

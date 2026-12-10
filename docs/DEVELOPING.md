@@ -602,8 +602,8 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
 
 - **Key:** a Devin API key (a service user's key or a personal access token). Agent settings →
   "Devin cloud" saves it in the Keychain (service "Loomfox Devin cloud"), and Check asks Devin
-  which organization it belongs to. `loomfox devin login` (reads the key from stdin), `status` and
-  `logout` do the same from a terminal. `DEVIN_API_KEY` in the environment wins over the Keychain.
+  which organization it belongs to. `loomfox devin login` (reads the key from a pipe, never from a
+  terminal, which would show it), `status` and `logout` do the same from a terminal. `DEVIN_API_KEY` in the environment wins over the Keychain.
   The organization comes from `GET /v3/self`, or from `DEVIN_ORG_ID` when set. The key goes to
   `curl` on its stdin, never on a command line, and is never printed.
 - **Run:** `loomfox devin run [prompt]` creates a session (`POST /v3/organizations/{org}/sessions`,
