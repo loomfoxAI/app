@@ -285,10 +285,16 @@ fn type_mail(
 /// Delivers to every running dispatch with mail waiting (after a `send`), returning the session
 /// files reached.
 pub fn deliver_all(host_dir: &Path, company: &Path, interrupt: bool) -> Vec<PathBuf> {
+    deliver_all_except(host_dir, company, interrupt, None)
+}
+
+/// Like [`deliver_all`], skipping `skip_dispatch` (a dispatch that just completed, even if its
+/// end time couldn't be written to disk).
+pub fn deliver_all_except(host_dir: &Path, company: &Path, interrupt: bool, skip_dispatch: Option<u32>) -> Vec<PathBuf> {
     let Some(company) = loomfox_core::Company::open(company) else { return Vec::new() };
     let mut reached = Vec::new();
     for run in dispatch::list(&company) {
-        if run.ended.is_some() || orchestrate::waiting_for_session(&run.session_file) == 0 {
+        if Some(run.n) == skip_dispatch || run.ended.is_some() || orchestrate::waiting_for_session(&run.session_file) == 0 {
             continue;
         }
         if let Delivery::Typed(_) = deliver(host_dir, &run.session_file, interrupt) {

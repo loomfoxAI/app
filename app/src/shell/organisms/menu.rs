@@ -121,6 +121,10 @@ pub(in crate::shell) struct AgentSettings {
     pub args: Entity<TextInput>,
     /// "Model for Codex workers": typed, then Save.
     pub codex_model: Entity<TextInput>,
+    /// "Devin cloud": the API key, typed (shown as dots), then Save.
+    pub devin_key: Entity<TextInput>,
+    /// What the last Save, Check or Forget said.
+    pub devin_note: Option<String>,
     /// The custom agent being edited.
     pub editing: Option<String>,
     pub error: Option<String>,
@@ -997,6 +1001,85 @@ impl Shell {
 
 // Agent settings.
 impl Shell {
+    /// "Devin cloud": the API key Devin cloud workers sign in with, kept in the Keychain. The
+    /// Keychain is only read when asked (Check), never just to draw the section.
+    fn devin_cloud_settings(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let settings = &self.agent_settings;
+        let button = |id: &'static str, label: &'static str, ghost: bool| {
+            Button::new(id, label).variant(if ghost { ButtonVariant::Ghost } else { ButtonVariant::Default }).size(ButtonSize::Sm)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_3()
+            .pb_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().font_weight(FontWeight::MEDIUM).child("Devin cloud"))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                "Devin (cloud) bots run tasks as sessions in Devin's cloud. They sign in with a Devin API key (a service user's key or a personal access token), kept in the Keychain.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(280.0)).child(crate::shell::pages::onboarding::probed("settings-devin-key", settings.devin_key.clone())))
+                    .child(crate::shell::pages::onboarding::probed(
+                        "settings-devin-key-save",
+                        button("settings-devin-key-save", "Save", false).on_click(cx.listener(|this, _, window, cx| {
+                            let typed = this.agent_settings.devin_key.read(cx).text().to_string();
+                            this.agent_settings.devin_note = Some(match loomfox_core::devin_cloud::save_api_key(&typed) {
+                                Ok(()) => {
+                                    this.agent_settings.devin_key.update(cx, |input, cx| input.set_text(String::new(), window, cx));
+                                    "Saved in the Keychain.".to_string()
+                                },
+                                Err(error) => error,
+                            });
+                            cx.notify();
+                        })),
+                    ))
+                    .child(crate::shell::pages::onboarding::probed(
+                        "settings-devin-key-check",
+                        button("settings-devin-key-check", "Check", true).on_click(cx.listener(|this, _, _, cx| this.check_devin_key(cx))),
+                    ))
+                    .child(crate::shell::pages::onboarding::probed(
+                        "settings-devin-key-forget",
+                        button("settings-devin-key-forget", "Forget", true).on_click(cx.listener(|this, _, _, cx| {
+                            this.agent_settings.devin_note = Some(match loomfox_core::devin_cloud::forget_api_key() {
+                                Ok(()) => "Forgot the saved key.".to_string(),
+                                Err(error) => error,
+                            });
+                            cx.notify();
+                        })),
+                    )),
+            )
+            .children(settings.devin_note.clone().map(|note| div().text_xs().text_color(theme.muted_foreground).child(note)))
+    }
+
+    /// Reads the saved key and asks Devin whose it is, off the UI thread.
+    fn check_devin_key(&mut self, cx: &mut Context<Self>) {
+        use loomfox_agents::devin_cloud::{Client, Curl, api_base};
+        self.agent_settings.devin_note = Some("Checking…".into());
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let Some((key, _)) = loomfox_core::devin_cloud::api_key()? else {
+                return Ok("No key saved yet.".to_string());
+            };
+            let client = Client::connect(Curl, &api_base(), &key, loomfox_core::devin_cloud::org_override())?;
+            Ok::<_, String>(format!("The key works: sessions start in {}.", client.org))
+        });
+        cx.spawn(async move |this, cx| {
+            let said = task.await.unwrap_or_else(|error| error);
+            let _ = this.update(cx, |this, cx| {
+                this.agent_settings.devin_note = Some(said);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::shell) fn open_agent_settings(&mut self, cx: &mut Context<Self>) {
         self.close_menu(cx);
         self.agent_settings.open = true;
@@ -1282,6 +1365,7 @@ impl Shell {
                     .children(rows),
             )
             .child(codex)
+            .child(self.devin_cloud_settings(theme, cx))
             .child(form)
             .into_any_element()
     }

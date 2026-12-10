@@ -1054,6 +1054,7 @@ mod tests {
                 legacy: false,
                 updated: updated.into(),
                 pr: None,
+                merges_on_github: false,
                 archived: false,
             }),
         }

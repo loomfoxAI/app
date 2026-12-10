@@ -1570,6 +1570,25 @@ impl Shell {
                 theme,
             )
         });
+        // Devin's server isn't in the connectors list; it is offered here the same way.
+        let devin = worker::devin_connector();
+        let devin_row = (!all.iter().any(|c| c.id == devin.id)).then(|| {
+            text_row(
+                crate::shell::atoms::logos::connector_mark("", &devin.name, 28.0).into_any_element(),
+                div().text_sm().child(devin.name.clone()),
+                format!("Bots start and check Devin cloud sessions. Needs {} in your shell.", devin.bearer_env),
+                probed(
+                    "connector-add-devin",
+                    Button::new("connector-add-devin", "Add").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.ws_save("Devin", cx, |co, _| worker::add_connector(co, worker::devin_connector()));
+                        },
+                    )),
+                )
+                .into_any_element(),
+                theme,
+            )
+        });
         let listed = worker::catalog().iter().enumerate().filter(|(_, entry)| !all.iter().any(|c| c.catalog == entry.id)).map(|(ix, entry)| {
             let add = |label: &'static str, probe: String, local: bool| {
                 let id = entry.id.clone();
@@ -1627,7 +1646,7 @@ impl Shell {
             )
             .children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
             .children(self.ws.notice.clone().map(|notice| div().text_xs().text_color(theme.muted_foreground).child(notice)));
-        Some(ConnectorParts { added: added.collect(), listed: listed.collect(), custom })
+        Some(ConnectorParts { added: added.collect(), listed: devin_row.into_iter().chain(listed).collect(), custom })
     }
 
     /// Settings › Skills library: the skills.sh library and which workers have each.
@@ -1710,7 +1729,8 @@ pub(in crate::shell) struct ConnectorParts {
 /// that command takes from your shell).
 fn where_line(connector: &Connector) -> String {
     match connector.server() {
-        Some(Server::Http { url }) => url,
+        Some(Server::Http { url, bearer_env: None, .. }) => url,
+        Some(Server::Http { url, bearer_env: Some(name), .. }) => format!("needs {name} in your shell · {url}"),
         Some(Server::Stdio { command, args, secrets, .. }) => {
             let command = std::iter::once(command).chain(args).collect::<Vec<_>>().join(" ");
             // The part that matters first, so a narrow row keeps it.

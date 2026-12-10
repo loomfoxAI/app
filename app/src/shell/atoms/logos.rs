@@ -127,9 +127,14 @@ pub fn connector_mark(catalog: &str, name: &str, size: f32) -> Div {
         .child(svg().data(entry.logo_svg.as_bytes()).size(px(size * 0.6)).text_color(color))
 }
 
+/// The first letter of a name's first two words, skipping marks: "Devin (cloud)" is "DC".
+fn letters(name: &str) -> String {
+    name.split_whitespace().filter_map(|word| word.chars().find(|c| c.is_alphanumeric())).take(2).collect()
+}
+
 fn letter_tile(id: &str, name: &str, size: f32) -> Div {
     const HUES: [u32; 5] = [0x7aa7ff, 0xc792ea, 0x5fd3c4, 0xf2a65a, 0xb4be82];
-    let letters: String = name.split_whitespace().filter_map(|word| word.chars().next()).take(2).collect();
+    let letters = letters(name);
     let hash = id.bytes().fold(0usize, |hash, byte| hash.wrapping_mul(31).wrapping_add(byte as usize));
     let hue: Hsla = gpui::rgb(HUES[hash % HUES.len()]).into();
     div()
@@ -153,10 +158,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_letter_tile_skips_brackets() {
+        assert_eq!(letters("Devin (cloud)"), "Dc");
+        assert_eq!(letters("Crush"), "C");
+    }
+
+    #[test]
     fn every_builtin_but_crush_and_devin_has_a_logo() {
         // Crush and Devin publish no mark we may use: they get the letter tile.
         for spec in loomfox_agents::catalog::builtins() {
-            assert_eq!(has_logo(&spec.id), !matches!(spec.id.as_str(), "crush" | "devin"), "{}", spec.id);
+            assert_eq!(has_logo(&spec.id), !matches!(spec.id.as_str(), "crush" | "devin" | "devin-cloud"), "{}", spec.id);
         }
         assert!(!has_logo("my-custom-agent"));
     }

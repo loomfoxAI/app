@@ -28,6 +28,7 @@ pub mod approval;
 pub mod channel;
 pub mod notes_skill;
 pub mod cleanup;
+pub mod devin_cloud;
 pub mod dispatch;
 pub mod mail;
 pub mod orchestrate;

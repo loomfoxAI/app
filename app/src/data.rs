@@ -358,6 +358,8 @@ pub struct TaskRow {
     pub updated: String,
     /// Its pull request on GitHub, by number.
     pub pr: Option<u32>,
+    /// Its work is only on its pull request's branch: it merges on GitHub, not here.
+    pub merges_on_github: bool,
     /// Archived: off the board (shown with the project's "Show archived"), its folder gone.
     pub archived: bool,
 }
@@ -615,6 +617,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                         legacy: item.legacy,
                         updated: item.updated,
                         pr: item.pr,
+                        merges_on_github: item.merges_on_github,
                         archived: item.archived,
                     }),
                 });

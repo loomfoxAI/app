@@ -59,7 +59,10 @@ pub fn agent_of(args: &str, specs: &[AgentSpec]) -> Option<AgentSpec> {
         first
     };
     // `claude` is several catalog entries (Agent Teams too): the one whose id is the command.
-    let matching = specs.iter().filter(|spec| !spec.command.is_empty() && spec.command == program);
+    // Devin cloud runs Loomfox's own command, which is no sign of an agent in a shell.
+    let matching = specs
+        .iter()
+        .filter(|spec| !spec.command.is_empty() && spec.command == program && spec.id != loomfox_agents::catalog::DEVIN_CLOUD);
     let mut found: Vec<&AgentSpec> = matching.collect();
     found.sort_by_key(|spec| spec.id != spec.command);
     found.first().map(|spec| (*spec).clone())
@@ -106,6 +109,7 @@ mod tests {
         assert_eq!(id("-zsh"), None);
         assert_eq!(id("vim notes.md"), None);
         assert_eq!(id("npm run dev"), None);
+        assert_eq!(id("loomfox status"), None);
     }
 
     #[test]

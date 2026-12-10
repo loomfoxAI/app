@@ -5,7 +5,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 pub fn home() -> Option<OsString> {
     std::env::var_os("HOME")
@@ -13,6 +13,46 @@ pub fn home() -> Option<OsString> {
 
 pub fn state_dir() -> Option<PathBuf> {
     home().filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join("Library/Application Support/Loomfox"))
+}
+
+pub fn catch_stop() {
+    extern "C" fn on_stop(_: libc::c_int) {
+        super::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: the handler only stores to an atomic, which is safe in a signal handler.
+        unsafe { libc::signal(signal, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+}
+
+pub struct RawStdin(Option<libc::termios>);
+
+impl RawStdin {
+    pub fn enter() -> Self {
+        // SAFETY: tcgetattr writes into `saved` for stdin; fails cleanly when stdin isn't a tty.
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut saved) } != 0 {
+            return Self(None);
+        }
+        let mut raw = saved;
+        raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+        raw.c_cc[libc::VMIN] = 1;
+        raw.c_cc[libc::VTIME] = 0;
+        // SAFETY: `raw` was initialised from `saved` for stdin.
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw) } != 0 {
+            return Self(None);
+        }
+        Self(Some(saved))
+    }
+}
+
+impl Drop for RawStdin {
+    fn drop(&mut self) {
+        if let Some(saved) = self.0.take() {
+            // SAFETY: restores the termios captured from stdin in `enter`.
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &saved) };
+        }
+    }
 }
 
 pub fn local_offset(at: u64) -> i64 {
@@ -33,6 +73,10 @@ pub fn file_id(path: &Path) -> Option<i64> {
 
 pub fn own_group(command: &mut Command) -> &mut Command {
     command.process_group(0)
+}
+
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    own_group(command).spawn()
 }
 
 pub fn kill_group(pid: u32) {
@@ -98,4 +142,16 @@ pub fn set_secret(_service: &str, _account: &str, _secret: &str) -> Result<(), S
 #[cfg(all(not(target_os = "macos"), not(test)))]
 pub fn delete_secret(_service: &str, _account: &str) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_hang_up_is_caught_as_stop() {
+        super::super::catch_stop();
+        assert!(!super::super::stop_requested());
+        // SAFETY: raise only sends a signal to this process, which now catches it.
+        unsafe { libc::raise(libc::SIGHUP) };
+        assert!(super::super::stop_requested());
+    }
 }

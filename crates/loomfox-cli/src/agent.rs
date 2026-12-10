@@ -455,10 +455,10 @@ pub fn launch_agent(
             format!("{ask}\n\n{}", loomfox_core::dispatch::FINISH)
         })
     });
-    // Claude and Codex take the first prompt as an argument; others get it typed in.
+    // Claude, Codex and Devin cloud take the first prompt as an argument; others get it typed in.
     let mut typed = None;
     if let Some(prompt) = prompt.filter(|prompt| !prompt.trim().is_empty()) {
-        if matches!(spec.id.as_str(), "claude" | "codex") {
+        if loomfox_agents::catalog::takes_prompt(&spec.id) {
             spec.args.push(prompt);
         } else {
             typed = Some(prompt);

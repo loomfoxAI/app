@@ -79,7 +79,23 @@ pub fn builtins() -> Vec<AgentSpec> {
         builtin("crush", "Crush", "crush", Hooks::None),
         builtin("kiro", "Kiro CLI", "kiro-cli", Hooks::None),
         builtin("devin", "Devin CLI", "devin", Hooks::Devin),
+        devin_cloud(),
     ]
+}
+
+/// The id of Devin cloud: a task run as a session in Devin's cloud, which `loomfox devin run`
+/// starts and follows in the tab ([`crate::devin_cloud`]). It reports its own states.
+pub const DEVIN_CLOUD: &str = "devin-cloud";
+
+fn devin_cloud() -> AgentSpec {
+    let mut spec = AgentSpec::builtin(DEVIN_CLOUD, "Devin (cloud)", "loomfox", Hooks::None);
+    spec.args = vec!["devin".into(), "run".into()];
+    spec
+}
+
+/// Whether the agent takes its first prompt as an argument; others get it typed in.
+pub fn takes_prompt(id: &str) -> bool {
+    matches!(id, "claude" | "codex" | DEVIN_CLOUD)
 }
 
 /// A program an install method needs that a fresh Mac may not have.
@@ -297,6 +313,7 @@ pub fn docs_url(id: &str) -> Option<&'static str> {
     Some(match id {
         "claude-teams" => "https://code.claude.com/docs/en/agent-teams",
         "cursor-agent" => "https://cursor.com/cli",
+        DEVIN_CLOUD => "https://docs.devin.ai/api-reference/overview",
         _ => return None,
     })
 }
@@ -416,10 +433,11 @@ mod tests {
             assert!(specs.iter().any(|spec| spec.id == id), "{id}");
         }
         assert_eq!(specs.iter().find(|spec| spec.id == "kiro").map(|spec| spec.command.as_str()), Some("kiro-cli"));
-        // Every built-in but Cursor Agent (no confirmed command) installs from its docs' own page.
+        // Every built-in but Cursor Agent (no confirmed command) and Devin cloud (Loomfox's own
+        // command) installs from its docs' own page.
         for spec in &specs {
             let method = posix_install_method(&spec.id);
-            assert_eq!(method.is_none(), spec.id == "cursor-agent", "{}", spec.id);
+            assert_eq!(method.is_none(), matches!(spec.id.as_str(), "cursor-agent" | DEVIN_CLOUD), "{}", spec.id);
             // Windows offers no install command, only the docs link.
             let offered = if cfg!(windows) { None } else { method.map(|method| method.command) };
             assert_eq!(spec.install.as_deref(), offered);
