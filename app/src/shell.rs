@@ -635,6 +635,11 @@ impl Shell {
         self.sync_agents(cx);
         let first = self.rows().first().map(|row| row.path.clone());
         self.select_worktree(first, window, cx);
+        if self.company_find.open {
+            self.company_find.hits.clear();
+            self.company_find.query.clear();
+            self.company_find_changed(cx);
+        }
     }
 
     fn select_worktree(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
