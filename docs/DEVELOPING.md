@@ -619,7 +619,8 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `spend`, `task:<id>`, or `project:<n>` (the nth shown project's page).
+  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
+  project's page).
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
@@ -744,6 +745,18 @@ address and title).
     build (it has no Finder or open panel).
   - The spec asked for ⇧⌘N and ⌃⌘1–9; those were taken, so globes use ⌥⌘N and ⌥⌘1–9.
   - Renaming or deleting a globe is not in the UI yet.
+- **Companies pages**:
+  - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
+    and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not
+    "connected". Pricing for buyers and hosting are not shown: the app has no data for them.
+  - Storefront has no data model yet (no packages, orders or releases, and Market isn't open), so
+    it shows empty cards, the company's workflows as "not listed" and what a release would carry.
+    No button there publishes or opens Market.
+  - Spend per project comes from each usage line's `project`; lines written before lines named
+    their project count toward the company only. A task's spend in the tasks table is over every
+    month, as on its page.
+  - Needs you shows one Answer per question: an agent's question records only its text, not its
+    choices, so there are no per-choice buttons.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Later
