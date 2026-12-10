@@ -367,7 +367,8 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     let host = browser::host_of(&url).ok().filter(|host| !host.is_empty());
     let _ = window.update(cx, |_, window, cx| {
         view.update(cx, |view, cx| {
-            view.pass_host(if step == "open" { host.clone() } else { None });
+            // An approved open or back may land on the site it was approved for.
+            view.pass_host(if step == "open" || step == "back" { host.clone() } else { None });
             view.take_blocked();
             if step == "open" {
                 view.navigate(url.clone(), window, cx);
