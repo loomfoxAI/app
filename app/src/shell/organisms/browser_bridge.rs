@@ -240,19 +240,28 @@ async fn settle(view: &Entity<BrowserView>, window: WindowHandle<Shell>, cx: &mu
     }
 }
 
-fn log(driver: &Driver, step: &str, action: &str, url: &str, detail: &str, outcome: Outcome, approval: Option<u32>, note: &str) {
-    let entry = Step {
+/// A step as it goes in the bot's step log.
+struct Entry<'a> {
+    driver: &'a Driver,
+    step: &'a str,
+    action: &'a str,
+    url: &'a str,
+    detail: &'a str,
+}
+
+fn log(entry: &Entry, outcome: Outcome, approval: Option<u32>, note: &str) {
+    let step = Step {
         ts: loomfox_core::time::now(),
-        step: step.into(),
-        action: action.into(),
-        url: url.into(),
-        detail: detail.into(),
-        task: driver.task.clone(),
+        step: entry.step.into(),
+        action: entry.action.into(),
+        url: entry.url.into(),
+        detail: entry.detail.into(),
+        task: entry.driver.task.clone(),
         outcome,
         approval,
         note: note.into(),
     };
-    if let Err(error) = browser::log_step(&driver.company, &driver.fox, &entry) {
+    if let Err(error) = browser::log_step(&entry.driver.company, &entry.driver.fox, &step) {
         eprintln!("loomfox: browser step log: {error}");
     }
 }
@@ -311,7 +320,8 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     let action = match browser::step_action(&step, element.as_ref()) {
         Ok(action) => action,
         Err(why) => {
-            log(&driver, &step, "", &url, "", Outcome::Refused, None, &why);
+            let entry = Entry { driver: &driver, step: &step, action: "", url: &url, detail: "" };
+            log(&entry, Outcome::Refused, None, &why);
             return reply("refused", why);
         },
     };
@@ -327,6 +337,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             _ => format!("Click {label}"),
         },
     };
+    let entry = Entry { driver: &driver, step: &step, action, url: &url, detail: &detail };
     let gate = browser::gate(
         &driver.company,
         &browser::Request {
@@ -340,11 +351,11 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     );
     let approval = match gate {
         Err(why) => {
-            log(&driver, &step, action, &url, &detail, Outcome::Failed, None, &why);
+            log(&entry, Outcome::Failed, None, &why);
             return reply("failed", why);
         },
         Ok(Gate::Refused(why)) => {
-            log(&driver, &step, action, &url, &detail, Outcome::Refused, None, &why);
+            log(&entry, Outcome::Refused, None, &why);
             return reply("refused", why);
         },
         Ok(Gate::Waiting(item)) => {
@@ -352,7 +363,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
                 "Waiting for the user's approval #{} ({}). Do other work and run this step again once it's approved.",
                 item.n, item.title
             );
-            log(&driver, &step, action, &url, &detail, Outcome::Asked, Some(item.n), "");
+            log(&entry, Outcome::Asked, Some(item.n), "");
             return json!({ "status": "waiting", "message": message, "approval": item.n });
         },
         Ok(Gate::Go { approval }) => approval,
@@ -369,7 +380,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
         })
     });
     if let Some(failure) = window.update(cx, |_, _, cx| view.read(cx).embed_error()).ok().flatten() {
-        log(&driver, &step, action, &url, &detail, Outcome::Failed, approval, &failure);
+        log(&entry, Outcome::Failed, approval, &failure);
         return reply("failed", failure);
     }
     match (step.as_str(), target) {
@@ -381,7 +392,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             let done = eval(&view, window, &act_js(n, &step, &text), cx).await;
             let done = done.as_ref().and_then(Value::as_str).unwrap_or("The page didn't take the step.");
             if done != "ok" {
-                log(&driver, &step, action, &url, &detail, Outcome::Failed, approval, done);
+                log(&entry, Outcome::Failed, approval, done);
                 return reply("failed", done);
             }
         },
@@ -397,7 +408,7 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
             format!("The page tried to go to {blocked}, which the rules don't allow on its own. Open it with `loomfox browser open` to ask.")
         })
         .unwrap_or_default();
-    log(&driver, &step, action, &url, &detail, Outcome::Done, approval, &note);
+    log(&entry, Outcome::Done, approval, &note);
     match page {
         Some(page) => json!({ "status": "done", "page": page, "message": note, "approval": approval }),
         None => json!({ "status": "done", "message": format!("Done, but the page couldn't be read yet. Try `loomfox browser read`. {note}") }),

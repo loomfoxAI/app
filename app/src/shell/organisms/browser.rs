@@ -156,6 +156,8 @@ impl BrowserView {
             if let InputEvent::Submit(text) = event
                 && let Some(url) = normalize_url(text)
             {
+                // The user may take a bot's tab anywhere by typing the address.
+                this.pass_host(loomfox_core::browser::host_of(&url).ok());
                 this.navigate(url, window, cx);
             }
         });
@@ -548,6 +550,30 @@ mod tests {
         assert_eq!(normalize_url("c++").as_deref(), Some("https://www.google.com/search?q=c%2B%2B"));
         assert_eq!(normalize_url("   "), None);
         assert_eq!(normalize_url("0").as_deref(), Some("https://www.google.com/search?q=0"));
+    }
+
+    #[test]
+    fn a_bots_tab_goes_only_where_its_rules_allow() {
+        use loomfox_core::fox::{NewFox, create_fox};
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("acme");
+        std::fs::create_dir_all(company.join("foxes")).unwrap();
+        create_fox(&company, &NewFox { name: "rae".into(), role: "researcher".into(), ..NewFox::default() }).unwrap();
+        loomfox_core::browser::add_site(&company, "rae", "shop.example.com").unwrap();
+
+        let mut mine = Guard::default();
+        assert!(mine.allows("https://other.example.org/"), "a tab the user drives goes anywhere on the web");
+        assert!(!mine.allows("file:///etc/passwd"));
+
+        let driver = Driver { company, fox: "rae".into(), name: "Rae".into(), task: None };
+        let mut bots = Guard { driver: Some(driver), ..Guard::default() };
+        assert!(bots.allows("https://shop.example.com/kilns"));
+        assert!(bots.allows("about:blank"));
+        assert!(!bots.allows("https://other.example.org/login"));
+        assert_eq!(bots.blocked.take().as_deref(), Some("https://other.example.org/login"));
+        bots.pass_host = Some("other.example.org".into());
+        assert!(bots.allows("https://other.example.org/next"), "a step the rules let through keeps its redirects");
+        assert!(!bots.allows("file:///etc/passwd"));
     }
 
     #[test]

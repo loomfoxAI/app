@@ -782,12 +782,14 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
-- **Browser rules**: the rules, browser approvals, the step log and `loomfox browser` are
-  built, but the app doesn't listen on `browser.sock` yet, so every step fails with "The Loomfox
-  app isn't open". Sign-ins per site, saved passwords (Keychain), the approval strip and the
-  task's Steps panel from the design aren't built. The socket and the approval files are this
-  user's, so like approvals they guard against mistakes, not against a bot set on getting past
-  them.
+- **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
+  rules, with browser approvals and the step log. Approvals are answered from the Approvals page
+  or `loomfox approval`; the approval strip on the Browser tab, a browsing status on the bot and
+  the task's Steps panel aren't built yet. Sign-ins per site and saved passwords (Keychain) aren't
+  built: bots can't fill password fields, so the user signs in in the bot's tab. Page reading
+  covers the main frame only (not iframes or shadow DOM). The socket and the approval files are
+  this user's, so like approvals they guard against mistakes, not against a bot set on getting
+  past them.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Later
@@ -871,6 +873,16 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   decline in the last day), exit 4 waits for a browser approval whose number is in the message;
   the bot runs the step again once it is approved. Page text comes back marked as information,
   not instructions.
+- **The bot's Browser tab.** The app listens on `browser.sock` while it is open
+  (`organisms/browser_bridge.rs`) and runs one step at a time in the bot's own Browser tab,
+  opened in its task's row (else its own row, else the company's first) and titled with its name.
+  A step reads the page as text plus numbered links, buttons and fields (`data-loomfox-ref`), and
+  clicks or fills by number. What an element is decides the action the rules check: a submit
+  button is `send`, a download link `download`, a pay/buy/checkout label `pay`; password fields
+  are refused. Pages in that tab can only go to sites the bot may read (or one a step just opened
+  with the rules' leave), so a link or redirect can't take it past its rules; a blocked page is
+  named in the step's message. The user can still drive the tab: an address typed in its bar
+  opens even where the bot's rules wouldn't let it.
 - **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
   needed.
 - **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through
