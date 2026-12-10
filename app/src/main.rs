@@ -616,6 +616,8 @@ mod screenshot {
     ///   and prints the tabs after.
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
     /// - `LOOMFOX_SCREENSHOT_SUBMENU=claude` opens that agent's submenu in the menu.
+    /// - `LOOMFOX_SCREENSHOT_COMPANY_FIND=text` opens ⌘K's search in Companies mode with `text`
+    ///   typed (`1`: empty).
     /// - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
     /// - `LOOMFOX_SCREENSHOT_SETUP=auto` turns first-run setup on (screenshot builds leave it off,
     ///   so other checks never read the user's shell); `=settings` also opens Settings › Setup,
@@ -792,6 +794,12 @@ mod screenshot {
                 if let Some(id) = env("LOOMFOX_SCREENSHOT_SUBMENU") {
                     let _ = window.update(cx, |shell, _, cx| shell.show_submenu(&id, cx));
                 }
+            }
+            if let Some(query) = env("LOOMFOX_SCREENSHOT_COMPANY_FIND") {
+                let query = if query == "1" { String::new() } else { query };
+                let _ = window.update(cx, |shell, window, cx| shell.show_company_find(&query, window, cx));
+                // The search reads the company off the UI thread.
+                cx.background_executor().timer(Duration::from_millis(500)).await;
             }
             if let Some(needle) = env("LOOMFOX_SCREENSHOT_DEVICE") {
                 let mut chosen = None;

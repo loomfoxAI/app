@@ -34,6 +34,7 @@ pub mod orchestrate;
 pub mod platform;
 pub mod company_new;
 pub mod fox;
+pub mod find;
 pub mod fs;
 pub mod globe_new;
 pub mod hire;
