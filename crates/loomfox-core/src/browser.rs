@@ -272,6 +272,13 @@ pub fn may_go(company: &Path, fox: &str, url: &str) -> bool {
     rules.check(&host, "read") == Verdict::Go
 }
 
+/// Whether the pages a step approved on `url`'s site leads to may stay on that site: when reading
+/// pages there would only ask because the site asks first, which the approval answered.
+pub fn approval_opens(company: &Path, fox: &str, url: &str) -> bool {
+    let (Ok(rules), Ok(host)) = (browser(company, fox), host_of(url)) else { return false };
+    matches!(rules.check(&host, "read"), Verdict::Go | Verdict::Ask { action: false, .. })
+}
+
 /// An element of a page, as the browser describes it before a step on it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -1073,6 +1080,19 @@ mod tests {
         assert_ne!(again.n, asked.n);
         let Gate::Waiting(click) = gate(&co, &request("click", "https://shop.clayworks.example.com/")).unwrap() else { panic!("expected an approval") };
         assert!(click.n > again.n);
+        // A step that waits on something else (a password approval) gives its approval back.
+        approval::decide(&co, &click, Status::Approved, None, None).unwrap();
+        let click_request = request("click", "https://shop.clayworks.example.com/");
+        assert_eq!(gate(&co, &click_request).unwrap(), Gate::Go { approval: Some(click.n) });
+        approval::give_back(&approval::get(&co, &click.n.to_string()).unwrap()).unwrap();
+        assert_eq!(gate(&co, &click_request).unwrap(), Gate::Go { approval: Some(click.n) });
+        // Its pages stay on the site it was approved on, unless reading pages asks or is blocked.
+        assert!(approval_opens(&co, "rae", "https://shop.clayworks.example.com/next"));
+        set_action(&co, "rae", "read", Policy::Ask).unwrap();
+        assert!(!approval_opens(&co, "rae", "https://shop.clayworks.example.com/next"));
+        set_action(&co, "rae", "read", Policy::Never).unwrap();
+        assert!(!approval_opens(&co, "rae", "https://shop.clayworks.example.com/next"));
+        set_action(&co, "rae", "read", Policy::Own).unwrap();
 
         let elsewhere = request("read", "https://elsewhere.example.com/");
         let Gate::Waiting(asked) = gate(&co, &elsewhere).unwrap() else { panic!("expected an approval") };

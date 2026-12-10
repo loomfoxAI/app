@@ -100,7 +100,10 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   with an approved `browser` approval (`approval::Kind::Browser`, its step in a `[browser]`
   table: `fox`, `action`, `host`, `url`, `detail`, `used`). One approval is one step of that
   action on that site and task (`approval::mark_used` takes it), whether the site asks first,
-  the action asks, or both: Allow once means once, so the next step there asks again. Without
+  the action asks, or both: Allow once means once, so the next step there asks again
+  (`approval::give_back` returns it when a sign-in then waits for the user). The pages an
+  approved step leads to may stay on its site unless reading pages asks or is blocked
+  (`browser::approval_opens`). Without
   one, gate files the approval (or returns the one already waiting); a step declined in the last
   day (`DECLINED_SECS`) is refused instead of asked again. Gate never
   approves anything. `browser::STEPS` maps steps (`open`, `read`, `back`, `click`, `fill`,
