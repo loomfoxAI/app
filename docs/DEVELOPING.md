@@ -86,6 +86,21 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     shadow each other.
 
   Both list files only. Reading them is the agent runtime's job.
+- `globe_new::create(root, &NewGlobe)` makes `globes/{slug}/` for a new globe: `globe.toml`
+  (`name`, `account`, `[avatar] hue`) and `companies/`. `slug(name, taken)` lowercases the name,
+  turns anything else into `-`, and adds `-2`, `-3` when taken. What goes inside is `Contents`:
+  - `Empty`;
+  - `CopyFrom(globe)`: that globe's `skills/`, `foxes/` and `agents.toml`. Companies, memories and
+    sign-ins stay behind. A skill that is a link stays a link only when it points into the source
+    globe or a skill library (`~/.agents/skills`, `~/.loomfox/skills`); other linked skills are
+    skipped and listed in `Made::skipped`. Everything else is copied with `fs::copy_fresh`, so no
+    link reaches the new globe;
+  - `Folder(path)`: a globe folder from elsewhere, copied the same way. A source that is itself a
+    link, or that holds the globes folder, is refused.
+
+  A failed copy removes the half-made folder. `set_identity(globe, name, hue)` rewrites the name
+  and hue of a globe that exists. `Globe::name()` reads `globe.toml`'s name, else the folder;
+  `Globe::hue()` reads `[avatar] hue` (0, amber, when unset).
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
 - `git` runs the `git` command (no libgit2):
   - `list_worktrees` parses `git worktree list --porcelain`.
@@ -223,9 +238,10 @@ Integration tests run `/bin/sh` and check:
 
 - **Top bar**: a centered hyuskui `Tabs` switcher for Companies | Code | Market. Companies and
   Market show a placeholder page.
-- **Rail** (64px): one avatar per company read from the core, with a tooltip and a `+` button.
-  With no companies, the window says where it looked. At launch it selects the first company
-  that has a code project.
+- **Rail** (64px): the globe switcher at the top, a divider, then one avatar per company of the
+  active globe, with a tooltip and a `+` button. With no globes at all, the window says where it
+  looked; an empty globe shows the rail and "{globe} has no companies yet." At launch it selects
+  the first company that has a code project. See "Globes" below.
 - **Sidebar** (260px): the company name and a "N code projects · N workers" line, then two
   sections.
   - **Workers ⌄** (foldable; sliders for Show idle workers, Sort by status or name, Show budget;
@@ -333,6 +349,38 @@ Integration tests run `/bin/sh` and check:
   tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
   are placeholders.
 
+## Globes
+
+A globe is one account on this Mac: `~/loomfox/globes/{account}/` with its own companies,
+workers, memories and sign-ins. The window shows one globe at a time.
+
+- **The active globe** is `view.globe` in `ui.json` (the folder name). At launch it is the saved
+  one, else the first by folder name. `data::set_active_globe` keeps it (and its hue) in statics,
+  because `data::load` runs on background threads; `data::load` returns only that globe's
+  companies. A load that finishes after a switch is dropped.
+- **Switching** (a switcher row, View › Globes, ⌥⌘1–9) saves the globe, loads its companies,
+  selects the first and opens its Home page. Sessions of the other globe keep running; their tabs
+  are kept by folder and come back when you switch back.
+- **The switcher** is the GOD's light at the top of the rail. It opens "Globes on this Mac": one
+  row per globe with its light, name, "N companies · M workers" (or "Empty"), its shortcut and a
+  check on the active one; then New globe… (⌥⌘N), Show globes in Finder, and the globes folder.
+  File has New Globe… and Show Globes in Finder too.
+- **The GOD's picture** is the starburst (`app/assets/god.svg`, from the landing page) turned to
+  the globe's `[avatar] hue`: `atoms::starburst(hue, size)` rotates every colour in the SVG and
+  caches one image per hue. A photo you uploaded wins over it. The six lights offered are the
+  hues 0, 40, 100, 175, 250 and 310 (`globe_new::HUES`).
+- **New globe** fills the window in three steps, with a preview on the right (its row in the
+  switcher and its folder on disk):
+  1. **Name**: the name and its light. Continue needs a name.
+  2. **Contents**: Nothing yet, Skills and workers from the current globe, or An existing globe
+     folder… (a folder picker). Create globe runs `globe_new::create` and switches to it.
+  3. **Ready**: Start a company, Open a code project (in an empty globe this makes a company
+     named after the globe first), or Later. Skipped linked skills are listed here.
+
+  Escape or Cancel goes back to the globe you came from.
+- **The command line** sees every globe's companies. `LOOMFOX_GLOBE=<folder or name>` keeps it to
+  one globe.
+
 ## First-run setup
 
 On first launch the window shows setup, one step at a time: **Welcome** (the company, or a name
@@ -346,6 +394,12 @@ Loomfox skill for each agent found: `~/.claude/skills/loomfox-cli/SKILL.md` for 
 `~/.agents/skills/loomfox-cli/SKILL.md` for Codex and the agents that share it, and Cursor's,
 Droid's, Grok's and Kiro's own folders when they exist) and **Done** (a summary, Open Loomfox,
 and Try it: Claude Code asked to use the CLI).
+
+The first step greets you as the globe's GOD ("Welcome, GOD."): your picture (one of six lights,
+or Upload a photo), YOUR NAME, and YOUR GLOBE, which defaults to "{first name}'s globe" (or "My
+globe") with its folder underneath. Continue names the active globe, or makes the first one with
+`globe_new` when there is none. Done says "Your globe: {name}. Make another any time from your
+light in the top left."
 
 - **Keys**: ⌘↵ continues; Escape asks "Skip setup?" (Skip / No, keep going). "Set up later"
   finishes setup as it is. Each step shows Done, Needs action or Skipped and why.
@@ -479,6 +533,8 @@ The format is defined in `crates/loomfox-core/src/agents.rs`.
   Claude Code.
 - ⌘W: close the current tab.
 - ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
+- ⌥⌘N: New globe. ⌥⌘1–⌥⌘9: switch to that globe (in folder order). ⇧⌘N is already New project
+  and ⌃⌘1–3 switch modes, so globes use ⌥⌘. The bindings are in `app_menu.rs`.
 
 These work with a terminal focused: the terminal passes ⌘-keys it doesn't use on to the app.
 
@@ -536,6 +592,12 @@ The screenshot run also understands these variables:
   Names come from `src/probe.rs`. They include `plus`, `menu-row-N`, `menu-quick-N`,
   `submenu-row-N`, `settings-{agent}-N`, `dropdown-item-N`, `row-{fox|you}`, `tab-N-M`,
   `action-{label}`, and `nf-section-N`, `nf-pair2-N`, `nf-skill-N` and `nf-footer-N` in New fox.
+  For globes: `globe-button`, `globe-row-N`, `globe-new` and `globe-finder` in the switcher;
+  `ng-name`, `ng-hue-N`, `ng-contents-N`, `ng-continue`, `ng-create`, `ng-back`, `ng-cancel`,
+  `ng-start-company`, `ng-open-project` and `ng-done` in New globe; `setup-you-hue-N` and
+  `setup-globe-name` in setup's first step. `state` prints `globe=`, `globe_menu=` and
+  `new_globe=` (the step, or None).
+- `LOOMFOX_SCREENSHOT_NEW_GLOBE=<name>` opens New globe with that name typed in.
 
 `LOOMFOX_AGENT_PATH=<dirs>`, for tests and screenshots, replaces the login shell's PATH for agent
 detection. Agent tabs also put it at the front of their PATH, so stub agents start instead of the
@@ -629,6 +691,13 @@ address and title).
   don't do anything yet. Files has no git letters.
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
+- **Globes**:
+  - Budgets, Needs you, notifications and Activity cover only the active globe; usage still scans
+    every globe.
+  - Show globes in Finder and the folder picker in New globe were not run in the screenshot
+    build (it has no Finder or open panel).
+  - The spec asked for ⇧⌘N and ⌃⌘1–9; those were taken, so globes use ⌥⌘N and ⌥⌘1–9.
+  - Renaming or deleting a globe is not in the UI yet.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Later
