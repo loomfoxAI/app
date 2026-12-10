@@ -190,9 +190,12 @@ pub fn host_of(url: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
-        return Err(format!("Workers browse web pages only (http or https), not {text}."));
+        return Err(format!("Bots browse web pages only (http or https), not {text}."));
     }
-    normalize_host(text)
+    // As the browser reads it: an international name in its ASCII (punycode) form, a bad port
+    // refused.
+    let parsed = url::Url::parse(text).map_err(|error| format!("{text} isn't a web address ({error})."))?;
+    normalize_host(parsed.host_str().unwrap_or_default())
 }
 
 /// How long an approved step opens a site that asks first, and how long a declined one keeps
@@ -716,6 +719,11 @@ mod tests {
         }
         assert_eq!(host_of("https://www.Example.com/a?b=1").unwrap(), "example.com");
         assert_eq!(host_of("about:blank").unwrap(), "");
+        assert_eq!(host_of("https://Bücher.example/a").unwrap(), "xn--bcher-kva.example");
+        assert_eq!(host_of("http://localhost:3000/").unwrap(), "localhost");
+        assert_eq!(host_of("http://[::1]:8080/").unwrap(), "[::1]");
+        assert!(host_of("https://example.com:99999/").is_err());
+        assert!(host_of("https://exa mple.com/").is_err());
         for bad in ["file:///etc/passwd", "javascript:alert(1)", "vscode://x", "example.com"] {
             assert!(host_of(bad).is_err(), "{bad}");
         }
