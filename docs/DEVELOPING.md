@@ -878,11 +878,12 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   clicks or fills by number. What an element is decides the action the rules check: a submit
   button is `send`, a download link `download`, a pay/buy/checkout label `pay`; `fill` refuses
   password fields. `loomfox browser sign-in` types the bot's saved sign-in for the page's site
-  (`sign_in_for`: the host or its closest parent domain) into the first shown password field
+  (`sign_in_for`: the host or its closest parent domain; `--as <username>` picks one of several) into the first shown password field
   and the username field before it, only on https (or this machine) and only while the page is
   still on that site. The app reads the password from the Keychain and puts it in the page; the
-  bot's answer and the step log never hold it. "Ask me each time a password is filled" files a
-  `password` approval before each fill. With no sign-in saved, "Pause when a page asks for a
+  bot's answer and the step log never hold it. "Ask me each time a password is filled" files a `password` approval for that username before each fill. A
+  filled field is marked, so reading the page leaves its value out even after a "show password"
+  toggle. With no sign-in saved, "Pause when a page asks for a
   password" files a `signin` approval: the user signs in in the bot's tab and answers "I signed
   in" (Take over opens the tab without declining it); with the switch off the step is refused. Pages in that tab can only go to sites the bot may read (or one a step just opened
   with the rules' leave), so a link or redirect can't take it past its rules; a blocked page is
