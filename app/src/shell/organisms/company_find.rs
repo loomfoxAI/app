@@ -384,7 +384,8 @@ impl Shell {
     fn code_target(&self, row: &FindRow) -> Option<std::path::PathBuf> {
         let FindRow::Hit(hit) = row else { return None };
         match &hit.target {
-            Target::File { path, .. } => Some(path.clone()),
+            // A file opens as a tab of the selected folder, so it needs one.
+            Target::File { path, .. } => self.selected.as_ref().map(|_| path.clone()),
             Target::Task { project, key } => self.task_folder(project, key),
             _ => None,
         }
