@@ -32,7 +32,7 @@ in each part that has to be written by hand. Search for `TODO` before you publis
 
 - Write for the person using the app, not for the code: say what they can do now and where, not
   which module changed. "Click a project and you get its page", not "add `Page::Project`".
-- Use the words the app uses: **agents** (the staff a company hires), **runtimes** (Claude Code,
+- Use the words the app uses: **bots** (the staff a company hires), **agents** (Claude Code,
   Codex, …), **Companies**, **Code** and **Market** for the three modes.
 - No claims the release doesn't back: if something works on Mac and Linux only, say so.
 

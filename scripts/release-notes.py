@@ -33,7 +33,7 @@ GROUPS = [
      dict(subject=r"\b(push|fetch|pull request|pr|worktree|branch|archive|gh|credential|refspec)\b",
           paths=["crates/loomfox-core/src/git.rs", "crates/loomfox-core/src/pr.rs",
                  "crates/loomfox-core/src/task.rs", "crates/loomfox-core/src/worktree_setup.rs"])),
-    ("🦊", "Agents & runtimes", "The agents you hire, and the runtimes they run on.",
+    ("🦊", "Bots & agents", "The bots you hire, and the agents they run on.",
      dict(paths=["crates/loomfox-agents/", "crates/loomfox-host/", "crates/loomfox-term/"],
           subject=r"\b(agent status|runtime|session)\b")),
     ("⌨️", "Command line", "The `loomfox` command.", dict(paths=["crates/loomfox-cli/src/"])),
