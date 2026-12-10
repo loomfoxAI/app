@@ -163,7 +163,7 @@ fn duration(secs: u64) -> String {
 }
 
 /// "118k", "950".
-fn tokens(n: u64) -> String {
+pub(in crate::shell) fn tokens(n: u64) -> String {
     if n >= 1000 { format!("{}k", (n + 500) / 1000) } else { n.to_string() }
 }
 

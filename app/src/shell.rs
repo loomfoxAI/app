@@ -1254,6 +1254,8 @@ impl Shell {
                     "workflow" => Page::Workflow,
                     "spend" => Page::Spend,
                     "skills" => Page::Skills,
+                    "connectors" => Page::Connectors,
+                    "storefront" => Page::Storefront,
                     "channel" => Page::Channel(arg.to_string()),
                     "notes" => Page::Notes,
                     "direct" => Page::Direct(arg.to_string()),

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FontWeight, Pixels, ScrollHandle, SharedString, Window, div, img, point,
+    AnyElement, Bounds, Context, Div, Entity, FontWeight, Pixels, ScrollHandle, SharedString, Window, div, img, point,
     prelude::*, px,
 };
 use loomfox_core::fox::{self, GOD};
@@ -1156,7 +1156,30 @@ impl Shell {
     /// Settings › Connectors: the company's connectors and who uses each, the built-in list to
     /// add from, and a custom MCP server of your own.
     pub(in crate::shell) fn connectors_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(company) = self.current_company() else { return div().into_any_element() };
+        let Some(ConnectorParts { added, listed, custom }) = self.connector_parts(theme, cx) else { return div().into_any_element() };
+        let heading = |text: &'static str| div().text_sm().font_weight(FontWeight::SEMIBOLD).child(text);
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(heading("In this company"))
+            .child(if added.is_empty() {
+                div().text_sm().text_color(theme.muted_foreground).child("No connectors yet. Add one below, then give it to bots in their settings.")
+            } else {
+                div().flex().flex_col().children(added)
+            })
+            .child(heading("Add from the list"))
+            .child(div().flex().flex_col().children(listed))
+            .child(heading("A custom MCP server"))
+            .child(custom)
+            .into_any_element()
+    }
+
+    /// The pieces of the connectors pages (Settings › Connectors and Companies' Connectors): a
+    /// row per company connector with Remove, a row per list entry not added yet with Add, and
+    /// the custom MCP server form with what the last change said.
+    pub(in crate::shell) fn connector_parts(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<ConnectorParts> {
+        let company = self.current_company()?;
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let all = worker::connectors(&company.path);
         let added = all.iter().enumerate().map(|(ix, connector)| {
@@ -1220,20 +1243,10 @@ impl Shell {
                 theme,
             )
         });
-        let heading = |text: &'static str| div().text_sm().font_weight(FontWeight::SEMIBOLD).child(text);
-        div()
+        let custom = div()
             .flex()
             .flex_col()
-            .gap_4()
-            .child(heading("In this company"))
-            .child(if all.is_empty() {
-                div().text_sm().text_color(theme.muted_foreground).child("No connectors yet. Add one below, then give it to bots in their settings.")
-            } else {
-                div().flex().flex_col().children(added)
-            })
-            .child(heading("Add from the list"))
-            .child(div().flex().flex_col().children(listed))
-            .child(heading("A custom MCP server"))
+            .gap_2()
             .child(
                 div()
                     .flex()
@@ -1247,8 +1260,8 @@ impl Shell {
                     )),
             )
             .children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
-            .children(self.ws.notice.clone().map(|notice| div().text_xs().text_color(theme.muted_foreground).child(notice)))
-            .into_any_element()
+            .children(self.ws.notice.clone().map(|notice| div().text_xs().text_color(theme.muted_foreground).child(notice)));
+        Some(ConnectorParts { added: added.collect(), listed: listed.collect(), custom })
     }
 
     /// Settings › Skills library: the skills.sh library and which workers have each.
@@ -1318,6 +1331,13 @@ impl Shell {
             ))
             .into_any_element()
     }
+}
+
+/// See [`Shell::connector_parts`].
+pub(in crate::shell) struct ConnectorParts {
+    pub added: Vec<AnyElement>,
+    pub listed: Vec<AnyElement>,
+    pub custom: Div,
 }
 
 /// Where a connector's server is, in a line: its URL, or the command it runs (and the secrets

@@ -1,9 +1,7 @@
 //! Companies mode's pages besides Home: the Needs you inbox, an approval's card (a hire's
 //! card for a proposed worker, and either once decided), the Workers list, a worker's page
 //! (Overview and Budget), the org chart with each worker's live task and a reporting-line
-//! picker, Spend, Skills & connectors, and Workflows.
-
-use std::collections::BTreeMap;
+//! picker, Spend, Skills, and Workflows.
 
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
@@ -836,16 +834,6 @@ impl Shell {
                 list_row(div().into_any_element(), &skill.name, &line, theme).into_any_element()
             }))
             .collect();
-        let mut connectors: BTreeMap<String, Vec<String>> = BTreeMap::new();
-        for fox in &company.profiles {
-            for connector in &fox.connectors {
-                connectors.entry(connector.clone()).or_default().push(fox.name.clone());
-            }
-        }
-        let connectors: Vec<AnyElement> = connectors
-            .into_iter()
-            .map(|(name, users)| list_row(div().into_any_element(), &name, &users.join(", "), theme).into_any_element())
-            .collect();
         page_scroll(
             "skills-scroll",
             div()
@@ -853,15 +841,8 @@ impl Shell {
                 .flex_col()
                 .gap_4()
                 .max_w(px(960.0))
-                .child(title("Skills & connectors"))
-                .child(heading("Skills", Some(skills.len()), None))
-                .child(card(skills, theme))
-                .child(heading("Connectors", Some(connectors.len()), None))
-                .child(if connectors.is_empty() {
-                    quiet("No bot uses a connector.", theme)
-                } else {
-                    card(connectors, theme)
-                }),
+                .child(title("Skills"))
+                .child(card(skills, theme)),
         )
     }
 }

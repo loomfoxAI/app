@@ -1,6 +1,6 @@
 //! Companies mode: one company at a time, run as a control room. The sidebar has Needs you and
-//! Home, the company's channels (its projects, for now) and the company's own pages: Workers,
-//! Org chart, Workflows, Spend, Skills & connectors. Every worker shows one status
+//! Home, the company's channels (its projects, for now) and the company's own pages: Bots,
+//! Org chart, Workflows, Skills, Connectors, Spend and Storefront. Every worker shows one status
 //! ([`WorkerState`]). Home answers, in order, what is happening, what needs you and what it
 //! costs: banners for paused workers, four tiles, then Needs you and Working now side by side.
 //! Everything shown is read off the UI thread by [`crate::data::load`] into
@@ -192,6 +192,9 @@ pub(in crate::shell) enum Page {
     Workflow,
     Spend,
     Skills,
+    Connectors,
+    /// What the company would sell on Loomfox Market.
+    Storefront,
     /// A task's own page (which one is in `Shell::tp`).
     Task,
     /// A channel's page, by name.
@@ -445,6 +448,8 @@ impl Shell {
             Page::Workflow => self.workflow_page(company, theme, window, cx),
             Page::Spend => self.spend_page(company, theme, cx),
             Page::Skills => self.skills_page(company, theme),
+            Page::Connectors => self.company_connectors_page(company, theme, cx),
+            Page::Storefront => self.storefront_page(company, theme, cx),
             Page::Task => self.task_page(company, theme, window, cx),
             Page::Channel(name) => self.channel_page(company, name, theme, cx),
             Page::Notes => self.notes_page(company, theme, cx),
@@ -631,9 +636,10 @@ impl Shell {
                         .child(nav("workers", "Bots".into(), Page::Workers, None, cx))
                         .child(nav("org", "Org chart".into(), Page::Org, None, cx))
                         .child(nav("workflows", "Workflows".into(), Page::Workflows, None, cx))
-                        // One page holds both; there is no separate Connectors page yet.
-                        .child(nav("skills", "Skills & connectors".into(), Page::Skills, None, cx))
-                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx)),
+                        .child(nav("skills", "Skills".into(), Page::Skills, None, cx))
+                        .child(nav("connectors", "Connectors".into(), Page::Connectors, None, cx))
+                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
+                        .child(nav("storefront", "Storefront".into(), Page::Storefront, None, cx)),
                 ),
             )
     }
