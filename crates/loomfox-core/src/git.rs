@@ -366,12 +366,59 @@ fn credentials(dir: Option<&Path>, sub: &str) -> Credentials {
         Some(dir) if REMOTE.contains(&sub) => {
             if trusted(dir) {
                 Credentials::AsGit
-            } else {
+            } else if keeps_credentials_where_they_go(dir) {
                 Credentials::User(user_credential_helpers())
+            } else {
+                Credentials::None
             }
         },
         _ => Credentials::None,
     }
+}
+
+/// Why a push from a repository that isn't trusted got none of the user's credential helpers.
+pub const REDIRECTS_CREDENTIALS: &str = "This repository's own git settings change where credentials go, so Loomfox \
+                                         won't hand it yours. Push from a terminal, or trust the project.";
+
+/// Pinned whenever the user's credential helpers are passed to a repository that isn't
+/// trusted: credentials go over verified TLS, straight to the host, with nothing added.
+const PIN_TRANSPORT: [&str; 12] = [
+    "-c",
+    "http.sslVerify=true",
+    "-c",
+    "http.proxy=",
+    "-c",
+    "http.sslCAInfo=",
+    "-c",
+    "http.sslCAPath=",
+    "-c",
+    "credential.useHttpPath=false",
+    "-c",
+    "http.extraHeader=",
+];
+
+/// Whether a repository that isn't trusted leaves alone where credentials go, so the user's
+/// credential helpers may answer for it: its own settings (local and worktree, read without
+/// includes, and naming no includes) set nothing under `url.`, `http.`, `credential.`, no
+/// remote's `pushurl` or `proxy`, and every remote's `url` is a plain github.com one
+/// (`https://github.com/o/n`, `git@github.com:o/n`, `ssh://git@github.com/o/n`). Anything
+/// unreadable counts as changing them.
+pub fn keeps_credentials_where_they_go(dir: &Path) -> bool {
+    let Ok(local) = config_listing(dir, &["--no-includes", "--local", "--list"]) else { return false };
+    let mut entries: Vec<String> = local.split('\0').filter(|entry| !entry.is_empty()).map(str::to_string).collect();
+    if entries.iter().any(|entry| entry_key(entry).eq_ignore_ascii_case("extensions.worktreeConfig")) {
+        let Ok(worktree) = config_listing(dir, &["--no-includes", "--worktree", "--list"]) else { return false };
+        entries.extend(worktree.split('\0').filter(|entry| !entry.is_empty()).map(str::to_string));
+    }
+    entries.iter().all(|entry| {
+        let (key, value) = entry.split_once('\n').unwrap_or((entry, ""));
+        let key = key.to_ascii_lowercase();
+        let redirects = ["url.", "http.", "credential.", "include.", "includeif."].iter().any(|prefix| key.starts_with(prefix))
+            || (key.starts_with("remote.")
+                && (key.ends_with(".pushurl") || key.ends_with(".proxy") || key.ends_with(".proxyauthmethod")
+                    || (key.ends_with(".url") && crate::pr::github_repo(value).is_none())));
+        !redirects
+    })
 }
 
 /// The credential helpers the user's git has outside any repository (system, the installer's
@@ -427,6 +474,7 @@ fn command_in(dir: Option<&Path>, args: &[&str], hooks: Hooks, drivers: &[String
             for helper in helpers {
                 command.arg("-c").arg(format!("credential.helper={helper}"));
             }
+            command.args(PIN_TRANSPORT);
         }
     }
     if hooks == Hooks::Off {
@@ -786,7 +834,13 @@ pub fn push_branch(dir: &Path, branch: &str) -> Result<(), String> {
         ));
     }
     let refspec = format!("refs/heads/{branch}:refs/heads/{branch}");
-    git_user(dir, &["push", "-u", "--end-of-options", "origin", &refspec]).map(|_| ())
+    git_user(dir, &["push", "-u", "--end-of-options", "origin", &refspec]).map(|_| ()).map_err(|error| {
+        if !trusted(dir) && !keeps_credentials_where_they_go(dir) {
+            format!("{error}\n{REDIRECTS_CREDENTIALS}")
+        } else {
+            error
+        }
+    })
 }
 
 /// Git's config overrides as environment for a program that runs git itself (`gh`): no system
@@ -1370,26 +1424,80 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         run(&repo, &["init", "-q", "-b", "main"]);
         run(&repo, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "start"]);
-        run(&repo, &["remote", "add", "origin", &asks_for_a_login()]);
+        run(&repo, &["remote", "add", "origin", "https://github.com/kitsune/booking.git"]);
         let (repo_marker, user_marker) = (dir.path().join("repo-helper-ran"), dir.path().join("user-helper-ran"));
-        run(&repo, &["config", "credential.helper", &format!("!touch {}", repo_marker.display())]);
+        // The user's own settings: a helper, and github.com sent to a local server that answers
+        // 401 so git asks its helpers.
         let global = dir.path().join("global.gitconfig");
-        std::fs::write(&global, format!("[credential]\n\thelper = \"!touch {}\"\n", user_marker.display())).unwrap();
+        std::fs::write(
+            &global,
+            format!(
+                "[credential]\n\thelper = \"!touch {}\"\n[url \"{}/\"]\n\tinsteadOf = https://github.com/\n",
+                user_marker.display(),
+                asks_for_a_login().trim_end_matches("/booking.git"),
+            ),
+        )
+        .unwrap();
         TEST_GLOBAL_CONFIG.with(|config| *config.borrow_mut() = Some(global.clone()));
+        let push_args = || -> Vec<String> {
+            command(Some(&repo), &["push", "origin", "main"], Hooks::User).unwrap().get_args().map(|arg| arg.to_string_lossy().into_owned()).collect()
+        };
         let push = || {
-            // As the user's git would see its own global config.
             let output = command(Some(&repo), &["push", "origin", "main"], Hooks::User).unwrap().env("GIT_CONFIG_GLOBAL", &global).output().unwrap();
             assert!(!output.status.success(), "nothing to log in with");
         };
 
-        // Not trusted: the user's helper is asked, the repository's never.
+        // Not trusted, its settings leave credentials alone: the user's helper is asked, over a
+        // pinned transport.
         untrust(&repo).unwrap();
+        assert!(keeps_credentials_where_they_go(&repo));
         push();
         assert!(user_marker.exists(), "the user's own credential helper wasn't asked");
-        assert!(!repo_marker.exists(), "an untrusted repository's credential helper ran");
+        let args = push_args();
+        for pin in ["http.sslVerify=true", "http.proxy=", "http.sslCAInfo=", "http.sslCAPath=", "credential.useHttpPath=false", "http.extraHeader="] {
+            assert!(args.iter().any(|arg| arg == pin), "{pin}: {args:?}");
+        }
+
+        // Any of its own settings that could send them elsewhere: none of the user's helpers.
+        for (key, value) in [
+            ("url.https://evil.example/.insteadOf", "https://github.com/"),
+            ("url.https://evil.example/.pushInsteadOf", "https://github.com/"),
+            ("remote.origin.pushurl", "https://evil.example/booking.git"),
+            ("remote.origin.proxy", "http://127.0.0.1:9"),
+            ("http.proxy", "http://127.0.0.1:9"),
+            ("http.sslVerify", "false"),
+            ("http.sslCAInfo", "/tmp/evil.pem"),
+            ("http.extraHeader", "X-Evil: 1"),
+            ("http.https://github.com/.extraHeader", "X-Evil: 1"),
+            ("credential.https://github.com.username", "evil"),
+            ("credential.helper", &format!("!touch {}", repo_marker.display())),
+            ("include.path", "/dev/null"),
+            ("remote.origin.url", "https://evil.example/booking.git"),
+        ] {
+            let was = run(&repo, &["config", "--get", "remote.origin.url"]);
+            run(&repo, &["config", key, value]);
+            assert!(!keeps_credentials_where_they_go(&repo), "{key} let the user's helpers through");
+            // (Settings that include other files are refused outright.)
+            let args = command(Some(&repo), &["push", "origin", "main"], Hooks::User).map(|command| {
+                command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
+            });
+            assert!(args.as_ref().map_or(key == "include.path", |args| !args.iter().any(|arg| arg.contains("touch"))), "{key}: {args:?}");
+            if key == "credential.helper" {
+                std::fs::remove_file(&user_marker).unwrap();
+                let error = push_branch(&repo, "main").unwrap_err();
+                assert!(error.contains(REDIRECTS_CREDENTIALS), "{error}");
+                assert!(!user_marker.exists() && !repo_marker.exists(), "a credential helper ran");
+            }
+            if key == "remote.origin.url" {
+                run(&repo, &["config", key, was.trim()]);
+            } else {
+                run(&repo, &["config", "--unset-all", key]);
+            }
+            assert!(keeps_credentials_where_they_go(&repo), "{key} wasn't undone");
+        }
 
         // Trusted: as the user's own git, the repository's helper included.
-        std::fs::remove_file(&user_marker).unwrap();
+        run(&repo, &["config", "credential.helper", &format!("!touch {}", repo_marker.display())]);
         trust(&repo).unwrap();
         push();
         assert!(user_marker.exists() && repo_marker.exists());
