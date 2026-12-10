@@ -1143,6 +1143,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// Opens New task for the worker `fox` in the first code project, as its menu's "New task
+    /// for {name}" does.
+    pub fn show_new_task_for(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let project = self.current_company().and_then(|company| company.code_projects().next().map(|(ix, _)| ix));
+        if let Some(project) = project {
+            self.open_new_task(project, window, cx);
+            self.assign_new_worktree(Some(fox.to_string()), cx);
+        }
+    }
+
     /// Opens Settings for the worker `fox` (an id), as its menu's "Manage worker" does.
     pub fn show_worker_settings(&mut self, fox: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_worker_settings(fox.to_string(), window, cx);

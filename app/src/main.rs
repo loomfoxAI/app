@@ -607,9 +607,9 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_NEW_FOX=1` opens Settings › Hire a worker (with
     ///   `LOOMFOX_SCREENSHOT_REPORTS=1`, its Reports to menu too); any other value hires a worker of
     ///   that name through it.
-    /// - `LOOMFOX_SCREENSHOT_HIRE=1` opens Hire a worker filled in; `LOOMFOX_SCREENSHOT_WORKER=fox`
-    ///   opens that worker's settings; and `LOOMFOX_SCREENSHOT_SCROLL=points` scrolls the Settings
-    ///   page down.
+    /// - `LOOMFOX_SCREENSHOT_HIRE=1` opens Hire a worker filled in; `LOOMFOX_SCREENSHOT_NEW_TASK_FOR=fox`
+    ///   opens New task for that worker; `LOOMFOX_SCREENSHOT_WORKER=fox` its settings; and
+    ///   `LOOMFOX_SCREENSHOT_SCROLL=points` scrolls the Settings page down.
     /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
     ///   and prints the tabs after.
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
@@ -710,6 +710,9 @@ mod screenshot {
             }
             if env("LOOMFOX_SCREENSHOT_NEW_TASK").is_some() {
                 let _ = window.update(cx, |shell, window, cx| shell.show_new_task(window, cx));
+            }
+            if let Some(fox) = env("LOOMFOX_SCREENSHOT_NEW_TASK_FOR") {
+                let _ = window.update(cx, |shell, window, cx| shell.show_new_task_for(&fox, window, cx));
             }
             if env("LOOMFOX_SCREENSHOT_NEW_PROJECT").is_some() {
                 let _ = window.update(cx, |shell, window, cx| shell.show_new_project(window, cx));

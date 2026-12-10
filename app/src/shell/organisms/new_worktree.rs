@@ -211,7 +211,7 @@ impl Shell {
                 self.user_avatar(20.0, theme),
                 "You".into(),
             )
-            .on_click(cx.listener(|this, _, _, cx| this.assign_new_worktree(None, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.pick_new_worktree_assignee(None, cx)))
             .into_any_element(),
         ];
         for fox in company.foxes.iter().filter(|fox| company.profile(fox).is_none_or(|p| p.blocked.is_none())) {
@@ -224,7 +224,7 @@ impl Shell {
                     fox_badge(&company.fox_name(fox), profile.and_then(|p| p.portrait.as_ref()), 20.0),
                     company.fox_name(fox),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.assign_new_worktree(Some(id.clone()), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_new_worktree_assignee(Some(id.clone()), cx)))
                 .into_any_element(),
             );
         }
@@ -359,17 +359,23 @@ impl Shell {
                 )
             });
 
+        // From a worker's "New task for {name}": the worker, its agent and a name for the
+        // worktree are settled already (the agent names the branch's work), so only the project
+        // and the task are asked.
+        let compact = form.for_worker && worker.is_some();
         let body = div()
             .flex()
             .flex_col()
             .gap_4()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-section-", &bounds))
             .child(section(section_label("Project".into(), false).into_any_element(), projects.into_any_element()))
-            .child(names)
-            .child(section(section_label("Assign to".into(), false).into_any_element(), assign.into_any_element()))
-            .child(section(section_label("Agent".into(), true).into_any_element(), agent.into_any_element()))
+            .when(!compact, |this| {
+                this.child(names)
+                    .child(section(section_label("Assign to".into(), false).into_any_element(), assign.into_any_element()))
+                    .child(section(section_label("Agent".into(), true).into_any_element(), agent.into_any_element()))
+            })
             .child(section(note_label.into_any_element(), form.body.clone().into_any_element()))
-            .child(advanced)
+            .when(!compact, |this| this.child(advanced))
             .when_some(form.error.clone(), |this, error| this.child(crate::shell::organisms::tasks::error_box(error, theme)));
 
         let cta = if worker.is_some() { "Create and start task" } else { "Create worktree" };
@@ -417,10 +423,14 @@ impl Shell {
                         .when(busy, |this| this.opacity(0.6).cursor_default())
                     }),
             );
+        let (title, focus) = match &worker {
+            Some(name) if compact => (format!("New task for {name}"), form.body.read(cx).focus_handle(cx)),
+            _ => ("New worktree".to_string(), form.title.read(cx).focus_handle(cx)),
+        };
         Dialog::new("new-task", form.open)
-            .width(px(600.0))
-            .initial_focus(form.title.read(cx).focus_handle(cx))
-            .title("New worktree")
+            .width(px(if compact { 520.0 } else { 600.0 }))
+            .initial_focus(focus)
+            .title(title)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.tasks.new_task.open = false;
@@ -444,8 +454,26 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Assign to: the agent stays unless it was a blank terminal, which only you can have.
+    /// Opens the composer for `fox` from outside it ("New task for {name}" in a worker's menu):
+    /// the worker starts its own agent, and the dialog asks only for the project and the task.
+    /// None is a task for you, with the whole composer.
     pub(in crate::shell) fn assign_new_worktree(&mut self, fox: Option<String>, cx: &mut Context<Self>) {
+        let installed = self.installed_agents();
+        let own = fox
+            .as_deref()
+            .and_then(|fox| self.company_view()?.profile(fox).map(|profile| profile.agent.clone()))
+            .filter(|agent| installed.iter().any(|spec| spec.id == *agent));
+        let for_worker = fox.is_some();
+        self.pick_new_worktree_assignee(fox, cx);
+        let form = &mut self.tasks.new_task;
+        form.for_worker = for_worker;
+        if let Some(agent) = own {
+            form.agent = Some(agent);
+        }
+    }
+
+    /// Assign to: the agent stays unless it was a blank terminal, which only you can have.
+    fn pick_new_worktree_assignee(&mut self, fox: Option<String>, cx: &mut Context<Self>) {
         let placeholder = if fox.is_some() {
             "What needs doing, and how to tell it's done."
         } else {

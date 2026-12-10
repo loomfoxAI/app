@@ -50,6 +50,9 @@ pub(in crate::shell) struct NewTaskForm {
     pub fox: Option<String>,
     /// The agent to start in it; None for a blank terminal.
     pub agent: Option<String>,
+    /// Opened from a worker's "New task for {name}": the worker and its agent are already
+    /// chosen, so the dialog asks only for the project and the task.
+    pub for_worker: bool,
     pub project_open: bool,
     /// Create from: the branch to make it from, the repository's branches, and the one checked
     /// out now.
@@ -174,6 +177,7 @@ impl TaskUi {
                 }),
                 fox: None,
                 agent: None,
+                for_worker: false,
                 project_open: false,
                 base: None,
                 base_open: false,
@@ -1066,6 +1070,7 @@ impl Shell {
         let form = &mut self.tasks.new_task;
         form.open = true;
         form.agent = agent;
+        form.for_worker = false;
         form.project_open = false;
         form.base_open = false;
         form.advanced = false;

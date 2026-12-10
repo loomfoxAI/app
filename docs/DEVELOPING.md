@@ -514,7 +514,8 @@ The screenshot run also understands these variables:
   "tester", the first skill ticked and "Add to {project}" on.
 - `LOOMFOX_SCREENSHOT_HIRE=1` opens Settings › Hire a worker filled in (name, role, both
   documents, three skills, three connectors and a budget).
-- `LOOMFOX_SCREENSHOT_WORKER=<fox id>` opens that worker's settings.
+- `LOOMFOX_SCREENSHOT_NEW_TASK_FOR=<fox id>` opens New task for that worker, as its menu does
+  (only Project and the task are asked). `LOOMFOX_SCREENSHOT_WORKER=<fox id>` opens its settings.
 - `LOOMFOX_SCREENSHOT_SCROLL=<points>` scrolls the Settings page down that far, and
   `LOOMFOX_SCREENSHOT_SIZE=1440x1010` sets the window's size (the screen caps its height).
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
