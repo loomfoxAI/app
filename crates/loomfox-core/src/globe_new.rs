@@ -18,10 +18,11 @@ pub enum Contents {
     /// Nothing yet.
     #[default]
     Empty,
-    /// Another globe's folder: its globe-level skills (links stay links), worker profiles
+    /// Another globe's folder: its globe-level skills (linked ones copied), worker profiles
     /// (`foxes/`) and agent settings (`agents.toml`). Never its companies, memories or sign-ins.
     CopyFrom(PathBuf),
-    /// A globe folder from elsewhere (another Mac, a synced folder), copied in whole.
+    /// A globe folder from elsewhere (another Mac, a synced folder), copied in whole except links
+    /// (see [`crate::fs::copy_fresh`]); a folder that is itself a link is refused.
     Folder(PathBuf),
 }
 
@@ -70,6 +71,9 @@ pub fn create(root: &Path, new: &NewGlobe) -> Result<Globe, String> {
     let account = slug(name, &taken(root));
     let dir = root.join("globes").join(&account);
     if let Contents::Folder(source) | Contents::CopyFrom(source) = &new.contents {
+        if std::fs::symlink_metadata(source).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            return Err(format!("{} is a link; pick the folder it points to.", source.display()));
+        }
         let source = source.real_path().map_err(|error| format!("{}: {error}", source.display()))?;
         let globes = root.join("globes").real_path().unwrap_or_else(|_| root.join("globes"));
         // Copying a folder into itself would never end.
@@ -93,7 +97,7 @@ fn fill(dir: &Path, account: &str, name: &str, new: &NewGlobe) -> Result<(), Str
         move |error| format!("{}: {error}", path.display())
     }
     match &new.contents {
-        Contents::Folder(source) => copy_tree(source, dir).map_err(io(source))?,
+        Contents::Folder(source) => crate::fs::copy_fresh(source, dir).map_err(io(source))?,
         Contents::Empty | Contents::CopyFrom(_) => std::fs::create_dir(dir).map_err(io(dir))?,
     }
     std::fs::create_dir_all(dir.join("companies")).map_err(io(dir))?;
@@ -116,44 +120,27 @@ pub fn set_identity(globe: &Path, name: &str, hue: u16) -> Result<(), String> {
     fox::set_table_value(&file, "avatar", "hue", toml::Value::Integer(i64::from(hue % 360)))
 }
 
-/// The globe-level skills (each link kept a link), worker profiles and agent settings.
+/// The globe-level skills, worker profiles and agent settings, copied (links are not kept).
 fn copy_settings(from: &Path, to: &Path) -> Result<(), String> {
     for entry in crate::list_dir(&from.join("skills")) {
         let source = from.join("skills").join(&entry.name);
         let Ok(meta) = std::fs::symlink_metadata(&source) else { continue };
-        let mode = if meta.file_type().is_symlink() { crate::skills::Mode::Link } else { crate::skills::Mode::Copy };
         // A link whose skill is gone is skipped rather than failing the whole globe.
-        if source.real_path().is_err() {
+        if meta.file_type().is_symlink() && source.real_path().is_err() {
             continue;
         }
-        crate::skills::add_skill(to, &source, mode)?;
+        // Copied, never linked: the new globe holds no links that lead out of it.
+        crate::skills::add_skill(to, &source, crate::skills::Mode::Copy)?;
     }
     let foxes = from.join("foxes");
     if foxes.is_dir() {
-        copy_tree(&foxes, &to.join("foxes")).map_err(|error| format!("{}: {error}", foxes.display()))?;
+        crate::fs::copy_fresh(&foxes, &to.join("foxes")).map_err(|error| format!("{}: {error}", foxes.display()))?;
     }
     let agents = from.join("agents.toml");
     if let Some(text) = crate::read_regular(&agents) {
         crate::write_atomic(&to.join("agents.toml"), text.as_bytes()).map_err(|error| error.to_string())?;
     }
     Ok(())
-}
-
-/// Copies `source` to `target` (which must not exist), recreating links as links.
-fn copy_tree(source: &Path, target: &Path) -> std::io::Result<()> {
-    let kind = std::fs::symlink_metadata(source)?.file_type();
-    if kind.is_symlink() {
-        crate::platform::symlink(&std::fs::read_link(source)?, target)
-    } else if kind.is_dir() {
-        std::fs::create_dir(target)?;
-        for entry in std::fs::read_dir(source)? {
-            let entry = entry?;
-            copy_tree(&entry.path(), &target.join(entry.file_name()))?;
-        }
-        Ok(())
-    } else {
-        std::fs::copy(source, target).map(|_| ())
-    }
 }
 
 #[cfg(test)]
@@ -228,6 +215,42 @@ mod tests {
         assert_eq!(globe.name(), "Moved");
         assert_eq!(globe.hue(), 310);
         assert!(elsewhere.join("companies/acme").is_dir(), "the original is left alone");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_leading_out_of_the_source_never_reach_the_new_globe() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("outside/secret.txt");
+        write(dir.path(), "outside/secret.txt", "private");
+        let elsewhere = dir.path().join("synced/old-globe");
+        write(&elsewhere, "globe.toml", "account = \"old\"\n");
+        write(&elsewhere, "foxes/ren/fox.toml", "name = \"ren\"\n");
+        crate::platform::symlink(&secret, &elsewhere.join("leak.txt")).unwrap();
+        crate::platform::symlink(&secret, &elsewhere.join("foxes/ren/leak.txt")).unwrap();
+        crate::platform::symlink(&dir.path().join("outside"), &elsewhere.join("companies")).unwrap();
+        let root = dir.path().join("loomfox");
+        std::fs::create_dir_all(&root).unwrap();
+
+        let moved = NewGlobe { name: "Moved".into(), hue: 0, contents: Contents::Folder(elsewhere.clone()) };
+        let globe = create(&root, &moved).unwrap();
+        for path in [globe.path.join("leak.txt"), globe.path.join("foxes/ren/leak.txt")] {
+            assert!(std::fs::symlink_metadata(&path).is_err(), "{} came along", path.display());
+        }
+        let companies = std::fs::symlink_metadata(globe.path.join("companies")).unwrap();
+        assert!(companies.is_dir() && !companies.file_type().is_symlink(), "companies/ is a fresh folder");
+        assert!(globe.path.join("foxes/ren/fox.toml").is_file());
+
+        let copied = NewGlobe { name: "Copied".into(), hue: 0, contents: Contents::CopyFrom(elsewhere.clone()) };
+        let globe = create(&root, &copied).unwrap();
+        assert!(std::fs::symlink_metadata(globe.path.join("foxes/ren/leak.txt")).is_err());
+
+        // A folder that is itself a link is refused.
+        let link = dir.path().join("link-to-globe");
+        crate::platform::symlink(&elsewhere, &link).unwrap();
+        let linked = NewGlobe { name: "Linked".into(), hue: 0, contents: Contents::Folder(link) };
+        assert!(create(&root, &linked).unwrap_err().contains("is a link"));
+        assert!(!root.join("globes/linked").exists());
     }
 
     #[test]
