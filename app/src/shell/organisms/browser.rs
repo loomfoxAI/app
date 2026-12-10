@@ -4,6 +4,7 @@
 //! (menu, dialog) would sit under it.
 
 use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -91,6 +92,43 @@ struct PageState {
     changed: bool,
 }
 
+/// The bot a Browser tab belongs to, when one drives it (`loomfox browser`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Driver {
+    pub company: PathBuf,
+    pub fox: String,
+    pub name: String,
+    pub task: Option<String>,
+}
+
+/// What a bot's tab lets a page do on its own: links and redirects follow the bot's rules.
+#[derive(Default)]
+struct Guard {
+    driver: Option<Driver>,
+    /// The site the last step opened with the rules' leave, which its redirects stay on.
+    pass_host: Option<String>,
+    /// The last address the page was kept from going to.
+    blocked: Option<String>,
+}
+
+impl Guard {
+    fn allows(&mut self, url: &str) -> bool {
+        if !web_allowed(url) {
+            return false;
+        }
+        let Some(driver) = &self.driver else { return true };
+        let passed = self
+            .pass_host
+            .as_deref()
+            .is_some_and(|pass| loomfox_core::browser::host_of(url).is_ok_and(|host| host == pass));
+        let allowed = passed || loomfox_core::browser::may_go(&driver.company, &driver.fox, driver.task.as_deref(), url);
+        if !allowed {
+            self.blocked = Some(url.to_string());
+        }
+        allowed
+    }
+}
+
 pub struct BrowserView {
     url_bar: Entity<TextInput>,
     /// The page to show; None shows the blank page.
@@ -101,6 +139,7 @@ pub struct BrowserView {
     suppressed: Rc<Cell<bool>>,
     /// Why the page can't be embedded, if it can't.
     error: Rc<RefCell<Option<String>>>,
+    guard: Rc<RefCell<Guard>>,
     focus: FocusHandle,
     _submit: Subscription,
     _poll: Task<()>,
@@ -161,13 +200,87 @@ impl BrowserView {
             page,
             suppressed: Rc::default(),
             error: Rc::default(),
+            guard: Rc::default(),
             focus: cx.focus_handle(),
             _submit: submit,
             _poll: poll,
         }
     }
 
+    /// A Browser tab a bot drives: links and redirects in it follow the bot's browser rules.
+    pub fn for_bot(driver: Driver, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view = Self::new(None, window, cx);
+        view.guard.borrow_mut().driver = Some(driver);
+        view
+    }
+
+    pub fn driver(&self) -> Option<Driver> {
+        self.guard.borrow().driver.clone()
+    }
+
+    /// The task the bot browses for now (its approvals open sites for that task).
+    pub fn set_task(&self, task: Option<String>) {
+        if let Some(driver) = self.guard.borrow_mut().driver.as_mut() {
+            driver.task = task;
+        }
+    }
+
+    /// Lets the page go to `host` (redirects of a step the rules allowed), until the next step.
+    pub fn pass_host(&self, host: Option<String>) {
+        self.guard.borrow_mut().pass_host = host;
+    }
+
+    /// The address the page was last kept from going to, cleared.
+    pub fn take_blocked(&self) -> Option<String> {
+        self.guard.borrow_mut().blocked.take()
+    }
+
+    pub fn page_url(&self) -> Option<String> {
+        self.page.borrow().url.clone().filter(|url| !url.is_empty()).or_else(|| self.url.clone())
+    }
+
+    pub fn loading(&self) -> bool {
+        self.page.borrow().loading
+    }
+
+    pub fn embed_error(&self) -> Option<String> {
+        self.error.borrow().clone()
+    }
+
+    /// Runs `js` in the page; its result comes as JSON on the receiver. None without a page.
+    pub fn eval(&self, js: &str) -> Option<async_channel::Receiver<String>> {
+        let (send, receive) = async_channel::bounded(1);
+        let webview = self.webview.borrow();
+        webview
+            .as_ref()?
+            .evaluate_script_with_callback(js, move |result| {
+                let _ = send.try_send(result);
+            })
+            .ok()?;
+        Some(receive)
+    }
+
+    /// Builds the native page hidden if this tab hasn't shown yet, so a bot can use a tab it
+    /// isn't looking at. It shows when the tab is next drawn.
+    pub fn ensure_webview(&self, window: &mut Window) {
+        let Some(url) = self.url.clone() else { return };
+        if self.webview.borrow().is_some() {
+            return;
+        }
+        let bounds = Bounds::new(gpui::point(px(0.0), px(0.0)), gpui::size(px(1280.0), px(800.0)));
+        Self::place(bounds, &url, &self.webview, &self.page, &self.error, &self.guard, window);
+        self.hide();
+    }
+
     pub fn title(&self) -> String {
+        let title = self.page_title();
+        match self.guard.borrow().driver.as_ref() {
+            Some(driver) => format!("{} · {title}", driver.name),
+            None => title,
+        }
+    }
+
+    fn page_title(&self) -> String {
         let page = self.page.borrow();
         if let Some(title) = page.title.as_ref().filter(|title| !title.trim().is_empty()) {
             return title.clone();
@@ -198,7 +311,7 @@ impl BrowserView {
         cx.notify();
     }
 
-    fn script(&self, js: &str) {
+    pub fn script(&self, js: &str) {
         if let Some(webview) = self.webview.borrow().as_ref() {
             let _ = webview.evaluate_script(js);
         }
@@ -235,6 +348,7 @@ impl BrowserView {
         slot: &Rc<RefCell<Option<wry::WebView>>>,
         page: &Rc<RefCell<PageState>>,
         error: &Rc<RefCell<Option<String>>>,
+        guard: &Rc<RefCell<Guard>>,
         window: &mut Window,
     ) {
         let rect = wry::Rect {
@@ -251,10 +365,11 @@ impl BrowserView {
         }
         let title_page = page.clone();
         let load_page = page.clone();
+        let guard = guard.clone();
         let built = wry::WebViewBuilder::new()
             .with_url(url)
             .with_bounds(rect)
-            .with_navigation_handler(|url| web_allowed(&url))
+            .with_navigation_handler(move |url| guard.borrow_mut().allows(&url))
             .with_document_title_changed_handler(move |title| {
                 let mut page = title_page.borrow_mut();
                 page.title = Some(title);
@@ -370,6 +485,7 @@ impl Render for BrowserView {
                 let slot = self.webview.clone();
                 let page = self.page.clone();
                 let error = self.error.clone();
+                let guard = self.guard.clone();
                 let suppressed = self.suppressed.clone();
                 let failure = self.error.borrow().clone();
                 div()
@@ -386,7 +502,7 @@ impl Render for BrowserView {
                                     }
                                     return;
                                 }
-                                Self::place(bounds, &url, &slot, &page, &error, window);
+                                Self::place(bounds, &url, &slot, &page, &error, &guard, window);
                             },
                         )
                         .size_full(),
