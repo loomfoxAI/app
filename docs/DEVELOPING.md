@@ -607,8 +607,8 @@ prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/
   The organization comes from `GET /v3/self`, or from `DEVIN_ORG_ID` when set. The key goes to
   `curl` on its stdin, never on a command line, and is never printed.
 - **Run:** `loomfox devin run [prompt]` creates a session (`POST /v3/organizations/{org}/sessions`,
-  tagged `loomfox`) with the prompt plus the folder's `origin` and branch, prints its link, then
-  checks it every 10 seconds. Devin's messages are printed as they arrive; a line typed in the tab
+  tagged `loomfox`) with the prompt plus the folder's `origin` and its branch when `origin` has it,
+  prints its link, then checks it every 10 seconds. Devin's messages are printed as they arrive; a line typed in the tab
   is sent to Devin. `LOOMFOX_DEVIN_API` points it at another server.
 - **Status:** `running` is Working; `waiting_for_user` and `waiting_for_approval` are Needs You,
   with the session link (Loomfox never approves anything in Devin); `finished` and `exit` are

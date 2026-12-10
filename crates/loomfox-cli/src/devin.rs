@@ -104,7 +104,11 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     }
     let here = std::env::current_dir().ok();
     let repo = here.as_deref().and_then(loomfox_core::git::origin_url).and_then(|url| loomfox_core::pr::github_repo(&url));
-    let branch = here.as_deref().and_then(loomfox_core::git::current_branch);
+    // Devin starts from GitHub, so only a branch that is there (a fresh task's isn't yet).
+    let branch = here.as_deref().and_then(|dir| {
+        let remote = |branch: &String| loomfox_core::git::has_ref(dir, &format!("refs/remotes/origin/{branch}"));
+        loomfox_core::git::current_branch(dir).filter(remote)
+    });
     let prompt = devin_cloud::prompt(&task, repo.as_deref(), branch.as_deref());
     let title: String = task.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().chars().take(80).collect();
 
