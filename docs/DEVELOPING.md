@@ -284,11 +284,11 @@ Integration tests run `/bin/sh` and check:
     here"). Starting, committing or merging there is refused while its settings include other
     files (`include`, `includeIf`) until its hooks are allowed; reading status and diffs still
     works.
-  - **One row per fox with a folder in the project.** Each row shows the fox's avatar (its
+  - **One row per bot with a folder in the project.** Each row shows the bot's avatar (its
     portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
     line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row
-    shows that fox's tabs, which run in its folder.
-  - **+ Add fox to project** lists the company's foxes that have no folder there. Picking one
+    shows that bot's tabs, which run in its folder.
+  - **+ Add bot to project** lists the company's bots that have no folder there. Picking one
     creates its folder (see loomfox-core) and opens a shell in it. If git refuses, its message
     shows under the project.
 
@@ -297,7 +297,7 @@ Integration tests run `/bin/sh` and check:
   - off the UI thread every 5 seconds,
   - when the window comes to the front,
   - when a tab's process exits,
-  - after a fox gets a folder.
+  - after a bot gets a folder.
 - **New fox** opens a dialog with these fields:
   - name (checked as in loomfox-core), role, reports to (GOD or a fox), and model (optional);
   - skills: a checklist of the company's and globe's skills, each marked with its level. The
