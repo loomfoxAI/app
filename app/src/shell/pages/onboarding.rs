@@ -501,8 +501,11 @@ pub(in crate::shell) struct OnboardingUi {
     pub direction: f32,
     /// The user's name on the first step, prefilled from the Mac account's full name.
     pub user_name: Entity<TextInput>,
-    /// The user's light on the first step (the user is never a fox).
-    pub user_light: Option<crate::shell::atoms::lights::Light>,
+    /// The globe's light on the first step: the hue of the GOD's starburst (the user is never a
+    /// fox).
+    pub user_hue: u16,
+    /// The globe's name on the first step.
+    pub globe_name: Entity<TextInput>,
     /// The first step's name came from the Mac account (its hint says so).
     pub name_from_mac: bool,
     /// A picture picked on the first step, kept as the user's avatar when the step is left.
@@ -619,7 +622,8 @@ impl OnboardingUi {
             generation: 0,
             direction: 1.0,
             user_name: cx.new(|cx| TextInput::new(cx).font_size(px(20.0)).placeholder("Your name")),
-            user_light: None,
+            user_hue: 0,
+            globe_name: cx.new(|cx| TextInput::new(cx).font_size(px(20.0)).placeholder("My globe")),
             name_from_mac: false,
             user_picture: None,
             agents_more: false,
@@ -696,7 +700,14 @@ impl Shell {
         let (name, from_mac) =
             if profile.name.trim().is_empty() { (mac_full_name(), true) } else { (profile.name, false) };
         self.onboarding.name_from_mac = from_mac && !name.is_empty();
-        self.onboarding.user_light = profile.light;
+        self.onboarding.user_hue = self.active_globe().map(|globe| globe.hue).unwrap_or(0);
+        // A globe named in its globe.toml keeps that name; one named only by its folder doesn't.
+        let named = self.active_globe().map(|globe| globe.name.clone()).filter(|name| {
+            self.active_globe().is_some_and(|globe| &globe.account != name)
+        });
+        if let Some(globe) = named {
+            self.onboarding.globe_name.update(cx, |input, cx| input.prefill(globe, cx));
+        }
         self.onboarding.user_name.update(cx, |input, cx| input.prefill(name, cx));
         self.follow_user_name(cx);
     }
@@ -708,7 +719,43 @@ impl Shell {
             None => self.default_company_name(cx),
         };
         self.onboarding.company_name.update(cx, |input, cx| input.set_placeholder(default, cx));
+        let globe = globe_name_for(&self.typed_user_name(cx));
+        self.onboarding.globe_name.update(cx, |input, cx| input.set_placeholder(globe, cx));
         cx.notify();
+    }
+
+    /// The globe's name on the first step: as typed, else "{first name}'s globe".
+    fn chosen_globe_name(&self, cx: &gpui::App) -> String {
+        let typed = self.onboarding.globe_name.read(cx).text().trim().to_string();
+        if typed.is_empty() { globe_name_for(&self.typed_user_name(cx)) } else { typed }
+    }
+
+    /// The first step's globe: makes it when there is none, else names the active one; either way
+    /// with the light picked. A refused name stays, saying why.
+    fn name_globe(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let name = self.chosen_globe_name(cx);
+        let hue = self.onboarding.user_hue;
+        let made = match (self.active_globe().map(|globe| globe.path.clone()), self.root.clone()) {
+            (Some(path), _) => loomfox_core::globe_new::set_identity(&path, &name, hue).map(|()| None),
+            (None, Some(root)) => std::fs::create_dir_all(&root)
+                .map_err(|error| format!("{}: {error}", root.display()))
+                .and_then(|()| {
+                    let new = loomfox_core::globe_new::NewGlobe { name: name.clone(), hue, ..Default::default() };
+                    loomfox_core::globe_new::create(&root, &new)
+                })
+                .map(|made| Some(made.globe.account)),
+            (None, None) => Err("No home folder for Loomfox.".into()),
+        };
+        match made {
+            Ok(Some(account)) => self.switch_globe(&account, window, cx),
+            Ok(None) => self.reload_globes(),
+            Err(error) => {
+                self.onboarding.message = Some((false, error));
+                cx.notify();
+                return false;
+            },
+        }
+        true
     }
 
     /// The company the flow would make (or the one chosen), for the click checks.
@@ -739,7 +786,7 @@ impl Shell {
     /// Keeps the first step's name, light and picture for the labels that would say "You".
     fn save_user_profile(&mut self, cx: &mut Context<Self>) {
         let profile =
-            crate::ui_state::Profile { name: self.typed_user_name(cx), light: self.onboarding.user_light };
+            crate::ui_state::Profile { name: self.typed_user_name(cx), light: self.projects.state.profile.light };
         if profile != self.projects.state.profile {
             self.projects.state.profile = profile;
             self.projects.state.save();
@@ -757,22 +804,19 @@ impl Shell {
         if name.is_empty() { "You".into() } else { name.to_string() }
     }
 
-    /// The user's own picture, else their light, else the default one.
+    /// The user's own picture, else the starburst in the active globe's light.
     pub(in crate::shell) fn user_avatar(&self, size: f32, theme: &Theme) -> AnyElement {
-        match self.projects.state.profile.light.filter(|_| crate::shell::molecules::foxes::you_picture().is_none()) {
-            Some(light) => crate::shell::atoms::lights::avatar(light, size),
-            None => crate::shell::molecules::foxes::you_avatar(size, theme),
-        }
+        crate::shell::molecules::foxes::you_avatar(size, theme)
     }
 
     /// The avatar the flow shows while it runs: a picture picked on the first step, the one
-    /// saved, else the light being picked.
+    /// saved, else the starburst in the light being picked.
     fn flow_avatar(&self, size: f32) -> AnyElement {
         let radius = px(size * 0.1875);
         let picture = self.onboarding.user_picture.clone().or_else(crate::shell::molecules::foxes::you_picture);
         match picture {
             Some(path) => gpui::img(path).flex_none().size(px(size)).rounded(radius).into_any_element(),
-            None => crate::shell::atoms::lights::avatar(self.onboarding.user_light.unwrap_or_default(), size),
+            None => crate::shell::atoms::starburst::starburst(self.onboarding.user_hue, size),
         }
     }
 
@@ -956,7 +1000,12 @@ impl Shell {
                 self.finish_setup("completed", window, cx);
                 return;
             },
-            NAME => self.save_user_profile(cx),
+            NAME => {
+                self.save_user_profile(cx);
+                if !self.name_globe(window, cx) {
+                    return;
+                }
+            },
             // The company is made (or renamed) from its name, "{first name}'s company" if none.
             COMPANY if !self.name_company(window, cx) => return,
             // Connect all and continue: stays, saying why, when one didn't connect.
@@ -1069,28 +1118,23 @@ impl Shell {
         }
     }
 
-    /// Makes company `name` in the first globe (one named for this Mac's user when none exists).
-    pub(in crate::shell) fn make_company(&self, name: &str) -> Result<PathBuf, String> {
+    /// Makes company `name` in the active globe (one is made first when there is none).
+    pub(in crate::shell) fn make_company(&mut self, name: &str) -> Result<PathBuf, String> {
         loomfox_core::project::create_company(&self.first_globe()?, name)
     }
 
-    /// The first globe, or the folder for one named for this Mac's user when there is none.
-    pub(in crate::shell) fn first_globe(&self) -> Result<PathBuf, String> {
+    /// The active globe's folder; with no globe yet, a new one ("{first name}'s globe", else
+    /// "My globe") made and made active.
+    pub(in crate::shell) fn first_globe(&mut self) -> Result<PathBuf, String> {
+        if let Some(globe) = self.active_globe() {
+            return Ok(globe.path.clone());
+        }
         let root = self.root.clone().ok_or("No home folder for Loomfox.")?;
         std::fs::create_dir_all(&root).map_err(|error| format!("Could not make {}: {error}", root.display()))?;
-        let loomfox = loomfox_core::Loomfox::open(&root).map_err(|error| error.to_string())?;
-        let globe = match loomfox.globes().into_iter().next() {
-            Some(globe) => globe.path,
-            None => {
-                let user = std::env::var("USER").unwrap_or_default();
-                let account: String = user
-                    .chars()
-                    .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '_' })
-                    .collect();
-                root.join("globes").join(if account.is_empty() { "me".into() } else { account })
-            },
-        };
-        Ok(globe)
+        let name = globe_name_for(&self.projects.state.profile.name);
+        let made = loomfox_core::globe_new::create(&root, &loomfox_core::globe_new::NewGlobe { name, ..Default::default() })?;
+        data_activate(self, &made.globe.account);
+        Ok(made.globe.path)
     }
 
     /// The company step: makes the first company from the name typed (else "{first name}'s
@@ -1751,13 +1795,13 @@ impl Shell {
             .child(forward)
     }
 
-    /// Step 1: the user's light (or a picture of their own), then their name.
+    /// Step 1: who the user is here (the GOD of a globe), their light (or a picture of their
+    /// own), their name and their globe's.
     fn name_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let light = self.onboarding.user_light.unwrap_or_default();
-        let forms = crate::shell::atoms::lights::Form::ALL.into_iter().enumerate().map(|(ix, form)| {
-            let on = light.form == form && self.onboarding.user_picture.is_none();
+        let hues = loomfox_core::globe_new::HUES.into_iter().enumerate().map(|(ix, hue)| {
+            let on = self.onboarding.user_hue == hue && self.onboarding.user_picture.is_none();
             div()
-                .id(("setup-you-light", ix))
+                .id(("setup-you-hue", ix))
                 .flex_none()
                 .p(px(2.0))
                 .rounded(px(9.0))
@@ -1765,27 +1809,9 @@ impl Shell {
                 .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
                 .cursor_pointer()
                 .hover(|style| style.border_color(if on { brand::fox_orange() } else { theme.border }))
-                .child(crate::shell::atoms::lights::avatar(crate::shell::atoms::lights::Light { form, ..light }, 28.0))
+                .child(crate::shell::atoms::starburst::starburst(hue, 28.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.onboarding.user_light = Some(crate::shell::atoms::lights::Light { form, ..light });
-                    this.onboarding.user_picture = None;
-                    cx.notify();
-                }))
-        });
-        let hues = crate::shell::atoms::lights::HUES.into_iter().enumerate().map(|(ix, hue)| {
-            let on = light.hue == hue;
-            div()
-                .id(("setup-you-hue", ix))
-                .flex_none()
-                .size(px(20.0))
-                .p(px(2.0))
-                .rounded_full()
-                .border_2()
-                .border_color(if on { theme.foreground } else { gpui::transparent_black() })
-                .cursor_pointer()
-                .child(div().size_full().rounded_full().bg(crate::shell::atoms::lights::tint(hue, 0.62)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.onboarding.user_light = Some(crate::shell::atoms::lights::Light { hue, ..light });
+                    this.onboarding.user_hue = hue;
                     this.onboarding.user_picture = None;
                     cx.notify();
                 }))
@@ -1798,14 +1824,6 @@ impl Shell {
                 div()
                     .flex()
                     .gap_1()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-you-light-", &bounds))
-                    .children(forms),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
                     .on_children_prepainted(|bounds, _, _| crate::probe::record_all("setup-you-hue-", &bounds))
                     .children(hues),
             )
@@ -1816,11 +1834,26 @@ impl Shell {
                     .size(ButtonSize::Sm)
                     .on_click(cx.listener(|this, _, _, cx| this.pick_user_picture(cx))),
             )));
-        let first = self.first_name(cx);
+        let slug = match self.active_globe() {
+            Some(globe) => globe.account.clone(),
+            None => {
+                let taken = self.root.as_deref().map(loomfox_core::globe_new::taken).unwrap_or_default();
+                loomfox_core::globe_new::slug(&self.chosen_globe_name(cx), &taken)
+            },
+        };
+        // Word by word, so the line wraps like text with its two words in bold.
+        let words = "In Loomfox, your workspace is called a *globe,* and you are its *GOD:* its Globe Operation \
+                     Director. Your companies, workers and what they remember all live in it.";
+        let intro = div().flex().flex_wrap().gap_x(px(4.0)).text_color(theme.muted_foreground).children(
+            words.split_whitespace().map(|word| match word.strip_prefix('*').and_then(|word| word.strip_suffix('*')) {
+                Some(bold) => div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(bold.to_string()),
+                None => div().child(word.to_string()),
+            }),
+        );
         div()
             .flex()
             .flex_col()
-            .gap(px(28.0))
+            .gap(px(24.0))
             .child(div().flex().items_center().gap_4().child(self.flow_avatar(88.0)).child(picker))
             .child(
                 div()
@@ -1828,7 +1861,8 @@ impl Shell {
                     .flex_col()
                     .gap(px(10.0))
                     .child(div().text_size(px(15.0)).text_color(theme.muted_foreground).child("Welcome to Loomfox."))
-                    .child(headline("What should we", "call you?")),
+                    .child(headline("Welcome,", "GOD."))
+                    .child(intro),
             )
             .child(
                 div()
@@ -1843,15 +1877,20 @@ impl Shell {
                         ))
                     }),
             )
-            .children(first.map(|first| {
+            .child(
                 div()
                     .flex()
-                    .gap_1()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Your workers will report to")
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(format!("{first}.")))
-            }))
+                    .flex_col()
+                    .gap_2()
+                    .child(mono_label("Your globe", &self.mono, theme))
+                    .child(probed("setup-globe-name", self.onboarding.globe_name.clone()))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{} · you can make more globes later", self.globe_folder_text(&slug))),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -2956,11 +2995,18 @@ impl Shell {
             Some(first) => headline(&format!("You’re set, {first}."), "In good paws."),
             None => headline("You’re set.", "In good paws."),
         };
+        let globe = self.active_globe().map(|globe| {
+            div()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(format!("Your globe: {}. Make another any time from your light in the top left.", globe.name))
+        });
         div()
             .flex()
             .flex_col()
             .gap_6()
             .child(title)
+            .children(globe)
             .when(!rows.is_empty(), |this| {
                 this.child(
                     div()
@@ -3455,7 +3501,7 @@ fn step_art(kind: usize) -> Option<(Art, f32, f32)> {
 }
 
 /// A step's headline: its words, then the phrase in orange italics (the view's one highlight).
-fn headline(lead: &str, accent: &str) -> Div {
+pub(in crate::shell) fn headline(lead: &str, accent: &str) -> Div {
     div()
         .font_family(crate::tokens::fonts::headline())
         .flex()
@@ -3475,7 +3521,7 @@ fn title_line(title: &str) -> Div {
 }
 
 /// A small label in capitals, in the mono face: "YOUR NAME", "STEP 2 OF 6 · YOUR COMPANY".
-fn mono_label(text: &str, mono: &SharedString, theme: &Theme) -> Div {
+pub(in crate::shell) fn mono_label(text: &str, mono: &SharedString, theme: &Theme) -> Div {
     div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text.to_uppercase())
 }
 
@@ -3571,6 +3617,23 @@ fn full_user_name() -> String {
 }
 
 /// "Mary Ann Lee" → "Mary's company"; no name → "My company".
+/// "{first name}'s globe", else "My globe".
+fn globe_name_for(full_name: &str) -> String {
+    match full_name.split_whitespace().next() {
+        Some(first) => format!("{first}'s globe"),
+        None => "My globe".into(),
+    }
+}
+
+/// Makes `account` the active globe, kept in the UI state.
+fn data_activate(shell: &mut Shell, account: &str) {
+    shell.reload_globes();
+    let hue = shell.globes.iter().find(|globe| globe.account == account).map(|globe| globe.hue).unwrap_or(0);
+    crate::data::set_active_globe(Some(account.to_string()), hue);
+    shell.projects.state.view.globe = Some(account.to_string());
+    shell.projects.state.save();
+}
+
 fn company_name_for(full_name: &str) -> String {
     match full_name.split_whitespace().next() {
         Some(first) => format!("{first}'s company"),
