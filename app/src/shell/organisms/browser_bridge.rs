@@ -284,11 +284,15 @@ impl Shell {
                 return;
             },
         };
-        // The tab goes to the step's page, wherever it has been since.
-        if !step.url.is_empty() && view.read(cx).page_url().as_deref() != Some(step.url.as_str()) {
+        // The tab goes to the step's page, wherever it has been since, and its site's pages may
+        // come and go (a sign-in form's answer) while you have it.
+        let elsewhere = view.read(cx).page_url().as_deref() != Some(step.url.as_str());
+        if !step.url.is_empty() {
             view.update(cx, |view, cx| {
                 view.pass_host(browser::host_of(&step.url).ok());
-                view.navigate(step.url.clone(), window, cx);
+                if elsewhere {
+                    view.navigate(step.url.clone(), window, cx);
+                }
             });
         }
         let found = self.tab_sets.iter().find_map(|(path, set)| {
