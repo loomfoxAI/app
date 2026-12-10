@@ -850,6 +850,8 @@ for Apple Silicon and, cross-compiled, for Intel (`rustup target add x86_64-appl
 `LOOMFOX_RELEASE_ARCHS=arm64` builds one). It zips each app with `ditto -c -k --keepParent` and
 prints the sha256s. It uploads nothing.
 
+The release's notes follow [RELEASING.md](RELEASING.md); `scripts/release-notes.py` drafts them.
+
 With a "Developer ID Application" identity in the keychain, each app is signed with it, with the
 hardened runtime and a timestamp, then notarized through the notarytool keychain profile
 `loomfox-notary` (`LOOMFOX_NOTARY_PROFILE`) and stapled, so it opens without a warning. Store the
