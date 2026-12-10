@@ -82,7 +82,8 @@ fn element_js(n: u32, body: &str) -> String {
 fn describe_js(n: u32) -> String {
     element_js(
         n,
-        r#"const label = (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder')
+        r#"const label = (el.getAttribute('aria-label') || el.innerText
+    || (['submit', 'button', 'reset'].includes(kind) ? el.value : '') || el.getAttribute('placeholder')
     || el.getAttribute('title') || el.getAttribute('name') || '').replace(/\s+/g, ' ').trim().slice(0, 120);
   const submit = (tag === 'button' && (kind === '' || kind === 'submit') && !!el.form) || (tag === 'input' && (kind === 'submit' || kind === 'image'));
   return JSON.stringify({ tag, kind, role: el.getAttribute('role') || '', label,
