@@ -101,6 +101,11 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   A failed copy removes the half-made folder. `set_identity(globe, name, hue)` rewrites the name
   and hue of a globe that exists. `Globe::name()` reads `globe.toml`'s name, else the folder;
   `Globe::hue()` reads `[avatar] hue` (0, amber, when unset).
+  `rename(globe, name)` changes only `name` in `globe.toml` (the folder and account stay; an
+  empty name is refused, a duplicate is allowed). `trash(root, account, active, trash_dir)` moves
+  `globes/{account}/` into the Trash under a free name and never deletes. It refuses the active
+  globe, the last globe, an account with a slash or dots, and a folder that is a link or lies
+  outside `globes/`.
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
 - `git` runs the `git` command (no libgit2):
   - `list_worktrees` parses `git worktree list --porcelain`.
@@ -359,8 +364,12 @@ Integration tests run `/bin/sh` and check:
 A globe is one account on this Mac: `~/loomfox/globes/{account}/` with its own companies,
 workers, memories and sign-ins. The window shows one globe at a time.
 
-- **The active globe** is `view.globe` in `ui.json` (the folder name). At launch it is the saved
-  one, else the first by folder name. `data::set_active_globe` keeps it (and its hue) in statics,
+- **The active globe** is `view.globe` in `ui.json` (the folder name). At launch it follows
+  `globes.launch` in `ui.json`: `"last"` (the default) opens the saved one, `{"always":
+  "<account>"}` opens that globe when it exists, and `"ask"` opens the saved one with the switcher
+  already open (when there are two globes or more). Otherwise it opens the first by folder name.
+  `globes.opened` maps each account to the Unix time it last became active (at launch and on
+  every switch). These are this Mac's habits, so they live in `ui.json`, not in `globe.toml`. `data::set_active_globe` keeps it (and its hue) in statics,
   because `data::load` runs on background threads; `data::load` returns only that globe's
   companies. A load that finishes after a switch is dropped.
 - **Switching** (a switcher row, View › Globes, ⌥⌘1–9) saves the globe, loads its companies,
@@ -368,7 +377,8 @@ workers, memories and sign-ins. The window shows one globe at a time.
   are kept by folder and come back when you switch back.
 - **The switcher** is the GOD's light at the top of the rail. It opens "Globes on this Mac": one
   row per globe with its light, name, "N companies · M workers" (or "Empty"), its shortcut and a
-  check on the active one; then New globe… (⌥⌘N), Show globes in Finder, and the globes folder.
+  check on the active one; then New globe… (⌥⌘N), Manage globes… (Settings › Globes), Show
+  globes in Finder, and the globes folder.
   File has New Globe… and Show Globes in Finder too.
 - **The GOD's picture** is the starburst (`app/assets/god.svg`, from the landing page) turned to
   the globe's `[avatar] hue`: `atoms::starburst(hue, size)` rotates every colour in the SVG and
@@ -384,6 +394,26 @@ workers, memories and sign-ins. The window shows one globe at a time.
 
   Escape or Cancel before Create globe leaves the current globe as it was; after it, Later or
   Escape stays in the new globe.
+- **Settings › Globes** (`pages/globe_settings.rs`, the nav row after Agents; the page is 960px
+  wide, the other pages 720px) has a New globe pill and a table: Globe (light, name, "Open now"
+  on the active one, "N companies · M workers" or "Empty"), Folder (`globes/{account}`), Size
+  (`cleanup::dir_size` on a background thread, which doesn't follow links; "…" until it is
+  measured; it is measured again each time the page opens) and Last opened ("Today",
+  "Yesterday", "N days ago" by local calendar day, or "Never"). Each row has Rename (inline;
+  Enter or Save keeps it, Escape or Cancel drops it), Show in Finder and ···, which holds Open
+  this globe and Move to Trash…. On the active globe Move to Trash… is disabled and the menu
+  says "Switch to another globe first". Its confirm ends the globe's tabs (folders under the
+  globe and its projects' code folders kept elsewhere) and the host's sessions working there,
+  then calls `globe_new::trash` into `project::trash_dir()`; a check build refuses unless
+  `LOOMFOX_TRASH_DIR` is set. The list, the switcher and ⌥⌘1–9 follow at once; an "Always open"
+  choice for the removed globe goes back to "last". Below, "When Loomfox opens" has the three
+  launch choices, with a menu of globes for Always open. There is no app-menu entry: settings
+  pages have none (only Settings…). The page shows in an empty globe too.
+  Probes: `settings-tab-globes`, `gs-new`, `gs-row-N`, `gs-rename-N`, `gs-finder-N`, `gs-more-N`
+  (its menu's items are `dropdown-item-0` Open, `dropdown-item-2` Move to Trash…),
+  `gs-rename-field`, `gs-rename-save`, `gs-rename-cancel`, `gs-trash-confirm`, `gs-trash-cancel`,
+  `gs-launch-last`, `gs-launch-always`, `gs-launch-pick`, `gs-launch-ask`, and `globe-manage` in
+  the switcher. The state line has `gs=(renaming, trash, globe count)`.
 - **The command line** sees every globe's companies. `LOOMFOX_GLOBE=<folder or name>` keeps it to
   one globe.
 
