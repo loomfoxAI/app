@@ -492,7 +492,7 @@ pub fn task_steps(company: &Path, project: &str, task: &str) -> Vec<(String, Ste
         .flat_map(|id| {
             steps(company, &id, Some(task))
                 .into_iter()
-                .filter(|step| step.project.as_deref().is_none_or(|own| own == project))
+                .filter(|step| step.project.as_deref() == Some(project))
                 .map(move |step| (id.clone(), step))
         })
         .collect();
@@ -1027,6 +1027,8 @@ mod tests {
         log_step(&co, "ivo", &step("2026-01-02T11:00:00Z", "4-other", "https://c.example/")).unwrap();
         let elsewhere = Step { project: Some("shop".into()), ..step("2026-01-02T08:00:00Z", "3-quote", "https://d.example/") };
         log_step(&co, "rae", &elsewhere).unwrap();
+        let unplaced = Step { project: None, ..step("2026-01-02T07:00:00Z", "3-quote", "https://e.example/") };
+        log_step(&co, "rae", &unplaced).unwrap();
         let mine: Vec<(String, String)> =
             task_steps(&co, "kiln", "3-quote").into_iter().map(|(fox, step)| (fox, step.url)).collect();
         assert_eq!(
