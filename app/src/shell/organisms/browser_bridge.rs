@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, AsyncApp, Entity, WindowHandle};
-use loomfox_core::approval::{Kind, Status};
+use loomfox_core::approval::{self, Kind, Status};
 use loomfox_core::browser::{self, Element, Gate, Outcome, Step};
 use serde_json::{Value, json};
 
@@ -602,8 +602,12 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
     let host = browser::host_of(&url).ok().filter(|host| !host.is_empty());
     let _ = window.update(cx, |_, window, cx| {
         view.update(cx, |view, cx| {
-            // An approved open or back may land on the site it was approved for.
-            view.pass_host(if step == "open" || step == "back" { host.clone() } else { None });
+            // An open or back may land on the site it was allowed, and so may the pages an approved
+            // step leads to (an approval opens a site that asks first for that step only).
+            let passes = step == "open"
+                || step == "back"
+                || approval.is_some() && browser::approval_opens(&driver.company, &driver.fox, &url);
+            view.pass_host(if passes { host.clone() } else { None });
             view.take_blocked();
             if step == "open" {
                 view.navigate(url.clone(), window, cx);
@@ -619,7 +623,16 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
         ("open" | "read", _) => {},
         ("sign-in", _) => match sign_in(&view, window, &entry, &text, cx).await {
             Ok(used) => approval = used.or(approval),
-            Err(answer) => return answer,
+            Err(answer) => {
+                // Waiting for the user, the sign-in hasn't happened: its site approval counts on retry.
+                if answer["status"] == "waiting"
+                    && let Some(n) = approval
+                    && let Ok(item) = approval::get(&driver.company, &n.to_string())
+                {
+                    let _ = approval::give_back(&item);
+                }
+                return answer;
+            },
         },
         ("back", _) => {
             let _ = window.update(cx, |_, _, cx| view.read(cx).script("history.back()"));

@@ -98,10 +98,14 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   action, page URL, a few words of detail, task and project). Only http and https pages have a
   site (`about:blank` needs none; other schemes are refused). A step that asks goes ahead only
   with an approved `browser` approval (`approval::Kind::Browser`, its step in a `[browser]`
-  table: `fox`, `action`, `host`, `url`, `detail`, `used`). One approval is one step of an action
-  that asks (`approval::mark_used` takes it), and it opens a site that asks first for that task
-  for a day (`GRANT_SECS`). Without one, gate files the approval (or returns the one already
-  waiting); a step declined in the last day is refused instead of asked again. Gate never
+  table: `fox`, `action`, `host`, `url`, `detail`, `used`). One approval is one step of that
+  action on that site and task (`approval::mark_used` takes it), whether the site asks first,
+  the action asks, or both: Allow once means once, so the next step there asks again
+  (`approval::give_back` returns it when a sign-in then waits for the user). The pages an
+  approved step leads to may stay on its site unless reading pages asks or is blocked
+  (`browser::approval_opens`). Without
+  one, gate files the approval (or returns the one already waiting); a step declined in the last
+  day (`DECLINED_SECS`) is refused instead of asked again. Gate never
   approves anything. `browser::STEPS` maps steps (`open`, `read`, `back`, `click`, `fill`,
   `send`, `pay`, `download`) to the action whose rule they follow. `log_step` appends each step
   (`ts`, `step`, `action`, `url`, `detail`, `task`, `outcome` done/asked/refused/failed,
@@ -885,8 +889,8 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   filled field is marked, so reading the page leaves its value out even after a "show password"
   toggle. With no sign-in saved, "Pause when a page asks for a
   password" files a `signin` approval: the user signs in in the bot's tab and answers "I signed
-  in" (Take over opens the tab without declining it); with the switch off the step is refused. Pages in that tab can only go to sites the bot may read (or one a step just opened
-  with the rules' leave), so a link or redirect can't take it past its rules; a blocked page is
+  in" (Take over opens the tab without declining it); with the switch off the step is refused. Pages in that tab can only go to sites the bot may read (or the site of the last
+  step that opened a page or used an approval), so a link or redirect can't take it past its rules; a blocked page is
   named in the step's message. The user can still drive the tab: an address typed in its bar
   opens even where the bot's rules wouldn't let it.
 - **Browser approvals in the app.** A waiting browser approval shows in Needs you (Home and

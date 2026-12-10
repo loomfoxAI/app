@@ -557,6 +557,16 @@ pub fn mark_used(approval: &Approval) -> Result<Approval, String> {
     Ok(marked)
 }
 
+/// Gives back an approved browser step that was taken but didn't happen (it waits for the user
+/// on something else), so it counts when the worker tries again.
+pub fn give_back(approval: &Approval) -> Result<Approval, String> {
+    update(approval, |meta| {
+        if let (Status::Approved, Some(step)) = (meta.status, meta.browser.as_mut()) {
+            step.used = false;
+        }
+    })
+}
+
 /// Puts the approval aside until `until` (RFC 3339); it comes back by itself then.
 pub fn snooze(approval: &Approval, until: &str) -> Result<Approval, String> {
     if approval.status.decided() {
