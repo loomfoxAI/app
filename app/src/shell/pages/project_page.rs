@@ -3,7 +3,7 @@
 //! mode: a task opens its Task page, a channel its channel, and what only Code can show (a
 //! terminal, a diff) is named in a hint that points at the top bar.
 
-use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
 use loomfox_core::activity::verb;
 use loomfox_core::fox::GOD;
 
@@ -201,7 +201,7 @@ impl Shell {
         // The cards a tab gives the whole left column; the right one keeps the rest.
         let table = self.tasks_table(company, project, lines, tab == ProjectTab::Overview, theme, cx);
         let runs = self.project_runs(company, project, now, tab == ProjectTab::Overview, theme, cx);
-        let agents_card = self.project_agents_card(company, project, &agents, theme);
+        let agents_card = self.project_agents_card(company, project, &agents, theme, cx);
         let needs_card = self.project_needs(company, &needs, now, theme, cx);
         let channels_card = self.project_channels(company, &channels, theme, cx);
         let spend_card = self.project_spend(company, project, tab == ProjectTab::Spend, theme);
@@ -575,7 +575,7 @@ impl Shell {
         panel(heading("Channels"), body, theme)
     }
 
-    fn project_agents_card(&self, company: &CompanyView, project: &ProjectView, agents: &[String], theme: &Theme) -> Div {
+    fn project_agents_card(&self, company: &CompanyView, project: &ProjectView, agents: &[String], theme: &Theme, cx: &App) -> Div {
         let rows: Vec<AnyElement> = agents
             .iter()
             .filter_map(|id| company.profile(id))
@@ -601,7 +601,7 @@ impl Shell {
                                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
                                 .children(role.map(|role| div().truncate().text_sm().text_color(theme.muted_foreground).child(role))),
                         )
-                        .child(status_label(state, theme)),
+                        .child(status_label(state, format!("project-agent-state-{ix}"), theme, cx)),
                 )
             })
             .collect();

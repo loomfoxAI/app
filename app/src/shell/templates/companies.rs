@@ -107,17 +107,26 @@ pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
     fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
 }
 
-/// The status component: a dot and its word, in the state's color.
-pub(in crate::shell) fn status_label(state: WorkerState, theme: &Theme) -> AnyElement {
-    let color = state.color(theme);
+/// The status component: a dot and its word, in the state's color; a working worker's dot is
+/// the spinner. `id` names the spinner.
+pub(in crate::shell) fn status_label(state: WorkerState, id: impl Into<SharedString>, theme: &Theme, cx: &App) -> AnyElement {
+    mark_label(state == WorkerState::Working, state.color(theme), state.label(), id, cx)
+}
+
+/// A mark ([`live_mark`](crate::shell::live_mark): the spinner while `live`, else a dot) and a word.
+pub(in crate::shell) fn mark_label(live: bool, color: Hsla, word: &str, id: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let id: SharedString = id.into();
     div()
         .flex()
         .items_center()
         .gap_1p5()
         .text_xs()
         .text_color(color)
-        .child(div().flex_none().size(px(6.0)).rounded_full().bg(color))
-        .child(state.label())
+        .child(crate::shell::pages::onboarding::probed(
+            format!("mark-{id}-{}", if live { "spin" } else { "dot" }),
+            crate::shell::live_mark(live, color, if live { 10.0 } else { 8.0 }, id.clone(), cx),
+        ))
+        .child(word.to_string())
         .into_any_element()
 }
 

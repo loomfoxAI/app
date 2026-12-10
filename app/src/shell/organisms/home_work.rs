@@ -518,6 +518,14 @@ impl Shell {
                         ),
                     )
                 });
+                let mark = item.run.map(|run| {
+                    let tone = run.state.face(now).tone;
+                    let live = tone == Tone::Live;
+                    probed(
+                        format!("home-taskmark-{ix}-{}", if live { "spin" } else { "dot" }),
+                        div().flex_none().child(crate::shell::tone_mark(tone, 10.0, format!("home-task-{ix}"), theme, cx)),
+                    )
+                });
                 let row = div()
                     .id(("home-taskrow", ix))
                     .w_full()
@@ -541,10 +549,20 @@ impl Shell {
                             .child(div().truncate().child(item.task.title.clone()))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .truncate()
-                                    .text_color(if warn { brand::apricot() } else { theme.muted_foreground })
-                                    .child(line),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    // Its session's state: the spinner while it works, else a still dot.
+                                    .children(mark)
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .text_size(px(12.5))
+                                            .truncate()
+                                            .text_color(if warn { brand::apricot() } else { theme.muted_foreground })
+                                            .child(line),
+                                    ),
                             ),
                     )
                     .child(pill)

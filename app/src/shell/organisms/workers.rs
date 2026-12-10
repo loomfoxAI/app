@@ -175,10 +175,17 @@ impl Shell {
                 let (doing, review, todo) =
                     (count(TaskStatus::Doing), count(TaskStatus::Review), count(TaskStatus::Todo));
                 // The row it is busiest in: the most urgent status, then the latest task.
-                // A task whose agent needs you counts without a tab: it stopped, or its program is gone.
+                // A task whose agent needs you or is at work counts without a tab: it stopped, its
+                // program is gone, or the host runs it with no tab open.
+                let at_work = |row: &WorktreeRow| {
+                    self.has_tabs(row)
+                        || self.task_run(&row.path).is_some_and(|run| {
+                            run.needs_you || run.state.face(loomfox_core::time::now_secs()).tone == loomfox_core::task_state::Tone::Live
+                        })
+                };
                 let lead = rows
                     .iter()
-                    .filter(|row| self.has_tabs(row) || self.task_run(&row.path).is_some_and(|run| run.needs_you))
+                    .filter(|row| at_work(row))
                     .map(|row| (*row, self.worktree_status(&row.path, cx)))
                     .min_by(|(a, a_status), (b, b_status)| {
                         let updated = |row: &WorktreeRow| row.task.as_ref().map(|task| task.updated.clone());
@@ -210,7 +217,7 @@ impl Shell {
                 };
                 let worktrees = rows.len();
                 let count_status = |wanted: SessionStatus| {
-                    rows.iter().filter(|row| self.has_tabs(row) && self.worktree_status(&row.path, cx) == wanted).count()
+                    rows.iter().filter(|row| at_work(row) && self.worktree_status(&row.path, cx) == wanted).count()
                 };
                 let (running, done) = (count_status(SessionStatus::Working), count_status(SessionStatus::Ready));
                 let exit = lead
@@ -475,11 +482,22 @@ impl Shell {
                     )
                     .children(budget)
                     .children(summary.map(|line| {
+                        // A worker with an agent at work: the spinner before how busy it is.
+                        let live = !needs && (worker.status == SessionStatus::Working || worker.running > 0);
                         div()
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
                             .font_family(self.mono.clone())
                             .text_size(px(11.0))
                             .text_color(summary_color)
+                            .when(live, |this| {
+                                this.child(crate::shell::pages::onboarding::probed(
+                                    format!("worker-spin-{}", if you { "you" } else { worker.id.as_str() }),
+                                    crate::shell::live_mark(true, summary_color, 10.0, format!("worker-{ix}"), cx),
+                                ))
+                            })
                             .child(line)
                     }))
                     // The status says how it is, so no dot: the menu button shows over the

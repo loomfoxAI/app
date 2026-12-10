@@ -256,6 +256,9 @@ impl Shell {
         let path = row.path.clone();
         let selected = self.selected.as_ref() == Some(&path);
         let status = self.worktree_status(&path, cx);
+        // A tab working, or its task's agent monitoring jobs no tab shows: the dot spins.
+        let live = status == SessionStatus::Working
+            || self.task_run(&path).is_some_and(|run| run.state.face(loomfox_core::time::now_secs()).tone == loomfox_core::task_state::Tone::Live);
         let main = row.task.is_none() && row.fox.is_none();
         let detached = company.projects.get(project).is_some_and(|view| view.detached.is_some());
         let name = match (&row.task, &row.fox) {
@@ -289,7 +292,12 @@ impl Shell {
                 .px_1()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
-                .child(div().flex_none().size(px(8.0)).rounded_full().bg(crate::shell::status_color(status)))
+                .child({
+                    wide(
+                        format!("card-mark-{project}-{k}-{}", if live { "spin" } else { "dot" }),
+                        crate::shell::live_mark(live, crate::shell::status_color(status), 10.0, format!("card-{project}-{k}"), cx),
+                    )
+                })
                 .child(div().flex_shrink(1.0).min_w_0().truncate().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
                 .when(main && !detached, |this| {
                     this.child(
@@ -398,11 +406,15 @@ impl Shell {
                             format!("card-state-{project}-{k}"),
                             div()
                                 .w_full()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
                                 .pl(px(19.0))
-                                .truncate()
                                 .text_size(px(11.5))
                                 .text_color(crate::shell::tone_color(face.tone, theme))
-                                .child(face.label),
+                                .child(crate::shell::tone_mark(face.tone, 10.0, format!("card-state-{project}-{k}"), theme, cx))
+                                .child(div().min_w_0().truncate().child(face.label)),
                         )
                     })
             }))
