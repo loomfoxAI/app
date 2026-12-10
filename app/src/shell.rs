@@ -192,12 +192,13 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(root: Option<PathBuf>, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        // The globe left active last time, else the first; set before anything is loaded.
+        // The globe Settings › Globes says a launch opens (else the one left active last time,
+        // else the first); set before anything is loaded.
         let globes = data::globes(root.as_deref());
-        let saved = crate::ui_state::UiState::load().view.globe;
-        let active = saved
-            .and_then(|account| globes.iter().find(|globe| globe.account == account))
-            .or_else(|| globes.first());
+        let saved_state = crate::ui_state::UiState::load();
+        let accounts: Vec<&str> = globes.iter().map(|globe| globe.account.as_str()).collect();
+        let active = data::launch_globe(&accounts, saved_state.view.globe.as_deref(), &saved_state.globes.launch)
+            .map(|ix| &globes[ix]);
         data::set_active_globe(active.map(|globe| globe.account.clone()), active.map(|globe| globe.hue).unwrap_or(0));
         let companies = data::load(root.clone());
         let git = data::statuses(&companies);
@@ -466,9 +467,14 @@ impl Shell {
         // The globe resolved above is the one kept (a fallback included), so a globe made later
         // that sorts first never takes its place.
         let active = data::active_account();
-        if active.is_some() && shell.projects.state.view.globe != active {
+        if let Some(account) = active.clone() {
             shell.projects.state.view.globe = active;
+            shell.projects.state.globes.opened.insert(account, loomfox_core::time::now_secs());
             shell.projects.state.save();
+        }
+        // "Ask me which globe": the switcher opens over the rail.
+        if shell.projects.state.globes.launch == crate::ui_state::LaunchGlobe::Ask && shell.globes.len() > 1 {
+            shell.globe_menu.open = true;
         }
         // References left from an earlier run to a project folder that is gone now.
         shell.forget_missing_projects(&[]);

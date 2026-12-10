@@ -344,6 +344,17 @@ pub fn pick_globe(root: Option<&std::path::Path>, wanted: Option<&str>) -> Optio
     globes.into_iter().nth(named.unwrap_or(0))
 }
 
+/// The globe a launch opens, by its place in `accounts`: the one Settings › Globes names when it
+/// still exists ("Always open"), else the one used last, else the first.
+pub fn launch_globe(accounts: &[&str], saved: Option<&str>, launch: &crate::ui_state::LaunchGlobe) -> Option<usize> {
+    let place = |account: &str| accounts.iter().position(|each| *each == account);
+    let always = match launch {
+        crate::ui_state::LaunchGlobe::Always(account) => place(account),
+        _ => None,
+    };
+    always.or_else(|| saved.and_then(place)).or(if accounts.is_empty() { None } else { Some(0) })
+}
+
 /// Every company of the active globe under `root` (see [`load_globe`]).
 pub fn load(root: Option<PathBuf>) -> Vec<CompanyView> {
     load_globe(root, active_account().as_deref())
@@ -712,6 +723,19 @@ mod tests {
         let out = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn a_launch_opens_the_chosen_globe_else_the_last_else_the_first() {
+        use crate::ui_state::LaunchGlobe;
+        let accounts = ["client-work", "personal", "side"];
+        assert_eq!(super::launch_globe(&accounts, Some("personal"), &LaunchGlobe::Last), Some(1));
+        assert_eq!(super::launch_globe(&accounts, Some("personal"), &LaunchGlobe::Ask), Some(1));
+        assert_eq!(super::launch_globe(&accounts, Some("personal"), &LaunchGlobe::Always("side".into())), Some(2));
+        // A chosen globe that is gone: the last used; a gone last one: the first.
+        assert_eq!(super::launch_globe(&accounts, Some("personal"), &LaunchGlobe::Always("gone".into())), Some(1));
+        assert_eq!(super::launch_globe(&accounts, Some("gone"), &LaunchGlobe::Last), Some(0));
+        assert_eq!(super::launch_globe(&[], None, &LaunchGlobe::Last), None);
     }
 
     #[test]

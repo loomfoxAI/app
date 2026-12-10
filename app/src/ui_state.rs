@@ -75,6 +75,40 @@ pub struct UiState {
     /// Worktrees (by folder) whose agents send no notifications: Mute Notifications on a row.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub muted: std::collections::BTreeSet<String>,
+    /// Settings › Globes.
+    #[serde(default, skip_serializing_if = "GlobePrefs::is_default")]
+    pub globes: GlobePrefs,
+}
+
+/// Settings › Globes: when each globe was last opened here, and which one a launch opens. Kept
+/// with the app, not in `globe.toml`: it is how this Mac uses the globes, and a globe folder can
+/// be moved or synced to another Mac.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlobePrefs {
+    /// Seconds since the epoch, by account.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub opened: BTreeMap<String, u64>,
+    pub launch: LaunchGlobe,
+}
+
+impl GlobePrefs {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Settings › Globes › When Loomfox opens.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LaunchGlobe {
+    /// The globe used last.
+    #[default]
+    Last,
+    /// Always this globe (by account), else the one used last.
+    Always(String),
+    /// The switcher opens over the rail at launch.
+    Ask,
 }
 
 /// Settings › Notifications, as Orca's: which agent events reach the system's notifications,
@@ -513,6 +547,22 @@ mod tests {
         state.view.globe = Some("client-work".into());
         let back: UiState = serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
         assert_eq!(back.view.globe.as_deref(), Some("client-work"));
+    }
+
+    #[test]
+    fn globe_choices_default_to_the_last_used_and_round_trip() {
+        let old: UiState = serde_json::from_str(r#"{"view":{"globe":"personal"}}"#).unwrap();
+        assert_eq!(old.globes.launch, LaunchGlobe::Last);
+        assert!(!serde_json::to_string(&old).unwrap().contains("globes"));
+        let mut state = old;
+        state.globes.launch = LaunchGlobe::Always("client-work".into());
+        state.globes.opened.insert("personal".into(), 1_700_000_000);
+        let text = serde_json::to_string(&state).unwrap();
+        assert!(text.contains(r#""launch":{"always":"client-work"}"#), "{text}");
+        let back: UiState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.globes, state.globes);
+        let ask: GlobePrefs = serde_json::from_str(r#"{"launch":"ask"}"#).unwrap();
+        assert_eq!(ask.launch, LaunchGlobe::Ask);
     }
 
     #[test]

@@ -63,6 +63,7 @@ impl Shell {
         let Some(globe) = self.globes.iter().find(|globe| globe.account == account) else { return };
         data::set_active_globe(Some(account.to_string()), globe.hue);
         self.projects.state.view.globe = Some(account.to_string());
+        self.projects.state.globes.opened.insert(account.to_string(), loomfox_core::time::now_secs());
         self.projects.state.save();
         let companies = data::load(self.root.clone());
         let git = data::statuses(&companies);
