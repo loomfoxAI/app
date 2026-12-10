@@ -80,6 +80,16 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 
   `fox::validate_name` allows lowercase letters, digits, `-` and `_`. The name must start with a
   letter or a digit and must not already be used in the company.
+- `browser::browser(company, fox)` reads what a worker may do in the Loomfox browser, from
+  `[browser]` in its `fox.toml`: `sites` (`[{ host, access }]`, access `own` = allowed, `ask`,
+  `never` = blocked), `other_sites` (`ask` or `never`), `ask_each_password`,
+  `pause_for_password`, and `[browser.actions]` (`read`, `click`, `fill`, `send`, `pay`,
+  `download`, each `own`, `ask` or `never`). Missing keys default to reading, clicking and filling
+  on its own, asking before sending, paying and downloading, and asking before opening any
+  unlisted site. Paying and unlisted sites can't be set to `own`; the setters refuse it and the
+  reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
+  host (lowercased, without `www.`). Settings › a bot › **Browser** edits these; in its Add a
+  site field, Return adds the site, and a site that can't be added shows its error under the field.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
@@ -757,6 +767,10 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+- **Browser rules**: Settings › a bot › Browser saves sites, actions and the password
+  switches, but bots can't drive the Loomfox browser yet, so nothing reads them. Sign-ins per
+  site, saved passwords (Keychain), the approval strip and the task's Steps panel from the design
+  aren't built.
 - **Marks and avatars**: Crush and custom agents have letter tiles; foxes without a portrait (made before portraits, or with `file = ""`) show their initial until one is chosen.
 
 ## Later
