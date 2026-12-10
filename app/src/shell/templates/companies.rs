@@ -1064,6 +1064,18 @@ impl Shell {
     /// decline) its folder goes to the Trash.
     pub(in crate::shell) fn decide(&mut self, n: u32, status: Status, note: Option<&str>, cx: &mut Context<Self>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        self.decide_in(company, n, status, note, cx);
+    }
+
+    /// [`Self::decide`] for approval `n` of the company at `company`, selected or not.
+    pub(in crate::shell) fn decide_in(
+        &mut self,
+        company: std::path::PathBuf,
+        n: u32,
+        status: Status,
+        note: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let result = loomfox_core::approval::get(&company, &n.to_string()).and_then(|item| {
             let trash = crate::data::trash_for_discovery();
             if status == Status::Declined && item.kind == Kind::Hire && trash.is_none() {

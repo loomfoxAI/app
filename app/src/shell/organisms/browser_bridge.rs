@@ -5,6 +5,7 @@
 //! `browser.jsonl`. Pages are read as text plus numbered elements; the page's words go back to
 //! the bot as information, not instructions.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext, AsyncApp, Entity, WindowHandle};
@@ -207,10 +208,14 @@ impl Shell {
         let fox = driver.fox.clone();
         let view = cx.new(|cx| BrowserView::for_bot(driver, window, cx));
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
-        cx.subscribe_in(&view, window, |this, _, event: &BrowserEvent, _, cx| match *event {
-            BrowserEvent::Allow(n) => this.decide(n, Status::Approved, None, cx),
-            BrowserEvent::Deny(n) => this.decide(n, Status::Declined, None, cx),
-            BrowserEvent::TakeOver(n) => this.decide(n, Status::Declined, Some(TOOK_OVER), cx),
+        // The strip answers for the tab's own company, which may not be the selected one.
+        cx.subscribe_in(&view, window, |this, view, event: &BrowserEvent, window, cx| {
+            let Some(company) = view.read(cx).driver().map(|driver| driver.company) else { return };
+            match *event {
+                BrowserEvent::Allow(n) => this.decide_in(company, n, Status::Approved, None, cx),
+                BrowserEvent::Deny(n) => this.decide_in(company, n, Status::Declined, None, cx),
+                BrowserEvent::TakeOver(n) => this.take_over_in(company, n, window, cx),
+            }
         })
         .detach();
         self.push_tab(&path, OpenTab { tab: Tab::Browser(view.clone()), fox: Some(fox), name: None }, cx);
@@ -252,12 +257,18 @@ impl Shell {
     /// Take over on a browser approval: the bot's step is declined, and its Browser tab opens
     /// in Code on the step's page for you to do it yourself.
     pub(in crate::shell) fn take_over_browser(&mut self, n: u32, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
-        let Some(company) = self.current_company() else { return };
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        self.take_over_in(company, n, window, cx);
+    }
+
+    /// [`Self::take_over_browser`] for approval `n` of the company at `company`.
+    fn take_over_in(&mut self, company: PathBuf, n: u32, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
+        let Some(company) = self.companies.iter().find(|own| own.path == company) else { return };
         let Some(item) = company.home.approvals.iter().find(|item| item.n == n).cloned() else { return };
         let Some(step) = item.browser.clone() else { return };
         let name = company.profile(&step.fox).map(|fox| fox.name.clone()).unwrap_or_else(|| step.fox.clone());
         let driver = Driver { company: company.path.clone(), fox: step.fox.clone(), name, task: item.task.clone() };
-        self.decide(n, Status::Declined, Some(TOOK_OVER), cx);
+        self.decide_in(driver.company.clone(), n, Status::Declined, Some(TOOK_OVER), cx);
         let view = match self.bot_browser(driver, window, cx) {
             Ok(view) => view,
             Err(why) => {
@@ -265,7 +276,8 @@ impl Shell {
                 return;
             },
         };
-        if view.read(cx).page_url().is_none() && !step.url.is_empty() {
+        // The tab goes to the step's page, wherever it has been since.
+        if !step.url.is_empty() && view.read(cx).page_url().as_deref() != Some(step.url.as_str()) {
             view.update(cx, |view, cx| {
                 view.pass_host(browser::host_of(&step.url).ok());
                 view.navigate(step.url.clone(), window, cx);
