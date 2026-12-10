@@ -100,6 +100,18 @@ pub fn preset(name: &str) -> Option<&'static Preset> {
     presets().iter().find(|p| p.name == name)
 }
 
+/// Whether the company's copy of preset `name` was changed after Loomfox wrote it (or written by
+/// someone else): such a copy is kept as it is and not linked.
+pub fn preset_edited(company: &Path, name: &str) -> bool {
+    match std::fs::read_to_string(presets_dir(company).join(name).join("SKILL.md")) {
+        Err(_) => false,
+        Ok(text) => {
+            let (body, stamp) = unstamp(&text);
+            !stamp.is_some_and(|(_, sha)| hash(&body) == sha)
+        },
+    }
+}
+
 /// What [`install_presets`] did.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Installed {
@@ -201,6 +213,8 @@ mod tests {
         std::fs::write(&file, format!("{text}\nMy own rule.\n")).unwrap();
         let edited = install_presets(company, &names[..1]).unwrap();
         assert!(edited.paths.is_empty() && edited.skipped.len() == 1);
+        assert!(preset_edited(company, "verify-before-done"));
+        assert!(!preset_edited(company, "security-sweep"));
         assert!(std::fs::read_to_string(&file).unwrap().ends_with("My own rule.\n"));
         // Someone else's file of that name: left alone.
         std::fs::create_dir_all(company.join("presets/test-first-fix")).unwrap();
