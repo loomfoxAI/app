@@ -2,10 +2,11 @@
 //! Loomfox ships a copy of that list's `dist/index.json` (`assets/bots-index.json`), so hiring
 //! from a template works offline. Only entries a maintainer verified are offered.
 //!
-//! A template's preset skills are written once per company, to `{company}/skills/{name}/`,
+//! A template's preset skills are written once per company, to `{company}/presets/{name}/`,
 //! stamped like the Loomfox skills ([`crate::agent_skill`]): a copy Loomfox wrote and nobody
-//! changed is refreshed, and an edited copy or another skill of that name is left alone. Each
-//! bot links them, so a fix to a preset reaches every bot that uses it.
+//! changed is refreshed, and an edited copy is left alone. They sit beside `skills/`, not in it,
+//! so only the bots that link them see them (every bot sees the company's `skills/`), and a fix to
+//! a preset reaches every bot that links it.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -108,9 +109,14 @@ pub struct Installed {
     pub skipped: Vec<String>,
 }
 
-/// Writes the presets `names` to `company/skills/`: missing ones are written, Loomfox's own
-/// unedited copies refreshed. A skill of that name that someone edited or wrote is left as it is
-/// and skipped, as is a link or a name that isn't a preset.
+/// The folder presets are written to.
+pub fn presets_dir(company: &Path) -> PathBuf {
+    company.join("presets")
+}
+
+/// Writes the presets `names` to [`presets_dir`]: missing ones are written, Loomfox's own
+/// unedited copies refreshed. A copy someone edited (or wrote) is left as it is and skipped, as
+/// is a link or a name that isn't a preset.
 pub fn install_presets(company: &Path, names: &[String]) -> Result<Installed, String> {
     let mut out = Installed::default();
     for name in names {
@@ -118,11 +124,11 @@ pub fn install_presets(company: &Path, names: &[String]) -> Result<Installed, St
             out.skipped.push(format!("{name} isn't a Loomfox preset."));
             continue;
         };
-        let folder = company.join("skills").join(name);
+        let folder = presets_dir(company).join(name);
         let file = folder.join("SKILL.md");
         let is_link = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_dir() && !meta.is_file());
         if is_link(&folder) || is_link(&file) {
-            out.skipped.push(format!("{name}: the company's skill of that name is a link, so Loomfox left it alone."));
+            out.skipped.push(format!("{name}: {} is a link, so Loomfox left it alone.", folder.display()));
             continue;
         }
         if let Ok(text) = std::fs::read_to_string(&file) {
@@ -130,7 +136,7 @@ pub fn install_presets(company: &Path, names: &[String]) -> Result<Installed, St
             let ours = stamp.is_some_and(|(_, sha)| hash(&body) == sha);
             if !ours {
                 out.skipped.push(format!(
-                    "{name}: the company already has a skill of that name that isn't Loomfox's preset (or was edited), so it was left as it is."
+                    "{name}: {} was edited, so Loomfox left it as it is and didn't link it.", file.display()
                 ));
                 continue;
             }
@@ -182,7 +188,7 @@ mod tests {
         let first = install_presets(company, &names).unwrap();
         assert_eq!(first.paths.len(), 2);
         assert_eq!(first.skipped.len(), 1);
-        let file = company.join("skills/verify-before-done/SKILL.md");
+        let file = company.join("presets/verify-before-done/SKILL.md");
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("<!-- loomfox-skill "));
         assert_eq!(unstamp(&text).0, preset("verify-before-done").unwrap().source);
@@ -196,8 +202,9 @@ mod tests {
         let edited = install_presets(company, &names[..1]).unwrap();
         assert!(edited.paths.is_empty() && edited.skipped.len() == 1);
         assert!(std::fs::read_to_string(&file).unwrap().ends_with("My own rule.\n"));
-        // The company's own skill of that name: left alone.
-        let own = company.join("skills/test-first-fix/SKILL.md");
+        // Someone else's file of that name: left alone.
+        std::fs::create_dir_all(company.join("presets/test-first-fix")).unwrap();
+        let own = company.join("presets/test-first-fix/SKILL.md");
         std::fs::write(&own, "---\nname: test-first-fix\n---\nMine\n").unwrap();
         let theirs = install_presets(company, &names[1..2]).unwrap();
         assert!(theirs.paths.is_empty());
@@ -227,5 +234,7 @@ mod tests {
             assert!(entry.join("SKILL.md").is_file(), "{name}");
         }
         assert!(std::fs::read_to_string(dir.join("AGENTS.md")).unwrap().contains("findings"));
+        // Only the bots that link them see them: the company's own skills stay as they were.
+        assert!(!company.join("skills").exists());
     }
 }
