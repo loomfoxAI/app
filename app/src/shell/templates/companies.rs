@@ -1071,8 +1071,23 @@ impl Shell {
                 "Marked done by you: the agent's turn ended without a report.{}\n",
                 if said.is_empty() { String::new() } else { format!("\n\nIts last words:\n\n{said}") }
             );
-            let file = std::env::temp_dir().join(format!("loomfox-report-{}-{}.md", std::process::id(), dispatch.n));
-            std::fs::write(&file, report).map_err(|error| error.to_string())?;
+            // A fresh name opened exclusively and private to us: a shared temp dir may hold someone
+            // else's file or symlink at a guessable path.
+            let file = std::env::temp_dir().join(format!(
+                "loomfox-report-{}-{}-{:x}.md",
+                std::process::id(),
+                dispatch.n,
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos())
+            ));
+            {
+                use std::io::Write as _;
+                let mut options = std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                #[cfg(unix)]
+                std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+                let mut out = options.open(&file).map_err(|error| error.to_string())?;
+                out.write_all(report.as_bytes()).map_err(|error| error.to_string())?;
+            }
             let done = loomfox_core::orchestrate::done(&view, &mut dispatch, Some(&file), &crate::shell::live_session_files());
             let _ = std::fs::remove_file(&file);
             done?;
