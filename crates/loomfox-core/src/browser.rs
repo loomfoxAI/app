@@ -249,12 +249,17 @@ fn decided_since(item: &Approval, since: u64) -> bool {
 /// [`GRANT_SECS`] is refused rather than asked again. Nothing here approves anything.
 /// The browser approvals for `fox`'s steps on `host` for `task`.
 fn browser_approvals(company: &Path, fox: &str, task: Option<&str>, host: &str) -> Vec<(Approval, BrowserStep)> {
+    fox_approvals(company, fox, task).into_iter().filter(|(_, step)| step.host == host).collect()
+}
+
+/// `fox`'s browser approvals for `task` on any site.
+fn fox_approvals(company: &Path, fox: &str, task: Option<&str>) -> Vec<(Approval, BrowserStep)> {
     approval::list(company)
         .into_iter()
         .filter(|item| item.kind == Kind::Browser && item.task.as_deref() == task)
         .filter_map(|item| {
             let step = item.browser.clone()?;
-            (step.fox == fox && step.host == host).then_some((item, step))
+            (step.fox == fox).then_some((item, step))
         })
         .collect()
 }
@@ -693,7 +698,13 @@ pub fn ask_password(company: &Path, request: &Request) -> Result<Gate, String> {
     };
     let now = time::now_secs();
     let since = now.saturating_sub(GRANT_SECS);
-    let mine = browser_approvals(company, &request.fox, request.task.as_deref(), &host);
+    // A sign-in often ends on another site (a login page sends you back): its approval counts
+    // wherever the page is now.
+    let mine = if request.action == "signin" {
+        fox_approvals(company, &request.fox, request.task.as_deref())
+    } else {
+        browser_approvals(company, &request.fox, request.task.as_deref(), &host)
+    };
     let detail: String = request.detail.chars().filter(|c| !c.is_control()).take(200).collect();
     // A password approval is for one account: its detail names the username.
     let mine: Vec<_> = mine
@@ -1246,6 +1257,13 @@ mod tests {
         let Gate::Waiting(next) = ask_password(&co, &request).unwrap() else { panic!("an approval is used once") };
         approval::decide(&co, &next, Status::Declined, None, None).unwrap();
         assert!(matches!(ask_password(&co, &request).unwrap(), Gate::Refused(_)));
+        // Signed in on the login site, the page lands on the shop.
+        let shop = Request { url: "https://shop.example.org/".into(), task: Some("4".into()), ..request.clone() };
+        let Gate::Waiting(login) = ask_password(&co, &Request { task: Some("4".into()), ..request.clone() }).unwrap() else {
+            panic!("asks first")
+        };
+        approval::decide(&co, &login, Status::Approved, None, None).unwrap();
+        assert_eq!(ask_password(&co, &shop).unwrap(), Gate::Go { approval: Some(login.n) });
         // A fill approval is a different question from a sign-in one.
         let fill = Request { action: "password".into(), detail: "Fill the saved sign-in for ren".into(), ..request };
         let Gate::Waiting(ren) = ask_password(&co, &fill).unwrap() else { panic!("asks before a fill") };
