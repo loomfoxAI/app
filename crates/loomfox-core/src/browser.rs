@@ -158,12 +158,20 @@ pub fn browser(company: &Path, id: &str) -> Result<Browser, String> {
 pub fn normalize_host(input: &str) -> Result<String, String> {
     let bad = || format!("“{}” isn't a site. Type one like example.com.", input.trim());
     let mut text = input.trim().to_ascii_lowercase();
-    if let Some((_, rest)) = text.split_once("://") {
-        text = rest.to_string();
+    // Only a scheme before the path counts: `example.com/?u=https://other.example` is example.com.
+    if let Some(at) = text.find("://").filter(|&at| !text[..at].contains(['/', '?', '#'])) {
+        text = text[at + 3..].to_string();
     }
     let host = text.split(['/', '?', '#']).next().unwrap_or("");
     let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    if let Some(rest) = host.strip_prefix('[') {
+        let ip = rest.split_once(']').map_or("", |(ip, _)| ip);
+        return ip.parse::<std::net::Ipv6Addr>().map(|_| format!("[{ip}]")).map_err(|_| bad());
+    }
     let host = host.split(':').next().unwrap_or("");
+    if host == "localhost" {
+        return Ok(host.to_string());
+    }
     let host = host.strip_prefix("www.").unwrap_or(host).trim_end_matches('.');
     let label_ok = |label: &str| {
         !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
@@ -359,7 +367,11 @@ mod tests {
     fn a_site_is_a_host() {
         assert_eq!(normalize_host("example.com").unwrap(), "example.com");
         assert_eq!(normalize_host(" http://user@Shop.Example.com:8080/a ").unwrap(), "shop.example.com");
-        for bad in ["", "localhost", "not a site", "-bad.example.com", "https://", "a..b"] {
+        assert_eq!(normalize_host("example.com/?next=https://other.example.net/").unwrap(), "example.com");
+        assert_eq!(normalize_host("http://localhost:3000/app").unwrap(), "localhost");
+        assert_eq!(normalize_host("http://[::1]:8080/").unwrap(), "[::1]");
+        assert_eq!(normalize_host("127.0.0.1:5173").unwrap(), "127.0.0.1");
+        for bad in ["", "intranet", "not a site", "-bad.example.com", "https://", "a..b", "[nope]"] {
             assert!(normalize_host(bad).is_err(), "{bad}");
         }
     }
