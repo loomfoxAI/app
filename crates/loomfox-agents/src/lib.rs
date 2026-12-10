@@ -5,6 +5,7 @@
 //! their state through ([`hook`]).
 
 pub mod catalog;
+pub mod front;
 pub mod hook;
 pub mod jobs;
 pub mod session;
@@ -15,8 +16,8 @@ pub mod session;
 pub enum SessionStatus {
     /// Waiting on a person: a question, a permission prompt, a review.
     NeedsYou,
-    /// The program ended with an error or a signal. Only ever worked out from its exit, never
-    /// written to a session file by an agent.
+    /// It failed: the program ended with an error or a signal, or the agent said its turn
+    /// failed (Claude Code's `StopFailure` hook, an OSC 7501 `error` report).
     Failed,
     /// The agent is running.
     Working,

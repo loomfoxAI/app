@@ -482,7 +482,7 @@ impl Shell {
                     let mut moved = false;
                     for (pid, view) in shells {
                         let front = fronts.get(&pid).cloned();
-                        if view.update(cx, |view, _| view.set_front_agent(front)) {
+                        if view.update(cx, |view, cx| view.set_front_agent(front, cx)) {
                             view.update(cx, |_, cx| cx.notify());
                             moved = true;
                         }

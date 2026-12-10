@@ -83,6 +83,10 @@ struct Worker {
     worktrees: usize,
     /// Its rows with an agent working right now.
     running: usize,
+    /// Its rows whose agent finished and waits to be looked at.
+    done: usize,
+    /// The exit code behind a failed status, when known.
+    exit: Option<i32>,
 }
 
 /// Whether `row` is one of `worker`'s: a fox's tasks, or for You the tasks with no fox and the
@@ -111,6 +115,14 @@ impl Shell {
         self.tab_sets.get(&row.path).is_some_and(|set| set.tabs().next().is_some())
     }
 
+    /// The exit code of a failed tab in the row, when one is known.
+    fn failed_exit_code(&self, row: &WorktreeRow, cx: &gpui::App) -> Option<i32> {
+        self.tab_sets.get(&row.path)?.tabs().filter_map(OpenTab::terminal).find_map(|view| {
+            let view = view.read(cx);
+            (view.status() == SessionStatus::Failed).then(|| view.failed_exit_code()).flatten()
+        })
+    }
+
     /// Whether the user gave a name: their row reads "Alex (you)", else just "You".
     pub(in crate::shell) fn user_named(&self) -> bool {
         !self.projects.state.profile.name.trim().is_empty()
@@ -129,7 +141,7 @@ impl Shell {
         self.workers(cx)
             .into_iter()
             .flat_map(|worker| {
-                let summary = worker_summary(worker.id == GOD, worker.worktrees, worker.running, worker.review);
+                let summary = worker_summary(worker.id == GOD, worker.worktrees, worker.running, worker.review, worker.done);
                 [Some(worker.live), summary]
             })
             .flatten()
@@ -196,10 +208,13 @@ impl Shell {
                     None => (SessionStatus::Idle, String::new()),
                 };
                 let worktrees = rows.len();
-                let running = rows
-                    .iter()
-                    .filter(|row| self.has_tabs(row) && self.worktree_status(&row.path, cx) == SessionStatus::Working)
-                    .count();
+                let count_status = |wanted: SessionStatus| {
+                    rows.iter().filter(|row| self.has_tabs(row) && self.worktree_status(&row.path, cx) == wanted).count()
+                };
+                let (running, done) = (count_status(SessionStatus::Working), count_status(SessionStatus::Ready));
+                let exit = lead
+                    .filter(|(_, status)| *status == SessionStatus::Failed)
+                    .and_then(|(row, _)| self.failed_exit_code(row, cx));
                 Worker {
                     id,
                     name,
@@ -213,6 +228,8 @@ impl Shell {
                     review,
                     worktrees,
                     running,
+                    done,
+                    exit,
                 }
             })
             .collect()
@@ -377,9 +394,9 @@ impl Shell {
         });
         // One line under the name: what's wrong when it needs you, else how busy it is.
         let summary = if needs {
-            Some(worker.status.label().to_string())
+            Some(worker_alert(worker.status, worker.exit))
         } else {
-            worker_summary(you, worker.worktrees, worker.running, worker.review)
+            worker_summary(you, worker.worktrees, worker.running, worker.review, worker.done)
         };
         let summary_color = if needs || worker.running > 0 { brand::apricot() } else { theme.muted_foreground };
         let id = worker.id.clone();
@@ -732,15 +749,30 @@ impl Shell {
     }
 }
 
-/// "Doing 2 · Review 1", leaving out the zero ones; None when both are.
+/// What a worker row says when it needs you: "needs you", or "failed", with the exit code when
+/// one is known ("failed · exit 1").
+pub(in crate::shell) fn worker_alert(status: SessionStatus, exit: Option<i32>) -> String {
+    match (status, exit) {
+        (SessionStatus::Failed, Some(code)) => format!("failed · exit {code}"),
+        (status, _) => status.label().to_string(),
+    }
+}
+
 /// What a worker row says after the name: for You how many worktrees are yours, for a worker
-/// "N running" (agents working now) and "N in review", or "idle". Never a zero count.
-pub(in crate::shell) fn worker_summary(you: bool, worktrees: usize, running: usize, review: usize) -> Option<String> {
+/// "N running" (agents working now), "N in review" and "N done" (finished, not looked at yet),
+/// or "idle". Never a zero count.
+pub(in crate::shell) fn worker_summary(
+    you: bool,
+    worktrees: usize,
+    running: usize,
+    review: usize,
+    done: usize,
+) -> Option<String> {
     if you {
         let plural = if worktrees == 1 { "" } else { "s" };
         return (worktrees > 0).then(|| format!("{worktrees} worktree{plural}"));
     }
-    let parts: Vec<String> = [(running, "running"), (review, "in review")]
+    let parts: Vec<String> = [(running, "running"), (review, "in review"), (done, "done")]
         .into_iter()
         .filter(|(n, _)| *n > 0)
         .map(|(n, label)| format!("{n} {label}"))
@@ -755,16 +787,27 @@ mod tests {
     use loomfox_core::WorktreeKind;
     use loomfox_core::fox::GOD;
 
-    use super::{belongs_to, shown, worker_summary};
+    use loomfox_agents::SessionStatus;
+
+    use super::{belongs_to, shown, worker_alert, worker_summary};
 
     #[test]
     fn worker_rows_leave_out_zero_counts() {
-        assert_eq!(worker_summary(false, 0, 0, 0).as_deref(), Some("idle"));
-        assert_eq!(worker_summary(false, 2, 2, 0).as_deref(), Some("2 running"), "two agents working");
-        assert_eq!(worker_summary(false, 4, 1, 3).as_deref(), Some("1 running · 3 in review"));
-        assert_eq!(worker_summary(true, 1, 0, 0).as_deref(), Some("1 worktree"));
-        assert_eq!(worker_summary(true, 3, 1, 0).as_deref(), Some("3 worktrees"));
-        assert_eq!(worker_summary(true, 0, 0, 0), None);
+        assert_eq!(worker_summary(false, 0, 0, 0, 0).as_deref(), Some("idle"));
+        assert_eq!(worker_summary(false, 2, 2, 0, 0).as_deref(), Some("2 running"), "two agents working");
+        assert_eq!(worker_summary(false, 4, 1, 3, 0).as_deref(), Some("1 running · 3 in review"));
+        assert_eq!(worker_summary(false, 1, 0, 0, 1).as_deref(), Some("1 done"), "finished, not idle");
+        assert_eq!(worker_summary(false, 3, 1, 0, 2).as_deref(), Some("1 running · 2 done"));
+        assert_eq!(worker_summary(true, 1, 0, 0, 0).as_deref(), Some("1 worktree"));
+        assert_eq!(worker_summary(true, 3, 1, 0, 1).as_deref(), Some("3 worktrees"));
+        assert_eq!(worker_summary(true, 0, 0, 0, 0), None);
+    }
+
+    #[test]
+    fn a_failed_worker_says_its_exit_code_when_known() {
+        assert_eq!(worker_alert(SessionStatus::Failed, Some(1)), "failed · exit 1");
+        assert_eq!(worker_alert(SessionStatus::Failed, None), "failed");
+        assert_eq!(worker_alert(SessionStatus::NeedsYou, None), "needs you");
     }
     use crate::data::{TaskRow, WorktreeRow};
     use crate::ui_state::ViewOptions;
