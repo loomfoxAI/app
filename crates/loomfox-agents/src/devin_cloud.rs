@@ -27,7 +27,8 @@ pub trait Transport {
 }
 
 /// Requests through `curl`, which macOS, Windows and Linux all have. The key and the body go to
-/// curl on its standard input (`--config -`), so neither shows in the process list.
+/// curl on its standard input (`--config -`), so neither shows in the process list. Each curl is
+/// in a process group of its own, so a request sent on Stop finishes after the tab is gone.
 pub struct Curl;
 
 impl Transport for Curl {
@@ -37,7 +38,8 @@ impl Transport for Curl {
             config.push_str("header = \"Content-Type: application/json\"\n");
             config.push_str(&format!("data-binary = \"{}\"\n", config_quote(&body.to_string())));
         }
-        let mut child = Command::new("curl")
+        let mut command = Command::new("curl");
+        let mut child = loomfox_core::platform::own_group(&mut command)
             .args(["--silent", "--show-error", "--max-time", "60", "--config", "-", "--request", method])
             .args(["--write-out", "\n%{http_code}", "--", url])
             .stdin(Stdio::piped())
@@ -195,6 +197,11 @@ impl<T: Transport> Client<T> {
                 return Ok(out);
             }
         }
+    }
+
+    /// Puts the session to sleep (archives it): Devin stops working, and a message wakes it.
+    pub fn archive(&self, id: &str) -> Result<(), String> {
+        self.call("POST", &format!("{}/{id}/archive", self.sessions()), None).map(|_| ())
     }
 
     /// Sends the user's `text` to the session (which wakes it if it was asleep).
@@ -400,6 +407,17 @@ mod tests {
 
     fn remote(status: &str, detail: Option<&str>) -> Remote {
         Remote { id: "devin-1".into(), url: "https://app.devin.ai/sessions/1".into(), status: status.into(), detail: detail.map(str::to_string), prs: Vec::new() }
+    }
+
+    #[test]
+    fn stopping_puts_the_session_to_sleep() {
+        let api = fake(vec![(200, json!({ "session_id": "devin-1", "status": "suspended" }))]);
+        let client = Client::connect(&api, "https://api.example", "cog_test", Some("org-abc".into())).unwrap();
+        client.archive("devin-1").unwrap();
+        let asked = api.asked.borrow();
+        assert_eq!(asked[0].0, "POST");
+        assert_eq!(asked[0].1, "https://api.example/v3/organizations/org-abc/sessions/devin-1/archive");
+        assert_eq!(asked[0].2, None);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 mod unix;
@@ -46,6 +47,27 @@ pub fn file_id(path: &Path) -> Option<i64> {
 /// Starts `command` in a process group of its own, so [`kill_group`] ends what it starts too.
 pub fn own_group(command: &mut Command) -> &mut Command {
     sys::own_group(command)
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static STOP_DONE: AtomicBool = AtomicBool::new(false);
+
+/// From now on, Stop doesn't end this program: closing its terminal (SIGHUP; on Windows the
+/// console's close event), SIGTERM and Ctrl-C only set [`stop_requested`], and the program tidies
+/// up, calls [`stop_done`] and exits.
+pub fn catch_stop() {
+    sys::catch_stop()
+}
+
+/// Whether Stop came since [`catch_stop`].
+pub fn stop_requested() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+/// The program has tidied up after Stop (Windows ends it as soon as this is said, or after a few
+/// seconds).
+pub fn stop_done() {
+    STOP_DONE.store(true, Ordering::SeqCst)
 }
 
 /// Kills the process group led by `pid` (started with [`own_group`]); on Windows the process

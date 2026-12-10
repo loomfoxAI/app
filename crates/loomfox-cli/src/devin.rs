@@ -113,6 +113,8 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     let title: String = task.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim().chars().take(80).collect();
 
     let client = connect(&api_key)?;
+    // From here Stop (the tab closing, Ctrl-C) puts Devin's session to sleep rather than leaving it running.
+    loomfox_core::platform::catch_stop();
     let started = client.create(&prompt, Some(&title))?;
     println!("Devin is on it: {}", started.url);
     match &repo {
@@ -140,6 +142,9 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     let mut unreachable = false;
     let mut input = true;
     loop {
+        if loomfox_core::platform::stop_requested() {
+            stop(&client, &started);
+        }
         if Instant::now() >= next {
             next = Instant::now() + POLL;
             match client.get(&started.id).and_then(|remote| Ok((client.messages(&started.id)?, remote))) {
@@ -179,6 +184,19 @@ fn follow(global: &Global, prompt: Vec<String>) -> Result<Out> {
     }
 }
 
+/// Stop: Devin's session goes to sleep (a message wakes it), and this program ends.
+fn stop(client: &Client<Curl>, remote: &devin_cloud::Remote) -> ! {
+    let said = match client.archive(&remote.id) {
+        Ok(()) => format!("Stopped. Devin's session is asleep; a message wakes it: {}", remote.url),
+        Err(error) => format!("Stopped, but Devin's session may still be running ({error}): {}", remote.url),
+    };
+    record(SessionStatus::Idle, &said);
+    // The terminal may be gone.
+    let _ = writeln!(std::io::stdout(), "{said}");
+    loomfox_core::platform::stop_done();
+    std::process::exit(0)
+}
+
 fn show(global: &Global, watch: &Watch, remote: &devin_cloud::Remote, sent: &HashSet<String>, event: Event) {
     match event {
         Event::Said(message) if message.from_devin => println!("Devin: {}\n", message.text.trim()),
@@ -216,7 +234,7 @@ fn attach_pr(global: &Global, url: &str) -> Option<String> {
     }
     let foxes: Vec<String> = here.company.foxes().into_iter().map(|fox| fox.id).collect();
     let task = loomfox_core::task::get(&project, &foxes, &key).ok().filter(|task| task.pr.is_none())?;
-    loomfox_core::task::set_pr(&project, &task, number).ok()?;
+    loomfox_core::task::set_pr_on_github(&project, &task, number).ok()?;
     Some(key)
 }
 

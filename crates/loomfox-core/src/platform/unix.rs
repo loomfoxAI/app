@@ -15,6 +15,16 @@ pub fn state_dir() -> Option<PathBuf> {
     home().filter(|home| !home.is_empty()).map(|home| PathBuf::from(home).join("Library/Application Support/Loomfox"))
 }
 
+pub fn catch_stop() {
+    extern "C" fn on_stop(_: libc::c_int) {
+        super::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
+        // SAFETY: the handler only stores to an atomic, which is safe in a signal handler.
+        unsafe { libc::signal(signal, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+}
+
 pub fn local_offset(at: u64) -> i64 {
     let Ok(time) = libc::time_t::try_from(at) else { return 0 };
     // SAFETY: localtime_r writes only into `tm`, which lives on this stack frame.
@@ -98,4 +108,16 @@ pub fn set_secret(_service: &str, _account: &str, _secret: &str) -> Result<(), S
 #[cfg(all(not(target_os = "macos"), not(test)))]
 pub fn delete_secret(_service: &str, _account: &str) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_hang_up_is_caught_as_stop() {
+        super::super::catch_stop();
+        assert!(!super::super::stop_requested());
+        // SAFETY: raise only sends a signal to this process, which now catches it.
+        unsafe { libc::raise(libc::SIGHUP) };
+        assert!(super::super::stop_requested());
+    }
 }

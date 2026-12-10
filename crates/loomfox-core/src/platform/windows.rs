@@ -25,6 +25,22 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(local.join("Loomfox"))
 }
 
+pub fn catch_stop() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    unsafe extern "system" fn on_stop(_: u32) -> windows_sys::core::BOOL {
+        super::STOP.store(true, Ordering::SeqCst);
+        // Windows ends the program when this returns, so wait (briefly) for it to tidy up.
+        let until = Instant::now() + Duration::from_secs(4);
+        while !super::STOP_DONE.load(Ordering::SeqCst) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        1
+    }
+    // SAFETY: the handler only touches atomics and sleeps.
+    unsafe { windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(on_stop), 1) };
+}
+
 pub fn local_offset(at: u64) -> i64 {
     use chrono::{Offset, TimeZone};
     let Ok(at) = i64::try_from(at) else { return 0 };
