@@ -19,6 +19,7 @@ use crate::shell::{Shell, display_path};
 use crate::tokens::brand;
 use crate::tokens::icons::{CHECK, FOLDER, PLUS, SETTINGS, icon};
 use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::tooltip::Tooltip;
 
 /// The switcher's popover.
@@ -78,6 +79,70 @@ impl Shell {
         cx.notify();
     }
 
+    /// Approvals waiting on you in the globes the window isn't showing.
+    pub(in crate::shell) fn waiting_elsewhere(&self) -> usize {
+        let active = self.active_globe_ix();
+        self.globes.iter().enumerate().filter(|(ix, _)| Some(*ix) != active).map(|(_, globe)| globe.waiting).sum()
+    }
+
+    /// Needs you's line for each other globe with approvals waiting; clicking it (or its Switch)
+    /// opens that globe's Needs you. None when nothing waits elsewhere.
+    pub(in crate::shell) fn other_globes_waiting(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = self.active_globe_ix();
+        let rows: Vec<AnyElement> = self
+            .globes
+            .iter()
+            .enumerate()
+            .filter(|(ix, _)| Some(*ix) != active)
+            .filter_map(|(ix, globe)| {
+                let text = globe.waiting_text()?;
+                Some(
+                    div()
+                        .id(("inbox-globe-row", ix))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.accent))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.switch_globe_at(ix, window, cx);
+                            this.co.page = Page::Inbox;
+                            cx.notify();
+                        }))
+                        .child(starburst(globe.hue, 20.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(globe.name.clone()))
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{text} in this globe"))),
+                        )
+                        .child(Button::new(("inbox-globe", ix), "Switch").size(ButtonSize::Sm).variant(ButtonVariant::Outline))
+                        .into_any_element(),
+                )
+            })
+            .collect();
+        if rows.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .rounded_lg()
+                .border_1()
+                .border_color(brand::fox_orange().opacity(0.4))
+                .bg(brand::panel_raised())
+                .on_children_prepainted(|bounds, _, _| crate::probe::record_all("inbox-globe-", &bounds))
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+
     /// The globes' folder, in Finder.
     pub(in crate::shell) fn show_globes_in_finder(&mut self, cx: &mut Context<Self>) {
         self.globe_menu.open = false;
@@ -106,6 +171,12 @@ impl Shell {
         let open = self.globe_menu.open;
         let hue = self.active_globe().map(|globe| globe.hue).unwrap_or_else(data::active_hue);
         let name = self.active_globe().map(|globe| globe.name.clone()).unwrap_or_else(|| "Globes".into());
+        let elsewhere = self.waiting_elsewhere();
+        let name = match elsewhere {
+            0 => name,
+            1 => format!("{name} · 1 approval waiting in another globe"),
+            n => format!("{name} · {n} approvals waiting in other globes"),
+        };
         let button = div()
             .id("globe-button")
             .size(px(40.0))
@@ -132,6 +203,19 @@ impl Shell {
                 trigger.set(bounds.first().copied());
             })
             .child(Tooltip::new("globe-button-tip", name).trigger(button))
+            .when(elsewhere > 0, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top(px(-2.0))
+                        .right(px(-2.0))
+                        .size(px(10.0))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(theme.background)
+                        .bg(brand::fox_orange()),
+                )
+            })
             .when(open, |this| {
                 this.child(
                     div().absolute().top_0().left_0().child(
@@ -182,7 +266,8 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(globe.name.clone()))
-                        .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(globe.meta())),
+                        .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(globe.meta()))
+                        .children(globe.waiting_text().map(|text| div().truncate().text_xs().text_color(brand::fox_orange()).child(text))),
                 )
                 .child(shortcut(app_menu::switch_globe_keys(ix)))
                 .child(div().flex_none().w(px(16.0)).when(active == Some(ix), |this| {
