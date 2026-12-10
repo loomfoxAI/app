@@ -33,6 +33,7 @@ pub mod platform;
 pub mod company_new;
 pub mod fox;
 pub mod fs;
+pub mod globe_new;
 pub mod hire;
 pub mod git;
 pub mod goal;
@@ -101,6 +102,22 @@ pub struct Globe {
 }
 
 impl Globe {
+    /// `name` in `globe.toml`, else the account.
+    pub fn name(&self) -> String {
+        read_toml_str(&self.path.join("globe.toml"), "name")
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| self.account.clone())
+    }
+
+    /// `[avatar] hue` in `globe.toml`, in degrees; 0 (the starburst's own amber) when unset.
+    pub fn hue(&self) -> u16 {
+        let table: toml::Table =
+            read_regular(&self.path.join("globe.toml")).and_then(|text| text.parse().ok()).unwrap_or_default();
+        let hue = table.get("avatar").and_then(|avatar| avatar.get("hue")).and_then(|hue| hue.as_integer());
+        hue.map(|hue| hue.rem_euclid(360) as u16).unwrap_or(0)
+    }
+
     pub fn companies(&self) -> Vec<Company> {
         subdirs(&self.path.join("companies"))
             .into_iter()
