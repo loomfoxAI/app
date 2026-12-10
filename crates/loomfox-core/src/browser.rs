@@ -166,7 +166,7 @@ pub fn normalize_host(input: &str) -> Result<String, String> {
     let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
     if let Some(rest) = host.strip_prefix('[') {
         let ip = rest.split_once(']').map_or("", |(ip, _)| ip);
-        return ip.parse::<std::net::Ipv6Addr>().map(|_| format!("[{ip}]")).map_err(|_| bad());
+        return ip.parse::<std::net::Ipv6Addr>().map(|ip| format!("[{ip}]")).map_err(|_| bad());
     }
     let host = host.split(':').next().unwrap_or("");
     if host == "localhost" {
@@ -385,6 +385,7 @@ mod tests {
         assert_eq!(normalize_host("example.com/?next=https://other.example.net/").unwrap(), "example.com");
         assert_eq!(normalize_host("http://localhost:3000/app").unwrap(), "localhost");
         assert_eq!(normalize_host("http://[::1]:8080/").unwrap(), "[::1]");
+        assert_eq!(normalize_host("[0:0:0:0:0:0:0:1]").unwrap(), "[::1]");
         assert_eq!(normalize_host("127.0.0.1:5173").unwrap(), "127.0.0.1");
         for bad in ["", "intranet", "not a site", "-bad.example.com", "https://", "a..b", "[nope]"] {
             assert!(normalize_host(bad).is_err(), "{bad}");
