@@ -41,6 +41,7 @@ pub mod fs;
 pub mod globe_new;
 pub mod hire;
 pub mod git;
+pub mod github;
 pub mod goal;
 pub mod org;
 pub mod portraits;

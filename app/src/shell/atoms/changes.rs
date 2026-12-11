@@ -38,23 +38,6 @@ pub(crate) fn spring() -> gpui::SpringConfig {
     if pace == 1.0 { motion::SPRING } else { gpui::SpringConfig::new(900.0 / (pace * pace), 60.0 / pace, 1.0) }
 }
 
-/// Screenshot builds with `LOOMFOX_LOG_MOTION`: logs the frame a motion starts, once per
-/// `what`, `key` and `generation`, in milliseconds since 1970, so a check can tell whether
-/// two motions began in the same frame.
-pub(crate) fn log_start(what: &str, key: &str, generation: u32) {
-    if !cfg!(feature = "screenshot") || std::env::var_os("LOOMFOX_LOG_MOTION").is_none() {
-        return;
-    }
-    thread_local! {
-        static LOGGED: RefCell<std::collections::HashSet<String>> = RefCell::default();
-    }
-    let id = format!("{what} {key} {generation}");
-    if LOGGED.with(|logged| logged.borrow_mut().insert(id)) {
-        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|at| at.as_millis()).unwrap_or_default();
-        eprintln!("loomfox: motion {what} {key} at {ms}");
-    }
-}
-
 /// What [`watch`] knows of a value: the one before it, and how many times it changed.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Change<T> {
@@ -282,20 +265,6 @@ fn left(generation: u32, value: f32) -> f32 {
     (generation as f32 - value).clamp(0.0, 1.0)
 }
 
-/// `new` over `old`: the old one fades out as the new one fades in. `old` is drawn only while a
-/// change plays. Kept under Reduce Motion (it doesn't move).
-pub(crate) fn crossfade(key: &str, generation: u32, old: Option<AnyElement>, new: AnyElement) -> AnyElement {
-    let spring = SpringAnimation::new(spring()).to(generation as f32);
-    let new = div()
-        .child(new)
-        .with_spring(format!("xf-new-{key}"), spring.clone(), move |this, value| this.opacity(1.0 - left(generation, value)));
-    let Some(old) = old else { return new.into_any_element() };
-    let old = div()
-        .child(old)
-        .with_spring(format!("xf-old-{key}"), spring, move |this, value| this.opacity(left(generation, value)));
-    div().relative().child(new).child(div().absolute().top_0().left_0().size_full().child(old)).into_any_element()
-}
-
 /// A count that ticks: when it changes, the new digits come in from 4px below (above, when it
 /// falls) with a fade. Still under Reduce Motion, apart from the fade.
 pub(crate) fn tick(key: &str, n: usize, cx: &App) -> AnyElement {
@@ -311,26 +280,6 @@ pub(crate) fn tick(key: &str, n: usize, cx: &App) -> AnyElement {
             let left = left(generation, value);
             this.top(px(distance * left)).opacity(1.0 - left)
         })
-        .into_any_element()
-}
-
-/// `element` in a box `size` high, popping in when `play` (it just appeared): it grows from 0.9
-/// of `size` (GPUI can't scale) with a fade. Under Reduce Motion only the fade. Drawn the same
-/// way either way, so the pop ending never moves anything.
-pub(crate) fn pop(key: &str, size: f32, element: impl IntoElement, play: bool, cx: &App) -> AnyElement {
-    let reduced = motion::reduced(cx);
-    // Mounted with the element: from 0.9 when it pops, already settled otherwise.
-    let spring = SpringAnimation::new(spring()).to(1.0f32).from(if play { 0.9 } else { 1.0 });
-    div()
-        .flex_none()
-        .h(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().child(element).with_spring(format!("pop-{key}"), spring, move |this, value| {
-            let grown = if reduced { 1.0 } else { value };
-            this.h(px(size * grown)).opacity(((value - 0.9) * 10.0).clamp(0.0, 1.0)).overflow_hidden()
-        }))
         .into_any_element()
 }
 

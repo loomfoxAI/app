@@ -18,13 +18,15 @@ use crate::panes::PaneId;
 use crate::shell::Shell;
 use crate::shell::organisms::terminal_view::{Launch, TerminalView};
 use crate::tokens::brand;
-use crate::tokens::icons::{BELL, ELLIPSIS, SEARCH, SLIDERS_HORIZONTAL, icon};
+use crate::shell::organisms::code_sidebar::head_button;
+use crate::shell::pages::onboarding::probed;
+use crate::tokens::icons::{CHEVRON_LEFT, ELLIPSIS, FOLDER_PLUS, SEARCH, icon};
 use crate::tokens::theme::Theme;
-use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::TextInput;
 use crate::ui::popover::{Align, Side};
 use crate::ui::tooltip::Tooltip;
-use crate::ui_state::{ActivityGroup, ActivityOptions};
+use crate::ui_state::ActivityOptions;
 
 pub(in crate::shell) struct ActivityUi {
     /// The sidebar shows Activity instead of the projects.
@@ -38,7 +40,6 @@ pub(in crate::shell) struct ActivityUi {
     pub changed: HashMap<EntityId, i64>,
     /// Show search's box.
     pub search: Entity<TextInput>,
-    pub options_open: bool,
     /// The row whose menu is open, by [`Thread::key`].
     pub menu: Option<String>,
     /// The Dock's count as last set, so it is set only when it changes.
@@ -53,8 +54,7 @@ impl ActivityUi {
             filter: Filter::All,
             seen: HashMap::new(),
             changed: HashMap::new(),
-            search: cx.new(|cx| TextInput::new(cx).bare().placeholder("Filter...")),
-            options_open: false,
+            search: cx.new(|cx| TextInput::new(cx).bare().placeholder("Filter by project or bot")),
             menu: None,
             dock: None,
         }
@@ -352,259 +352,158 @@ impl Shell {
         }
         cx.notify();
     }
-
-    /// The bell, in the Projects header and (pressed) in Activity's: opens and closes
-    /// Activity. Its dot: something needs you or is unread; its tooltip counts them, as Orca's.
-    pub(in crate::shell) fn notify_bell(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.activity.showing;
-        let badge = self.activity_badge(cx);
-        let button = div()
-            .id("code-bell")
-            .relative()
-            .flex_none()
-            .size(px(24.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .when(on, |this| this.bg(theme.foreground.opacity(0.1)))
-            .hover(|style| style.bg(brand::panel_raised()))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_activity(window, cx)))
-            .child(icon(BELL).size(px(14.0)).text_color(if on { theme.foreground } else { theme.muted_foreground }))
-            .when(badge.dot(), |this| {
-                this.child(crate::shell::pages::onboarding::probed(
-                    "code-bell-dot",
-                    div()
-                        .absolute()
-                        .top(px(3.0))
-                        .right(px(3.0))
-                        .size(px(6.0))
-                        .rounded_full()
-                        .bg(if badge.needs > 0 { brand::fox_orange() } else { brand::ready() })
-                        .border_1()
-                        .border_color(brand::panel()),
-                ))
-            });
-        let label = if on { "Turn off activity view" } else { "View activity" };
-        let tip = match badge.summary() {
-            Some(summary) => format!("{label}\n{summary}"),
-            None => label.to_string(),
-        };
-        Tooltip::new("code-bell-tip", tip)
-            .trigger(crate::shell::pages::onboarding::probed("code-bell", button))
-            .into_any_element()
-    }
-
-    /// The Activity header: its title, Activity options and the bell (pressed).
+    /// Activity's header: Back to Projects, its title, the bell (pressed) and Add project.
     pub(in crate::shell) fn activity_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let add = self.add_project_menu(
+            probed(
+                "hdr-addproject",
+                head_button("add-project-button", false).child(icon(FOLDER_PLUS).size(px(16.0)).text_color(theme.muted_foreground)),
+            ),
+            cx,
+        );
         div()
             .flex()
             .items_center()
             .justify_between()
-            .gap_1()
-            .mt_1()
-            .h(px(32.0))
-            .child(
-                div()
-                    .pl_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child("Activity"),
-            )
+            .pb(px(8.0))
+            .pr(px(2.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
-                    .child(self.activity_options_menu(theme, cx))
-                    .child(self.notify_bell(theme, cx)),
+                    .gap(px(2.0))
+                    .child(probed(
+                        "activity-back",
+                        Tooltip::new("activity-back-tip", "Back to Projects").trigger(
+                            head_button("activity-back", false)
+                                .on_click(cx.listener(|this, _, window, cx| this.toggle_activity(window, cx)))
+                                .child(icon(CHEVRON_LEFT).size(px(16.0)).text_color(theme.foreground)),
+                        ),
+                    ))
+                    .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("Activity")),
             )
+            .child(div().flex().gap(px(2.0)).child(self.notify_bell(theme, cx)).child(add))
             .into_any_element()
     }
 
-    /// Activity options, as Orca's: Filters, View, then Mark all read and Clear completed.
-    fn activity_options_menu(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let options = self.company_ui().activity;
-        let filters = options.filters();
-        let tip = match filters {
-            0 => "Activity options".to_string(),
-            1 => "Activity options (1 filter)".to_string(),
-            n => format!("Activity options ({n} filters)"),
-        };
-        let trigger = crate::shell::organisms::projects::dot_button(
-            "activity-options-button",
-            "hdr-activity-options",
-            SLIDERS_HORIZONTAL,
-            tip,
-            filters > 0,
-            theme,
-        );
-        let threads = self.threads(true, cx);
-        let unread = threads.iter().any(|thread| thread.unread);
-        let completed = threads
-            .iter()
-            .any(|thread| activity::completed(thread) && !self.activity.log.is_cleared(&thread.key, thread.at));
-        let menu = DropdownMenu::new("activity-options", self.activity.options_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(240.0))
-            .trigger(trigger)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.activity.options_open = *open;
-                cx.notify();
-            }))
-            .label("Filters")
-            .item(MenuItem::new("Show unread only").checked(options.unread_only).close_on_select(false).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.activity.unread_only = !ui.activity.unread_only, cx)),
-            ));
-        let mut group = Submenu::new(format!("Group by · {}", options.group.label())).width(px(180.0));
-        for choice in ActivityGroup::ALL {
-            group = group.item(MenuItem::new(choice.label()).radio(options.group == choice).on_select(
-                cx.listener(move |this, _, _, cx| this.update_company_ui(move |ui| ui.activity.group = choice, cx)),
-            ));
-        }
-        menu.separator()
-            .label("View")
-            .submenu(group)
-            .item(MenuItem::new("Compact mode").checked(options.compact).close_on_select(false).on_select(cx.listener(
-                |this, _, _, cx| this.update_company_ui(|ui| ui.activity.compact = !ui.activity.compact, cx),
-            )))
-            .item(MenuItem::new("Show search").checked(options.show_search).close_on_select(false).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.activity.show_search = !ui.activity.show_search, cx)),
-            ))
-            .separator()
-            .item(MenuItem::new("Mark all read").disabled(!unread).on_select(cx.listener(|this, _, _, cx| {
-                let company = this.company_path_key();
-                for thread in this.threads(true, cx) {
-                    this.activity.log.mark_thread_read(&thread.key, &thread.path);
-                }
-                this.activity.log.mark_all_read(&company);
-                this.activity.log.save();
-                cx.notify();
-            })))
-            .item(MenuItem::new("Clear completed").disabled(!completed).on_select(cx.listener(|this, _, _, cx| {
-                for thread in this.threads(true, cx).iter().filter(|thread| activity::completed(thread)) {
-                    this.activity.log.clear_thread(&thread.key, &thread.path, thread.at);
-                }
-                this.activity.log.save();
-                cx.notify();
-            })))
-            .into_any_element()
-    }
-
-    /// Activity's body: the chips, the search when shown, then a row per agent, grouped.
+    /// Activity's body: the filter, the projects with agents here, the state chips, a card per
+    /// agent, then Mark all read and Clear done.
     pub(in crate::shell) fn activity_body(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let filter = self.activity.filter;
         let options = self.company_ui().activity;
-        let query_now = if options.show_search { self.activity.search.read(cx).text().to_string() } else { String::new() };
+        let query = self.activity.search.read(cx).text().to_string();
         let threads = self.threads(true, cx);
-        // Project tabs: all, then each project with agents here; the one picked is underlined,
-        // one with anything needing you has an orange dot. Kept as the options' project.
+        let mut out = Vec::new();
+        // The filter: a project, a bot or a task, as typed.
+        out.push(
+            div()
+                .mx(px(2.0))
+                .mb(px(8.0))
+                .px(px(8.0))
+                .h(px(32.0))
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .rounded(px(8.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .child(icon(SEARCH).size(px(14.0)).text_color(theme.muted_foreground))
+                .child(crate::shell::templates::companies::probed_wide(
+                    "activity-search",
+                    div().w_full().min_w_0().text_sm().child(self.activity.search.clone()),
+                ))
+                .into_any_element(),
+        );
+        // Projects with agents here, each with its count; a click keeps to it.
         let picked = options.projects.first().cloned();
         let everywhere = ActivityOptions { projects: Vec::new(), ..options.clone() };
-        let in_any = activity::visible(&threads, Filter::All, &everywhere, &query_now, &self.activity.log);
-        let mut tabs: Vec<(Option<String>, String, usize, bool)> =
-            vec![(None, "All projects".to_string(), in_any.len(), in_any.iter().any(|thread| thread.status == SessionStatus::NeedsYou))];
+        let in_any = activity::visible(&threads, Filter::All, &everywhere, &query, &self.activity.log);
+        let mut projects: Vec<(String, String, usize)> = Vec::new();
         if let Some(company) = self.current_company() {
             for project in company.projects.iter().filter(|project| !project.hidden) {
-                let here: Vec<&Thread> = in_any.iter().filter(|thread| thread.project_id == project.id).collect();
-                if here.is_empty() && picked.as_deref() != Some(project.id.as_str()) {
-                    continue;
+                let here = in_any.iter().filter(|thread| thread.project_id == project.id).count();
+                if here > 0 || picked.as_deref() == Some(project.id.as_str()) {
+                    projects.push((project.id.clone(), project.name.clone(), here));
                 }
-                let needs = here.iter().any(|thread| thread.status == SessionStatus::NeedsYou);
-                tabs.push((Some(project.id.clone()), project.name.clone(), here.len(), needs));
             }
         }
-        let project_tabs = div().flex().flex_wrap().gap(px(12.0)).px_1().pb_1().children(tabs.into_iter().enumerate().map(
-            |(ix, (id, name, count, needs))| {
-                let on = id == picked;
-                let probe = format!("activity-project-{}{}", id.as_deref().unwrap_or("all"), if on { "-on" } else { "" });
-                crate::shell::pages::onboarding::probed(
-                    probe,
-                    div()
-                        .id(("activity-project", ix))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .pb(px(3.0))
-                        .border_b_2()
-                        .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
-                        .text_xs()
-                        .cursor_pointer()
-                        .text_color(if on { theme.foreground } else { theme.muted_foreground })
-                        .hover(|style| style.text_color(theme.foreground))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let id = id.clone();
-                            this.update_company_ui(move |ui| ui.activity.projects = id.into_iter().collect(), cx)
-                        }))
-                        .child(name)
-                        .child(div().font_family(self.mono.clone()).child(count.to_string()))
-                        .when(needs, |this| this.child(div().size(px(6.0)).rounded_full().bg(brand::fox_orange()))),
-                )
-            },
-        ));
-        // State chips, each with its state's shape and count; an empty one hides (All stays).
-        let chips = div().flex().flex_wrap().gap_1().px_1().pb_1().children(Filter::ALL.into_iter().filter_map(|choice| {
-            let count = activity::visible(&threads, choice, &options, &query_now, &self.activity.log).len();
+        if !projects.is_empty() {
+            out.push(
+                div()
+                    .mx(px(2.0))
+                    .mb(px(10.0))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.0))
+                    .text_xs()
+                    .child(div().mr(px(2.0)).text_color(theme.muted_foreground).child("Projects"))
+                    .children(projects.into_iter().enumerate().map(|(ix, (id, name, count))| {
+                        let on = picked.as_deref() == Some(id.as_str());
+                        probed(
+                            format!("activity-project-{id}{}", if on { "-on" } else { "" }),
+                            div()
+                                .id(("activity-project", ix))
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .font_family(self.mono.clone())
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .border_color(if on { brand::fox_orange().opacity(0.55) } else { theme.border })
+                                .when(on, |this| this.bg(gpui::rgb(0x1f1610)).text_color(brand::cream()))
+                                .when(!on, |this| this.text_color(theme.muted_foreground))
+                                .hover(|style| style.text_color(theme.foreground))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let id = id.clone();
+                                    this.update_company_ui(
+                                        move |ui| ui.activity.projects = if on { Vec::new() } else { vec![id] },
+                                        cx,
+                                    )
+                                }))
+                                .child(format!("{name} {count}")),
+                        )
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // The state chips: All with its count, then each state's shape and count (an empty one
+        // hides).
+        let chips = Filter::ALL.into_iter().filter_map(|choice| {
+            let count = activity::visible(&threads, choice, &options, &query, &self.activity.log).len();
             if count == 0 && choice != Filter::All {
                 return None;
             }
             let on = choice == filter;
             let glyph = crate::shell::atoms::glyphs::Glyph::of_filter(choice);
-            Some(crate::shell::pages::onboarding::probed(
+            Some(probed(
                 format!("activity-filter-{}", choice.label().to_lowercase().replace(' ', "-")),
                 div()
                     .id(("activity-filter", choice as usize))
-                    .px_2()
-                    .h(px(22.0))
+                    .px(px(9.0))
+                    .py(px(4.0))
                     .flex()
                     .items_center()
                     .gap(px(5.0))
                     .rounded_full()
+                    .border_1()
                     .text_xs()
                     .cursor_pointer()
-                    .border_1()
-                    .border_color(if on { theme.border } else { gpui::transparent_black() })
-                    .when(on, |this| this.bg(brand::panel_raised()).text_color(theme.foreground))
-                    .when(!on, |this| this.text_color(theme.muted_foreground))
-                    .hover(|style| style.text_color(theme.foreground))
+                    .when(on, |this| this.bg(theme.foreground).border_color(theme.foreground).text_color(theme.background).font_weight(FontWeight::SEMIBOLD))
+                    .when(!on, |this| this.border_color(theme.border).text_color(theme.muted_foreground))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.activity.filter = choice;
                         cx.notify();
                     }))
-                    .children(glyph.map(|glyph| crate::shell::glyph_mark(glyph, 12.0, format!("activity-chip-{}", choice as usize), theme, cx)))
-                    .child(choice.label())
-                    .child(div().font_family(self.mono.clone()).child(count.to_string())),
+                    .children(glyph.map(|glyph| crate::shell::glyph_mark(glyph, 13.0, format!("activity-chip-{}", choice as usize), theme, cx)))
+                    .when(glyph.is_none(), |this| this.child(choice.label()))
+                    .child(count.to_string()),
             ))
-        }));
-        let mut out = vec![project_tabs.into_any_element(), chips.into_any_element()];
-        let query = if options.show_search {
-            out.push(
-                div()
-                    .mx_1()
-                    .mb_1()
-                    .px_2()
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(icon(SEARCH).size(px(13.0)).text_color(theme.muted_foreground))
-                    .child(crate::shell::templates::companies::probed_wide(
-                        "activity-search",
-                        div().w_full().min_w_0().text_sm().child(self.activity.search.clone()),
-                    ))
-                    .into_any_element(),
-            );
-            self.activity.search.read(cx).text().to_string()
-        } else {
-            String::new()
-        };
-        let shown = activity::visible(&self.threads(true, cx), filter, &options, &query, &self.activity.log);
+        });
+        out.push(div().mx(px(2.0)).mb(px(10.0)).flex().flex_wrap().gap(px(4.0)).children(chips).into_any_element());
+        let shown = activity::visible(&threads, filter, &options, &query, &self.activity.log);
         if shown.is_empty() {
             let nothing = filter == Filter::All && !options.unread_only && options.projects.is_empty() && query.trim().is_empty();
             out.push(
@@ -624,115 +523,203 @@ impl Shell {
                     ))
                     .into_any_element(),
             );
-            return out;
+        } else {
+            let now = activity::now();
+            let cards: Vec<AnyElement> = activity::group(shown, options.group)
+                .into_iter()
+                .flat_map(|(_, threads)| threads)
+                .enumerate()
+                .map(|(n, thread)| self.activity_row(n, thread, now, theme, cx))
+                .collect();
+            out.push(div().w_full().min_w_0().flex().flex_col().gap(px(6.0)).children(cards).into_any_element());
         }
-        let now = activity::now();
-        let mut n = 0;
-        for (heading, threads) in activity::group(shown, options.group) {
-            if !heading.is_empty() {
-                out.push(
-                    div()
-                        .px_2()
-                        .pt_2()
-                        .pb_1()
-                        .flex()
-                        .gap_1()
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.muted_foreground)
-                        .child(div().truncate().child(heading))
-                        .child(threads.len().to_string())
-                        .into_any_element(),
-                );
-            }
-            for thread in threads {
-                out.push(self.activity_row(n, thread, options.compact, now, theme, cx));
-                n += 1;
-            }
-        }
+        // Mark all read, Clear done.
+        let foot = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(px(11.0))
+                .py(px(5.0))
+                .rounded_full()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|style| style.text_color(theme.foreground).bg(brand::panel_raised()))
+                .child(label)
+        };
+        out.push(
+            div()
+                .mt(px(12.0))
+                .pt(px(10.0))
+                .px(px(2.0))
+                .flex()
+                .gap(px(4.0))
+                .border_t_1()
+                .border_color(gpui::rgb(0x232326))
+                .child(probed(
+                    "activity-mark-read",
+                    foot("activity-mark-read", "Mark all read").on_click(cx.listener(|this, _, _, cx| {
+                        let company = this.company_path_key();
+                        for thread in this.threads(true, cx) {
+                            this.activity.log.mark_thread_read(&thread.key, &thread.path);
+                        }
+                        this.activity.log.mark_all_read(&company);
+                        this.activity.log.save();
+                        cx.notify();
+                    })),
+                ))
+                .child(probed(
+                    "activity-clear-done",
+                    foot("activity-clear-done", "Clear done").on_click(cx.listener(|this, _, _, cx| {
+                        for thread in this.threads(true, cx).iter().filter(|thread| activity::completed(thread)) {
+                            this.activity.log.clear_thread(&thread.key, &thread.path, thread.at);
+                        }
+                        this.activity.log.save();
+                        cx.notify();
+                    })),
+                ))
+                .into_any_element(),
+        );
         out
     }
 
-    /// One agent: its status, logo and title, unread dot and time; under it (unless compact)
-    /// its last message and where it runs. Right-click (or ⋯) opens its menu.
-    fn activity_row(&self, n: usize, thread: Thread, compact: bool, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// Types `text` into the tab behind `thread`.
+    fn answer_thread(&mut self, thread: &Thread, text: &str, cx: &mut Context<Self>) {
+        if let Some((path, pane, ix)) = self.find_thread(&thread.key, cx)
+            && let Some(view) = self.tab_sets.get(&path).and_then(|set| set.pane(pane)).and_then(|pane| pane.tabs.get(ix)).and_then(|tab| tab.terminal())
+        {
+            view.read(cx).type_text(text);
+        }
+        self.activity.log.mark_thread_read(&thread.key, &thread.path);
+        self.activity.log.save();
+        cx.notify();
+    }
+
+    /// An agent's card: its state, title and when; its last message; its bot, project and
+    /// branch; and what you can do now (allow or refuse a command, reply, open its terminal,
+    /// review). Right-click (or ⋯) opens its menu.
+    fn activity_row(&self, n: usize, thread: Thread, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let unread = thread.unread;
-        let place = format!("{} · {}", thread.project, thread.worktree);
         let menu_open = self.activity.menu.as_deref() == Some(thread.key.as_str());
+        let selected = self.selected.as_ref() == Some(&thread.path);
         let open = thread.clone();
         let right = thread.key.clone();
-        // Its pill: a task's session shows its task's state, a tab's status over it while it
-        // works or asks; the shape, then the word.
         let run = self
             .task_run(&thread.path)
             .filter(|run| run.file.to_string_lossy() == thread.key)
-            .filter(|_| !matches!(thread.status, SessionStatus::Working | SessionStatus::NeedsYou));
+            .filter(|_| matches!(thread.status, SessionStatus::Ready | SessionStatus::Idle));
         let glyph = match run {
             Some(run) => crate::shell::atoms::glyphs::Glyph::of(&run.state),
             None => crate::shell::atoms::glyphs::Glyph::of_status(thread.status),
         };
-        let mut pill = Some(crate::shell::pages::onboarding::probed(
-            format!("activity-pill-{n}-{}", glyph.name()),
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(4.0))
-                .px(px(6.0))
-                .h(px(18.0))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.border)
-                .text_size(px(11.0))
-                .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
-                .child(crate::shell::glyph_mark(glyph, 12.0, format!("activity-{n}"), theme, cx))
-                .child(glyph.word()),
-        ));
-        let logo = crate::shell::atoms::logos::agent_mark(&thread.agent_id, &thread.agent, 13.0);
-        let title_color = if unread { theme.foreground } else { theme.foreground.opacity(0.85) };
-        let first = div()
+        // Where it runs: its bot's face, the project and the branch.
+        let company = self.current_company();
+        let row = company.and_then(|company| company.rows.iter().find(|row| row.path == thread.path));
+        let face = match (company, row.and_then(|row| row.fox.as_deref())) {
+            (Some(company), Some(fox)) => {
+                let profile = company.profile(fox);
+                crate::shell::molecules::foxes::fox_badge(&company.fox_name(fox), profile.and_then(|p| p.portrait.as_ref()), 16.0)
+            },
+            _ => self.user_avatar(16.0, theme),
+        };
+        let branch = self
+            .git
+            .get(&thread.path)
+            .and_then(|status| status.branch.clone())
+            .or_else(|| row.map(|row| row.label.clone()))
+            .unwrap_or_default();
+        let place = if branch.is_empty() { thread.project.clone() } else { format!("{} · {branch}", thread.project) };
+        let head = div()
             .w_full()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(7.0))
             .min_w_0()
-            .child(div().flex_none().child(logo))
+            .child(probed(format!("activity-pill-{n}-{}", glyph.name()), crate::shell::glyph_mark(glyph, 14.0, format!("activity-{n}"), theme, cx)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_sm()
-                    .font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                    .text_color(title_color)
-                    .child(if compact { format!("{} — {}", thread.title, thread.detail) } else { thread.title.clone() }),
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(brand::cream())
+                    .child(thread.title.clone()),
             )
-            // Compact rows have no second line: the pill stays on the first.
-            .children(if compact { pill.take() } else { None })
-            .when(unread, |this| {
-                this.child(crate::shell::pages::onboarding::probed(
-                    format!("activity-unread-{n}"),
-                    div().flex_none().size(px(6.0)).rounded_full().bg(brand::fox_orange()),
-                ))
-            })
+            .when(unread, |this| this.child(probed(format!("activity-unread-{n}"), div())))
             .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(activity::ago(thread.at, now)))
             .child(self.activity_row_menu(n, &thread, menu_open, theme, cx));
-        let row = div()
+        // What you can do now.
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id((id, n))
+                .px(px(11.0))
+                .py(px(5.0))
+                .rounded_full()
+                .border_1()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .when(primary, |this| this.bg(theme.foreground).border_color(theme.foreground).text_color(theme.background))
+                .when(!primary, |this| this.border_color(theme.border).text_color(theme.foreground).hover(|s| s.bg(brand::panel_raised())))
+                .child(label)
+        };
+        let permission = thread.status == SessionStatus::NeedsYou
+            && thread.agent_id == "claude"
+            && thread.detail.to_lowercase().contains("permission");
+        let mut buttons: Vec<AnyElement> = Vec::new();
+        let opener = |label: &'static str, primary: bool, id: &'static str| {
+            let open = thread.clone();
+            probed(
+                format!("{id}-{n}"),
+                button(id, label, primary).on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.open_thread(&open, window, cx);
+                })),
+            )
+        };
+        match thread.status {
+            SessionStatus::NeedsYou if permission => {
+                let (yes, no) = (thread.clone(), thread.clone());
+                buttons.push(probed(
+                    format!("activity-allow-{n}"),
+                    button("activity-allow", "Allow once", true).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.answer_thread(&yes, "1", cx);
+                    })),
+                ));
+                buttons.push(probed(
+                    format!("activity-deny-{n}"),
+                    button("activity-deny", "No", false).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.answer_thread(&no, "\u{1b}", cx);
+                    })),
+                ));
+            },
+            SessionStatus::NeedsYou => buttons.push(opener("Reply", false, "activity-reply")),
+            SessionStatus::Failed => buttons.push(opener("Open terminal", false, "activity-terminal")),
+            SessionStatus::Ready => buttons.push(opener("Review", false, "activity-review")),
+            _ => {},
+        }
+        let card = div()
             .id(("activity-row", n))
             .w_full()
             .min_w_0()
             .group(SharedString::from(format!("activity-row-{n}")))
             .flex()
             .flex_col()
-            .gap(px(2.0))
-            .px(px(6.0))
-            .py(px(if compact { 3.0 } else { 6.0 }))
-            .rounded(px(8.0))
+            .gap(px(6.0))
+            .p(px(10.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .cursor_pointer()
+            .when(unread, |this| this.bg(gpui::rgb(0x141416)).border_color(gpui::rgb(0x232326)))
+            .when(selected, |this| this.bg(gpui::rgb(0x1a1a1d)).border_color(gpui::rgb(0x3a2c22)))
             .when(menu_open, |this| this.bg(brand::panel_raised()))
             .hover(|style| style.bg(brand::panel_raised()))
             .on_click(cx.listener(move |this, _, window, cx| {
-                // The ⋯ inside the row just opened this row's menu.
+                // The ⋯ inside the card just opened this card's menu.
                 if this.activity.menu.as_deref() != Some(open.key.as_str()) {
                     this.open_thread(&open, window, cx);
                 }
@@ -744,31 +731,20 @@ impl Shell {
                     cx.notify();
                 }),
             )
-            .child(first)
-            .when(!compact, |this| {
-                // Line 2: the state's pill, then the last message.
-                this.child(
-                    div()
-                        .pl(px(19.0))
-                        .flex()
-                        .items_start()
-                        .gap(px(6.0))
-                        .min_w_0()
-                        .children(pill)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .pt(px(1.0))
-                                .text_xs()
-                                .line_clamp(2)
-                                .text_color(if unread { theme.foreground } else { theme.muted_foreground })
-                                .child(thread.detail.clone()),
-                        ),
-                )
-                .child(div().pl(px(19.0)).truncate().text_xs().text_color(theme.muted_foreground).child(place))
-            });
-        crate::shell::templates::companies::probed_wide(format!("activity-row-{n}"), row)
+            .child(head)
+            .child(div().pl(px(21.0)).text_size(px(12.5)).line_clamp(2).text_color(theme.foreground).child(thread.detail.clone()))
+            .child(
+                div()
+                    .pl(px(21.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .min_w_0()
+                    .child(face)
+                    .child(div().min_w_0().truncate().font_family(self.mono.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(place)),
+            )
+            .when(!buttons.is_empty(), |this| this.child(div().pl(px(21.0)).mt(px(2.0)).flex().gap(px(6.0)).children(buttons)));
+        crate::shell::templates::companies::probed_wide(format!("activity-row-{n}"), card)
     }
 
     /// A row's menu, as Orca's: Open, Go to Workspace, Copy Title, Copy Path, Mark Read (or

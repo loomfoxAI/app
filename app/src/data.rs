@@ -42,8 +42,6 @@ pub struct CompanyView {
     pub channels: Vec<loomfox_core::channel::Channel>,
     /// What Companies mode's Home and Needs you show.
     pub home: HomeView,
-    /// Where each live run came from, by its session file: the line under it in Code.
-    pub origins: HashMap<PathBuf, Origin>,
     /// Each live run's worker and task title, by its session file: whose face its agent row
     /// shows and what it reads as.
     pub runs: HashMap<PathBuf, RunFace>,
@@ -66,50 +64,6 @@ pub struct RunFace {
     pub worker: Option<String>,
     /// Its task's title, if it names one.
     pub title: Option<String>,
-}
-
-/// What started or woke a run, as the line under its agent in Code says.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Origin {
-    /// A worker handed it out (`by`), for a task when it has one.
-    HandedOff { by: String, task: Option<String> },
-    /// A mention in a channel woke it, at `at` (Unix seconds).
-    Channel { name: String, at: u64 },
-    /// A message to it, the newest since it started, from `from` at `at`.
-    Mail { from: String, at: u64 },
-}
-
-impl Origin {
-    /// "↳ handed off by Reed · task ALX-7", "↳ woken in #launch · 4m", "↳ woken by sora's mail · 4m".
-    pub fn line(&self, now: u64) -> String {
-        let ago = |at: u64| loomfox_core::time::age(at, now);
-        match self {
-            Origin::HandedOff { by, task: Some(task) } => format!("↳ handed off by {by} · task {task}"),
-            Origin::HandedOff { by, task: None } => format!("↳ handed off by {by}"),
-            Origin::Channel { name, at } => format!("↳ woken in #{name} · {}", ago(*at)),
-            Origin::Mail { from, at } => format!("↳ woken by {from}'s mail · {}", ago(*at)),
-        }
-    }
-}
-
-/// Where `run` came from: handed out by a worker, else woken in a channel, else woken by the
-/// newest message it got since it started. `name` gives a worker's display name.
-pub fn origin(company: &std::path::Path, run: &loomfox_core::dispatch::Run, name: impl Fn(&str) -> String) -> Option<Origin> {
-    use loomfox_core::time::parse_rfc3339;
-    let started = parse_rfc3339(&run.started).unwrap_or(0);
-    if let Some(by) = run.by.as_deref().filter(|by| *by != loomfox_core::fox::GOD) {
-        return Some(Origin::HandedOff { by: name(by), task: run.task.clone() });
-    }
-    if let Some(channel) = &run.channel {
-        return Some(Origin::Channel { name: channel.clone(), at: started });
-    }
-    let mailbox = loomfox_core::mail::Mailbox::Dispatch(run.n);
-    loomfox_core::mail::delivered(company, &mailbox)
-        .into_iter()
-        .filter_map(|mail| Some((parse_rfc3339(&mail.at)?, mail)))
-        .filter(|(at, _)| *at >= started)
-        .max_by_key(|(at, _)| *at)
-        .map(|(at, mail)| Origin::Mail { from: mail.from_name.split_whitespace().collect::<Vec<_>>().join(" "), at })
 }
 
 /// A company at a glance: this month's spend, what waits on you, what runs now.
@@ -679,9 +633,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         })
         .collect();
     note_task_states(&company.path, &home.runs, &ids);
-    let name = |id: &str| profiles.iter().find(|fox| fox.id == id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
     let live: Vec<_> = loomfox_core::dispatch::list(&company).into_iter().filter(|run| run.ended.is_none()).collect();
-    let origins = live.iter().filter_map(|run| Some((run.session_file.clone(), origin(&company.path, run, name)?))).collect();
     let runs = live
         .iter()
         .map(|run| {
@@ -721,7 +673,6 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         rows,
         channels,
         arrivals,
-        origins,
         runs,
         workflow_runs,
         dispatch_usd,
@@ -1081,48 +1032,6 @@ mod tests {
         assert_eq!(waiting, [Some("2 approvals waiting".to_string()), None]);
         let one = super::GlobeView { waiting: 1, ..super::GlobeView::default() };
         assert_eq!(one.waiting_text().as_deref(), Some("1 approval waiting"));
-    }
-
-    #[test]
-    fn a_run_says_who_handed_it_out_else_which_channel_or_mail_woke_it() {
-        use loomfox_core::dispatch::Run;
-        use loomfox_core::mail::{self, Kind, Mailbox, NewMail};
-        let dir = tempfile::tempdir().unwrap();
-        let company = dir.path();
-        let run = |n: u32, by: &str, channel: Option<&str>| Run {
-            n,
-            project: "booking".into(),
-            task: Some("ALX-7".into()),
-            worker: Some("ren".into()),
-            by: Some(by.into()),
-            goal: None,
-            channel: channel.map(String::from),
-            agent: "claude".into(),
-            session_id: "s".into(),
-            session_file: company.join("s.jsonl"),
-            started: "2026-12-08T09:00:00Z".into(),
-            ended: None,
-            memory_base: None,
-            memory: None,
-            memory_conflict: None,
-            file: company.join("r.toml"),
-        };
-        let name = |id: &str| if id == "reed" { "Reed".to_string() } else { id.to_string() };
-        let now = loomfox_core::time::parse_rfc3339("2026-12-08T09:04:00Z").unwrap();
-        let handed = super::origin(company, &run(1, "reed", Some("launch")), name).unwrap();
-        assert_eq!(handed.line(now), "↳ handed off by Reed · task ALX-7");
-        assert_eq!(super::origin(company, &run(2, "GOD", Some("launch")), name).unwrap().line(now), "↳ woken in #launch · 4m");
-        assert_eq!(super::origin(company, &run(3, "GOD", None), name), None, "no mail: no line");
-        let sent = |at: &str, from: &str| {
-            let new = NewMail { from: format!("worker:{from}"), from_name: from.into(), to: "dispatch:3".into(), kind: Kind::Message, subject: "s".into(), body: "b".into(), reply_to: None, task: None, interrupt: false };
-            let mut mail = mail::post(company, &Mailbox::Dispatch(3), new).unwrap();
-            mail.at = at.into();
-            std::fs::write(&mail.file, toml::to_string(&mail).unwrap()).unwrap();
-        };
-        sent("2026-12-08T08:00:00Z", "kit");
-        sent("2026-12-08T09:01:00Z", "sora");
-        mail::take(company, &Mailbox::Dispatch(3));
-        assert_eq!(super::origin(company, &run(3, "GOD", None), name).unwrap().line(now), "↳ woken by sora's mail · 3m");
     }
 
     /// Renaming a fox with a session running in its folder changes only `name` in its

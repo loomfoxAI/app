@@ -4,6 +4,8 @@
 pub(super) mod activity;
 pub(super) mod agent_cards;
 pub(super) mod agent_install;
+pub(super) mod clone_github;
+pub(super) mod code_sidebar;
 pub(crate) mod browser;
 pub(crate) mod browser_bridge;
 pub(super) mod commands_menu;

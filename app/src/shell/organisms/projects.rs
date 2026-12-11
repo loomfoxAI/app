@@ -6,26 +6,18 @@
 use loomfox_core::platform::RealPath;
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, PathPromptOptions, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Focusable, PathPromptOptions, Window, div, prelude::*, px};
 use loomfox_core::project::{self, ProjectKind};
 
 use crate::shell::Shell;
-use crate::shell::organisms::tasks::{SourceChoice, error_box, icon_button};
-use crate::tokens::brand;
+use crate::shell::organisms::tasks::{SourceChoice, error_box};
 use crate::data::{self, ProjectView};
-use crate::tokens::icons::{
-    ARCHIVE, CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, EYE_OFF, FOLDER, FOLDER_OPEN, FOLDER_PLUS, GLOBE, LAYERS, PALETTE, PLUS,
-    SLIDERS_HORIZONTAL, TRASH_2, icon,
-};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
 use crate::ui::dialog::Dialog;
-use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
 use crate::ui::input::TextInput;
-use crate::ui::popover::{Align, Side};
-use crate::ui::tooltip::Tooltip;
-use crate::ui_state::{CompanyUi, GroupBy, ProjectOrder, UiState, ViewOptions};
+use crate::ui_state::{CompanyUi, ProjectOrder, UiState};
 
 /// Editors "Open in" looks for, in this order.
 const EDITORS: [&str; 4] = ["Cursor", "Visual Studio Code", "Zed", "Windsurf"];
@@ -57,6 +49,11 @@ pub(in crate::shell) struct ProjectsUi {
     pub options_open: bool,
     pub add_open: bool,
     pub menu: Option<usize>,
+    /// The group whose "⋯" menu is open.
+    pub group_menu: Option<usize>,
+    /// Add a project… from a group's menu: the group the next new project joins.
+    pub add_to_group: Option<usize>,
+    pub clone: crate::shell::organisms::clone_github::CloneUi,
     pub remove: RemoveForm,
     /// The group whose name is being edited in the sidebar, and its field.
     pub group_edit: Option<usize>,
@@ -88,6 +85,9 @@ impl ProjectsUi {
             options_open: false,
             add_open: false,
             menu: None,
+            group_menu: None,
+            add_to_group: None,
+            clone: crate::shell::organisms::clone_github::CloneUi::new(cx),
             remove: RemoveForm { open: false, project: 0, trash: false, busy: false, error: None },
             group_edit: None,
             group_name: cx.new(|cx| TextInput::new(cx).bare().placeholder("Group name")),
@@ -142,10 +142,6 @@ impl Shell {
         self.company_key().and_then(|key| self.projects.state.companies.get(&key).cloned()).unwrap_or_default()
     }
 
-    pub(in crate::shell) fn view_options(&self) -> ViewOptions {
-        self.company_ui().view
-    }
-
     /// Changes how the current company is shown, and remembers it.
     pub(in crate::shell) fn update_company_ui(&mut self, change: impl FnOnce(&mut CompanyUi), cx: &mut Context<Self>) {
         let Some(key) = self.company_key() else { return };
@@ -167,252 +163,12 @@ impl Shell {
             .collect()
     }
 
-    /// "Projects ⌄" and its actions. The title and chevron fold the section.
-    pub(in crate::shell) fn projects_header(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let ui = self.company_ui();
-        let collapsed = ui.projects_collapsed;
-        let filters = ui.view.filters();
-        let fold = div()
-            .on_children_prepainted(|bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record("hdr-fold", *bounds);
-                }
-            })
-            .flex_1()
-            .min_w_0()
-            .child(
-                Tooltip::new("projects-fold-tip", if collapsed { "Expand Projects" } else { "Collapse Projects" })
-                    .trigger(
-                        div()
-                            .id("projects-fold")
-                            .group("projects-fold")
-                            .h(px(32.0))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.update_company_ui(|ui| ui.projects_collapsed = !ui.projects_collapsed, cx)
-                            }))
-                            .child(
-                                div()
-                                    .pl_2()
-                                    .truncate()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.muted_foreground)
-                                    .child("Projects"),
-                            )
-                            .child(
-                                div()
-                                    .size(px(20.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(6.0))
-                                    .group_hover("projects-fold", |style| style.bg(brand::panel_raised()))
-                                    .child(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground).when(
-                                        collapsed,
-                                        |icon| {
-                                            icon.with_transformation(gpui::Transformation::rotate(gpui::radians(
-                                                -std::f32::consts::FRAC_PI_2,
-                                            )))
-                                        },
-                                    )),
-                            ),
-                    ),
-            );
-        let options_tip = match filters {
-            0 => "View options".to_string(),
-            1 => "View options (1 filter)".to_string(),
-            n => format!("View options ({n} filters)"),
-        };
-        let options = self.view_options_menu(
-            dot_button("options-button", "hdr-options", SLIDERS_HORIZONTAL, options_tip, filters > 0, theme),
-            &ui.view,
-            cx,
-        );
-        let add = self.add_project_menu(
-            icon_button("add-project-button", "hdr-addproject".into(), FOLDER_PLUS, "Add project".into(), theme).into_any_element(),
-            cx,
-        );
-        let new_task = div()
-            .id("header-new-task")
-            .on_click(cx.listener(|this, _, window, cx| {
-                let project = this.new_task_project();
-                if let Some(project) = project {
-                    this.open_new_task(project, window, cx);
-                } else {
-                    this.open_new_project(window, cx);
-                }
-            }))
-            .child(icon_button("header-new-task-button", "hdr-newtask".into(), PLUS, "New task".into(), theme));
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_1()
-            .mt_1()
-            .h(px(32.0))
-            .child(fold)
-            .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .child(self.notify_bell(theme, cx))
-                    .child(options)
-                    .child(add)
-                    .child(new_task),
-            )
-            .into_any_element()
-    }
-
     /// Where the header's New task goes: the selected row's project, else the first listed code
     /// project.
     pub(in crate::shell) fn new_task_project(&self) -> Option<usize> {
         let company = self.current_company()?;
         let selected = self.selected_row().map(|row| row.project);
         selected.or_else(|| self.listed_projects().into_iter().find(|ix| company.projects[*ix].repo.is_some()))
-    }
-
-    fn view_options_menu(&self, trigger: AnyElement, view: &ViewOptions, cx: &mut Context<Self>) -> AnyElement {
-        let Some(company) = self.current_company() else { return trigger };
-        let mut menu = DropdownMenu::new("view-options", self.projects.options_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(288.0))
-            .trigger(trigger)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.projects.options_open = *open;
-                cx.notify();
-            }));
-        if !view.projects.is_empty() {
-            menu =
-                menu.item(MenuItem::new("Clear project filter").on_select(
-                    cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.view.projects.clear(), cx)),
-                ))
-                .separator();
-        }
-        // Show: which projects, and whose tasks.
-        let shown = match view.projects.len() {
-            0 => "All projects".to_string(),
-            1 => company
-                .projects
-                .iter()
-                .find(|project| project.id == view.projects[0])
-                .map(|project| project.name.clone())
-                .unwrap_or_else(|| "1 project".into()),
-            n => format!("{n} projects"),
-        };
-        let mut projects = Submenu::new(format!("Projects · {shown}")).width(px(220.0));
-        for project in company.projects.iter().filter(|project| !project.hidden) {
-            let id = project.id.clone();
-            let picked = view.projects.contains(&id);
-            projects =
-                projects.item(MenuItem::new(project.name.clone()).checked(picked).close_on_select(false).on_select(
-                    cx.listener(move |this, _, _, cx| {
-                        let id = id.clone();
-                        this.update_company_ui(
-                            move |ui| {
-                                if !ui.view.projects.contains(&id) {
-                                    ui.view.projects.push(id);
-                                } else {
-                                    ui.view.projects.retain(|other| *other != id);
-                                }
-                            },
-                            cx,
-                        )
-                    }),
-                ));
-        }
-        let name = |fox: &str| if fox == loomfox_core::fox::GOD { "You".to_string() } else { company.fox_name(fox) };
-        let fox_label = view.fox.as_deref().map(name).unwrap_or_else(|| "All bots".into());
-        let mut foxes = Submenu::new(format!("Tasks for · {fox_label}")).width(px(200.0));
-        let mut choices: Vec<Option<String>> = vec![None];
-        choices.push(Some(loomfox_core::fox::GOD.to_string()));
-        choices.extend(company.foxes.iter().cloned().map(Some));
-        for fox in choices {
-            let label = fox.as_deref().map(name).unwrap_or_else(|| "All bots".into());
-            let picked = view.fox == fox;
-            foxes = foxes.item(MenuItem::new(label).radio(picked).on_select(cx.listener(move |this, _, _, cx| {
-                let fox = fox.clone();
-                this.update_company_ui(move |ui| ui.view.fox = fox, cx)
-            })));
-        }
-        menu = menu.label("Show").submenu(projects).submenu(foxes).separator().label("Group by");
-        for group in GroupBy::ALL {
-            menu = menu.item(MenuItem::new(group.label()).radio(view.group == group).on_select(
-                cx.listener(move |this, _, _, cx| this.update_company_ui(move |ui| ui.view.group = group, cx)),
-            ));
-        }
-        let mut order = Submenu::new(format!("Project order · {}", view.project_order.label())).width(px(260.0));
-        for choice in ProjectOrder::ALL {
-            order = order.item(
-                MenuItem::new(format!("{} — {}", choice.label(), choice.description()))
-                    .radio(view.project_order == choice)
-                    .on_select(cx.listener(move |this, _, _, cx| {
-                        this.update_company_ui(move |ui| ui.view.project_order = choice, cx)
-                    })),
-            );
-        }
-        // How worktrees are listed: cards with their agents, or the flat task list with your
-        // messages on top (the bell used to switch this).
-        let list = self.company_ui().notify;
-        menu.separator()
-            .submenu(order)
-            .separator()
-            .label("Layout")
-            .item(MenuItem::new("Worktree cards").radio(!list).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.notify = false, cx)),
-            ))
-            .item(MenuItem::new("Task list").radio(list).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.notify = true, cx)),
-            ))
-            .separator()
-            .label("Filters")
-            .item(MenuItem::new("Show done tasks").checked(view.show_done).close_on_select(false).on_select(
-                cx.listener(|this, _, _, cx| this.update_company_ui(|ui| ui.view.show_done = !ui.view.show_done, cx)),
-            ))
-            .item(
-                MenuItem::new("Hide work from before tasks")
-                    .checked(view.hide_legacy)
-                    .close_on_select(false)
-                    .on_select(cx.listener(|this, _, _, cx| {
-                        this.update_company_ui(|ui| ui.view.hide_legacy = !ui.view.hide_legacy, cx)
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// Folder-plus: Browse folder…, Clone from URL…, Create new project….
-    pub(in crate::shell) fn add_project_menu(&self, trigger: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        DropdownMenu::new("add-project", self.projects.add_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(220.0))
-            .trigger(trigger)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.projects.add_open = *open;
-                cx.notify();
-            }))
-            .label("Add project")
-            .item(MenuItem::new("Browse folder…").icon_svg(FOLDER_OPEN).on_select(cx.listener(
-                |this, _, window, cx| {
-                    this.projects.add_open = false;
-                    this.browse_for_project(window, cx);
-                },
-            )))
-            .item(MenuItem::new("Clone from URL…").icon_svg(GLOBE).on_select(cx.listener(|this, _, window, cx| {
-                this.projects.add_open = false;
-                this.open_clone_project(window, cx);
-            })))
-            .item(MenuItem::new("Create new project…").icon_svg(PLUS).on_select(cx.listener(|this, _, window, cx| {
-                this.projects.add_open = false;
-                this.open_new_project(window, cx);
-            })))
-            .into_any_element()
     }
 
     /// The folder picker; the picked folder becomes a project at once (see `add_existing_folder`).
@@ -462,149 +218,6 @@ impl Shell {
         self.create_project(window, cx);
     }
 
-    /// A project's menu: on its header's "⋯", or a right-click on the header.
-    pub(in crate::shell) fn project_menu(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.projects.menu == Some(ix);
-        let trigger = div()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(format!("hdr-projectmenu-{ix}"), *bounds);
-                }
-            })
-            .child(
-                div()
-                    .id(("project-menu-trigger", ix))
-                    .size(px(24.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(brand::panel_raised()))
-                    .when(!open, |this| this.invisible().group_hover(format!("project-header-{ix}"), |s| s.visible()))
-                    .child(icon(ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
-            );
-        let Some(company) = self.current_company() else { return trigger.into_any_element() };
-        let Some(project) = company.projects.get(ix) else { return trigger.into_any_element() };
-        let id = project.id.clone();
-        let ui = self.company_ui();
-        let hiding_outside = ui.hide_outside.contains(&id);
-        let has_outside = self.has_outside_worktrees(ix);
-        let showing_archived = ui.show_archived.contains(&id);
-        let archived = self.archived_count(ix);
-        let groups: Vec<String> = ui.groups.iter().map(|group| group.name.clone()).collect();
-        let in_group = ui.group_of(&id);
-        let close = |this: &mut Shell| this.projects.menu = None;
-        // Anchored at the "⋯" with its left edge, opening down.
-        let mut menu = DropdownMenu::new(("project-menu", ix), open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            // Wide enough that no item wraps ("Hide worktrees made outside Loomfox").
-            .width(px(340.0))
-            .trigger(trigger)
-            .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
-                this.projects.menu = open.then_some(ix);
-                cx.notify();
-            }))
-            .item(MenuItem::new("Project settings").icon_svg(SLIDERS_HORIZONTAL).on_select(cx.listener(
-                move |this, _, window, cx| {
-                    close(this);
-                    this.open_project_settings(ix, window, cx);
-                },
-            )))
-            .item(MenuItem::new("Change project icon").icon_svg(PALETTE).on_select(cx.listener(
-                move |this, _, window, cx| {
-                    close(this);
-                    this.open_project_settings(ix, window, cx);
-                },
-            )))
-            .item(
-                MenuItem::new("Hide worktrees made outside Loomfox")
-                    .icon_svg(EYE_OFF)
-                    .checked(hiding_outside)
-                    .disabled(!has_outside && !hiding_outside)
-                    .on_select(cx.listener({
-                        let id = id.clone();
-                        move |this, _, _, cx| {
-                            close(this);
-                            let id = id.clone();
-                            this.update_company_ui(
-                                move |ui| {
-                                    if !ui.hide_outside.remove(&id) {
-                                        ui.hide_outside.insert(id);
-                                    }
-                                },
-                                cx,
-                            );
-                        }
-                    })),
-            )
-            .item(
-                MenuItem::new(if archived > 0 { format!("Show archived ({archived})") } else { "Show archived".into() })
-                    .icon_svg(ARCHIVE)
-                    .checked(showing_archived)
-                    .disabled(archived == 0 && !showing_archived)
-                    .on_select(cx.listener({
-                        let id = id.clone();
-                        move |this, _, _, cx| {
-                            close(this);
-                            let id = id.clone();
-                            this.update_company_ui(
-                                move |ui| {
-                                    if !ui.show_archived.remove(&id) {
-                                        ui.show_archived.insert(id);
-                                    }
-                                },
-                                cx,
-                            );
-                        }
-                    })),
-            )
-            .item(MenuItem::new("New group from project").icon_svg(LAYERS).on_select(cx.listener({
-                let (id, name) = (id.clone(), project.name.clone());
-                move |this, _, window, cx| {
-                    close(this);
-                    // Named after the project, its name selected to keep with Return or type over.
-                    let (id, name) = (id.clone(), name.clone());
-                    let at = std::rc::Rc::new(std::cell::Cell::new(0));
-                    let made = at.clone();
-                    this.update_company_ui(move |ui| made.set(ui.new_group_from(&id, &name)), cx);
-                    this.start_group_edit(at.get(), window, cx);
-                }
-            })));
-        let mut move_to = Submenu::new("Move to group").icon_svg(FOLDER);
-        for (group_ix, name) in groups.iter().enumerate() {
-            let id = id.clone();
-            move_to = move_to.item(MenuItem::new(name.clone()).radio(in_group == Some(group_ix)).on_select(cx.listener(
-                move |this, _, _, cx| {
-                    close(this);
-                    let id = id.clone();
-                    this.update_company_ui(move |ui| ui.move_to_group(&id, Some(group_ix)), cx);
-                },
-            )));
-        }
-        move_to = move_to.item(MenuItem::new("No group").radio(in_group.is_none()).on_select(cx.listener({
-            let id = id.clone();
-            move |this, _, _, cx| {
-                close(this);
-                let id = id.clone();
-                this.update_company_ui(move |ui| ui.move_to_group(&id, None), cx);
-            }
-        })));
-        menu = menu.submenu(move_to).separator();
-        menu.item(MenuItem::new("Hide from sidebar").icon_svg(EYE_OFF).on_select(cx.listener(move |this, _, _, cx| {
-            close(this);
-            this.set_project_hidden(ix, true, cx);
-        })))
-        .item(MenuItem::new("Remove project").icon_svg(TRASH_2).destructive(true).on_select(cx.listener(
-            move |this, _, window, cx| {
-                close(this);
-                this.open_remove_project(ix, window, cx);
-            },
-        )))
-        .into_any_element()
-    }
-
     /// Settings at project `ix`'s page.
     pub(in crate::shell) fn open_project_settings(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings_section(crate::shell::pages::settings_page::SettingsSection::Project(ix), window, cx);
@@ -631,82 +244,6 @@ impl Shell {
             self.update_company_ui(move |ui| ui.rename_group(ix, &name), cx);
         }
         cx.notify();
-    }
-
-    /// A group's heading: a fold chevron and its name in capitals (double-click to rename).
-    pub(in crate::shell) fn group_heading(
-        &self,
-        group: usize,
-        name: &str,
-        collapsed: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let probe = format!("group-{group}");
-        let editing = self.projects.group_edit == Some(group);
-        let chevron = icon(if collapsed { CHEVRON_RIGHT } else { CHEVRON_DOWN })
-            .size(px(11.0))
-            .text_color(theme.muted_foreground);
-        let row = div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .mt_2()
-            .px_2()
-            .pt_1()
-            .text_size(px(11.0))
-            .font_weight(gpui::FontWeight::MEDIUM)
-            .text_color(theme.muted_foreground);
-        let row = if editing {
-            row.child(chevron)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px_1()
-                        .rounded(px(4.0))
-                        .border_1()
-                        .border_color(brand::fox_orange())
-                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                            if event.keystroke.key == "escape" {
-                                this.finish_group_edit(false, cx);
-                                cx.stop_propagation();
-                            }
-                        }))
-                        .child(self.projects.group_name.clone()),
-                )
-                .into_any_element()
-        } else {
-            row.id(("project-group", group))
-                .cursor_pointer()
-                .hover(|style| style.text_color(theme.foreground))
-                .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    // A double-click renames; its first click already folded, so unfold back.
-                    let rename = event.click_count() >= 2;
-                    this.update_company_ui(
-                        move |ui| {
-                            if let Some(group) = ui.groups.get_mut(group) {
-                                group.collapsed = !group.collapsed;
-                            }
-                        },
-                        cx,
-                    );
-                    if rename {
-                        this.start_group_edit(group, window, cx);
-                    }
-                }))
-                .child(chevron)
-                .child(name.to_string())
-                .into_any_element()
-        };
-        div()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .child(row)
-            .into_any_element()
     }
 
     /// A project's header dropped on another's takes its place.
@@ -761,7 +298,7 @@ impl Shell {
         );
     }
 
-    fn set_project_hidden(&mut self, ix: usize, hidden: bool, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn set_project_hidden(&mut self, ix: usize, hidden: bool, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let (path, id) = (company.path.clone(), company.projects[ix].id.clone());
         if let Err(error) = project::set_hidden(&path, &id, hidden) {
@@ -775,62 +312,6 @@ impl Shell {
         let companies = data::load(self.root.clone());
         let git = data::statuses(&companies);
         self.apply(companies, git, cx);
-    }
-
-    /// "Hidden projects (N)", each with Show, under the list.
-    pub(in crate::shell) fn hidden_projects(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let company = self.current_company()?;
-        let hidden: Vec<(usize, &ProjectView)> =
-            company.projects.iter().enumerate().filter(|(_, project)| project.hidden).collect();
-        if hidden.is_empty() {
-            return None;
-        }
-        let rows = hidden.into_iter().map(|(ix, project)| {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .pl_2()
-                .h(px(28.0))
-                .rounded(px(6.0))
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(div().min_w_0().truncate().child(project.name.clone()))
-                .child(
-                    div()
-                        .on_children_prepainted(move |bounds, _, _| {
-                            if let Some(bounds) = bounds.first() {
-                                crate::probe::record(format!("unhide-{ix}"), *bounds);
-                            }
-                        })
-                        .child(
-                            Button::new(("unhide-project", ix), "Show")
-                                .variant(ButtonVariant::Ghost)
-                                .size(crate::ui::button::ButtonSize::Xs)
-                                .on_click(cx.listener(move |this, _, _, cx| this.set_project_hidden(ix, false, cx))),
-                        ),
-                )
-        });
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .mt_2()
-                .child(
-                    div()
-                        .pl_2()
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(format!("Hidden projects ({})", company.projects.iter().filter(|p| p.hidden).count())),
-                )
-                .children(rows)
-                .into_any_element(),
-        )
     }
 
     // Rename.
@@ -982,34 +463,6 @@ fn run_open(args: &[&std::ffi::OsStr]) {
     }
 }
 
-/// An icon button like the header's others, with a blue dot at its corner when `dot`.
-pub(in crate::shell) fn dot_button(
-    id: &'static str,
-    probe: &'static str,
-    glyph: &'static [u8],
-    tip: String,
-    dot: bool,
-    theme: &Theme,
-) -> AnyElement {
-    div()
-        .relative()
-        .child(icon_button(id, probe.into(), glyph, tip, theme))
-        .when(dot, |this| {
-            this.child(
-                div()
-                    .absolute()
-                    .top(px(3.0))
-                    .right(px(3.0))
-                    .size(px(6.0))
-                    .rounded_full()
-                    .bg(brand::ready())
-                    .border_1()
-                    .border_color(brand::panel()),
-            )
-        })
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1083,7 +536,6 @@ mod tests {
             home: Default::default(),
             channels: Vec::new(),
             arrivals: Default::default(),
-            origins: Default::default(),
             runs: Default::default(),
             workflows: Vec::new(),
             workflow_runs: Default::default(),

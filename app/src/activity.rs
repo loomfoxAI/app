@@ -244,11 +244,6 @@ impl Badge {
         badge
     }
 
-    /// The bell's dot: something needs you or is unread.
-    pub fn dot(self) -> bool {
-        self.needs > 0 || self.unread > 0
-    }
-
     /// The tooltip's second line: "Needs You: N", else "Working: N", else nothing.
     pub fn summary(self) -> Option<String> {
         if self.needs > 0 {
@@ -479,13 +474,9 @@ mod tests {
         let badge = Badge::of(&threads);
         assert_eq!((badge.needs, badge.working, badge.unread), (0, 2, 0));
         assert_eq!(badge.summary().as_deref(), Some("Working: 2"));
-        assert!(!badge.dot(), "working alone is no dot");
-        threads[2].unread = true;
-        assert!(Badge::of(&threads).dot(), "unread is");
         threads.push(thread("d", SessionStatus::NeedsYou, 4));
         let badge = Badge::of(&threads);
         assert_eq!(badge.summary().as_deref(), Some("Needs You: 1"));
-        assert!(badge.dot());
         assert_eq!(Badge::of(&[thread("e", SessionStatus::Idle, 0)]).summary(), None);
     }
 
