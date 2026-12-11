@@ -893,7 +893,7 @@ impl Shell {
                         fox.portrait.clone(),
                         format!("Allow {} more spend?", fox.name),
                         failed.unwrap_or_else(|| {
-                            format!("Waiting at its {} monthly budget · Allow once lets it spend {} more this month", dollars(limit), dollars(more))
+                            format!("at its {} budget · once adds {} this month", dollars(limit), dollars(more))
                         }),
                         "Allow once",
                     )
