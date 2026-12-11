@@ -1026,7 +1026,18 @@ impl Shell {
         let code = self.mode == CODE_MODE;
         // A task page's Browser tab shows its worker's page in Companies.
         let task_page = (self.mode == COMPANIES_MODE).then(|| self.task_browser(cx)).flatten().map(|view| view.entity_id());
-        let overlay = overlay || self.tp.menu || self.tp.status_menu || self.tp.assignee_menu || self.tp.reply_to_menu;
+        let overlay = overlay
+            || self.tp.menu
+            || self.tp.status_menu
+            || self.tp.assignee_menu
+            || self.tp.reply_to_menu
+            || self.new_globe.is_some()
+            || self.ch.new.is_some()
+            || self.co.stop.is_some()
+            || self.co.changes.is_some()
+            || self.co.answer.is_some()
+            || self.co.org_remove.is_some()
+            || self.co.org_move.is_some();
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
             let browser = view.read(cx);
             if (code && showing.contains(&view.entity_id())) || task_page == Some(view.entity_id()) {
