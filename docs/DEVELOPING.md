@@ -1166,7 +1166,8 @@ address and title).
   - A folder project's tasks live in `CompanyView::folder_rows`, not `rows`: Code mode reads
     `rows` and takes every row for a git checkout. Companies mode reads `task_rows()` (rows,
     then folder rows), so Home, the project, bot and task pages and channels' task cards show
-    them. Before this, a company with only folder projects showed its tasks nowhere.
+    them. Before this, a company with only folder projects showed its tasks nowhere. A hard
+    budget stop targets `task_rows()` too, so a bot over budget is paused in folder tasks as well.
   - Channels and notes: the composer's box is bare inside its card, with `@` and `/` (start a
     command) under it; a note's actions and a skill's answer are drawn as on the board (chips,
     and the answer in a card that carries Pin and Make a task). Task ids in a post are plain
