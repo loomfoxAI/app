@@ -124,10 +124,12 @@ pub struct HomeView {
     /// by (project, task key).
     pub spend_by_project: HashMap<String, usage::ProjectSpend>,
     pub spend_by_task: HashMap<(String, String), Option<f64>>,
-    /// Tokens this month, by bot (None: your own sessions).
-    pub tokens_by_fox: HashMap<Option<String>, u64>,
     /// `company.toml` `[budget]`.
     pub budget: Option<BudgetSettings>,
+    /// This month's spend split by day, bot, project, model and run (the Spend page), and the
+    /// months that have a usage file, newest first.
+    pub spend_report: usage::MonthReport,
+    pub spend_months: Vec<String>,
     /// Every approval, newest first ([`Approval::waiting`] for those waiting on you).
     pub approvals: Vec<Approval>,
     /// Live agent sessions: working, or asking you something.
@@ -811,13 +813,11 @@ fn home(
         .collect();
     let tasks = || rows.iter().filter_map(|row| row.task.as_ref());
     let lines = usage::read_month(company, &month);
-    let mut tokens_by_fox: HashMap<Option<String>, u64> = HashMap::new();
-    for line in &lines {
-        *tokens_by_fox.entry(line.fox.clone()).or_insert(0) += line.tokens();
-    }
+    let spend_report = usage::month_report(company, &month, &sessions);
     HomeView {
         spend: lines.iter().filter_map(|line| line.usd).sum(),
-        tokens_by_fox,
+        spend_report,
+        spend_months: usage::months(company),
         budget: usage::budget_settings(&company.join("company.toml")),
         approvals: approval::list(company).into_iter().rev().collect(),
         spend_by_fox,
