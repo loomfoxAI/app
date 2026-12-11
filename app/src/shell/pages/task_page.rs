@@ -70,6 +70,8 @@ pub(in crate::shell) struct TaskPageData {
     pub steps: Vec<(String, loomfox_core::browser::Step)>,
     /// Its worker's browser rules, for "What it may do here".
     pub rules: Option<loomfox_core::browser::Browser>,
+    /// Its worker's settings, for Approver (what it asks you before) and Limit (per task).
+    pub bot: Option<loomfox_core::worker::Settings>,
     /// The company the task is in.
     pub company: PathBuf,
 }
@@ -307,6 +309,7 @@ impl Shell {
             let runs = loomfox_core::usage::task_runs(&company_path, &project_id, &key);
             let steps = loomfox_core::browser::task_steps(&company_path, &project_id, &key);
             let rules = task.fox.as_deref().and_then(|fox| loomfox_core::browser::browser(&company_path, fox).ok());
+            let bot = task.fox.as_deref().and_then(|fox| loomfox_core::worker::settings(&company_path, fox).ok());
             let all = task::list(&project, &foxes, &|fox| fox.to_string());
             let id = task.id.clone();
             let child_runs: Vec<Run> = all
@@ -369,6 +372,7 @@ impl Shell {
                 mentions: mentions_found,
                 steps,
                 rules,
+                bot,
                 company: company_path.clone(),
             })
         });
@@ -1999,9 +2003,18 @@ impl Shell {
             .when(!blocking_ids.is_empty(), |this| this.child(prop("Blocking", link_chips(blocking_ids, "tp-link-blocking"))))
             .when(!sub_ids.is_empty(), |this| this.child(prop("Sub-tasks", link_chips(sub_ids, "tp-link-sub"))))
             .when(empty, |this| this.child(div().text_sm().text_color(theme.muted_foreground).child("No links.")));
+        // Approver: what its bot asks you before ("You, before publishing"); left out when it
+        // asks nothing.
+        let asks: Vec<String> = data
+            .bot
+            .iter()
+            .flat_map(|bot| bot.ask_before.iter())
+            .filter_map(|key| loomfox_core::worker::ASK_BEFORE.iter().find(|(id, _)| id == key).map(|(_, label)| label.to_lowercase()))
+            .collect();
         let review = group("Review")
             .child(prop("Reviewer", text(task.reviewer.as_deref().map(name_of).unwrap_or_else(|| "None".into()))))
-            .child(prop("Approver", text("You".into())));
+            .when(!asks.is_empty(), |this| this.child(prop("Approver", text(format!("You, before {}", asks.join(", "))))));
+        let per_task = data.bot.as_ref().and_then(|bot| bot.per_task_usd);
 
         let spent: Option<f64> = if data.runs.is_empty() { None } else { data.runs.iter().try_fold(0.0, |sum, run| run.usd.map(|usd| sum + usd)) };
         let fox = task.fox.as_deref().and_then(|id| company.profile(id));
@@ -2011,7 +2024,10 @@ impl Shell {
                 "This task",
                 text(format!("{} · {}", spent.map(dollars).unwrap_or_else(|| "—".into()), crate::shell::templates::companies::plural(data.runs.len(), "run", "runs"))),
             ))
-            .child(prop("Limit", text("—".into())))
+            .children(per_task.map(|usd| {
+                let usd = if usd.fract() == 0.0 { format!("${usd:.0}") } else { dollars(usd) };
+                prop("Limit", text(format!("{usd} per task")))
+            }))
             .children(budget.map(|(fox, limit)| {
                 let used = company.home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0);
                 div()
