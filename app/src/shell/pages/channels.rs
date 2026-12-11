@@ -570,6 +570,23 @@ impl Shell {
         }
         let Some(company) = self.current_company() else { return };
         let (company_path, globe) = (company.path.clone(), company.globe.clone());
+        // Your reply in a thread answers the questions to you waiting there (see `ask_box`).
+        let asked: Vec<String> = match (&thread, company.channels.iter().find(|item| item.name == key)) {
+            (Some(root), Some(item)) => self
+                .ch
+                .data
+                .as_ref()
+                .filter(|data| data.name == key)
+                .map(|data| {
+                    data.posts
+                        .iter()
+                        .filter(|post| post.id == *root || post.thread.as_deref() == Some(root.as_str()))
+                        .filter_map(|post| channel::asked_mail(&company.home.mail, item, post).map(|mail| mail.id.clone()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
         self.ch.sending = true;
         self.ch.notice = None;
         let job = cx.background_executor().spawn(async move {
@@ -591,6 +608,16 @@ impl Shell {
             let posted = channel::post_with(&company, &item, &Sender::You, &text, thread.as_deref(), also, &live)?;
             let mut woke = Vec::new();
             let mut failed = Vec::new();
+            for id in &asked {
+                if let Err(error) = loomfox_core::orchestrate::reply(&company, &Sender::You, id, text.clone(), &live) {
+                    failed.push(error);
+                }
+            }
+            if !asked.is_empty()
+                && let Some(dir) = crate::host::dir()
+            {
+                crate::host::wake::deliver_all(&dir, &company_path, false);
+            }
             for call in posted.calls {
                 match call.outcome {
                     Outcome::Wake(worker) => {
@@ -2150,6 +2177,7 @@ impl Shell {
                     )
                     .child(div().text_sm().line_height(px(21.0)).child(StyledText::new(text).with_highlights(highlights)))
                     .children(cards)
+                    .children(self.ask_box(company, post, ix, theme, cx))
                     // Named nobody: it went to the lead (see `channel::lead`).
                     .when_some(post.lead.as_ref(), |this, lead| {
                         let lead = company.profile(lead).map(|fox| fox.name.clone()).unwrap_or_else(|| lead.clone());
@@ -2302,6 +2330,98 @@ impl Shell {
                 .child(top)
                 .when_some(under, |this, under| this.child(div().pt_2().border_t_1().border_color(theme.border).child(under))),
         )
+    }
+
+    /// Under a bot's post that asks you something, while it waits in Needs you and you haven't
+    /// answered in its thread: "Fern asks", its choices as buttons and Reply…, and that it is in
+    /// Needs you (with the task it holds up). A choice is posted as your reply in the thread,
+    /// which also answers the question; Reply… opens the thread's box, where yours does too.
+    fn ask_box(&self, company: &CompanyView, post: &Post, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Page::Channel(name) = &self.co.page else { return None };
+        let item = company.channels.iter().find(|item| item.name == *name)?;
+        let mail = channel::asked_mail(&company.home.mail, item, post)?;
+        let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == *name).map(|data| data.posts.as_slice()).unwrap_or(&[]);
+        let root = post.thread.clone().unwrap_or_else(|| post.id.clone());
+        let answered = posts
+            .iter()
+            .skip_while(|other| other.id != post.id)
+            .skip(1)
+            .any(|other| other.by == GOD && other.thread.as_deref() == Some(root.as_str()));
+        if answered {
+            return None;
+        }
+        let who = company.profile(&post.by).map(|fox| fox.name.clone()).unwrap_or_else(|| post.by_name.clone());
+        // The task it holds up: one the question names, else one its thread's first post names.
+        let task = mail.task.clone().or_else(|| {
+            channel::task_ids(&post.text)
+                .into_iter()
+                .chain(posts.iter().filter(|other| other.id == root).flat_map(|other| channel::task_ids(&other.text)))
+                .find(|id| task_row(company, id).is_some())
+        });
+        let mut buttons: Vec<AnyElement> = post
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(n, choice)| {
+                let (key, text, root) = (name.clone(), choice.clone(), root.clone());
+                probed(
+                    format!("ch-ask-choice-{ix}-{n}"),
+                    Button::new(SharedString::from(format!("ch-ask-choice-{ix}-{n}")), choice.clone())
+                        .variant(if n == 0 { ButtonVariant::Default } else { ButtonVariant::Outline })
+                        .size(ButtonSize::Sm)
+                        .rounded_full()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.post_text(key.clone(), text.clone(), Some(root.clone()), false, None, cx);
+                        })),
+                )
+                .into_any_element()
+            })
+            .collect();
+        buttons.push(
+            probed(
+                format!("ch-ask-reply-{ix}"),
+                Button::new(SharedString::from(format!("ch-ask-reply-{ix}")), "Reply…")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if this.ch.thread.as_ref() != Some(&root) {
+                            this.ch.also = false;
+                        }
+                        this.ch.thread = Some(root.clone());
+                        this.direct.side = None;
+                        let handle = this.ch.reply.focus_handle(cx);
+                        window.focus(&handle, cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element(),
+        );
+        let mut waits = "Also in Needs you".to_string();
+        if let Some(task) = task {
+            waits.push_str(&format!(" · {task} is waiting on this"));
+        }
+        Some(probed(
+            format!("ch-ask-box-{ix}"),
+            div()
+                .mt_2()
+                .max_w(px(560.0))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(brand::fox_orange().opacity(0.4))
+                .bg(brand::fox_orange().opacity(0.06))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{who} asks you")))
+                .child(div().flex().flex_wrap().gap_2().children(buttons))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(waits))
+                .into_any_element(),
+        ))
     }
 
     /// What the open channel's posts are noted under, for which of them just came.

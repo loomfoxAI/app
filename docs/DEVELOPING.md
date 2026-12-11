@@ -176,6 +176,16 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
   - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
   - `invite(company, channel, bot)` adds a hired bot to `members` once.
+  - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
+    --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
+    whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps
+    its `run` (dispatch number). `asked_mail(waiting, channel, post)` finds the message a post
+    calling you left in your mailbox. Under such a post, while that message waits and you
+    haven't written in its thread since, the channel shows "Fern asks you", a button per
+    choice, Reply… (opens the thread's box) and "Also in Needs you · ALX-11 is waiting on this"
+    (a task the post or its thread names). A choice posts as your reply in the thread; any
+    reply of yours in the thread also answers each such message there (`orchestrate::reply`,
+    then delivered to the live run), which takes it out of Needs you.
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
     shows a card for each one the company has. While an agent's session runs on the task, the
     card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
