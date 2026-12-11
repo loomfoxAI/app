@@ -1038,7 +1038,8 @@ address and title).
     month, as on its page.
   - Spend (board 40) shows one month from `usage::month_report`: a month picker (the months with
     a usage file), Export CSV (asks where, then writes `month_csv`), Budgets (the company budget
-    dialog), Home's pause banners, the tiles, the daily chart with the even-pace line (the
+    dialog), Home's pause banners (Keep paused hides a bot's banner across restarts by writing
+    `kept_paused = true` to its `fox.toml`; Raise and resume and Resume remove it), the tiles, the daily chart with the even-pace line (the
     company budget, else the bots' budgets added up, over the month's days), a row per bot with
     its budget bar, runs and state (a removed bot's spend keeps a row, marked removed), and By
     project, By model and Most expensive runs. A past
@@ -1117,7 +1118,8 @@ address and title).
     `done` events; the share approved first time isn't recorded.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
-    runs. A workflow's step strip isn't shown.
+    runs. A workflow's step strip isn't shown. Clicking a run opens its task's page, or its
+    project's page for a session on no task (rows are `worker-run-row-N`).
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
     the tool and task lines to a file you pick.
@@ -1252,7 +1254,9 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   how many sub-tasks are done, with Stop. The Waiting on you banner says what the bot needs:
   the task's blocked reason when it is blocked on you, else the session's last detail. The
   Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
-  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about),
+  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about;
+  Approver and Limit come from the bot's `[approvals] ask_before` and `[budget] per_task_usd`
+  and are left out when it has none; Limit is shown, not enforced),
   Plan (the description's `- [ ]` / `- [x]` checklist, `task::checklist`), Files (what its
   branch changed) and Tasks (parent, sub-tasks, what it waits for, what it blocks).
 - **Task Browser tab.** Shows the assigned bot's Browser tab (the same native page, over the
