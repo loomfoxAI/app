@@ -274,6 +274,21 @@ pub(in crate::shell) fn strip_run(company: &CompanyView) -> Option<(&Workflow, O
     }
 }
 
+/// The live session of `run`'s step `ix`, done by bot `fox`: that bot's own session on the run's
+/// project, started for this step (the most pressing, if several). It says how the step goes,
+/// and is what Stop ends.
+pub(in crate::shell) fn step_session<'a>(company: &'a CompanyView, run: &Run, ix: usize, fox: Option<&str>) -> Option<&'a RunView> {
+    let taken = run.steps.iter().rev().find(|taken| taken.step == ix)?;
+    let since = loomfox_core::time::parse_rfc3339(&taken.started)?;
+    let fox = fox.or(taken.worker.as_deref())?;
+    company
+        .home
+        .runs
+        .iter()
+        .filter(|live| live.fox.as_deref() == Some(fox) && Some(&live.project) == run.project.as_ref() && live.started >= since)
+        .min_by_key(|live| urgency(live))
+}
+
 /// One step of the strip: what it is, who does it, and how far the run got with it.
 #[derive(Debug, PartialEq)]
 pub(in crate::shell) struct StepCell {
@@ -316,16 +331,8 @@ pub(in crate::shell) fn step_cells(workflow: &Workflow, run: Option<&Run>, compa
                     Some(ended) => (Glyph::Done, hm(ended).map(|hm| format!("Done {hm}")).unwrap_or_else(|| "Done".into())),
                     None if ix == run.step => match run.status {
                         Status::Running => {
-                            // The worker's own session on the run's project, started for this step, says how it goes.
                             let since = taken.and_then(|taken| loomfox_core::time::parse_rfc3339(&taken.started));
-                            let live = fox.as_ref().zip(since).and_then(|(id, since)| {
-                                company
-                                    .home
-                                    .runs
-                                    .iter()
-                                    .filter(|live| live.fox.as_deref() == Some(id.as_str()) && Some(&live.project) == run.project.as_ref() && live.started >= since)
-                                    .min_by_key(|live| urgency(live))
-                            });
+                            let live = step_session(company, run, ix, fox.as_deref());
                             match live.map(|live| (Glyph::of(&live.state), live)) {
                                 Some((glyph @ (Glyph::NeedsYou | Glyph::Stopped | Glyph::Failed | Glyph::Interrupted), live)) => {
                                     (glyph, format!("{} {}", glyph.word(), loomfox_core::time::ago(state_since(&live.state).unwrap_or(live.last), now)))

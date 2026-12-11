@@ -8,9 +8,11 @@
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
 use loomfox_core::fox::GOD;
 use loomfox_core::workflow::Who;
+use loomfox_core::workflow_run::StepState;
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
+use crate::shell::organisms::workflow_status as status;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::org_chart::{GAP_X, Item, NODE_H, NODE_W, grid, hex, layout, line_color, node_bg, org_badge, waiting_color};
 use crate::shell::pages::workflows::who_label;
@@ -232,6 +234,24 @@ impl Shell {
             )
         };
         let titles = |steps: &[usize]| steps.iter().map(|ix| draft.steps[*ix].title.to_lowercase()).collect::<Vec<_>>().join(", ");
+        // A saved workflow being read: its latest run's state on each card (done, working, next).
+        let reading = !draft.id.is_empty() && !self.wf.editing;
+        let now = loomfox_core::time::now_secs();
+        let run = company.workflow_runs.get(&draft.id).and_then(|runs| runs.first()).filter(|_| reading);
+        let states = run.map(|run| loomfox_core::workflow_run::step_states(run, draft.steps.len()));
+        let run_badges = |steps: &[usize], states: &[loomfox_core::workflow_run::StepState], mono: SharedString| {
+            div().absolute().left(k(-8.0)).top(k(-10.0)).flex().gap(k(4.0)).children(
+                steps.iter().map(|ix| status::step_dot(ix + 1, states[*ix], theme, mono.clone())),
+            )
+        };
+        // The card's line and its colour for steps `steps`: the step that speaks for them.
+        let run_line = |steps: &[usize]| -> Option<(String, gpui::Hsla, bool)> {
+            let (run, states) = run.zip(states.as_ref())?;
+            let ix = status::chart_step(states, steps)?;
+            let state = states[ix];
+            let on = matches!(state, StepState::Working | StepState::WaitingYou | StepState::Paused | StepState::Failed | StepState::Stopped);
+            Some((status::run_step_text(states, ix, run, draft, company, now), status::step_color(state, theme), on))
+        };
 
         let segments = tree.segments.iter().map(|segment| {
             div().absolute().left(k(segment.x)).top(k(segment.y)).w(k(segment.w)).h(k(segment.h)).bg(line_color())
@@ -277,6 +297,7 @@ impl Shell {
         // You: the approval steps.
         let you_steps = numbers(&|who| *who == Who::You);
         let you_selected = selected_who.as_ref() == Some(&Who::You);
+        let you_run = run_line(&you_steps);
         let you = div()
             .id("wf-you")
             .relative()
@@ -299,11 +320,17 @@ impl Shell {
                     .flex_col()
                     .min_w_0()
                     .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.user_label()))
-                    .child(div().font_family(mono.clone()).text_size(k(11.0)).text_color(theme.muted_foreground).truncate().child(
-                        if you_steps.is_empty() { "you · approves".to_string() } else { format!("you · {}", titles(&you_steps)) },
-                    )),
+                    .child(match &you_run {
+                        Some((line, color, _)) => div().font_family(mono.clone()).text_size(k(11.0)).text_color(*color).truncate().child(format!("you · {line}")),
+                        None => div().font_family(mono.clone()).text_size(k(11.0)).text_color(theme.muted_foreground).truncate().child(
+                            if you_steps.is_empty() { "you · approves".to_string() } else { format!("you · {}", titles(&you_steps)) },
+                        ),
+                    }),
             )
-            .when(!you_steps.is_empty(), |this| this.child(badges(&you_steps, mono.clone())))
+            .when(!you_steps.is_empty(), |this| match &states {
+                Some(states) => this.child(run_badges(&you_steps, states, mono.clone())),
+                None => this.child(badges(&you_steps, mono.clone())),
+            })
             .on_click(cx.listener(|this, _, window, cx| this.wf_pick(Who::You, window, cx)));
 
         let mut nodes: Vec<AnyElement> = Vec::new();
@@ -312,7 +339,10 @@ impl Shell {
             let steps = numbers(&|who| who.workers().contains(&fox.id.as_str()));
             let taking = !steps.is_empty();
             let selected = selected_who.as_ref().is_some_and(|who| who.workers().contains(&fox.id.as_str()));
-            let line = if taking {
+            let ran = if taking { run_line(&steps) } else { None };
+            let line = if let Some((line, _, _)) = &ran {
+                line.clone()
+            } else if taking {
                 titles(&steps)
             } else {
                 match fox.role.as_deref().filter(|role| !role.is_empty()) {
@@ -332,7 +362,12 @@ impl Shell {
                 .px(k(14.0))
                 .rounded(k(10.0))
                 .border_1()
-                .border_color(if selected { brand::fox_orange() } else if taking { line_color() } else { hex(0x242426) })
+                .border_color(match &ran {
+                    Some((_, color, true)) => *color,
+                    _ if selected => brand::fox_orange(),
+                    _ if taking => line_color(),
+                    _ => hex(0x242426),
+                })
                 .when(!taking, |this| this.border_dashed().opacity(0.5))
                 .bg(node_bg())
                 .cursor_pointer()
@@ -348,12 +383,19 @@ impl Shell {
                             div()
                                 .font_family(mono.clone())
                                 .text_size(k(11.0))
-                                .text_color(if taking { brand::apricot() } else { theme.muted_foreground })
+                                .text_color(match &ran {
+                                    Some((_, color, _)) => *color,
+                                    None if taking => brand::apricot(),
+                                    None => theme.muted_foreground,
+                                })
                                 .line_clamp(2)
                                 .child(line),
                         ),
                 )
-                .when(taking, |this| this.child(badges(&steps, mono.clone())))
+                .when(taking, |this| match &states {
+                    Some(states) => this.child(run_badges(&steps, states, mono.clone())),
+                    None => this.child(badges(&steps, mono.clone())),
+                })
                 .on_click(cx.listener(move |this, _, window, cx| this.wf_pick(Who::Worker { id: id.clone() }, window, cx)));
             nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed(format!("wf-node-{}", fox.id), node)).into_any_element());
         }

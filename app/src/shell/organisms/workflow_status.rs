@@ -6,7 +6,7 @@
 
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Status as Decision};
-use loomfox_core::workflow::{Who, Workflow};
+use loomfox_core::workflow::{Step, Who, Workflow};
 use loomfox_core::workflow_run::{self, Run, Status, StepRun, StepState};
 
 use crate::data::CompanyView;
@@ -22,6 +22,9 @@ use crate::tokens::icons::{CHECK, CIRCLE_HELP, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::switch::Switch;
+
+/// The width of the steps column: room for a folded run's four pips.
+const STEPS_W: f32 = 200.0;
 
 /// The Workflows list's filter chips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,7 +109,7 @@ pub(in crate::shell) fn step_glyph(state: StepState) -> Glyph {
 }
 
 /// A step's colour: its shape's, muted when quiet.
-fn step_color(state: StepState, theme: &Theme) -> Hsla {
+pub(in crate::shell) fn step_color(state: StepState, theme: &Theme) -> Hsla {
     let glyph = step_glyph(state);
     if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) }
 }
@@ -155,6 +158,43 @@ pub(in crate::shell) fn step_text(state: StepState, took: Option<&StepRun>, who:
     }
 }
 
+/// Whether step `ix` is next: queued, right after the step a still-going run is on.
+pub(in crate::shell) fn is_next(states: &[StepState], ix: usize) -> bool {
+    ix > 0 && states.get(ix) == Some(&StepState::Queued) && matches!(states[ix - 1], StepState::Working | StepState::WaitingYou | StepState::Paused)
+}
+
+/// A step's line in a run, as [`step_text`] says it, except that the next step (one for a bot)
+/// says whom it waits for: "Queued · waits for Fern".
+pub(in crate::shell) fn run_step_text(states: &[StepState], ix: usize, run: &Run, workflow: &Workflow, company: &CompanyView, now: u64) -> String {
+    let step = &workflow.steps[ix];
+    match ix.checked_sub(1).and_then(|prev| workflow.steps.get(prev)).filter(|_| step.who != Who::You && is_next(states, ix)) {
+        Some(prev) => format!("Queued · waits for {}", who_name(prev, took(run, ix - 1), company)),
+        None => step_text(states[ix], took(run, ix), &step.who, now),
+    }
+}
+
+/// Who does a step, by name: "you", the bot who took it, else its bot or choice.
+fn who_name(step: &Step, taken: Option<&StepRun>, company: &CompanyView) -> String {
+    match (&step.who, taken.and_then(|step| step.worker.as_deref())) {
+        (Who::You, _) => "you".to_string(),
+        (_, Some(worker)) => company.profile(worker).map(|fox| fox.name.clone()).unwrap_or_else(|| worker.to_string()),
+        (who, None) => who_label(who, company),
+    }
+}
+
+/// What a bot's (or your) card on a saved workflow's chart says about its steps `ixs` in the
+/// latest run: the one under way, else the next, else the last it did, else its first; with
+/// that step's state and line.
+pub(in crate::shell) fn chart_step(states: &[StepState], ixs: &[usize]) -> Option<usize> {
+    let on = |ix: &&usize| matches!(states.get(**ix), Some(StepState::Working | StepState::WaitingYou | StepState::Paused | StepState::Failed | StepState::Stopped));
+    ixs.iter()
+        .find(on)
+        .or_else(|| ixs.iter().find(|ix| is_next(states, **ix)))
+        .or_else(|| ixs.iter().rev().find(|ix| states.get(**ix) == Some(&StepState::Done)))
+        .or(ixs.first())
+        .copied()
+}
+
 /// The last time run `run` took step `ix` (a step sent back is taken again).
 fn took(run: &Run, ix: usize) -> Option<&StepRun> {
     run.steps.iter().rev().find(|step| step.step == ix)
@@ -171,7 +211,7 @@ fn step_cost(step: Option<&StepRun>, company: &CompanyView) -> Option<f64> {
 }
 
 /// A run step's marker: a check when done, the step's number while on it or before.
-fn step_dot(n: usize, state: StepState, theme: &Theme, mono: SharedString) -> Div {
+pub(in crate::shell) fn step_dot(n: usize, state: StepState, theme: &Theme, mono: SharedString) -> Div {
     let base = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center().text_size(px(10.0)).font_family(mono);
     // The task-state token's colour: amber working, orange needs you or stopped, red failed,
     // warm white done, grey paused and queued.
@@ -208,29 +248,96 @@ fn step_face(who: &Who, took: Option<&StepRun>, company: &CompanyView, theme: &T
     }
 }
 
-/// "Steps · this run": each step's face and state (a run's, else all queued), at most four then "+N".
+/// From this many steps a run's pips fold: its done steps in one, the step it is on, the next,
+/// and "+N" for the rest.
+const FOLD_FROM: usize = 5;
+
+/// One pip of "Steps · this run".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum Pip {
+    /// This many done steps, as one check.
+    Done(usize),
+    /// Step `ix`, its face and state.
+    Step(usize),
+    /// This many steps after the ones shown.
+    More(usize),
+}
+
+/// The pips for a run's step `states`: every step while there are fewer than [`FOLD_FROM`],
+/// else the done ones folded, the one it is on (the first not done), the next and "+N".
+pub(in crate::shell) fn pips(states: &[StepState]) -> Vec<Pip> {
+    let len = states.len();
+    if len < FOLD_FROM {
+        return (0..len).map(Pip::Step).collect();
+    }
+    let Some(on) = states.iter().position(|state| *state != StepState::Done) else {
+        return vec![Pip::Done(len)];
+    };
+    let mut out = Vec::new();
+    if on > 0 {
+        out.push(Pip::Done(on));
+    }
+    out.push(Pip::Step(on));
+    if on + 1 < len {
+        out.push(Pip::Step(on + 1));
+    }
+    if on + 2 < len {
+        out.push(Pip::More(len - on - 2));
+    }
+    out
+}
+
+/// A pip's frame: a pill.
+fn pip(theme: &Theme) -> Div {
+    div().flex().flex_none().items_center().gap_1().pl(px(3.0)).pr(px(6.0)).py(px(2.0)).rounded_full().border_1().border_color(theme.border).bg(brand::panel_raised())
+}
+
+/// "Steps · this run": each step's face and state (a run's, else all queued) with › between;
+/// from five steps the done ones fold into one check, then the step it is on, the next and
+/// "+N", over a bar of how far it got.
 fn step_dots(workflow: &Workflow, run: Option<&Run>, company: &CompanyView, theme: &Theme, mono: SharedString) -> Div {
     let states = match run {
         Some(run) => workflow_run::step_states(run, workflow.steps.len()),
         None => vec![StepState::Queued; workflow.steps.len()],
     };
-    let shown = states.len().min(4);
-    let mut row = div().flex().items_center().gap_2();
-    for (ix, state) in states.iter().take(shown).enumerate() {
-        let taken = run.and_then(|run| took(run, ix));
-        row = row.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_0p5()
-                .child(step_face(&workflow.steps[ix].who, taken, company, theme, 16.0))
-                .child(state_glyph(*state, theme)),
-        );
+    let plan = pips(&states);
+    let folded = states.len() >= FOLD_FROM;
+    let mut row = div().flex().items_center().gap_1();
+    for (at, item) in plan.iter().enumerate() {
+        if at > 0 {
+            row = row.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("›"));
+        }
+        row = row.child(match *item {
+            Pip::Step(ix) => {
+                let taken = run.and_then(|run| took(run, ix));
+                pip(theme).child(step_face(&workflow.steps[ix].who, taken, company, theme, 16.0)).child(state_glyph(states[ix], theme))
+            },
+            Pip::Done(n) => pip(theme)
+                .px(px(6.0))
+                .child(state_glyph(StepState::Done, theme))
+                .child(div().text_xs().font_family(mono.clone()).child(n.to_string())),
+            Pip::More(n) => pip(theme).px(px(6.0)).text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("+{n}")),
+        });
     }
-    if states.len() > shown {
-        row = row.child(div().text_xs().font_family(mono).text_color(theme.muted_foreground).child(format!("+{}", states.len() - shown)));
+    if !folded {
+        return row;
     }
-    row
+    // How far it got: the done steps, then the one it is on in its state's colour.
+    let total = states.len() as f32;
+    let done = states.iter().filter(|state| **state == StepState::Done).count();
+    let on = states.iter().find(|state| **state != StepState::Done).copied();
+    let bar = div()
+        .relative()
+        .h(px(3.0))
+        .w_full()
+        .rounded_full()
+        .bg(theme.border)
+        .overflow_hidden()
+        .child(div().absolute().left_0().top_0().h_full().w(gpui::relative(done as f32 / total)).bg(step_glyph(StepState::Done).tint().opacity(0.55)))
+        .children(on.filter(|state| run.is_some() && *state != StepState::Queued).map(|state| {
+            div().absolute().top_0().h_full().left(gpui::relative(done as f32 / total)).w(gpui::relative(1.0 / total)).bg(step_glyph(state).tint())
+        }));
+    div().flex().flex_col().gap_1().child(row).child(bar)
 }
 
 fn chip(id: String, label: String, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
@@ -436,7 +543,7 @@ impl Shell {
             .py_2()
             .child(head("Workflow", None))
             .child(head("Runs when", Some(150.0)))
-            .child(head("Steps · this run", Some(150.0)))
+            .child(head("Steps · this run", Some(STEPS_W)))
             .child(head("Last run", Some(200.0)))
             .child(head("Next", Some(110.0)))
             .child(head("On", Some(44.0)));
@@ -500,7 +607,7 @@ impl Shell {
                             .children(missed),
                     )
                     .child(div().w(px(150.0)).flex_none().text_sm().text_color(theme.muted_foreground).child(item.when.runs_when()))
-                    .child(div().w(px(150.0)).flex_none().child(step_dots(item, run, company, theme, mono.clone())))
+                    .child(div().w(px(STEPS_W)).flex_none().child(step_dots(item, run, company, theme, mono.clone())))
                     .child(probed(
                         format!("wf-last-{ix}"),
                         div()
@@ -542,7 +649,7 @@ impl Shell {
             .px_4()
             .py_2()
             .child(head("Workflow", None))
-            .child(head("Steps", Some(150.0)))
+            .child(head("Steps", Some(STEPS_W)))
             .child(head("Status", Some(96.0)))
             .child(head("Progress", Some(110.0)));
         let mut rows: Vec<AnyElement> = vec![header.into_any_element()];
@@ -592,7 +699,7 @@ impl Shell {
                             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(item.name.clone()))
                             .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(line)),
                     )
-                    .child(div().w(px(150.0)).flex_none().child(step_dots(item, run, company, theme, mono.clone())))
+                    .child(div().w(px(STEPS_W)).flex_none().child(step_dots(item, run, company, theme, mono.clone())))
                     .child(div().w(px(96.0)).flex_none().flex().child(status))
                     .child(div().w(px(110.0)).flex_none().text_sm().text_color(theme.muted_foreground).truncate().child(progress))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -697,15 +804,12 @@ impl Shell {
     ) -> AnyElement {
         let now = loomfox_core::time::now_secs();
         let states = workflow_run::step_states(run, workflow.steps.len());
-        let rows = workflow.steps.iter().zip(states).enumerate().map(|(ix, (step, state))| {
+        let rows = workflow.steps.iter().zip(states.iter().copied()).enumerate().map(|(ix, (step, state))| {
             let taken = took(run, ix);
-            let who = match (&step.who, taken.and_then(|step| step.worker.as_deref())) {
-                (Who::You, _) => "you".to_string(),
-                (_, Some(worker)) => company.profile(worker).map(|fox| fox.name.clone()).unwrap_or_else(|| worker.to_string()),
-                (who, None) => who_label(who, company),
-            };
+            let who = who_name(step, taken, company);
             let cost = step_cost(taken, company).filter(|cost| *cost > 0.0).map(usd);
-            let mut meta = format!("{who} · {}", step_text(state, taken, &step.who, now));
+            let stop = (state == StepState::Working).then(|| self.wf_stop_button(company, run, ix, cx)).flatten();
+            let mut meta = format!("{who} · {}", run_step_text(&states, ix, run, workflow, company, now));
             if let Some(cost) = &cost {
                 meta.push_str(&format!(" · {cost}"));
             }
@@ -774,10 +878,27 @@ impl Shell {
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(step.title.clone()))
                             .child(div().text_xs().text_color(color).child(meta))
                             .children(ask),
-                    ),
+                    )
+                    .children(stop),
             )
         });
         div().flex().flex_col().children(rows).into_any_element()
+    }
+
+    /// Stop on a working step: ends its bot's live session (as Stop does on a task page), once you
+    /// confirm. None when the step has no session still running.
+    fn wf_stop_button(&self, company: &CompanyView, run: &Run, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let live = crate::shell::organisms::org_side::step_session(company, run, ix, None).filter(|live| live.reachable)?.clone();
+        Some(probed(
+            format!("wf-stop-{ix}"),
+            Button::new(SharedString::from(format!("wf-stop-{ix}")), "Stop").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.co.stop = Some(live.clone());
+                    cx.notify();
+                },
+            )),
+        ))
     }
 
     /// Start from a template: a card each, opening New workflow with Describe it filled in.
@@ -1000,8 +1121,13 @@ impl Shell {
             None => vec![StepState::Queued; draft.steps.len()],
         };
         let now = loomfox_core::time::now_secs();
-        let rows = draft.steps.iter().zip(states).enumerate().map(|(ix, (step, state))| {
+        let rows = draft.steps.iter().zip(states.iter().copied()).enumerate().map(|(ix, (step, state))| {
             let taken = run.and_then(|run| took(run, ix));
+            let line = match run {
+                Some(run) => run_step_text(&states, ix, run, draft, company, now),
+                None => step_text(state, taken, &step.who, now),
+            };
+            let stop = run.filter(|_| state == StepState::Working).and_then(|run| self.wf_stop_button(company, run, ix, cx));
             let who = match &step.who {
                 Who::You => format!("{} · you", self.user_label()),
                 Who::Worker { id } => match company.profile(id) {
@@ -1059,7 +1185,8 @@ impl Shell {
                                             .items_center()
                                             .gap_1()
                                             .child(state_glyph(state, theme))
-                                            .child(div().min_w_0().text_sm().text_color(color).truncate().child(step_text(state, taken, &step.who, now))),
+                                            .child(div().min_w_0().text_sm().text_color(color).truncate().child(line))
+                                            .children(stop),
                                     ),
                             )
                             .child(
@@ -1120,6 +1247,34 @@ mod tests {
         assert!(!WfFilter::Failed.matches(&on, None));
         assert!(WfFilter::Paused.matches(&off, None));
         assert!(!WfFilter::Paused.matches(&on, None));
+    }
+
+    #[test]
+    fn the_next_step_is_the_queued_one_after_a_step_under_way() {
+        use StepState::{Done, Failed, Queued, WaitingYou, Working};
+        assert!(is_next(&[Done, Working, Queued, Queued], 2));
+        assert!(!is_next(&[Done, Working, Queued, Queued], 3));
+        assert!(is_next(&[WaitingYou, Queued], 1));
+        assert!(!is_next(&[Failed, Queued], 1), "a failed run goes no further");
+        assert!(!is_next(&[Queued, Queued], 0));
+        // A card shows its step under way, else its next, else the last it did.
+        assert_eq!(chart_step(&[Done, Working, Queued, Done], &[0, 3]), Some(3));
+        assert_eq!(chart_step(&[Done, Working, Queued, Queued], &[0, 2]), Some(2));
+        assert_eq!(chart_step(&[Done, Working, Queued, Queued], &[0, 1]), Some(1));
+        assert_eq!(chart_step(&[Queued, Queued], &[1]), Some(1));
+        assert_eq!(chart_step(&[Queued], &[]), None);
+    }
+
+    #[test]
+    fn long_runs_fold_their_done_steps_and_show_the_next() {
+        use StepState::{Done, Failed, Queued, Working};
+        assert_eq!(pips(&[Done, Working, Queued]), vec![Pip::Step(0), Pip::Step(1), Pip::Step(2)]);
+        assert_eq!(pips(&[Done, Working, Queued, Queued, Queued]), vec![Pip::Done(1), Pip::Step(1), Pip::Step(2), Pip::More(2)]);
+        assert_eq!(pips(&[Queued; 5]), vec![Pip::Step(0), Pip::Step(1), Pip::More(3)]);
+        assert_eq!(pips(&[Done; 6]), vec![Pip::Done(6)]);
+        assert_eq!(pips(&[Done, Done, Done, Failed, Queued]), vec![Pip::Done(3), Pip::Step(3), Pip::Step(4)]);
+        assert_eq!(pips(&[Done, Done, Done, Done, Working]), vec![Pip::Done(4), Pip::Step(4)]);
+        assert!(pips(&[]).is_empty());
     }
 
     #[test]
