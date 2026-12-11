@@ -13,6 +13,9 @@ static HEADLINE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 /// The brandbook's code font, used when it is installed.
 const PREFERRED_MONO: &str = "IBM Plex Mono";
 const BUNDLED_MONO: &str = "JetBrains Mono";
+/// What code text uses, found once at start: listing the system's fonts takes milliseconds, and
+/// pages ask for the code font many times a frame.
+static MONO: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 
 pub fn load(cx: &App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
@@ -28,6 +31,7 @@ pub fn load(cx: &App) {
     }
     let installed = cx.text_system().all_font_names();
     let _ = HEADLINE.set(if installed.iter().any(|name| name == SERIF) { SERIF } else { SANS });
+    let _ = MONO.set(if installed.iter().any(|name| name == PREFERRED_MONO) { PREFERRED_MONO } else { BUNDLED_MONO });
 }
 
 /// The headline family: Georgia, else Inter (its italic set by `.italic()` either way).
@@ -37,10 +41,9 @@ pub fn headline() -> &'static str {
 
 /// IBM Plex Mono if the system has it, else the bundled JetBrains Mono.
 pub fn mono(cx: &App) -> SharedString {
-    let installed = cx.text_system().all_font_names();
-    if installed.iter().any(|name| name == PREFERRED_MONO) {
-        PREFERRED_MONO.into()
-    } else {
-        BUNDLED_MONO.into()
-    }
+    let found = MONO.get_or_init(|| {
+        let installed = cx.text_system().all_font_names();
+        if installed.iter().any(|name| name == PREFERRED_MONO) { PREFERRED_MONO } else { BUNDLED_MONO }
+    });
+    SharedString::new_static(found)
 }

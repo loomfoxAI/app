@@ -311,11 +311,11 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
                 .child({
                     match glyph {
-                        Some(glyph) => wide(
+                        Some(glyph) => probed(
                             format!("card-mark-{project}-{k}-{}", glyph.name()),
                             crate::shell::glyph_mark(glyph, 14.0, format!("card-{project}-{k}"), theme, cx),
                         ),
-                        None => wide(
+                        None => probed(
                             format!("card-mark-{project}-{k}-dot"),
                             div()
                                 .flex_none()
