@@ -160,13 +160,16 @@ impl Shell {
                     .child(toggle("wf-view-chart", "Org chart", !self.wf.list_view, false, cx))
                     .child(toggle("wf-view-list", "Step list", self.wf.list_view, true, cx)),
             )
-            .child(div().flex_1().min_w_0().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).truncate().child(if reading {
-                self.wf_run_label(company)
-            } else if self.wf.list_view {
-                "Draft · drag a step to reorder".to_string()
-            } else {
-                "Draft · click a bot, or drag one onto a step".to_string()
-            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .font_family(mono.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .when(reading, |this| this.child(self.wf_run_label(company))),
+            )
             .when(!self.wf.list_view, |this| this.child(div().flex_none().child(whole)))
             .when(!self.wf.list_view && !reading, |this| {
                 // Back to the whole org chart, fitted and centred on the steps.
@@ -201,6 +204,18 @@ impl Shell {
             .bg(hex(0x0b0b0c))
             .overflow_hidden()
             .child(bar)
+            // While drafting, how to use the chart or the list, on its own line: the bar is full.
+            .when(!reading, |this| {
+                this.child(
+                    div()
+                        .px_4()
+                        .pb(px(10.0))
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .line_clamp(2)
+                        .child(if self.wf.list_view { "Drag a step to reorder" } else { "Click a bot to add a step, or drag one onto a step" }),
+                )
+            })
             .child(body)
             .into_any_element()
     }
@@ -509,25 +524,29 @@ impl Shell {
             })));
         let add_at = (tree.you.0, tree.height + 16.0);
 
+        // One line high: an item that doesn't fit wraps out of sight whole, rather than being cut.
         let legend = div()
-            .absolute()
-            .left(px(20.0))
-            .bottom(px(18.0))
+            .min_w_0()
+            .h(px(32.0))
+            .overflow_hidden()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_4()
+            .gap_x_4()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(div().flex().items_center().gap_2().child(div().w(px(18.0)).h(px(1.0)).bg(line_color())).child("reports to"))
+            .child(div().flex_none().h(px(32.0)).flex().items_center().gap_2().child(div().w(px(18.0)).h(px(1.0)).bg(line_color())).child("reports to"))
             .child(
                 div()
+                    .flex_none()
+                    .h(px(32.0))
                     .flex()
                     .items_center()
                     .gap_2()
                     .child(div().w(px(22.0)).h(px(0.0)).border_t_2().border_dashed().border_color(brand::fox_orange()))
                     .child("will hand off"),
             )
-            .child(div().flex().items_center().gap_2().child(step_number(3, false, 16.0, mono.clone())).child("step number"));
+            .child(div().flex_none().h(px(32.0)).flex().items_center().gap_2().child(step_number(3, false, 16.0, mono.clone())).child("step number"));
 
         let zoom = self.wf_zoom(width, height, theme, cx);
         let canvas = div().id("wf-canvas").size_full().overflow_scroll().track_scroll(&self.wf.canvas_scroll).child(
@@ -554,7 +573,20 @@ impl Shell {
         let (centre, scroll) = (self.wf.centre.clone(), self.wf.canvas_scroll.clone());
         let focus_w = (focus.2 - focus.0) + 2.0 * GAP_X;
         let focus_h = (focus.3 - focus.1) + 2.0 * GAP_X;
-        div()
+        // The legend and the zoom controls sit in a strip under the chart, never over a card.
+        let footer = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px(px(20.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(line_color())
+            .child(legend)
+            .child(zoom);
+        let chart = div()
             .flex_1()
             .min_h_0()
             .relative()
@@ -588,10 +620,8 @@ impl Shell {
                     }
                 }
             })
-            .child(canvas)
-            .child(legend)
-            .child(zoom)
-            .into_any_element()
+            .child(canvas);
+        div().flex_1().min_h_0().flex().flex_col().child(chart).child(footer).into_any_element()
     }
 
     /// − 100% + Fit, as on the org chart.
@@ -618,9 +648,7 @@ impl Shell {
             cx.notify();
         };
         div()
-            .absolute()
-            .right(px(20.0))
-            .bottom(px(16.0))
+            .flex_none()
             .flex()
             .items_center()
             .rounded(px(10.0))

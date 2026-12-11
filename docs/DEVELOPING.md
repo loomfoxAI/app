@@ -1217,12 +1217,23 @@ address and title).
     Full log → opens Activity (`Page::Activity`, Home stays lit in the sidebar): every event in
     the company's `activity.jsonl`, newest first, read off the UI thread on opening and on each
     refresh, in Home's row style. Left out: Reconnect (Loomfox can't tell that a connector's
-    sign-in ran out) and the connectors count in Waiting on you. A hire waiting for
-    you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
-    design shows one Review button. Tasks' "All tasks →" shows only when the company has one
+    sign-in ran out) and the connectors count in Waiting on you. Needs you lists an approval as
+    the board does: its kind's chip (Approve, Hire, Budget; a decision has none), what it is
+    (a hire: its approval's words without "Hire", "A Translator bot"), who asks, by when, and
+    Review to its page (the first row's stands out); browser steps and questions keep their own
+    buttons. A bot paused at its budget asks through its banner, so Home's Needs you leaves its
+    Raise budget out (the sidebar's count and the inbox still have it). Tasks lists working
+    first, then in review, then what waits on you, then queued; a run with no word for a while
+    goes after the ones still reporting. Waiting on you counts approvals, questions and budgets.
+    The setup line shows only while the company has no tasks. Tasks' "All tasks →" shows only when the company has one
     project (it opens that project's page): there is no company-wide task list to send it to.
     When a hard budget stop pauses a bot, Recent activity gets "{bot} paused at its $N budget"
     (`budget_paused` in `activity.jsonl`, written once when the pause is written).
+  - Tasks of a folder project (`kind = "folder"`) are not company rows (`data::load` lists
+    tasks only for projects with a repo, since Code treats a task row as a branch), so a
+    company with only folder projects shows no tasks in Companies mode, and Home's Give
+    someone a task falls back to a folder project when there is no code one. Known gap.
+  - The sidebar's subtitle counts hired bots only (a hire waiting for approval is not one yet).
   - The sidebar's rows carry the board's icons (Needs you, Home, Bots, Org chart, Workflows,
     Skills, Connectors, Spend, Storefront); Find a company says "open" on the company you're in
     when it isn't the highlighted row. Group headings, column headers and field labels are
@@ -1242,14 +1253,26 @@ address and title).
     the other (added there first, then removed here); an empty note is removed. Only that note's
     lines change. Globe notes are read only here. There is no "saved from #channel" line or
     pending-note card: where a note came from isn't recorded.
-  - The bot page has no soul history and no line numbers in the soul editor. Joined is its
-    `hired` event, so bots made before the activity log have none. "This month" counts its
-    `done` events; the share approved first time isn't recorded.
+  - Profile shows `SOUL.md` as line-numbered monospace lines, headings in the brand colour;
+    clicking it opens the plain text field in the same lines (the numbers count hard lines, so a
+    soft-wrapped line shifts them while editing). There is no soul History button: earlier
+    versions aren't kept. Joined is its `hired` event, else the day its folder was made. "This
+    month" counts its `done` events; "approved first time" is the share of those tasks that went
+    to review once (a task sent back reaches review again).
   - Connectors' access is Read and write, Ask first or Read only (`[connector_access]` = `write`,
     `ask` or `read`). Like Read only, Ask first is a rule in the bot's instructions, not enforced
     by the server: it asks you with `loomfox send --to GOD` (Needs you) before changing anything
     through the connector; the server is told `LOOMFOX_ACCESS=write`.
-  - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+  - Connectors' Last used and Recent use come from the tool calls in the bot's runs' Claude
+    Code transcripts of the last two months (an MCP tool is `mcp__{connector id}__{tool}`), read
+    when the tab opens. Codex and Devin runs keep no transcript Loomfox reads, so their calls
+    don't show. There is no Full log page, and the board's account line under a connector's name
+    (`studio@kitsune`) isn't known: its URL or command shows instead.
+  - Tasks lists all the bot's tasks by default, live work first, then what waits on you, what
+    broke, what is queued, in review and done; the line under each says how long it has worked,
+    when it was interrupted, whose review it waits for, or when it was done and whether first
+    time. Runs and Tasks are bare tables (no title bar), as on the boards. Runs' top card is the
+    picked run (its facts, last words, task and workflow), not the board's workflow step strip; a chat run (no task) reads "Chat · project".
   - Skills & memories' Add skill opens the skills sheet straight on adding.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
     runs. A row click picks the run for the card above the table (the newest when none is
@@ -1415,7 +1438,17 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   only for Needs you (a question in a session that still runs), the live card only for Working
   or Monitoring, so a session that stopped without reporting, failed, was interrupted or has
   gone quiet shows its badge and an ordinary run card. The banner says what the bot needs:
-  the task's blocked reason when it is blocked on you, else the session's last detail. The
+  the task's blocked reason when it is blocked on you, else the session's last detail. A run
+  that stopped without reporting, was interrupted or failed gets its own banner instead
+  (`task_page::ended_words`): what happened (a stopped turn quotes its last words) and the
+  state's buttons, Reply (focuses the reply box while its program runs) and Mark done (the
+  report `loomfox done` writes, `mark_run_done`; the task goes to review). The header shows
+  "Working · 4m" beside the badge while the live card does. Chat also lists the activity
+  log's asked, stopped, interrupted and failed events with their state shape and word
+  (`task_page::state_event`), and run cards carry the shared outcome badge. The status menu
+  has To do, In progress, In review and Done (Done merges nothing; cleanup keeps a Done
+  worktree whose branch isn't in its base). Panel groups have no captions (their names are
+  code comments); the Tasks tab heads each list (Parent, Sub-tasks, Waiting on, Blocking). The
   Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
   progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about;
   Approver and Limit come from the bot's `[approvals] ask_before` and `[budget] per_task_usd`
