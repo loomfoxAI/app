@@ -9,7 +9,7 @@ use loomfox_core::globe_new::{self, Contents, HUES, NewGlobe};
 
 use crate::app_menu;
 use crate::shell::atoms::starburst::starburst;
-use crate::shell::pages::onboarding::{headline, mono_label, pill_button, probed};
+use crate::shell::pages::onboarding::{headline, pill_button, probed, small_label};
 use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::tokens::icons::{ARROW_LEFT, icon};
@@ -367,11 +367,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(mono_label("Name", &self.mono, theme))
+                    .child(small_label("Name", theme))
                     .child(probed("ng-name", new.name.clone())),
             )
             .child(
-                div().flex().flex_col().gap_2().child(mono_label("Its light", &self.mono, theme)).child(
+                div().flex().flex_col().gap_2().child(small_label("Its light", theme)).child(
                     div()
                         .flex()
                         .gap_1()

@@ -745,7 +745,10 @@ impl Shell {
             },
             FindRow::Page(page) => {
                 pane = pane
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(page.label.clone()));
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(page.label.clone()))
+                    .when(!page.meta.is_empty(), |this| {
+                        this.child(div().text_sm().text_color(theme.muted_foreground).child(page.meta.clone()))
+                    });
                 let open = row.clone();
                 actions.push(probed(
                     "co-search-open",

@@ -1074,7 +1074,7 @@ address and title).
   - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
     from your own sessions count only in the total; they have no row. Connectors shows no usage.
   - Connectors & finance: Loomfox can't tell whether a server's sign-in is done (the agent holds
-    it), so a row says which bots have it (Given / No bot), not "connected". Nothing charges a
+    it), so a row says which bots have it (given / no bot), not "connected". Nothing charges a
     buyer: the prices, packages and plan are what the company says, Market isn't open, and
     there is no count of buyers' copies running, so Hosting leaves Buyers out. Packages and the
     plan are edited in their files; the page edits only the two prices. Globe connectors are
@@ -1126,6 +1126,11 @@ address and title).
     (`summon::stop`); only a working step has Stop, so a run waiting on you is stopped by
     declining its approval. In a stopped or failed run, the steps after it read "Not reached",
     not "Queued · will land in Needs you".
+    From five steps a run's pips on the Workflows list fold (done steps in one check, the step
+    it is on, the next, "+N") over a bar of how far it got, and the step after a step under way
+    reads "Queued · waits for <bot>". On New workflow a bot dragged from the chart onto a step
+    (Steps card or Step list) does that step, or joins a one-of-several step's choices; dropped
+    on Add a step it gets a new step. Runs when has no event or monthly trigger (no back end).
   - Channels: the header's Tasks N and Files each open their own view at the right (only the
     tasks, or only the folders); the faces and ⋯ › Show details open everything. Files lists the
     channel's folder (and its project's) rather than files posted there; posts carry no
@@ -1134,7 +1139,19 @@ address and title).
     it there (its answer is kept in your notes, never posted to the channel), and an unknown
     `/name` is refused rather than posted. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
     is not added to the channel by itself. A bot's status in the picker is its worker state,
-    not what it is doing.
+    not what it is doing. A task card's "started 12m ago" is when the task last moved to in
+    progress (its `started` activity event), shown while it is in progress; "Working for 2m"
+    under it is its live session's age. Your @-mention of a bot whose run is going goes to
+    that run, and the box it came from says "Fern will answer at the end of the current step"
+    (nothing says more exactly when). The header says "3 bots invited · 3 sessions": the
+    members, and the runs that worked here. Not built (no data): reactions, attachments and
+    "joined" system lines; a question card for a session that stops on a permission prompt
+    (only questions asked into the channel get one).
+  - Notes: a note that @-mentions a bot says "replies land in Needs you": the bot answers by
+    mail to you, which Needs you and the inbox show; the bot's DM shows only the DM's own
+    turns.
+  - Project page: a task waiting on open dependencies says "Queued · waits on ALX-11" under its
+    title (its badge says "Waiting on ALX-11").
   - Direct: every note and every skill's answer in your notes has Pin and Make a task. Make a
     task makes a To do task for you (no bot) in the first listed project at once, titled by the
     note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
@@ -1144,6 +1161,9 @@ address and title).
     or any bot's, and beside a channel) offers your skills as in a channel: sending `/name …`
     saves it in your notes and runs it there, never to the bot, and an unknown `/name` is
     refused.
+    Each draft step's line shows who does it and its rule (a one-of-several step: how it picks,
+    with each choice's face); there is no per-step connector data, so connectors show only when
+    the rule names them.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
     or the commits behind). skills.sh results show the name, repository and installs; `npx
     skills find` gives no description or version. Used by doesn't say how often a bot used a
@@ -1167,7 +1187,8 @@ address and title).
     isn't kept. First project names the first project, its channels and the workflow that works
     in it; the design's per-project budget isn't shown (no such data). Approve team approves
     each proposed hire, then the statement, and stops at the first that fails.
-  - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
+  - Org chart: the header has New workflow, and the side panel's ⋯ has the same actions as a
+    bot's card. The strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
     task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
     the one that needs you most); Open profile opens its page, and the panel's ⋯ has the same items as a
@@ -1188,7 +1209,14 @@ address and title).
     refresh, in Home's row style. Left out: Reconnect (Loomfox can't tell that a connector's
     sign-in ran out) and the connectors count in Waiting on you. A hire waiting for
     you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
-    design shows one Review button.
+    design shows one Review button. Tasks' "All tasks →" shows only when the company has one
+    project (it opens that project's page): there is no company-wide task list to send it to.
+    When a hard budget stop pauses a bot, Recent activity gets "{bot} paused at its $N budget"
+    (`budget_paused` in `activity.jsonl`, written once when the pause is written).
+  - The sidebar's rows carry the board's icons (Needs you, Home, Bots, Org chart, Workflows,
+    Skills, Connectors, Spend, Storefront); Find a company says "open" on the company you're in
+    when it isn't the highlighted row. Group headings, column headers and field labels are
+    sentence case, never small capitals in the mono face, and there are no section captions.
   - Code's activity list still draws its own status pills; Companies mode uses the shared
     task-state badge everywhere.
   - Screenshot runs have no session host, so they never show Interrupted or After restart, and
@@ -1212,12 +1240,18 @@ address and title).
     by the server: it asks you with `loomfox send --to GOD` (Needs you) before changing anything
     through the connector; the server is told `LOOMFOX_ACCESS=write`.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+  - Skills & memories' Add skill opens the skills sheet straight on adding.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
-    runs. A workflow's step strip isn't shown. Clicking a run opens its task's page, or its
-    project's page for a session on no task (rows are `worker-run-row-N`).
+    runs. A row click picks the run for the card above the table (the newest when none is
+    picked): its outcome badge, task, run number, start, agent, took, cost, tokens, the
+    agent's last status line and, for a workflow step, what it handed on, with Open workflow and
+    Open task (Open project for a session on no task; rows are `worker-run-row-N`). The Workflow column ("Ship weekly video #4") shows when a listed run was a
+    workflow step (its dispatch is in a run's steps). A workflow's step strip isn't shown.
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
-    the tool and task lines to a file you pick.
+    the tool and task lines to a file you pick. The month picker lists the months with usage; a
+    past month shows every day and its average, with no "today". By task rows carry the task's
+    state shape when the task still exists.
   - Budget's "When it runs out" is Pause {name} and tell me, Ask me first or Keep going
     (`[budget] hard_stop` = `true`, `"ask"` or `false`; an older Loomfox reads `"ask"` as a
     pause). Ask me first stops the bot at its limit as Pause does (its sessions pause, its next

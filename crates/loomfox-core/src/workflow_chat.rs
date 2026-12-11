@@ -228,6 +228,12 @@ pub fn changed_steps(before: Option<&Workflow>, after: &Workflow) -> Vec<usize> 
         .collect()
 }
 
+/// Whether `after`'s budget per run differs from `before`'s (a first draft's counts as new): the
+/// panel marks its Budget row "changed".
+pub fn budget_changed(before: Option<&Workflow>, after: &Workflow) -> bool {
+    before.map(|before| before.budget_per_run) != Some(after.budget_per_run)
+}
+
 /// A change you make to the draft's steps by hand, beside the conversation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StepEdit {
@@ -430,6 +436,9 @@ mod tests {
         let after = Workflow { steps: vec![step("A"), step("B2"), step("C")], ..Workflow::default() };
         assert_eq!(changed_steps(Some(&before), &after), vec![1, 2]);
         assert_eq!(changed_steps(None, &after), vec![0, 1, 2]);
+        assert!(!budget_changed(Some(&before), &after));
+        assert!(budget_changed(Some(&before), &Workflow { budget_per_run: 10.0, ..after.clone() }));
+        assert!(budget_changed(None, &after));
         assert!(reads_like_a_workflow("@Reed every Monday send me the numbers"));
         assert!(reads_like_a_workflow("@Reed can you set up a workflow for refunds?"));
         assert!(!reads_like_a_workflow("@Reed what's the status of the checkout fix?"));

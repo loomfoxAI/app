@@ -299,7 +299,7 @@ impl Shell {
         let mut rows = Vec::new();
         for (ix, connector) in own.iter().enumerate() {
             let has = users(&connector.id);
-            let count = if has.is_empty() { pill("NO BOT", theme.muted_foreground, mono) } else { pill("GIVEN", brand::success(), mono) };
+            let count = if has.is_empty() { pill("no bot", theme.muted_foreground, mono) } else { pill("given", brand::success(), mono) };
             let controls = vec![
                 count.into_any_element(),
                 ghost(format!("connectors-share-{ix}"), "Share", connector.id.clone(), worker::share_with_globe, cx),
@@ -313,7 +313,7 @@ impl Shell {
             let toggle = div()
                 .id(("connectors-shared", ix))
                 .cursor_pointer()
-                .child(if on { pill("SWITCHED ON", brand::ready(), mono) } else { pill("OFF HERE", brand::fox_orange(), mono) })
+                .child(if on { pill("switched on", brand::ready(), mono) } else { pill("off here", brand::fox_orange(), mono) })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let id = id.clone();
                     this.ws_save("the connectors", cx, move |co, _| worker::set_shared(co, &id, !on));

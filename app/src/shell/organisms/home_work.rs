@@ -338,6 +338,8 @@ pub(in crate::shell) fn event_words(event: &Event, name_of: &dyn Fn(&str) -> Str
         verb::HIRED => (format!("{by} hired {detail}"), None, String::new()),
         verb::REMOVED => (format!("{by} removed {worker} from the company"), None, String::new()),
         verb::BUDGET_ALERT => (format!("{worker} passed {detail} of budget"), None, String::new()),
+        verb::BUDGET_PAUSED if detail.is_empty() => (format!("{worker} paused at its budget"), None, String::new()),
+        verb::BUDGET_PAUSED => (format!("{worker} paused at its {detail} budget"), None, String::new()),
         verb::WORKFLOW_MISSED => (
             format!("{} missed its {detail} run while Loomfox was closed", event.title.clone().unwrap_or_default()),
             None,
@@ -1312,5 +1314,7 @@ mod tests {
         assert_eq!(event_words(&event, &name).2, " for your review");
         let event = Event { verb: verb::HIRE_PROPOSED.into(), by: "reed".into(), detail: Some("Rio".into()), ..Event::default() };
         assert_eq!(event_words(&event, &name).0, "REED proposed hiring Rio");
+        let event = Event { verb: verb::BUDGET_PAUSED.into(), by: GOD.into(), fox: Some("wren".into()), detail: Some("$60".into()), ..Event::default() };
+        assert_eq!(event_words(&event, &name).0, "WREN paused at its $60 budget");
     }
 }

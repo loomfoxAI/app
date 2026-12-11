@@ -7,6 +7,7 @@ use gpui::{AnyElement, App, Context, Div, Entity, Focusable, FontWeight, SharedS
 use loomfox_core::problem::{PARTS, Problem};
 
 use crate::data::CompanyView;
+use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::organisms::workflow_chat::role_label;
 use crate::shell::pages::onboarding::{pill_button, probed};
@@ -204,12 +205,10 @@ impl Shell {
 
     fn problem_statement_card(&self, company: &CompanyView, problem: Option<&Problem>, lead: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
+        // The statement's state in the shared badge: Done's shape once approved, Idle's while a draft.
         let badge = problem.map(|problem| {
-            let (label, color) = if problem.approved { ("APPROVED", gpui::rgb(0x7AD9A0).into()) } else { ("DRAFT", theme.muted_foreground) };
-            probed(
-                "discovery-status",
-                div().px_2().py(px(1.0)).rounded(px(4.0)).border_1().border_color(theme.border).text_xs().font_family(mono.clone()).text_color(color).child(label),
-            )
+            let (glyph, word) = if problem.approved { (Glyph::Done, "approved") } else { (Glyph::Idle, "draft") };
+            probed("discovery-status", div().child(crate::shell::molecules::task_state::glyph_badge(glyph, word, "discovery-status", theme, cx)))
         });
         let row = |ix: usize, value: AnyElement| {
             probed(

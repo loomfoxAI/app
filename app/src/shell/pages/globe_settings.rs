@@ -257,12 +257,12 @@ impl Shell {
             .border_b_1()
             .border_color(theme.border)
             .text_xs()
-            .font_family(self.mono.clone())
+            .font_weight(FontWeight::MEDIUM)
             .text_color(theme.muted_foreground)
-            .child(column(0).child("GLOBE"))
-            .child(column(1).child("FOLDER"))
-            .child(column(2).child("SIZE"))
-            .child(column(3).child("LAST OPENED"))
+            .child(column(0).child("Globe"))
+            .child(column(1).child("Folder"))
+            .child(column(2).child("Size"))
+            .child(column(3).child("Last opened"))
             .child(column(4));
         let active = data::active_account();
         let now = loomfox_core::time::now_secs();
