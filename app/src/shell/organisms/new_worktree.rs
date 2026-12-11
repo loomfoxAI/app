@@ -16,7 +16,7 @@ use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
 use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRONS_UP_DOWN, FOLDER_PLUS, GIT_BRANCH, GITHUB, MONITOR, SEARCH, SPARKLES, SQUARE_TERMINAL, TERMINAL, icon};
 use crate::tokens::theme::Theme;
-use crate::ui::dialog::Dialog;
+use crate::ui::dialog::{Modal, ModalTransition, close_button_at};
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::popover::{Align, Side};
 use crate::ui::switch::Switch;
@@ -280,12 +280,12 @@ impl Shell {
             div()
                 .id(id)
                 .w_full()
-                .h(px(38.0))
-                .px(px(12.0))
+                .h(px(44.0))
+                .px(px(14.0))
                 .flex()
                 .items_center()
-                .gap(px(9.0))
-                .rounded(px(9.0))
+                .gap(px(10.0))
+                .rounded(px(10.0))
                 .border_1()
                 .border_color(if open { brand::fox_orange().opacity(0.7) } else { theme.border })
                 .bg(theme.background)
@@ -455,7 +455,7 @@ impl Shell {
                 },
             )));
         }
-        let tabs = div().flex().gap(px(4.0)).children(CreateFrom::ALL.into_iter().map(|from| {
+        let tabs = div().flex().gap(px(6.0)).border_b_1().border_color(theme.border).children(CreateFrom::ALL.into_iter().map(|from| {
             let on = form.from == from;
             let disabled = from == CreateFrom::GitHub && !form.gh_ready;
             let tint = if on { brand::apricot() } else { theme.muted_foreground };
@@ -467,19 +467,18 @@ impl Shell {
             };
             let tab = div()
                 .id(SharedString::from(format!("nt-from-{}", from.id())))
-                .w(px(40.0))
-                .h(px(30.0))
+                .w(px(44.0))
+                .h(px(34.0))
+                .mb(px(-1.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(if on { brand::fox_orange().opacity(0.7) } else { gpui::transparent_black() })
-                .when(on, |this| this.bg(brand::fox_orange().opacity(0.1)).text_color(brand::apricot()))
-                .when(!on, |this| this.text_color(theme.muted_foreground))
+                .border_b_2()
+                .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                .text_color(if on { brand::apricot() } else { theme.muted_foreground })
                 .when(disabled, |this| this.opacity(0.4))
                 .when(!disabled, |this| {
-                    this.cursor_pointer().hover(|style| style.bg(brand::panel_raised())).on_click(cx.listener(move |this, _, window, cx| {
+                    this.cursor_pointer().hover(|style| style.text_color(theme.foreground)).on_click(cx.listener(move |this, _, window, cx| {
                         this.set_create_from(from, cx);
                         let handle = this.tasks.new_task.title.read(cx).focus_handle(cx);
                         window.focus(&handle, cx);
@@ -490,12 +489,12 @@ impl Shell {
             probed(format!("nt-from-{}", from.id()), Tooltip::new(SharedString::from(format!("nt-from-tip-{}", from.id())), tip).trigger(tab))
         }));
         let search = div()
-            .h(px(40.0))
-            .px(px(12.0))
+            .h(px(44.0))
+            .px(px(14.0))
             .flex()
             .items_center()
-            .gap(px(9.0))
-            .rounded(px(9.0))
+            .gap(px(10.0))
+            .rounded(px(10.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
@@ -504,7 +503,7 @@ impl Shell {
         let create_from = div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .child(div().flex().items_center().justify_between().child(optional("Create From")).when(code, |this| this.child(bases)))
             .child(tabs)
             .child(search);
@@ -569,8 +568,8 @@ impl Shell {
                     "nt-branch",
                     div()
                         .id("nt-branch-box")
-                        .h(px(38.0))
-                        .px(px(12.0))
+                        .h(px(44.0))
+                        .px(px(14.0))
                         .flex()
                         .items_center()
                         .gap(px(8.0))
@@ -671,7 +670,7 @@ impl Shell {
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(16.0))
+            .gap(px(20.0))
             .child(div().flex().flex_col().gap(px(7.0)).child(label("Bot")).child(bots))
             .child(columns)
             .child(create_from)
@@ -705,8 +704,8 @@ impl Shell {
                     .gap(px(10.0))
                     .pl(px(16.0))
                     .pr(px(8.0))
-                    .h(px(36.0))
-                    .rounded(px(9.0))
+                    .h(px(40.0))
+                    .rounded(px(10.0))
                     .bg(brand::fox_orange())
                     .text_color(brand::ink())
                     .text_sm()
@@ -727,16 +726,30 @@ impl Shell {
                             .child("⌘↵"),
                     ),
             );
-        Dialog::new("new-task", form.open)
-            .width(px(520.0))
-            .initial_focus(form.title.read(cx).focus_handle(cx))
-            .title("Create worktree")
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.tasks.new_task.open = false;
-                    cx.notify();
-                }
-            }))
+        let close = cx.listener(|this, _: &(), _, cx| {
+            this.tasks.new_task.open = false;
+            cx.notify();
+        });
+        let panel = div()
+            .relative()
+            .w(px(540.0))
+            .p(px(28.0))
+            .flex()
+            .flex_col()
+            .rounded(px(16.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.card)
+            .text_color(theme.foreground)
+            .text_sm()
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::black().opacity(0.45),
+                offset: gpui::point(px(0.0), px(24.0)),
+                blur_radius: px(60.0),
+                spread_radius: px(-12.0),
+                inset: false,
+            }])
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).mb(px(24.0)).child("Create worktree"))
             .child(
                 div()
                     .id("nt-body")
@@ -750,7 +763,19 @@ impl Shell {
                     }))
                     .child(body),
             )
-            .footer(footer)
+            .child(div().mt(px(28.0)).child(footer))
+            .child(close_button_at("nt-close", px(20.0), move |window, cx| close(&(), window, cx), cx));
+        Modal::new("new-task", form.open)
+            .scrim_color(gpui::black().opacity(0.55))
+            .transition(ModalTransition::DIALOG_NEW_YORK)
+            .initial_focus(form.title.read(cx).focus_handle(cx))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.tasks.new_task.open = false;
+                    cx.notify();
+                }
+            }))
+            .panel(panel)
             .into_any_element()
     }
 

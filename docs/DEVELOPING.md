@@ -485,7 +485,7 @@ Integration tests run `/bin/sh` and check:
     agent's line, bot face and "project · branch". A card that needs you shows only its state and
     title: a click opens its terminal, where the agent's question is answered (nothing is typed
     from a card). Failed cards have Open terminal, finished ones Review. Mark all read / Clear done close the list.
-- **Create worktree** (a project's + or "+ New worktree"), one 520px dialog, × and Esc close it:
+- **Create worktree** (a project's + or "+ New worktree"), one 540px dialog over a dimmed window, × and Esc close it:
   - Bot: You, then the company's bots that can take work. It starts on the bot whose + opened
     it, else You; the branch follows it (`{bot}/{task}`).
   - Project (its folder+ opens the Add project menu) and Run on (Local Mac, the only place).
