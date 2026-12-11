@@ -385,8 +385,8 @@ impl Shell {
         self.load_channel(cx);
     }
 
-    /// Your own skills, for the `/` picker in your notes and in channels.
-    fn load_skills(&mut self) {
+    /// Your own skills, for the `/` picker in your notes, in channels and in DMs.
+    pub(in crate::shell) fn load_skills(&mut self) {
         if let Some(company) = self.current_company() {
             self.ch.skills = loomfox_core::notes_skill::yours(&company.globe)
                 .into_iter()
@@ -604,6 +604,24 @@ impl Shell {
         cx.notify();
     }
 
+    /// `/name …` sent from a DM: a skill of yours runs in your notes, as from a channel (its
+    /// answer is kept there, never sent to the bot); an unknown `/name` is refused. False when
+    /// `text` is an ordinary message.
+    pub(in crate::shell) fn send_slash_from(&mut self, text: &str, clear: Entity<TextInput>, cx: &mut Context<Self>) -> bool {
+        match slash_command(text, &self.ch.skills) {
+            None => false,
+            Some(Err(refused)) => {
+                self.ch.notice = Some(refused);
+                cx.notify();
+                true
+            },
+            Some(Ok(_)) => {
+                self.post_text(NOTES.to_string(), text.trim().to_string(), None, false, Some(clear), cx);
+                true
+            },
+        }
+    }
+
     /// Posts `text` as you to the channel `key` (or your notes), in `thread` if given. Mentions
     /// go out, and a worker with no run going is woken, all off the UI thread. `clear` is the
     /// box it came from, emptied once it is posted; posting from your notes opens the channel.
@@ -624,8 +642,8 @@ impl Shell {
         // runs in your notes too, where its answer is kept: it is never posted to the channel.
         let skill = loomfox_core::notes_skill::parse(&text).map(|(name, _)| name.to_string());
         let known = skill.as_ref().is_some_and(|name| self.ch.skills.iter().any(|(skill, _)| skill == name));
-        if key != NOTES && clear.is_some() && let Some(name) = skill.as_ref().filter(|_| !known) {
-            self.ch.notice = Some(format!("No skill named /{name}"));
+        if key != NOTES && clear.is_some() && let Some(Err(refused)) = slash_command(&text, &self.ch.skills) {
+            self.ch.notice = Some(refused);
             cx.notify();
             return;
         }
@@ -2663,6 +2681,71 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The `/` picker over a box whose text starts `/word`: your skills whose names start with
+    /// it (picking one fills the box with `/name `), or "No skill by that name". `place` keeps
+    /// two boxes on one screen apart (a channel's and the DM beside it).
+    pub(in crate::shell) fn skills_picker(
+        &self,
+        company: &CompanyView,
+        input: &Entity<TextInput>,
+        text: &str,
+        place: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace)).map(|word| {
+            let rows = self.ch.skills.iter().filter(|(name, _)| name.starts_with(word)).take(8).enumerate().map(|(ix, (name, description))| {
+                let input = input.clone();
+                let name = name.clone();
+                probed(
+                    format!("{place}-skill-{ix}"),
+                    div()
+                        .id((SharedString::from(format!("{place}-skill")), ix))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.accent))
+                        .child(div().text_sm().font_family(self.mono.clone()).child(format!("/{name}")))
+                        .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(description.clone()))
+                        .on_click(cx.listener(move |_, _, window, cx| {
+                            input.update(cx, |input, cx| input.set_text(format!("/{name} "), window, cx));
+                            let handle = input.focus_handle(cx);
+                            window.focus(&handle, cx);
+                        })),
+                )
+            });
+            let rows: Vec<AnyElement> = rows.collect();
+            let folder = company.globe.join("skills");
+            let shown = match loomfox_core::platform::home().map(std::path::PathBuf::from) {
+                Some(home) if folder.starts_with(&home) => format!("~/{}", folder.strip_prefix(&home).unwrap_or(&folder).display()),
+                _ => folder.display().to_string(),
+            };
+            probed(
+                format!("{place}-skills"),
+                div()
+                    .flex()
+                    .flex_col()
+                    .p_1()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel_raised())
+                    .w(px(420.0))
+                    .max_w_full()
+                    .when(rows.is_empty(), |this| {
+                        this.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("No skill by that name"))
+                    })
+                    .children(rows)
+                    .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your agent"))),
+            )
+            .into_any_element()
+        })
+    }
+
     /// The box you write in, with the @ picker above it while an @word is being typed.
     fn channel_composer(&self, company: &CompanyView, in_thread: bool, placeholder: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let notes = self.shown_key().as_deref() == Some(NOTES);
@@ -2760,59 +2843,10 @@ impl Shell {
                         .child(format!("↑↓ to pick · ↵ to mention · {what}")),
                 )
         });
-        let slash = picker.is_none()
-            .then(|| text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace)))
-            .flatten()
-            .map(|word| {
-                let rows = self.ch.skills.iter().filter(|(name, _)| name.starts_with(word)).take(8).enumerate().map(|(ix, (name, description))| {
-                    let input = input.clone();
-                    let name = name.clone();
-                    probed(
-                        format!("nt-skill-{ix}"),
-                        div()
-                            .id(("nt-skill", ix))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|this| this.bg(theme.accent))
-                            .child(div().text_sm().font_family(self.mono.clone()).child(format!("/{name}")))
-                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(description.clone()))
-                            .on_click(cx.listener(move |_, _, window, cx| {
-                                input.update(cx, |input, cx| input.set_text(format!("/{name} "), window, cx));
-                                let handle = input.focus_handle(cx);
-                                window.focus(&handle, cx);
-                            })),
-                    )
-                });
-                let rows: Vec<AnyElement> = rows.collect();
-                let folder = company.globe.join("skills");
-                let shown = match loomfox_core::platform::home().map(std::path::PathBuf::from) {
-                    Some(home) if folder.starts_with(&home) => format!("~/{}", folder.strip_prefix(&home).unwrap_or(&folder).display()),
-                    _ => folder.display().to_string(),
-                };
-                probed(
-                    "nt-skills",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .p_1()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(brand::panel_raised())
-                        .w(px(420.0))
-                        .max_w_full()
-                        .when(rows.is_empty(), |this| {
-                            this.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("No skill by that name"))
-                        })
-                        .children(rows)
-                        .child(div().px_2().pt_1().text_xs().text_color(theme.muted_foreground).child(format!("Skills in {shown} · runs with your agent"))),
-                )
-            });
+        let slash = picker
+            .is_none()
+            .then(|| self.skills_picker(company, &input, &text, if in_thread { "nt-thread" } else { "nt" }, theme, cx))
+            .flatten();
         let id: &'static str = if in_thread { "ch-thread-send" } else { "ch-send" };
         let at_input = input.clone();
         let at = probed(
@@ -2903,6 +2937,14 @@ impl Shell {
     }
 }
 
+/// What sending `text` does with a `/name` command at its start: `None` when it names no
+/// skill (an ordinary message), else the skill's name if it is one of your `skills`, or why it
+/// is refused.
+pub(in crate::shell) fn slash_command<'a>(text: &'a str, skills: &[(String, String)]) -> Option<Result<&'a str, String>> {
+    let (name, _) = loomfox_core::notes_skill::parse(text)?;
+    Some(if skills.iter().any(|(skill, _)| skill == name) { Ok(name) } else { Err(format!("No skill named /{name}")) })
+}
+
 /// What New channel will name the channel, as typed so far.
 pub(in crate::shell) fn clean_preview(text: &str) -> String {
     channel::clean_name(text)
@@ -2965,6 +3007,17 @@ fn channel_lead(company: &CompanyView) -> Option<&crate::data::FoxView> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slash_command_runs_a_skill_of_yours_and_refuses_any_other() {
+        let skills = vec![("summarize".to_string(), "Sum it up".to_string())];
+        assert_eq!(slash_command("/summarize the launch", &skills), Some(Ok("summarize")));
+        assert_eq!(slash_command("  /summarize", &skills), Some(Ok("summarize")));
+        assert_eq!(slash_command("/nope do it", &skills), Some(Err("No skill named /nope".to_string())));
+        assert_eq!(slash_command("hi /summarize", &skills), None, "only a / at the start is a command");
+        assert_eq!(slash_command("plain words", &skills), None);
+        assert_eq!(slash_command("/ alone", &skills), None);
+    }
 
     #[test]
     fn the_picker_follows_the_word_being_typed() {

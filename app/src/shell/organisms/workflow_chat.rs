@@ -160,6 +160,8 @@ impl Shell {
         };
         self.direct.input.text.update(cx, |input, cx| input.set_placeholder(hint, cx));
         self.direct.side = None;
+        self.ch.notice = None;
+        self.load_skills();
         self.go(crate::shell::templates::companies::Page::Direct(fox), cx);
     }
 
@@ -178,6 +180,12 @@ impl Shell {
     pub(in crate::shell) fn direct_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.direct.input.text.read(cx).text().to_string();
         if text.trim().is_empty() {
+            return;
+        }
+        // `/name …` runs a skill of yours in your notes, as from a channel; it never reaches the bot.
+        self.ch.notice = None;
+        let input = self.direct.input.text.clone();
+        if self.send_slash_from(&text, input, cx) {
             return;
         }
         if self.direct_say(text, window, cx) {
@@ -480,8 +488,13 @@ impl Shell {
                             .on_click(cx.listener(|this, _, window, cx| this.direct_ask(window, cx))),
                     )),
             )),
+            // Why a `/name` wasn't run (beside a channel, its page shows this).
+            _ if !narrow => self.ch.notice.clone().map(|notice| probed("dm-notice", div().text_sm().text_color(brand::fox_orange()).child(notice))),
             _ => None,
         };
+        let typed = dm.input.text.read(cx).text().to_string();
+        let company = self.current_company();
+        let skills = company.and_then(|company| self.skills_picker(company, &dm.input.text, &typed, if narrow { "dm-side" } else { "dm" }, theme, cx));
         let send = cx.entity().downgrade();
         let actions = PromptActions {
             attach: None,
@@ -513,6 +526,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(status)
+                    .children(skills)
                     // No "who answers" chip: the conversation is already with the lead.
                     .child(prompt_input("dm", &dm.input, None, dm.busy.is_some(), actions, theme, cx)),
             )

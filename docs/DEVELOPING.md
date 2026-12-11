@@ -1124,7 +1124,10 @@ address and title).
     note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
     from this note" in the note's thread, which shows the task's card under the note. The
     workflow draft's steps can be renamed, reassigned, removed and added by hand, but not
-    reordered, and a step's rule is edited only in the editor.
+    reordered, and a step's rule is edited only in the editor. `/` in a DM's box (the lead's
+    or any bot's, and beside a channel) offers your skills as in a channel: sending `/name …`
+    saves it in your notes and runs it there, never to the bot, and an unknown `/name` is
+    refused.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
     or the commits behind). skills.sh results show the name, repository and installs; `npx
     skills find` gives no description or version. Used by doesn't say how often a bot used a
