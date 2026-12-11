@@ -26,7 +26,9 @@ in each part that has to be written by hand. Search for `TODO` before you publis
    one sentence each.
 7. **Coming soon**: only what is really being built.
 8. `---`, then **What's Changed**: every commit, grouped by area, each group with a one-line
-   italic summary, each commit linked. Then the *Full Changelog* compare link.
+   italic summary, each commit linked and naming who made it (GitHub handles, so their avatars
+   show under the release). Then **Contributors**: everyone who made or co-wrote a commit, with
+   their count. Then the *Full Changelog* compare link.
 
 ## Words
 
