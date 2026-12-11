@@ -135,6 +135,8 @@ pub struct Shell {
     /// Settings › Hire a worker, beyond the shared `new_fox` form.
     hire: pages::hire_page::HireUi,
     wf: pages::workflows::WorkflowUi,
+    /// Storefront's waitlist form.
+    sf: pages::storefront::StorefrontUi,
     /// Direct › the lead: drafting a workflow by talking it through.
     direct: organisms::workflow_chat::DirectUi,
     /// The menu bar's state and dialogs.
@@ -277,6 +279,7 @@ impl Shell {
             ws: organisms::worker_settings::WorkerSettingsUi::new(cx),
             hire: pages::hire_page::HireUi::new(cx),
             wf: pages::workflows::WorkflowUi::new(cx),
+            sf: pages::storefront::StorefrontUi::new(cx),
             direct: organisms::workflow_chat::DirectUi::new(cx),
             bar: Default::default(),
             new_co: None,
