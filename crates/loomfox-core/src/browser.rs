@@ -96,6 +96,16 @@ pub struct Browser {
     pub pause_for_password: bool,
     /// Saved sign-ins; their passwords are in the Keychain, never in `fox.toml`.
     pub sign_ins: Vec<SignIn>,
+    /// Actions you allowed on one site for good ("Always on this site").
+    pub always: Vec<Always>,
+}
+
+/// An action the worker takes on one site without asking, because you chose "Always on this
+/// site" on one of its browser approvals. The host matches exactly (not its subdomains).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Always {
+    pub host: String,
+    pub action: String,
 }
 
 /// A saved sign-in for a site: its username. The password is in the Keychain ([`password`]).
@@ -114,6 +124,7 @@ impl Default for Browser {
             ask_each_password: false,
             pause_for_password: true,
             sign_ins: Vec::new(),
+            always: Vec::new(),
         }
     }
 }
@@ -141,6 +152,15 @@ impl Browser {
             .map_or(self.other_sites, |site| site.access)
     }
 
+    /// Whether "Always on this site" covers action `key` on `host`. Never for an action that
+    /// can't be done on its own (paying).
+    pub fn always_allows(&self, host: &str, key: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        let host = host.strip_prefix("www.").unwrap_or(&host);
+        let can = ACTIONS.iter().any(|action| action.key == key && action.can_be_own);
+        can && self.always.iter().any(|always| always.host == host && always.action == key)
+    }
+
     /// What the rules say about doing action `key` on `host`.
     pub fn check(&self, host: &str, key: &str) -> Verdict {
         let Some(action) = ACTIONS.iter().find(|action| action.key == key) else {
@@ -153,6 +173,9 @@ impl Browser {
         }
         if policy == Policy::Never {
             return Verdict::Refuse(format!("\"{}\" is set to Never in this bot's browser rules.", action.label));
+        }
+        if self.always_allows(host, key) {
+            return Verdict::Go;
         }
         match (site == Policy::Ask, policy == Policy::Ask) {
             (false, false) => Verdict::Go,
@@ -555,6 +578,14 @@ pub fn browser(company: &Path, id: &str) -> Result<Browser, String> {
     if let Some(on) = table.get("pause_for_password").and_then(|v| v.as_bool()) {
         out.pause_for_password = on;
     }
+    for entry in table.get("always").and_then(|v| v.as_array()).into_iter().flatten() {
+        let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).unwrap_or_default();
+        let (Ok(host), action) = (normalize_host(text("host")), text("action")) else { continue };
+        let known = out.always.iter().any(|own| own.host == host && own.action == action);
+        if ACTIONS.iter().any(|own| own.key == action && own.can_be_own) && !known {
+            out.always.push(Always { host, action: action.to_string() });
+        }
+    }
     for entry in table.get("sign_ins").and_then(|v| v.as_array()).into_iter().flatten() {
         let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).map(str::trim).unwrap_or_default();
         let (Ok(host), username) = (normalize_host(text("host")), text("username")) else { continue };
@@ -830,6 +861,35 @@ pub fn set_site(company: &Path, id: &str, host: &str, access: Policy) -> Result<
     write_sites(company, id, &sites)
 }
 
+/// "Always on this site": worker `id` takes action `key` on `site` from now on without asking,
+/// unless the site or the action is set to Never. Paying always asks, so it is refused. Only the
+/// user calls this, from a browser approval they answer; nothing calls it on its own.
+pub fn always_on_site(company: &Path, id: &str, site: &str, key: &str) -> Result<(), String> {
+    let action = ACTIONS.iter().find(|action| action.key == key).ok_or_else(|| format!("Unknown browser action {key}."))?;
+    if !action.can_be_own {
+        return Err(format!("{} always asks. It can't be allowed for good.", action.label));
+    }
+    let host = normalize_host(site)?;
+    let mut always = browser(company, id)?.always;
+    if always.iter().any(|own| own.host == host && own.action == key) {
+        return Ok(());
+    }
+    always.push(Always { host, action: key.to_string() });
+    let list = always
+        .iter()
+        .map(|always| {
+            let mut entry = toml::Table::new();
+            entry.insert("host".into(), toml::Value::String(always.host.clone()));
+            entry.insert("action".into(), toml::Value::String(always.action.clone()));
+            toml::Value::Table(entry)
+        })
+        .collect();
+    let path = fox_toml(company, id)?;
+    let text = crate::read_regular(&path).unwrap_or_default();
+    let text = with_table_value(&one_line_list(&text, "always"), "browser", "always", toml::Value::Array(list));
+    crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// Takes a site off the list; it is then treated like any other site.
 pub fn remove_site(company: &Path, id: &str, host: &str) -> Result<(), String> {
     let mut sites = browser(company, id)?.sites;
@@ -1098,6 +1158,31 @@ mod tests {
         assert!(why.contains(&format!("#{}", asked.n)) && why.contains("Not that shop."), "{why}");
         // Other actions on a declined site are refused too.
         assert!(matches!(gate(&co, &request("click", "https://elsewhere.example.com/")).unwrap(), Gate::Refused(_)));
+    }
+
+    #[test]
+    fn always_on_this_site_lets_one_action_on_one_site_go_and_never_covers_paying() {
+        let (_dir, co) = company();
+        add_site(&co, "rae", "kilnsupply.example.com").unwrap();
+        let send = request("send", "https://www.kilnsupply.example.com/quote");
+        assert!(matches!(gate(&co, &send).unwrap(), Gate::Waiting(_)));
+        always_on_site(&co, "rae", "https://www.kilnsupply.example.com/quote", "send").unwrap();
+        always_on_site(&co, "rae", "kilnsupply.example.com", "send").unwrap();
+        let rules = browser(&co, "rae").unwrap();
+        assert_eq!(rules.always, vec![Always { host: "kilnsupply.example.com".into(), action: "send".into() }]);
+        assert_eq!(gate(&co, &send).unwrap(), Gate::Go { approval: None });
+        // Only that action, only that site (not its subdomains).
+        assert!(matches!(gate(&co, &request("download", "https://kilnsupply.example.com/a.pdf")).unwrap(), Gate::Waiting(_)));
+        assert!(matches!(gate(&co, &request("send", "https://shop.kilnsupply.example.com/")).unwrap(), Gate::Waiting(_)));
+        assert!(matches!(gate(&co, &request("send", "https://clayworks.example.com/")).unwrap(), Gate::Waiting(_)));
+        // Paying always asks, and Never still wins.
+        assert!(always_on_site(&co, "rae", "kilnsupply.example.com", "pay").is_err());
+        assert!(always_on_site(&co, "rae", "kilnsupply.example.com", "teleport").is_err());
+        set_action(&co, "rae", "send", Policy::Never).unwrap();
+        assert!(matches!(gate(&co, &send).unwrap(), Gate::Refused(_)));
+        // Other browser settings keep the list.
+        add_site(&co, "rae", "clayworks.example.com").unwrap();
+        assert_eq!(browser(&co, "rae").unwrap().always.len(), 1);
     }
 
     #[test]

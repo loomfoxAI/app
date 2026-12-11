@@ -215,6 +215,7 @@ impl Shell {
                 BrowserEvent::Allow(n) => this.decide_in(company, n, Status::Approved, None, cx),
                 BrowserEvent::Deny(n) => this.decide_in(company, n, Status::Declined, None, cx),
                 BrowserEvent::TakeOver(n) => this.take_over_in(company, n, window, cx),
+                BrowserEvent::Always(n) => this.allow_always_in(company, n, cx),
             }
         })
         .detach();
@@ -248,6 +249,7 @@ impl Shell {
                                 title: item.title.clone(),
                                 detail: step.detail.clone(),
                                 signs_in: step.action == "signin",
+                                always: browser::ACTIONS.iter().any(|action| action.key == step.action && action.can_be_own),
                             })
                         })
                         .collect();
@@ -257,6 +259,33 @@ impl Shell {
                 .unwrap_or_default();
             view.update(cx, |view, cx| view.set_asking(asking, cx));
         }
+    }
+
+    /// "Always on this site" on browser approval `n` of the company at `company`: the step is
+    /// approved, and from then on the bot takes that action on that site without asking. Only
+    /// the user's click calls this.
+    pub(in crate::shell) fn allow_always_in(&mut self, company: PathBuf, n: u32, cx: &mut gpui::Context<Self>) {
+        let step = approval::get(&company, &n.to_string()).ok().filter(|item| !item.status.decided()).and_then(|item| item.browser);
+        let Some(step) = step else {
+            self.co.error = Some(format!("Approval {n} isn't waiting any more."));
+            cx.notify();
+            return;
+        };
+        self.decide_in(company.clone(), n, Status::Approved, Some(ALWAYS), cx);
+        if self.co.error.is_none() {
+            match browser::always_on_site(&company, &step.fox, &step.host, &step.action) {
+                // The rule lets the step go from now on: the one-time grant is spent, so it can't
+                // outlive the rule.
+                Ok(()) => {
+                    if let Err(why) = approval::get(&company, &n.to_string()).and_then(|item| approval::mark_used(&item)) {
+                        self.co.error = Some(why);
+                    }
+                },
+                Err(why) => self.co.error = Some(why),
+            }
+        }
+        self.sync_browser_asks(cx);
+        cx.notify();
     }
 
     /// Take over on a browser approval: the bot's step is declined, and its Browser tab opens
@@ -306,6 +335,9 @@ impl Shell {
         }
     }
 }
+
+/// The note on a browser approval answered with "Always on this site".
+const ALWAYS: &str = "Always on this site.";
 
 /// The note on a browser approval the user took over.
 const TOOK_OVER: &str = "The user took over the browser to do this step.";
@@ -604,9 +636,14 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
         view.update(cx, |view, cx| {
             // An open or back may land on the site it was allowed, and so may the pages an approved
             // step leads to (an approval opens a site that asks first for that step only).
+            // "Always on this site" lets the step's pages stay on that site, as its approval would,
+            // and no further.
+            let always = host.as_deref().is_some_and(|host| {
+                browser::browser(&driver.company, &driver.fox).is_ok_and(|rules| rules.always_allows(host, action))
+            });
             let passes = step == "open"
                 || step == "back"
-                || approval.is_some() && browser::approval_opens(&driver.company, &driver.fox, &url);
+                || (approval.is_some() || always) && browser::approval_opens(&driver.company, &driver.fox, &url);
             view.pass_host(if passes { host.clone() } else { None });
             view.take_blocked();
             if step == "open" {
