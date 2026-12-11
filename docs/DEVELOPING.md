@@ -413,15 +413,15 @@ Integration tests run `/bin/sh` and check:
 - **Skills** (Companies sidebar, `pages/skills_library.rs`): a table of the company's and the
   globe's skills (Loomfox's own are left out, with a note): Skill and description, Source with
   its key or folder, Version (else the commit, else when it was last edited) and any update,
-  Used by (the workers that get it from that level) and Level. Search matches the name and
+  Used by (the bots that get it from that level) and Level. Search matches the name and
   description; chips filter by source (All, skills.sh, GitHub, Local) and level. **Check for
   updates** checks every skills.sh and git skill at once; a banner then says which have updates
   with an **Update** button for all of them. A row opens the skill's page: its files, the
   chosen file (`SKILL.md` first, front matter apart, Preview or Source), Source (from, key,
   version and commit, installed, folder and what it links to, update state), a switch per
-  worker (off writes `skills_off`; a worker with its own copy can't be switched), and Remove,
+  bot (off writes `skills_off`; a bot with its own copy can't be switched), and Remove,
   Open folder and Update. **Add skill** opens a dialog: search skills.sh, a git URL, or a
-  folder; the workers that get it (unticked ones get it in `skills_off`); and where it is saved.
+  folder; the bots that get it (unticked ones get it in `skills_off`); and where it is saved.
 
 ## Globes
 
@@ -895,7 +895,7 @@ address and title).
     month, as on its page.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
     or the commits behind). skills.sh results show the name, repository and installs; `npx
-    skills find` gives no description or version. Used by doesn't say how often a worker used a
+    skills find` gives no description or version. Used by doesn't say how often a bot used a
     skill: nothing records skill use. Check for updates runs when you click it, not on a
     schedule. A git skill nested inside a bigger checkout counts as Local, and a skill copied
     from a folder doesn't remember where it came from. Open folder was not run in the screenshot

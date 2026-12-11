@@ -155,7 +155,7 @@ fn level_icon(level: Level) -> &'static [u8] {
 
 fn level_label(level: Level) -> &'static str {
     match level {
-        Level::Fox => "Worker",
+        Level::Fox => "Bot",
         Level::Company => "Company",
         Level::Globe => "Globe",
     }
@@ -789,7 +789,7 @@ impl Shell {
                             .text_sm()
                             .text_color(theme.muted_foreground)
                             .child(format!(
-                                "What your workers know how to do. {} from {}, {} from your globe.",
+                                "What your bots know how to do. {} from {}, {} from your globe.",
                                 of_company,
                                 company.name,
                                 all.len() - of_company
@@ -943,13 +943,13 @@ impl Shell {
                     .gap_2()
                     .child(icon(FOLDER).size(px(13.0)).text_color(theme.foreground).mt_0p5())
                     .child(div().min_w_0().child(format!(
-                        "Company skills live in {}. Every worker gets them unless it is switched off on the skill's page. Globe skills live in {} and reach every company.",
+                        "Company skills live in {}. Every bot gets them unless it is switched off on the skill's page. Globe skills live in {} and reach every company.",
                         short_path(&company.path.join("skills")),
                         short_path(&company.globe.join("skills"))
                     ))),
             )
             .child(div().pl(px(21.0)).child(format!(
-                "Loomfox's own skills ({}) reach every worker through Settings › Setup.",
+                "Loomfox's own skills ({}) reach every bot through Settings › Setup.",
                 loomfox_core::agent_skill::SKILLS.iter().map(|skill| skill.name).collect::<Vec<_>>().join(", ")
             )));
 
@@ -1054,7 +1054,7 @@ impl Shell {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("No workers")
+                .child("No bots")
         } else {
             div()
                 .flex()
@@ -1532,7 +1532,7 @@ impl Shell {
                             .child(div().child(format!(
                                 "Used by {} of {}",
                                 users.len(),
-                                plural(workers.len(), "worker", "workers")
+                                plural(workers.len(), "bot", "bots")
                             ))),
                     ),
             )
@@ -1887,7 +1887,7 @@ impl Shell {
     ) -> Div {
         let have = users(company, skill).len();
         let card = side_card(
-            "Workers with this skill",
+            "Bots with this skill",
             Some(format!("{have} of {}", workers.len())),
             theme,
         );
@@ -1896,7 +1896,7 @@ impl Shell {
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No workers yet."),
+                    .child("No bots yet."),
             );
         }
         card.children(workers.iter().enumerate().map(|(ix, fox)| {
@@ -1972,7 +1972,7 @@ impl Shell {
                 short_path(&skill.folder)
             ),
             Some(skill) => format!(
-                "Deletes {}. Every worker of the company loses it.",
+                "Deletes {}. Every bot of the company loses it.",
                 short_path(&skill.entry)
             ),
             None => String::new(),
@@ -2133,7 +2133,7 @@ impl Shell {
             .map(|name| short_path(&company.path.join("skills").join(name)));
         let saved_note = match form.tab {
             SKILLS_SH => {
-                "It goes in your skills.sh library and the company links to it, so one update reaches every worker that has it."
+                "It goes in your skills.sh library and the company links to it, so one update reaches every bot that has it."
             }
             GIT_URL => "A git checkout: Check for updates fetches it and Update fast-forwards it.",
             _ => "A copy: changing the original folder later doesn't change it.",
@@ -2167,14 +2167,14 @@ impl Shell {
                         Some(format!(
                             "{} of {} · you can change this later",
                             form.give.len(),
-                            plural(workers.len(), "worker", "workers")
+                            plural(workers.len(), "bot", "bots")
                         )),
                     ))
                     .child(if workers.is_empty() {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("No workers yet: every worker you hire gets it.")
+                            .child("No bots yet: every bot you hire gets it.")
                     } else {
                         give
                     }),
