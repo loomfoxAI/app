@@ -51,6 +51,8 @@ pub struct CompanyView {
     pub workflows: Vec<loomfox_core::workflow::Workflow>,
     /// Each workflow's runs, newest first, by its id.
     pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
+    /// What each workflow step's dispatch spent this month, by dispatch number.
+    pub dispatch_usd: HashMap<u32, f64>,
     /// What arrived for you, by unread key (see [`loomfox_core::unread`]).
     pub arrivals: std::collections::BTreeMap<String, Vec<u64>>,
     /// The globe joined the Market waitlist (Storefront's paywall).
@@ -688,6 +690,11 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             (run.session_file.clone(), RunFace { worker: run.worker.clone(), title })
         })
         .collect();
+    let workflow_runs: HashMap<String, Vec<loomfox_core::workflow_run::Run>> = loomfox_core::workflow::list(&company.path)
+        .into_iter()
+        .map(|workflow| (workflow.id.clone(), loomfox_core::workflow_run::list(&company.path, &workflow.id)))
+        .collect();
+    let dispatch_usd = workflow_dispatch_usd(&company, &workflow_runs);
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
     let company_path = company.path.clone();
@@ -709,13 +716,25 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         arrivals,
         origins,
         runs,
-        workflow_runs: loomfox_core::workflow::list(&company_path)
-            .into_iter()
-            .map(|workflow| (workflow.id.clone(), loomfox_core::workflow_run::list(&company_path, &workflow.id)))
-            .collect(),
+        workflow_runs,
+        dispatch_usd,
         workflows: loomfox_core::workflow::list(&company_path),
         waitlist,
     }
+}
+
+/// What each dispatch a workflow step ran as spent this month (read only when a run has one).
+fn workflow_dispatch_usd(company: &loomfox_core::Company, runs: &HashMap<String, Vec<loomfox_core::workflow_run::Run>>) -> HashMap<u32, f64> {
+    let wanted: std::collections::HashSet<u32> = runs.values().flatten().flat_map(|run| run.steps.iter().filter_map(|step| step.dispatch)).collect();
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    let by_session = usage::spend_by_session(&company.path, &usage::this_month());
+    loomfox_core::dispatch::list(company)
+        .into_iter()
+        .filter(|run| wanted.contains(&run.n))
+        .filter_map(|run| Some((run.n, *by_session.get(&run.session_id)?)))
+        .collect()
 }
 
 /// A session without a task asks you for at most this long (the host may have gone away
