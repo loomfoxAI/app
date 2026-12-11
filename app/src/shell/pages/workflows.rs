@@ -39,6 +39,8 @@ pub(in crate::shell) struct WorkflowUi {
     pub pick_rule: Entity<TextInput>,
     pub budget: Entity<TextInput>,
     pub time: Entity<TextInput>,
+    /// A monthly workflow's day of the month.
+    pub date: Entity<TextInput>,
     pub describe: PromptInput,
     pub selected: Option<usize>,
     /// The left side shows the steps as a list instead of on the org chart.
@@ -86,6 +88,7 @@ impl WorkflowUi {
             pick_rule: cx.new(|cx| TextInput::new(cx).placeholder("How to choose, e.g. where the fix is")),
             budget: cx.new(|cx| TextInput::new(cx).placeholder("10")),
             time: cx.new(|cx| TextInput::new(cx).placeholder("09:00")),
+            date: cx.new(|cx| TextInput::new(cx).placeholder("1")),
             describe: PromptInput::new(
                 "e.g. Every Monday, look at last week's orders and emails, pick the top complaint, fix it if it's small, and tell me before anything goes live.",
                 cx,
@@ -150,7 +153,7 @@ impl Shell {
     pub(in crate::shell) fn wire_workflows(&mut self, cx: &mut Context<Self>) {
         let wf = &self.wf;
         type Set = fn(&mut Shell, &str);
-        let fields: [(Entity<TextInput>, Set); 6] = [
+        let fields: [(Entity<TextInput>, Set); 7] = [
             (wf.name.clone(), |this, text| this.wf.draft.name = text.to_string()),
             (wf.title.clone(), |this, text| {
                 if let Some(step) = this.wf.selected.and_then(|ix| this.wf.draft.steps.get_mut(ix)) {
@@ -169,8 +172,14 @@ impl Shell {
             }),
             (wf.budget.clone(), |this, text| this.wf.draft.budget_per_run = dollars(text)),
             (wf.time.clone(), |this, text| match &mut this.wf.draft.when {
-                When::Weekly { time, .. } | When::Daily { time } => *time = text.trim().to_string(),
+                When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => *time = text.trim().to_string(),
                 When::Manual => {},
+            }),
+            (wf.date.clone(), |this, text| {
+                // Anything but 1 to 31 is kept as 0, which Create refuses with the reason.
+                if let When::Monthly { day, .. } = &mut this.wf.draft.when {
+                    *day = text.trim().parse::<u8>().unwrap_or(0);
+                }
             }),
         ];
         for (input, set) in fields {
@@ -222,13 +231,18 @@ impl Shell {
     fn wf_fill_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = &self.wf.draft;
         let time = match &draft.when {
-            When::Weekly { time, .. } | When::Daily { time } => time.clone(),
+            When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => time.clone(),
             When::Manual => String::new(),
+        };
+        let date = match &draft.when {
+            When::Monthly { day, .. } => day.to_string(),
+            _ => "1".to_string(),
         };
         let values = [
             (self.wf.name.clone(), draft.name.clone()),
             (self.wf.budget.clone(), budget_text(draft.budget_per_run)),
             (self.wf.time.clone(), time),
+            (self.wf.date.clone(), date),
         ];
         for (input, text) in values {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
@@ -355,7 +369,7 @@ impl Shell {
 
     pub(in crate::shell) fn wf_set_when(&mut self, kind: &str, cx: &mut Context<Self>) {
         let time = match &self.wf.draft.when {
-            When::Weekly { time, .. } | When::Daily { time } => time.clone(),
+            When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => time.clone(),
             When::Manual => self.wf.time.read(cx).text().trim().to_string(),
         };
         let time = if time.is_empty() { "09:00".to_string() } else { time };
@@ -363,9 +377,14 @@ impl Shell {
             When::Weekly { day, .. } => day.clone(),
             _ => workflow::DAYS[0].to_string(),
         };
+        let date = match &self.wf.draft.when {
+            When::Monthly { day, .. } => *day,
+            _ => self.wf.date.read(cx).text().trim().parse::<u8>().unwrap_or(1),
+        };
         self.wf.draft.when = match kind {
             "weekly" => When::Weekly { day, time },
             "daily" => When::Daily { time },
+            "monthly" => When::Monthly { day: date, time },
             _ => When::Manual,
         };
         self.wf.menu = None;
@@ -557,7 +576,7 @@ impl Shell {
             {
                 let when = draft.when.runs_when();
                 let when = match draft.when {
-                    When::Weekly { .. } => when,
+                    When::Weekly { .. } | When::Monthly { .. } => when,
                     _ => when.to_lowercase(),
                 };
                 format!("Runs {when} · {}", draft.summary())

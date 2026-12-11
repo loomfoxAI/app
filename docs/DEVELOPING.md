@@ -1044,7 +1044,10 @@ address and title).
     By model covers what usage records: Claude Code transcripts, so Codex and other agents'
     runs have no dollars there. A run is an agent session; a session that runs on another day
     shows in both days' bars.
-  - Workflows: the On switch writes `paused = true` to `workflow.toml` (left out when on), and a
+  - Workflows: a schedule is weekly, daily, monthly (`kind = "monthly"`, `day` 1 to 31; a month
+    without that day runs on its last, so the 31st runs on Feb 28) or only when you run it. A
+    monthly slot missed by up to a month shows as missed by its date ("Jan 1 08:00"). There are
+    no event triggers. The On switch writes `paused = true` to `workflow.toml` (left out when on), and a
     paused workflow's schedule starts no runs; Run now still works. "Next" is worked out from the
     schedule only while Loomfox is open, so a day it was closed is not caught up. A step's cost
     is its dispatch's spend this month, so a run whose steps haven't dispatched (or ran in an

@@ -259,6 +259,7 @@ impl Shell {
         let kind = match &draft.when {
             When::Weekly { .. } => "Weekly",
             When::Daily { .. } => "Daily",
+            When::Monthly { .. } => "Monthly",
             When::Manual => "When you run it",
         };
         let mut runs = DropdownMenu::new("wf-when-menu", menu("when", self))
@@ -266,7 +267,7 @@ impl Shell {
             .width(px(180.0))
             .trigger(trigger(kind.into(), theme))
             .on_open_change(cx.listener(open("when")));
-        for (key, label) in [("weekly", "Weekly"), ("daily", "Daily"), ("manual", "When you run it")] {
+        for (key, label) in [("weekly", "Weekly"), ("daily", "Daily"), ("monthly", "Monthly"), ("manual", "When you run it")] {
             runs = runs.item(MenuItem::new(label).radio(kind == label).on_select(cx.listener(move |this, _, _, cx| this.wf_set_when(key, cx))));
         }
         let mut when = div().flex().items_center().gap_1().child(probed("wf-when", runs));
@@ -286,6 +287,10 @@ impl Shell {
                 })));
             }
             when = when.child(probed("wf-day", days));
+        }
+        if matches!(draft.when, When::Monthly { .. }) {
+            // The day of the month, typed like the time: a short month takes its last day.
+            when = when.child(probed("wf-date", div().flex().items_center().gap_1().text_sm().text_color(theme.muted_foreground).child("day").child(div().w(px(36.0)).child(self.wf.date.clone()))));
         }
         if !matches!(draft.when, When::Manual) {
             when = when.child(probed("wf-time", div().w(px(64.0)).child(self.wf.time.clone())));

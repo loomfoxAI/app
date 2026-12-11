@@ -148,8 +148,8 @@ pub fn prompt(offer: &Offer, name: &str, turns: &[Turn], draft: Option<&Workflow
          - \"reply\": what you say back, one to three short sentences\n\
          - \"questions\": up to {max} short answers the user can tap to reply (to your clarifying question), or []\n\
          - \"draft\": the whole draft as it now stands, or null while you don't know enough. When given, it has the keys \
-           \"name\", \"when\" ({{\"kind\": \"weekly\", \"day\": one of {days}, \"time\": \"HH:MM\"}}, {{\"kind\": \"daily\", \"time\": \"HH:MM\"}} \
-           or {{\"kind\": \"manual\"}}), \"budget_per_run\" (whole dollars), \"steps\" (a list of {{\"title\", \"rule\", \"who\"}} where \"who\" is \
+           \"name\", \"when\" ({{\"kind\": \"weekly\", \"day\": one of {days}, \"time\": \"HH:MM\"}}, {{\"kind\": \"daily\", \"time\": \"HH:MM\"}}, \
+           {{\"kind\": \"monthly\", \"day\": 1 to 31, \"time\": \"HH:MM\"}} or {{\"kind\": \"manual\"}}), \"budget_per_run\" (whole dollars), \"steps\" (a list of {{\"title\", \"rule\", \"who\"}} where \"who\" is \
            {{\"kind\": \"worker\", \"id\": a worker id}}, {{\"kind\": \"by_where\", \"options\": [two or more worker ids], \"rule\": how the step before picks}} \
            or {{\"kind\": \"you\"}}), \"project\" (one of {projects}, or \"\") and \"channel\" (one of {channels}, or \"\")\n\n\
          Ask about what you can't guess (which project, how often, who approves); don't ask about what the user already said.\n\

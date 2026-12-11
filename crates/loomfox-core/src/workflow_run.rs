@@ -104,30 +104,35 @@ pub fn number(runs: &[Run], id: &str) -> Option<usize> {
 }
 
 /// When `workflow` next runs by itself after `now`: "today 09:00", "tomorrow 02:00",
-/// "Fri 17:00". None when it only runs when you start it, or is switched off.
+/// "Fri 17:00", or a week or more ahead (monthly) "Jan 1 08:00". None when it only runs when
+/// you start it, or is switched off.
 pub fn next(workflow: &Workflow, now: &Local) -> Option<String> {
     if workflow.paused {
         return None;
     }
-    let (time, day) = match &workflow.when {
+    let time = match &workflow.when {
         When::Manual => return None,
-        When::Weekly { day, time } => (time, Some(DAYS.iter().position(|name| name == day)?)),
-        When::Daily { time } => (time, None),
+        When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => time,
     };
     if !workflow::valid_time(time) {
         return None;
     }
     let passed = now.hm.as_str() >= time.as_str();
-    let ahead = match day {
-        None => usize::from(passed),
-        Some(day) => match (day + 7 - now.weekday % 7) % 7 {
+    let ahead = match &workflow.when {
+        When::Weekly { day, .. } => match (DAYS.iter().position(|name| name == day)? + 7 - now.weekday % 7) % 7 {
             0 if passed => 7,
             ahead => ahead,
         },
+        When::Monthly { day, .. } => {
+            (0..=62).find(|ahead| (*ahead > 0 || !passed) && shift(&now.date, *ahead as i64).is_some_and(|date| monthly_on(&date, *day)))?
+        },
+        _ => usize::from(passed),
     };
     let when = match ahead {
         0 => "today".to_string(),
         1 => "tomorrow".to_string(),
+        // A weekly one is at most a week ahead; a monthly one past that reads by its date.
+        7.. if matches!(workflow.when, When::Monthly { .. }) => month_day(&shift(&now.date, ahead as i64)?),
         _ => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][(now.weekday + ahead) % 7].to_string(),
     };
     Some(format!("{when} {time}"))
@@ -288,35 +293,65 @@ pub fn claim(company: &Path, workflow: &Workflow, slot: Option<&str>) -> Result<
     }
 }
 
-/// The day before `date` (`YYYY-MM-DD`).
-fn day_before(date: &str) -> Option<String> {
+/// A date's year, month and day.
+fn ymd(date: &str) -> Option<(i64, i64, i64)> {
     let mut parts = date.splitn(3, '-').map(|part| part.parse::<i64>().ok());
-    let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// `date` (`YYYY-MM-DD`) moved `by` days.
+fn shift(date: &str, by: i64) -> Option<String> {
+    let (y, m, d) = ymd(date)?;
     // Howard Hinnant's days-from-civil, then back with time::civil.
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468 - 1;
+    let days = era * 146_097 + doe - 719_468 + by;
     (days >= 0).then(|| time::civil(days as u64 * 86_400).0)
+}
+
+/// The day before `date` (`YYYY-MM-DD`).
+fn day_before(date: &str) -> Option<String> {
+    shift(date, -1)
+}
+
+/// Whether a monthly workflow on `day` runs on `date`: that day, or the month's last when the
+/// month is shorter (the 31st runs on Feb 28).
+fn monthly_on(date: &str, day: u8) -> bool {
+    let Some((y, m, d)) = ymd(date) else { return false };
+    d == i64::from(day).min(i64::from(workflow::days_in_month(y, m as u32)))
+}
+
+/// "Jan 1" for `2027-01-01`.
+fn month_day(date: &str) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    match ymd(date) {
+        Some((_, m, d)) if (1..=12).contains(&m) => format!("{} {d}", MONTHS[m as usize - 1]),
+        _ => date.to_string(),
+    }
 }
 
 /// The workflow's slots at or before `now`, newest first, over the last `days` days: each as
 /// (`YYYY-MM-DD HH:MM`, its weekday, whole days back).
 fn slots_back(workflow: &Workflow, now: &Local, days: usize) -> Vec<(String, usize, usize)> {
-    let (time, day) = match &workflow.when {
+    let time = match &workflow.when {
         When::Manual => return Vec::new(),
-        When::Weekly { day, time } => (time, Some(day.as_str())),
-        When::Daily { time } => (time, None),
+        When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => time,
     };
     if !workflow::valid_time(time) {
         return Vec::new();
     }
+    let runs_on = |date: &str, weekday: usize| match &workflow.when {
+        When::Weekly { day, .. } => DAYS.get(weekday).copied() == Some(day.as_str()),
+        When::Monthly { day, .. } => monthly_on(date, *day),
+        _ => true,
+    };
     let mut out = Vec::new();
     let (mut date, mut weekday) = (now.date.clone(), now.weekday);
     for back in 0..=days {
-        let on = day.is_none_or(|day| DAYS.get(weekday).copied() == Some(day));
+        let on = runs_on(&date, weekday);
         if on && (back > 0 || now.hm.as_str() >= time.as_str()) {
             out.push((format!("{date} {time}"), weekday, back));
         }
@@ -343,7 +378,9 @@ pub fn due(workflow: &Workflow, now: &Local, created: &Local) -> Option<String> 
 /// The latest slot that came over 24 hours ago with no run since (and not before the workflow
 /// was made): shown as "Missed Mon 09:00 · Run now", never run by itself. As (slot, its label).
 pub fn missed(workflow: &Workflow, runs: &[Run], now: &Local, created: &Local) -> Option<(String, String)> {
-    let (slot, weekday, back) = slots_back(workflow, now, 8).into_iter().next()?;
+    // A month back for a monthly workflow, so a missed 1st still shows mid-month.
+    let monthly = matches!(workflow.when, When::Monthly { .. });
+    let (slot, weekday, back) = slots_back(workflow, now, if monthly { 31 } else { 8 }).into_iter().next()?;
     if within_a_day(back, &slot[11..], now) || slot < format!("{} {}", created.date, created.hm) {
         return None;
     }
@@ -354,7 +391,7 @@ pub fn missed(workflow: &Workflow, runs: &[Run], now: &Local, created: &Local) -
     if since {
         return None;
     }
-    let day = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][weekday % 7];
+    let day = if monthly { month_day(&slot[..10]) } else { ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][weekday % 7].to_string() };
     let label = format!("{day} {}", &slot[11..]);
     Some((slot, label))
 }
@@ -1027,6 +1064,33 @@ mod tests {
         assert_eq!(next(&daily, &at("2026-12-07", 0, "01:00")).as_deref(), Some("today 02:00"));
         assert_eq!(next(&daily, &at("2026-12-07", 0, "10:00")).as_deref(), Some("tomorrow 02:00"));
         assert_eq!(next(&Workflow { when: When::Manual, ..weekly() }, &at("2026-12-07", 0, "10:00")), None);
+    }
+
+    #[test]
+    fn a_monthly_workflow_runs_on_its_day_or_the_last_of_a_short_month() {
+        let monthly = |day: u8| Workflow { when: When::Monthly { day, time: "08:00".into() }, ..weekly() };
+        let made = at("2026-11-30", 0, "08:00");
+        let first = monthly(1);
+        // Dec 31 to Jan 1, across the year.
+        assert_eq!(next(&first, &at("2026-12-31", 3, "12:00")).as_deref(), Some("tomorrow 08:00"));
+        assert_eq!(next(&first, &at("2027-01-01", 4, "07:00")).as_deref(), Some("today 08:00"));
+        assert_eq!(next(&first, &at("2027-01-01", 4, "08:00")).as_deref(), Some("Feb 1 08:00"));
+        assert_eq!(next(&first, &at("2026-12-27", 6, "12:00")).as_deref(), Some("Fri 08:00"));
+        assert_eq!(due(&first, &at("2027-01-01", 4, "08:00"), &made).as_deref(), Some("2027-01-01 08:00"));
+        assert_eq!(due(&first, &at("2027-01-02", 5, "07:59"), &made).as_deref(), Some("2027-01-01 08:00"));
+        assert_eq!(due(&first, &at("2027-01-02", 5, "08:00"), &made), None);
+        assert_eq!(due(&first, &at("2026-12-15", 1, "08:00"), &made), None);
+        // The 31st: Feb 28 (29 in a leap year), Apr 30.
+        let last = monthly(31);
+        assert_eq!(next(&last, &at("2027-02-27", 5, "12:00")).as_deref(), Some("tomorrow 08:00"));
+        assert_eq!(due(&last, &at("2027-02-28", 6, "08:00"), &made).as_deref(), Some("2027-02-28 08:00"));
+        assert_eq!(due(&last, &at("2028-02-28", 0, "08:00"), &made), None);
+        assert_eq!(due(&last, &at("2028-02-29", 1, "08:00"), &made).as_deref(), Some("2028-02-29 08:00"));
+        assert_eq!(due(&last, &at("2027-04-30", 4, "09:00"), &made).as_deref(), Some("2027-04-30 08:00"));
+        assert_eq!(next(&last, &at("2027-03-31", 2, "09:00")).as_deref(), Some("Apr 30 08:00"));
+        // Missed two weeks ago, with no run since: shown by its date.
+        assert_eq!(missed(&first, &[], &at("2027-01-15", 4, "12:00"), &made), Some(("2027-01-01 08:00".to_string(), "Jan 1 08:00".to_string())));
+        assert_eq!(next(&Workflow { paused: true, ..first }, &at("2026-12-31", 3, "12:00")), None);
     }
 
     #[test]
