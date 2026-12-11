@@ -197,24 +197,33 @@ impl BotData {
 }
 
 /// One of the bot's rules on Profile's "What {name} may do": its words, whether it holds, and
-/// how to turn it off. Only rules the bot already has are listed, and a switch only narrows.
+/// what its switch writes. Its switch turns it off and back on.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::shell) struct MayDo {
     pub label: String,
     pub note: Option<&'static str>,
     pub on: bool,
-    pub narrow: Narrow,
+    pub key: RuleKey,
 }
 
-/// What turning a [`MayDo`] off writes.
+/// What a [`MayDo`]'s switch writes.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::shell) enum Narrow {
-    /// Takes the connector (by id) away.
+pub(in crate::shell) enum RuleKey {
+    /// Gives or takes the connector (by id).
     Connector(String),
-    /// Sets a `[permissions]` switch off.
+    /// A `[permissions]` switch.
     Permission(&'static str),
-    /// Adds the item to "Ask before".
+    /// The item's "Ask before": off means it asks.
     AskBefore(&'static str),
+}
+
+/// Turns the bot's rule on or off.
+pub(in crate::shell) fn set_rule(company: &Path, id: &str, key: &RuleKey, on: bool) -> Result<(), String> {
+    match key {
+        RuleKey::Connector(connector) => worker::set_connector(company, id, connector, on),
+        RuleKey::Permission(key) => loomfox_core::fox::set_permission(company, id, key, on),
+        RuleKey::AskBefore(key) => worker::set_ask_before(company, id, key, !on),
+    }
 }
 
 /// The bot's rules: each connector it has, its `[permissions]`, and what it does without asking
@@ -227,26 +236,26 @@ pub(in crate::shell) fn may_do(
 ) -> Vec<MayDo> {
     let mut out: Vec<MayDo> = connectors
         .iter()
-        .map(|(id, name)| MayDo { label: format!("Use {name}"), note: None, on: true, narrow: Narrow::Connector(id.clone()) })
+        .map(|(id, name)| MayDo { label: format!("Use {name}"), note: None, on: true, key: RuleKey::Connector(id.clone()) })
         .collect();
     out.push(MayDo {
         label: "Propose new bots".into(),
         note: Some("Always needs your approval"),
         on: may_propose_foxes,
-        narrow: Narrow::Permission("may_propose_foxes"),
+        key: RuleKey::Permission("may_propose_foxes"),
     });
     out.push(MayDo {
         label: "Publish without asking".into(),
         note: None,
         on: may_publish_without_asking,
-        narrow: Narrow::Permission("may_publish_without_asking"),
+        key: RuleKey::Permission("may_publish_without_asking"),
     });
     for (key, label) in ASK_BEFORE.iter().filter(|(key, _)| *key != "publish") {
         out.push(MayDo {
             label: format!("{label} without asking"),
             note: None,
             on: !ask_before.iter().any(|item| item == key),
-            narrow: Narrow::AskBefore(key),
+            key: RuleKey::AskBefore(key),
         });
     }
     out
@@ -758,18 +767,10 @@ impl Shell {
             .into_iter()
             .enumerate()
             .map(|(ix, rule)| {
-                let narrow = rule.narrow.clone();
-                // Only narrows: a rule that is off stays off here.
-                let switch = Switch::new(("worker-may", ix), rule.on).disabled(!rule.on).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
-                    if *on {
-                        return;
-                    }
-                    let narrow = narrow.clone();
-                    this.bot_save("what it may do", cx, move |co, id| match &narrow {
-                        Narrow::Connector(connector) => worker::set_connector(co, id, connector, false),
-                        Narrow::Permission(key) => loomfox_core::fox::set_permission(co, id, key, false),
-                        Narrow::AskBefore(key) => worker::set_ask_before(co, id, key, true),
-                    });
+                let key = rule.key.clone();
+                let switch = Switch::new(("worker-may", ix), rule.on).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
+                    let (key, on) = (key.clone(), *on);
+                    this.bot_save("what it may do", cx, move |co, id| set_rule(co, id, &key, on));
                 }));
                 div()
                     .flex()
@@ -790,35 +791,7 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
-        let settings_id = fox.id.clone();
-        let may = boxed(
-            titled(format!("What {} may do", fox.name), None, theme),
-            None,
-            div()
-                .flex()
-                .flex_col()
-                .child(rows(rule_rows, theme))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_4()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(div().flex_1().child("Turning a rule on is in Settings."))
-                        .child(probed(
-                            "worker-may-settings",
-                            link("worker-may-settings", "Settings").on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_worker_settings(settings_id.clone(), window, cx)
-                            })),
-                        )),
-                ),
-            theme,
-        );
+        let may = boxed(titled(format!("What {} may do", fox.name), None, theme), None, rows(rule_rows, theme), theme);
         columns(soul, div().flex().flex_col().gap_4().child(identity).child(may))
     }
 
@@ -1789,7 +1762,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_a_bot_may_do_lists_only_its_rules_and_off_ones_cannot_be_turned_on() {
+    fn what_a_bot_may_do_lists_only_its_rules() {
         let connectors = vec![("higgsfield".to_string(), "Higgsfield".to_string())];
         let rules = may_do(&connectors, false, false, &["merge".to_string(), "hire".to_string(), "spend".to_string(), "email".to_string()]);
         let labels: Vec<(&str, bool)> = rules.iter().map(|rule| (rule.label.as_str(), rule.on)).collect();
@@ -1805,14 +1778,38 @@ mod tests {
                 ("Sending email without asking", false),
             ]
         );
-        // Every rule only narrows: turning it off takes the connector away, sets a permission
-        // off or adds an "Ask before".
-        assert_eq!(rules[0].narrow, Narrow::Connector("higgsfield".into()));
-        assert_eq!(rules[1].narrow, Narrow::Permission("may_propose_foxes"));
-        assert_eq!(rules[3].narrow, Narrow::AskBefore("merge"));
+        // Each switch writes the connector, a permission or an "Ask before".
+        assert_eq!(rules[0].key, RuleKey::Connector("higgsfield".into()));
+        assert_eq!(rules[1].key, RuleKey::Permission("may_propose_foxes"));
+        assert_eq!(rules[3].key, RuleKey::AskBefore("merge"));
         let open = may_do(&[], true, true, &[]);
         assert!(open.iter().all(|rule| rule.on));
         assert!(!open.iter().any(|rule| rule.label.starts_with("Use ")));
+    }
+
+    #[test]
+    fn a_rule_switched_off_switches_back_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = tmp.path();
+        std::fs::create_dir_all(company.join("foxes/wren")).unwrap();
+        std::fs::write(company.join("foxes/wren/fox.toml"), "name = \"Wren\"\n").unwrap();
+        let read = || {
+            let fox = loomfox_core::Company { id: "co".into(), name: "Co".into(), path: company.to_path_buf() }
+                .foxes()
+                .into_iter()
+                .find(|fox| fox.id == "wren")
+                .unwrap();
+            let asks = worker::settings(company, "wren").unwrap().ask_before;
+            (fox.may_propose_foxes, fox.may_publish_without_asking, asks)
+        };
+        assert_eq!(read(), (true, false, Vec::<String>::new()));
+        for on in [false, true] {
+            set_rule(company, "wren", &RuleKey::Permission("may_propose_foxes"), on).unwrap();
+            set_rule(company, "wren", &RuleKey::Permission("may_publish_without_asking"), !on).unwrap();
+            set_rule(company, "wren", &RuleKey::AskBefore("merge"), on).unwrap();
+            let asks = if on { Vec::new() } else { vec!["merge".to_string()] };
+            assert_eq!(read(), (on, !on, asks), "switched {}", if on { "back on" } else { "off" });
+        }
     }
 
     #[test]

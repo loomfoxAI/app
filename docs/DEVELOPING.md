@@ -1104,7 +1104,8 @@ address and title).
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
     {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
     may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
-    without an "Ask before"); a switch there only turns a rule off. Turning one on is in Settings.
+    without an "Ask before"); a switch there turns a rule off and back on. A connector switched
+    off leaves the list (the bot no longer has it); Connectors' Give access brings it back.
   - The bot page has no soul history and no line numbers in the soul editor. Joined is its
     `hired` event, so bots made before the activity log have none. "This month" counts its
     `done` events; the share approved first time isn't recorded.
