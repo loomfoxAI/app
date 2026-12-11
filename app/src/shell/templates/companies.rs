@@ -324,8 +324,8 @@ pub(in crate::shell) struct CompaniesUi {
     pub task_paused: HashSet<PathBuf>,
     /// The Project page's tab.
     pub project_tab: crate::shell::pages::project_page::ProjectTab,
-    /// Discovery's Edit: the problem statement's four parts being written.
-    pub discovery_edit: Option<Vec<Entity<TextInput>>>,
+    /// Discovery's Edit: the company being edited and its problem statement's four parts.
+    pub discovery_edit: Option<(PathBuf, Vec<Entity<TextInput>>)>,
     /// The Project page's + Add menu on Bots on {project} is open.
     pub project_add: bool,
 }

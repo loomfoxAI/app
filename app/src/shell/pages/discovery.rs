@@ -62,7 +62,7 @@ impl Shell {
         let proposal = self.ceo_proposal(company);
         let kickoff = self.kickoff.as_ref().filter(|kick| kick.company == company.path && proposal.is_empty());
         let draft = problem.as_ref().is_some_and(|problem| !problem.approved);
-        let editing = self.co.discovery_edit.is_some();
+        let editing = self.discovery_inputs(company).is_some();
         let lead = ceo.name.clone();
 
         let actions = if editing {
@@ -152,7 +152,7 @@ impl Shell {
             );
         }
 
-        let statement = self.problem_statement_card(problem.as_ref(), &lead, theme, cx);
+        let statement = self.problem_statement_card(company, problem.as_ref(), &lead, theme, cx);
         let team = self.proposed_team_card(company, &ceo.id, &proposal, theme);
         let first = self.discovery_project_card(company, theme);
         let reply = div()
@@ -202,7 +202,7 @@ impl Shell {
             .into_any_element()
     }
 
-    fn problem_statement_card(&self, problem: Option<&Problem>, lead: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn problem_statement_card(&self, company: &CompanyView, problem: Option<&Problem>, lead: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let badge = problem.map(|problem| {
             let (label, color) = if problem.approved { ("APPROVED", gpui::rgb(0x7AD9A0).into()) } else { ("DRAFT", theme.muted_foreground) };
@@ -224,7 +224,7 @@ impl Shell {
             )
         };
         let mut body: Vec<AnyElement> = Vec::new();
-        match (&self.co.discovery_edit, problem) {
+        match (self.discovery_inputs(company), problem) {
             (Some(inputs), _) => {
                 for (ix, input) in inputs.iter().enumerate() {
                     body.push(row(ix, input.clone().into_any_element()));
@@ -237,7 +237,7 @@ impl Shell {
             },
             (None, None) => body.push(quiet(&format!("{lead} hasn’t written one yet. Edit to write it yourself."), theme)),
         }
-        if problem.is_some() || self.co.discovery_edit.is_some() {
+        if problem.is_some() || self.discovery_inputs(company).is_some() {
             body.push(
                 div()
                     .pt_1()
@@ -356,15 +356,22 @@ impl Shell {
         if let Some(first) = inputs.first() {
             first.update(cx, |input, cx| input.focus_handle(cx).focus(window, cx));
         }
-        self.co.discovery_edit = Some(inputs);
+        self.co.discovery_edit = Some((company.path.clone(), inputs));
         cx.notify();
+    }
+
+    /// The open Edit's inputs, when it was opened on `company`.
+    fn discovery_inputs(&self, company: &CompanyView) -> Option<&Vec<Entity<TextInput>>> {
+        self.co.discovery_edit.as_ref().filter(|(path, _)| *path == company.path).map(|(_, inputs)| inputs)
     }
 
     /// Save: writes the statement as a draft by the lead (an approved one goes back to draft).
     fn save_problem(&mut self, cx: &mut Context<Self>) {
-        let Some(inputs) = self.co.discovery_edit.clone() else { return };
+        let Some((path, inputs)) = self.co.discovery_edit.clone() else { return };
         let Some((company, ceo)) = self.ceo() else { return };
-        let path = company.path.clone();
+        if company.path != path {
+            return;
+        }
         let mut problem = Problem { lead: ceo.id.clone(), ..Problem::default() };
         for (ix, input) in inputs.iter().enumerate() {
             problem.set_part(ix, &input.read(cx).text());
