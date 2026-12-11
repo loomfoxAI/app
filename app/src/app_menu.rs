@@ -94,12 +94,12 @@ pub struct SwitchGlobe {
     pub ix: usize,
 }
 
-/// View › Find Company…: the rail's company search.
+/// Company › Find a Company…: the rail's company search.
 #[derive(Clone, Debug, PartialEq, Action)]
 #[action(namespace = loomfox, no_json)]
 pub struct FindCompany;
 
-/// View › Find Company…. ⌘F and ⇧⌘F are Find's and Find in Files'.
+/// Company › Find a Company…. ⌘F and ⇧⌘F are Find's and Find in Files'.
 pub const FIND_COMPANY_KEYS: &str = "alt-cmd-f";
 
 /// File › New Globe…. ⇧⌘N is New Project's already.
@@ -184,6 +184,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-0", ActualSize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
         KeyBinding::new("shift-cmd-i", NeedsYou, None),
+        KeyBinding::new("alt-cmd-p", PauseAllWorkers, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
@@ -274,6 +275,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             item("Find", Find),
             item("Find in Files", FindInFiles),
+            item("Search Loomfox…", Search),
         ]),
         Menu::new("View").items([
             item("Companies", ShowCompanies).checked(state.mode == 0),
@@ -282,7 +284,6 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::submenu(Menu::new("Globes").items(globes).disabled(state.globes.len() < 2)),
             MenuItem::separator(),
             item("Search", Search),
-            item("Find Company…", FindCompany),
             MenuItem::separator(),
             item("Show Sidebar", ToggleSidebar).checked(state.sidebar),
             item("Show Files Panel", ToggleFilesPanel).checked(state.files_panel),
@@ -304,6 +305,7 @@ pub fn menus(state: &MenuState) -> Vec<Menu> {
             item("Pause All Bots…", PauseAllWorkers),
             item("Resume All Bots…", ResumeAllWorkers),
             MenuItem::separator(),
+            item("Find a Company…", FindCompany),
             MenuItem::submenu(Menu::new("Switch Company").items(switch).disabled(state.companies.len() < 2)),
             item("Company Settings…", CompanySettings),
         ]),
@@ -404,7 +406,8 @@ mod tests {
             "Company › Switch Company › Den Labs",
             "View › Globes › Client work",
             "File › New Globe…",
-            "View › Find Company…",
+            "Company › Find a Company…",
+            "Edit › Search Loomfox…",
             "Window › Go to Tab › Tab 2",
             "Window › Go to Tab › Last Tab",
             "Help › Keyboard Shortcuts",

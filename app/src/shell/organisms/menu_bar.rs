@@ -37,7 +37,14 @@ pub(in crate::shell) struct MenuBarUi {
     pub error: Option<String>,
     /// Pause (true) or Resume (false) all workers, waiting for its confirm.
     pub pause_all: Option<bool>,
+    /// When the menu bar fox's menu was last filled in, and whether a later fill is waiting.
+    pub fox_at: Option<std::time::Instant>,
+    pub fox_waiting: bool,
 }
+
+/// How often at most the menu bar fox's menu is filled in again: often enough to read as live,
+/// not on every frame.
+const FOX_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// What Quit Completely's question says, for this many running tabs.
 fn quit_completely_detail(running: usize) -> String {
@@ -119,12 +126,41 @@ impl Shell {
         let zoom = self.projects.state.view.zoom.clamp(crate::ui_state::ZOOMS[0], crate::ui_state::ZOOMS[3]);
         window.set_rem_size(px(16.0 * zoom));
         let state = self.menu_state(window, cx);
+        #[cfg(target_os = "macos")]
+        self.sync_fox(&state, cx);
         if self.bar.last.as_ref() != Some(&state) {
-            #[cfg(target_os = "macos")]
-            crate::status_item::sync(state.needs, state.menu_bar_icon);
             cx.set_menus(app_menu::menus(&state));
             self.bar.last = Some(state);
         }
+    }
+
+    /// Fills in the menu bar fox's menu while it shows, at most every [`FOX_EVERY`]; a change
+    /// sooner than that is filled in when the time is up.
+    #[cfg(target_os = "macos")]
+    fn sync_fox(&mut self, state: &MenuState, cx: &mut Context<Self>) {
+        if !state.menu_bar_icon {
+            crate::status_item::sync(None, false);
+            return;
+        }
+        let since = self.bar.fox_at.map(|at| at.elapsed());
+        if since.is_some_and(|since| since < FOX_EVERY) {
+            if !self.bar.fox_waiting {
+                self.bar.fox_waiting = true;
+                let wait = FOX_EVERY - since.unwrap_or_default();
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(wait).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.bar.fox_waiting = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            return;
+        }
+        let menu = self.fox_menu(cx);
+        crate::status_item::sync(Some(&menu), true);
+        self.bar.fox_at = Some(std::time::Instant::now());
     }
 
     /// Quit Completely: asks, then ends every tab in the session host, stops the host and quits.

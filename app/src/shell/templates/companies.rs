@@ -1064,23 +1064,26 @@ impl Shell {
                     })
                     .child(probed(format!("{place}-act-{ix}"), button)),
             )
-            .on_click(cx.listener(move |this, _, window, cx| match &open_action {
-                // A question's detail is its session; a message's is answering it.
-                NeedAction::Answer(_)
-                | NeedAction::Reply(_)
-                | NeedAction::Read(_)
-                | NeedAction::Settle(_)
-                | NeedAction::OpenTab(..) => {
-                    this.need_action(open_action.clone(), window, cx)
-                },
-                _ => {
-                    if matches!(open, Page::Worker(_)) {
-                        this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
-                    }
-                    this.go(open.clone(), cx);
-                },
-            }));
+            .on_click(cx.listener(move |this, _, window, cx| this.open_need(open.clone(), open_action.clone(), window, cx)));
         probed_wide(format!("{place}-need-{ix}"), row.w_full())
+    }
+
+    /// What clicking a need's row does (its button does `act`): a question opens its session, a
+    /// message answering it; the rest open their page.
+    pub(in crate::shell) fn open_need(&mut self, open: Page, act: NeedAction, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            NeedAction::Answer(_)
+            | NeedAction::Reply(_)
+            | NeedAction::Read(_)
+            | NeedAction::Settle(_)
+            | NeedAction::OpenTab(..) => self.need_action(act, window, cx),
+            _ => {
+                if matches!(open, Page::Worker(_)) {
+                    self.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
+                }
+                self.go(open, cx);
+            },
+        }
     }
 
     /// A live run: who, on what, how long, what it cost so far, and Stop.

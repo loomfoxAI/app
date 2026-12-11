@@ -124,6 +124,9 @@ pub struct NotificationSettings {
     /// Nothing for the tab you are looking at while the window is in front.
     pub suppress_focused: bool,
     pub dock_badge: bool,
+    /// Nothing reaches the system's notifications until it is turned off again (the menu bar
+    /// fox's Do Not Disturb, and Settings).
+    pub do_not_disturb: bool,
 }
 
 impl Default for NotificationSettings {
@@ -135,6 +138,7 @@ impl Default for NotificationSettings {
             terminal_bell: false,
             suppress_focused: true,
             dock_badge: false,
+            do_not_disturb: false,
         }
     }
 }
