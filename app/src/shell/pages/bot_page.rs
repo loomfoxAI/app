@@ -1289,12 +1289,22 @@ impl Shell {
                 });
                 let task = task.unwrap_or_else(|| format!("{} · no task", session.project));
                 let end = if live.is_some_and(|live| live.reachable) { now } else { session.last };
+                // A run opens its task's page, else its project's: Companies mode either way.
+                let (project, key) = (session.project.clone(), session.task.clone());
                 div()
+                    .id(("worker-run", ix))
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap_3()
                     .px_4()
                     .h(px(44.0))
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, window, cx| match &key {
+                        Some(key) => this.open_task_page(&project, key, window, cx),
+                        None => this.open_project_page(&project, cx),
+                    }))
                     .when(live.is_some_and(|live| live.running(now)), |this| this.bg(brand::fox_orange().opacity(0.06)))
                     .when(numbered, |this| {
                         this.child(cell(48.0).child(mono_text(data.run_numbers.get(&session.file).map(|n| format!("#{n}")).unwrap_or_default(), theme)))
@@ -1315,7 +1325,7 @@ impl Shell {
                     .child(cell(72.0).text_sm().text_color(theme.muted_foreground).child(took(end.saturating_sub(session.started))))
                     .child(cell(64.0).text_sm().font_weight(FontWeight::MEDIUM).child(run.usd.map(cents).unwrap_or_else(|| "—".into())))
                     .child(cell(96.0).text_xs().text_color(theme.muted_foreground).child(when(session.started, now)))
-                    .into_any_element()
+                    .map(|row| crate::shell::templates::companies::probed_wide(format!("worker-run-row-{ix}"), row))
             })
             .collect();
         let total = data.runs.len();
