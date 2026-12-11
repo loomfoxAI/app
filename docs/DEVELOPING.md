@@ -1207,12 +1207,23 @@ address and title).
     Full log → opens Activity (`Page::Activity`, Home stays lit in the sidebar): every event in
     the company's `activity.jsonl`, newest first, read off the UI thread on opening and on each
     refresh, in Home's row style. Left out: Reconnect (Loomfox can't tell that a connector's
-    sign-in ran out) and the connectors count in Waiting on you. A hire waiting for
-    you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
-    design shows one Review button. Tasks' "All tasks →" shows only when the company has one
+    sign-in ran out) and the connectors count in Waiting on you. Needs you lists an approval as
+    the board does: its kind's chip (Approve, Hire, Budget; a decision has none), what it is
+    (a hire: its approval's words without "Hire", "A Translator bot"), who asks, by when, and
+    Review to its page (the first row's stands out); browser steps and questions keep their own
+    buttons. A bot paused at its budget asks through its banner, so Home's Needs you leaves its
+    Raise budget out (the sidebar's count and the inbox still have it). Tasks lists working
+    first, then in review, then what waits on you, then queued; a run with no word for a while
+    goes after the ones still reporting. Waiting on you counts approvals, questions and budgets.
+    The setup line shows only while the company has no tasks. Tasks' "All tasks →" shows only when the company has one
     project (it opens that project's page): there is no company-wide task list to send it to.
     When a hard budget stop pauses a bot, Recent activity gets "{bot} paused at its $N budget"
     (`budget_paused` in `activity.jsonl`, written once when the pause is written).
+  - Tasks of a folder project (`kind = "folder"`) are not company rows (`data::load` lists
+    tasks only for projects with a repo, since Code treats a task row as a branch), so a
+    company with only folder projects shows no tasks in Companies mode, and Home's Give
+    someone a task falls back to a folder project when there is no code one. Known gap.
+  - The sidebar's subtitle counts hired bots only (a hire waiting for approval is not one yet).
   - The sidebar's rows carry the board's icons (Needs you, Home, Bots, Org chart, Workflows,
     Skills, Connectors, Spend, Storefront); Find a company says "open" on the company you're in
     when it isn't the highlighted row. Group headings, column headers and field labels are
