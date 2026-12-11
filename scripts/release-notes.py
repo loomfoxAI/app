@@ -9,7 +9,8 @@ It writes the parts that follow from git and GitHub: the downloads, "Recent rele
 headline items of the last two releases) and "What's Changed" (every commit, grouped by area,
 linked to the commit). The parts people read first, the headline, "New in this release", "Bug
 fixes" and "Coming soon", come out as TODO lines: someone writes those by hand, from the list
-below them. It prints to stdout and uploads nothing.
+below them. Each commit names who made it, and "Contributors" lists everyone, with their
+GitHub account where one is known. It prints to stdout and uploads nothing.
 """
 
 import argparse
@@ -49,12 +50,55 @@ def run(*args):
 
 
 def commits(base, head):
-    out = run("git", "log", "--reverse", "--no-merges", "--format=%x00%H%x01%h%x01%s",
+    out = run("git", "log", "--reverse", "--no-merges",
+              "--format=%x00%H%x01%h%x01%s%x01%an%x01%ae%x01%(trailers:key=Co-authored-by,valueonly,separator=%x02)",
               "--name-only", f"{base}..{head}")
     for chunk in out.split("\0")[1:]:
         meta, _, files = chunk.partition("\n")
-        full, short, subject = meta.split("\x01")
-        yield full, short, subject, [f for f in files.splitlines() if f]
+        full, short, subject, name, email, trailers = meta.split("\x01")
+        people = [(name, email, full)]
+        for t in filter(None, (x.strip() for x in trailers.split("\x02"))):
+            m = re.match(r"(.*?)\s*<(.+?)>", t)
+            if m:
+                people.append((m[1], m[2], full))
+        yield full, short, subject, [f for f in files.splitlines() if f], people
+
+
+class Who:
+    """Turns a commit's author and co-authors into GitHub handles. A GitHub noreply address
+    names its account; any other address is looked up once through a commit it signed. An
+    address with no account (an AI co-author, say) keeps its plain name."""
+
+    def __init__(self):
+        self.by_email = {}
+
+    def handle(self, name, email, sha):
+        key = email.lower()
+        if key not in self.by_email:
+            self.by_email[key] = self._lookup(name, email, sha)
+        return self.by_email[key]
+
+    @staticmethod
+    def _lookup(name, email, sha):
+        m = re.match(r"(?:\d+\+)?(.+)@users\.noreply\.github\.com$", email, re.I)
+        if m:
+            return m[1]
+        try:
+            data = json.loads(run("gh", "api", f"repos/{REPO}/commits/{sha}",
+                                  "--jq", "{a: .author.login, e: .commit.author.email}"))
+            if data.get("e", "").lower() == email.lower() and data.get("a"):
+                return data["a"]
+        except (subprocess.CalledProcessError, FileNotFoundError, json.JSONDecodeError):
+            pass
+        return None
+
+    @staticmethod
+    def show(handle, name):
+        if handle is None:
+            return name
+        if handle.endswith("[bot]"):
+            return f"[{handle}](https://github.com/apps/{handle[:-5]})"
+        return f"@{handle}"
 
 
 def group_of(subject, files):
@@ -112,8 +156,16 @@ def main():
     version = a.version or re.search(r'^version = "(.+)"', open("Cargo.toml").read(), re.M)[1]
     tag = f"v{version}"
     grouped = {}
-    for full, short, subject, files in commits(a.base, a.head):
-        grouped.setdefault(group_of(subject, files), []).append((full, short, subject))
+    who = Who()
+    tally = {}  # shown name -> commits they made or co-wrote
+    for full, short, subject, files, people in commits(a.base, a.head):
+        names = []
+        for name, email, sha in people:
+            shown = Who.show(who.handle(name, email, sha), name)
+            if shown not in names:
+                names.append(shown)
+                tally[shown] = tally.get(shown, 0) + 1
+        grouped.setdefault(group_of(subject, files), []).append((full, short, subject, names))
     if not grouped:
         sys.exit(f"No commits in {a.base}..{a.head}.")
 
@@ -154,9 +206,14 @@ def main():
         emoji, name, blurb = key
         w(f"### {emoji} {name}\n")
         w(f"*{blurb}*\n")
-        for full, short, subject in grouped[key]:
-            w(f"- {subject} ([`{short}`](https://github.com/{REPO}/commit/{full}))")
+        for full, short, subject, names in grouped[key]:
+            w(f"- {subject} by {', '.join(names)} ([`{short}`](https://github.com/{REPO}/commit/{full}))")
         w("")
+    w("### Contributors\n")
+    w("*Everyone who made or co-wrote a commit in this release, most commits first.*\n")
+    for shown, n in sorted(tally.items(), key=lambda kv: (-kv[1], kv[0].lower())):
+        w(f"- {shown}: {n} commit{'s' if n != 1 else ''}")
+    w("")
     w(f"**Full Changelog**: https://github.com/{REPO}/compare/{a.base}...{tag}")
     print("\n".join(o))
 
