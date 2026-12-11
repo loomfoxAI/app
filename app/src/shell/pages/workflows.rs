@@ -356,6 +356,9 @@ impl Shell {
         self.wf.menu = None;
         if let Some(selected) = set_then(&mut self.wf.draft.steps, ix, next) {
             self.wf.selected = Some(selected);
+            // A dry run of the old order no longer says what this one would do.
+            self.wf.dry_seq += 1;
+            self.wf.dry = None;
         }
         self.wf_fill_step(window, cx);
         cx.notify();
