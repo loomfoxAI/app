@@ -63,6 +63,76 @@ impl Status {
     }
 }
 
+/// Where one of a run's steps stands, as the Workflows pages show it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepState {
+    Done,
+    Working,
+    /// A step for you, in Needs you.
+    WaitingYou,
+    /// Asking you about its budget, or who takes it.
+    Paused,
+    Failed,
+    Stopped,
+    /// Not reached yet (or never, in a run that ended before it).
+    Queued,
+}
+
+/// Each of a run's `steps` steps: done before the one it is on, that one as the run stands,
+/// queued after it.
+pub fn step_states(run: &Run, steps: usize) -> Vec<StepState> {
+    (0..steps)
+        .map(|ix| match ix.cmp(&run.step) {
+            std::cmp::Ordering::Less => StepState::Done,
+            std::cmp::Ordering::Greater => StepState::Queued,
+            std::cmp::Ordering::Equal => match run.status {
+                Status::Running => StepState::Working,
+                Status::WaitingYou => StepState::WaitingYou,
+                Status::Paused => StepState::Paused,
+                Status::Failed => StepState::Failed,
+                Status::Stopped => StepState::Stopped,
+                Status::Done => StepState::Done,
+            },
+        })
+        .collect()
+}
+
+/// A run's number, "#12": its place among the workflow's `runs` (newest first, as [`list`]
+/// gives them), counting the first run as 1.
+pub fn number(runs: &[Run], id: &str) -> Option<usize> {
+    runs.iter().position(|run| run.id == id).map(|ix| runs.len() - ix)
+}
+
+/// When `workflow` next runs by itself after `now`: "today 09:00", "tomorrow 02:00",
+/// "Fri 17:00". None when it only runs when you start it, or is switched off.
+pub fn next(workflow: &Workflow, now: &Local) -> Option<String> {
+    if workflow.paused {
+        return None;
+    }
+    let (time, day) = match &workflow.when {
+        When::Manual => return None,
+        When::Weekly { day, time } => (time, Some(DAYS.iter().position(|name| name == day)?)),
+        When::Daily { time } => (time, None),
+    };
+    if !workflow::valid_time(time) {
+        return None;
+    }
+    let passed = now.hm.as_str() >= time.as_str();
+    let ahead = match day {
+        None => usize::from(passed),
+        Some(day) => match (day + 7 - now.weekday % 7) % 7 {
+            0 if passed => 7,
+            ahead => ahead,
+        },
+    };
+    let when = match ahead {
+        0 => "today".to_string(),
+        1 => "tomorrow".to_string(),
+        _ => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][(now.weekday + ahead) % 7].to_string(),
+    };
+    Some(format!("{when} {time}"))
+}
+
 /// One step as this run took it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StepRun {
@@ -697,7 +767,7 @@ pub fn on_decisions(company: &Company) -> Vec<Result<(Workflow, Run, Next), Stri
 /// step. Each slot is claimed once, however often this is called.
 pub fn start_due(company: &Company, now: &Local) -> Vec<Result<(Workflow, Run, Next), String>> {
     let mut out = Vec::new();
-    for workflow in workflow::list(&company.path) {
+    for workflow in workflow::list(&company.path).into_iter().filter(|workflow| !workflow.paused) {
         let created = time::parse_rfc3339(&workflow.created).map(time::local).unwrap_or_else(|| now.clone());
         let Some(slot) = due(&workflow, now, &created) else {
             if let Some((slot, _)) = missed(&workflow, &list(&company.path, &workflow.id), now, &created) {
@@ -930,6 +1000,48 @@ mod tests {
         let now = at("2026-12-07", 0, "09:01");
         // start_due finds that slot taken: nothing new.
         assert!(start_due(&company, &now).is_empty() || list(&company.path, "top").len() == 1);
+    }
+
+    #[test]
+    fn a_workflow_switched_off_starts_no_run_and_has_no_next_run() {
+        let (_dir, company) = company();
+        let workflow = Workflow { paused: true, ..weekly() };
+        let dir = workflow.dir(&company.path);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("workflow.toml"), workflow::to_toml(&workflow).unwrap()).unwrap();
+        assert!(start_due(&company, &at("2026-12-07", 0, "09:01")).is_empty());
+        assert!(list(&company.path, "top").is_empty());
+        assert_eq!(next(&workflow, &at("2026-12-07", 0, "08:00")), None);
+    }
+
+    #[test]
+    fn next_says_when_the_schedule_runs_again() {
+        let monday = weekly();
+        assert_eq!(next(&monday, &at("2026-12-07", 0, "08:59")).as_deref(), Some("today 09:00"));
+        assert_eq!(next(&monday, &at("2026-12-07", 0, "09:00")).as_deref(), Some("Mon 09:00"));
+        assert_eq!(next(&monday, &at("2026-12-06", 6, "12:00")).as_deref(), Some("tomorrow 09:00"));
+        assert_eq!(next(&monday, &at("2026-12-09", 2, "12:00")).as_deref(), Some("Mon 09:00"));
+        let friday = Workflow { when: When::Weekly { day: "friday".into(), time: "17:00".into() }, ..weekly() };
+        assert_eq!(next(&friday, &at("2026-12-07", 0, "10:00")).as_deref(), Some("Fri 17:00"));
+        let daily = Workflow { when: When::Daily { time: "02:00".into() }, ..weekly() };
+        assert_eq!(next(&daily, &at("2026-12-07", 0, "01:00")).as_deref(), Some("today 02:00"));
+        assert_eq!(next(&daily, &at("2026-12-07", 0, "10:00")).as_deref(), Some("tomorrow 02:00"));
+        assert_eq!(next(&Workflow { when: When::Manual, ..weekly() }, &at("2026-12-07", 0, "10:00")), None);
+    }
+
+    #[test]
+    fn step_states_follow_the_step_the_run_is_on_and_runs_count_from_the_first() {
+        let run = |step, status| Run { step, status, ..Run::default() };
+        use StepState::*;
+        assert_eq!(step_states(&run(1, Status::Running), 3), vec![Done, Working, Queued]);
+        assert_eq!(step_states(&run(2, Status::WaitingYou), 3), vec![Done, Done, WaitingYou]);
+        assert_eq!(step_states(&run(0, Status::Failed), 2), vec![Failed, Queued]);
+        assert_eq!(step_states(&run(1, Status::Paused), 2), vec![Done, Paused]);
+        assert_eq!(step_states(&run(3, Status::Done), 3), vec![Done, Done, Done]);
+        let runs: Vec<Run> = ["c", "b", "a"].iter().map(|id| Run { id: id.to_string(), ..Run::default() }).collect();
+        assert_eq!(number(&runs, "a"), Some(1));
+        assert_eq!(number(&runs, "c"), Some(3));
+        assert_eq!(number(&runs, "z"), None);
     }
 
     #[test]

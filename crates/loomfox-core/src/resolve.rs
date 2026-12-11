@@ -64,7 +64,10 @@ impl<'a> Scope<'a> {
     }
 
     /// One entry per skill name, from the most specific level that defines it, sorted by name.
+    /// A company or globe skill the fox has turned off (`skills_off`, see
+    /// [`crate::skill_library`]) is left out.
     pub fn skills(&self) -> Vec<SkillEntry> {
+        let off = self.fox.map(|fox| crate::skill_library::turned_off(&fox.path)).unwrap_or_default();
         let mut skills: Vec<SkillEntry> = Vec::new();
         for (level, dir) in self.levels() {
             for entry in list_dir(&dir.join("skills")) {
@@ -75,7 +78,7 @@ impl<'a> Scope<'a> {
                 } else {
                     continue;
                 };
-                if skills.iter().any(|skill| skill.name == name) {
+                if skills.iter().any(|skill| skill.name == name) || (level != Level::Fox && off.contains(&name)) {
                     continue;
                 }
                 let path = if entry.is_dir {

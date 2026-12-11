@@ -747,7 +747,7 @@ impl Shell {
         mains().find(|row| Some(row.project) == project).or_else(|| mains().next()).map(|row| row.path.clone())
     }
 
-    fn new_task_for(&mut self, fox: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn new_task_for(&mut self, fox: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         match self.new_task_project() {
             Some(project) => {
                 self.open_new_task(project, window, cx);
