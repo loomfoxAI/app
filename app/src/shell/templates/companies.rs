@@ -298,6 +298,12 @@ pub(in crate::shell) struct CompaniesUi {
     pub reports_menu: Option<String>,
     /// The org chart hides live tasks (Show live tasks unchecked).
     pub org_hide_tasks: bool,
+    /// The org chart's selected worker, by id; None: the one that needs you most.
+    pub org_selected: Option<String>,
+    /// Answering a waiting session from the org chart's panel: its session file and the answer.
+    pub org_answer: Option<(PathBuf, Entity<TextInput>)>,
+    /// What happened to the last answer sent from the org chart's panel.
+    pub org_notice: Option<String>,
     /// The org chart's zoom (−, +, Fit); None at 100%.
     pub org_fit: Option<f32>,
     /// The org chart card whose ⋯ menu is open, by worker id.

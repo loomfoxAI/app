@@ -13,7 +13,8 @@ use loomfox_core::fox::{self, GOD};
 
 use crate::shell::templates::companies::{Page, WorkerState, elapsed, error_line, worker_state};
 use crate::shell::pages::onboarding::probed;
-use crate::shell::Shell;
+use crate::shell::organisms::org_side;
+use crate::shell::{Shell, glyph_mark};
 use crate::tokens::brand;
 use crate::data::{CompanyView, FoxView, RunView};
 use crate::tokens::icons::{ELLIPSIS, MINUS, PLUS, icon};
@@ -330,6 +331,8 @@ impl Shell {
         let (view_w, _) = self.co.org_view.get();
         let offset = ((view_w - tree.width * scale) / 2.0).max(0.0);
         let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let selected = org_side::selected_worker(self.co.org_selected.as_deref(), company);
+        let selected_id = selected.map(|fox| fox.id.clone());
 
         let segments = tree.segments.iter().map(|segment| {
             let line = div().absolute().left(k(segment.x)).top(k(segment.y));
@@ -380,14 +383,11 @@ impl Shell {
             let (role, status, status_color) = match state {
                 WorkerState::Pending => (None, "Waiting for you".to_string(), brand::fox_orange()),
                 WorkerState::NoManager => (None, "No manager · can't take tasks".to_string(), brand::apricot()),
-                _ => {
-                    let color = if matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou) {
-                        brand::fox_orange()
-                    } else {
-                        brand::apricot()
-                    };
-                    (fox.role.as_deref().filter(|role| !role.is_empty()).map(crate::shell::organisms::workflow_chat::role_label), state.label().to_string(), color)
-                },
+                _ => (
+                    fox.role.as_deref().filter(|role| !role.is_empty()).map(crate::shell::organisms::workflow_chat::role_label),
+                    org_side::standing(fox, company).label().to_string(),
+                    org_side::standing(fox, company).color(theme),
+                ),
             };
             let working = matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou);
             let dim = matches!(state, WorkerState::Paused | WorkerState::OverBudget);
@@ -399,6 +399,9 @@ impl Shell {
             let id = fox.id.clone();
             let target = fox.id.clone();
             let hired = !fox.pending;
+            let pending = fox.pending;
+            let selected = selected_id.as_deref() == Some(fox.id.as_str());
+            let standing = org_side::standing(fox, company);
             let node = div()
                 .id(("org-node", ix))
                 .w(k(item.w))
@@ -410,6 +413,7 @@ impl Shell {
                 .rounded(k(10.0))
                 .border_1()
                 .border_color(border)
+                .when(selected, |this| this.border_2().border_color(cream()))
                 .when(fox.pending, |this| this.border_dashed())
                 .bg(if fox.pending { hex(0x1a1410) } else { node_bg() })
                 .when(dim, |this| this.opacity(0.8))
@@ -435,7 +439,12 @@ impl Shell {
                                 .min_w_0()
                                 .font_family(mono.clone())
                                 .text_size(k(11.0))
+                                .items_center()
+                                .gap(k(4.0))
                                 .text_color(status_color)
+                                .children(standing.glyph().filter(|_| hired).map(|glyph| {
+                                    glyph_mark(glyph, 11.0 * scale, format!("org-node-glyph-{ix}"), theme, cx)
+                                }))
                                 .when_some(role, |this, role| {
                                     this.child(div().min_w_0().truncate().child(role))
                                         .child(div().flex_none().child(" · "))
@@ -451,8 +460,17 @@ impl Shell {
                         .on_drop(cx.listener(move |this, drag: &OrgDrag, _, cx| this.drop_on(&drag.id, &target, cx)))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.co.worker_tab = 0;
-                    this.go(Page::Worker(id.clone()), cx)
+                    // A hire waiting for you has no panel to show yet: its page says what's next.
+                    if pending {
+                        this.co.worker_tab = 0;
+                        return this.go(Page::Worker(id.clone()), cx);
+                    }
+                    if this.co.org_selected.as_deref() != Some(id.as_str()) {
+                        this.co.org_answer = None;
+                        this.co.org_notice = None;
+                    }
+                    this.co.org_selected = Some(id.clone());
+                    cx.notify();
                 }));
             // On hover, a + under the card: hire someone who reports to this worker.
             let group: SharedString = format!("org-group-{ix}").into();
@@ -701,11 +719,27 @@ impl Shell {
             .when_some(self.co.error.clone(), |this, error| {
                 this.child(div().px_8().pt_3().child(error_line(error, theme)))
             })
-            .child(canvas)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .when(!empty, |this| this.child(self.org_status_strip(company, theme, cx)))
+                            .child(canvas)
+                            .children(self.org_workflow_strip(company, theme, cx)),
+                    )
+                    .children(selected.map(|fox| self.org_panel(company, fox, theme, cx))),
+            )
             .into_any_element()
     }
 
-    /// "{Company} · Org chart", the counts, Show live tasks, Ask {CEO} to plan the team and Hire a
+    /// "Org chart & workflows", the counts (workflows too), Show live tasks, Ask {CEO} to plan the team and Hire a
     /// worker.
     fn org_header(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let workers = company.profiles.iter().filter(|fox| !fox.pending).count();
@@ -719,6 +753,7 @@ impl Shell {
             (workers, "bot", "bots"),
             (working, "working", "working"),
             (waiting, "waiting for approval", "waiting for approval"),
+            (company.workflows.len(), "workflow", "workflows"),
         ])
         .unwrap_or_default();
         let ceo = self.ceo().map(|(_, ceo)| (ceo.name.clone(), ceo.portrait.clone()));
@@ -737,7 +772,7 @@ impl Shell {
                     .text_size(px(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cream())
-                    .child(format!("{} · Org chart", company.name)),
+                    .child("Org chart & workflows"),
             )
             .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(summary))
             .child(div().flex_1())

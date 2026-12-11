@@ -709,7 +709,8 @@ The screenshot run also understands these variables:
   project's page). `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
-  page from the template.
+  page from the template. On `org`, `org-node-<n>` selects the nth bot for the side panel,
+  `org-answer-<n>` opens the answer box on its nth live task, and `org-zoom-out` zooms out.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
@@ -857,6 +858,17 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+  - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
+    its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
+    task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
+    the one that needs you most); Open profile opens its page. The panel's Answer works only
+    for a session on a task: the answer goes into the task's chat and is typed into the
+    session, as on the task page. Today counts tasks moved to Done today, sessions started
+    today (time to their last report) and their spend; there is no daily budget, so the
+    month's spend shows against the monthly one. The strip under the chart follows the newest
+    workflow run still going (else the newest); a running step shows its bot's live session on
+    the run's project. The design's per-node current-task line, monitoring detail ("Dev server
+    for KTS-12") and credits are not shown: nodes keep role and state, and spend is dollars.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
   rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
   finds none saved, so the user signs in. Page reading covers the main frame only
