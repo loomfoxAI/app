@@ -249,7 +249,7 @@ impl Shell {
     /// Opens the task whose folder is `path` on its page; a row with no task opens its project's page.
     pub(in crate::shell) fn open_task_at(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_company().and_then(|company| {
-            let row = company.rows.iter().find(|row| row.path == path)?;
+            let row = company.task_rows().find(|row| row.path == path)?;
             Some((company.projects.get(row.project)?.id.clone(), row.task.as_ref()?.key.clone()))
         });
         match found {
@@ -262,7 +262,7 @@ impl Shell {
     /// page for a row with no task. Never changes the mode: the folder itself is in Code.
     pub(in crate::shell) fn open_row_page(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_company().and_then(|company| {
-            let row = company.rows.iter().find(|row| row.path == path)?;
+            let row = company.task_rows().find(|row| row.path == path)?;
             let project = company.projects.get(row.project)?.id.clone();
             Some((project, row.task.as_ref().map(|task| task.key.clone())))
         });
@@ -413,7 +413,7 @@ impl Shell {
     /// The task page's row in the company (its worktree row), if it has one.
     fn shown_task_row<'a>(&self, company: &'a CompanyView) -> Option<(&'a WorktreeRow, &'a TaskRow)> {
         let (project, key) = self.tp.target.as_ref()?;
-        company.rows.iter().filter_map(|row| row.task.as_ref().map(|task| (row, task))).find(|(row, task)| {
+        company.task_rows().filter_map(|row| row.task.as_ref().map(|task| (row, task))).find(|(row, task)| {
             company.projects.get(row.project).is_some_and(|p| &p.id == project) && &task.key == key
         })
     }
@@ -421,8 +421,7 @@ impl Shell {
     /// Every task in the company with a short id, by number, for ‹ ›.
     fn task_order(company: &CompanyView) -> Vec<(String, String, String)> {
         let mut out: Vec<(u32, String, String, String)> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| {
                 let task = row.task.as_ref()?;
                 let id = task.id.clone()?;
@@ -750,8 +749,7 @@ impl Shell {
             .when(task.body.trim().is_empty(), |this| this.text_color(theme.muted_foreground))
             .child(if task.body.trim().is_empty() { "No description.".to_string() } else { task.body.trim().to_string() });
         let children: Vec<&TaskRow> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| row.task.as_ref())
             .filter(|child| task.id.is_some() && child.parent == task.id)
             .collect();
@@ -1157,7 +1155,7 @@ impl Shell {
         let task = &data.task;
         let id = task.id.clone().unwrap_or_default();
         let subs: Vec<&TaskRow> =
-            company.rows.iter().filter_map(|row| row.task.as_ref()).filter(|child| task.id.is_some() && child.parent == task.id).collect();
+            company.task_rows().filter_map(|row| row.task.as_ref()).filter(|child| task.id.is_some() && child.parent == task.id).collect();
         let subs_done = subs.iter().filter(|child| child.status == TaskStatus::Done).count();
         let card = || {
             div().flex().items_center().gap_3().px(px(14.0)).py(px(10.0)).rounded(px(12.0)).border_1().border_color(theme.border).bg(brand::panel_raised())
@@ -1337,8 +1335,7 @@ impl Shell {
             ));
         }
         for (ix, child) in company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| row.task.as_ref())
             .filter(|child| task.id.is_some() && child.parent == task.id)
             .enumerate()
@@ -1721,7 +1718,7 @@ impl Shell {
         let Some(id) = data.task.id.clone() else {
             return quiet("Nothing links to this task yet.", theme);
         };
-        let tasks: Vec<&TaskRow> = company.rows.iter().filter_map(|row| row.task.as_ref()).collect();
+        let tasks: Vec<&TaskRow> = company.task_rows().filter_map(|row| row.task.as_ref()).collect();
         let now = loomfox_core::time::now_secs();
         let row_of = |ix: usize, probe: &'static str, task: &TaskRow, line: Option<String>| {
             let target = task.id.clone().unwrap_or_default();
@@ -1999,7 +1996,7 @@ impl Shell {
             .child(prop("Labels", labels));
 
         let id = task.id.clone().unwrap_or_default();
-        let tasks: Vec<&TaskRow> = company.rows.iter().filter_map(|row| row.task.as_ref()).collect();
+        let tasks: Vec<&TaskRow> = company.task_rows().filter_map(|row| row.task.as_ref()).collect();
         let link_chips = |ids: Vec<String>, probe: &'static str| -> AnyElement {
             if ids.is_empty() {
                 return text("Nothing".into());

@@ -555,8 +555,7 @@ impl Shell {
         let data = self.bot_data(company, fox);
         let now = loomfox_core::time::now_secs();
         let tasks: Vec<(&WorktreeRow, &TaskRow)> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter(|row| row.fox.as_deref() == Some(&fox.id))
             .filter_map(|row| row.task.as_ref().map(|task| (row, task)))
             .filter(|(_, task)| !task.archived)
@@ -627,7 +626,7 @@ impl Shell {
             .filter(|run| run.fox.as_deref() == Some(&fox.id) && run.running(now))
             .find_map(|run| {
                 let key = run.task_key.as_deref()?;
-                company.rows.iter().filter_map(|row| row.task.as_ref()).find(|task| task.key == key).and_then(|task| task.id.clone())
+                company.task_rows().filter_map(|row| row.task.as_ref()).find(|task| task.key == key).and_then(|task| task.id.clone())
             });
         let word = match on {
             Some(task) if state == WorkerState::Working => format!("{} on {task}", state.label()),
@@ -1301,8 +1300,7 @@ impl Shell {
     fn bot_runs(&self, company: &CompanyView, data: &BotData, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         const SHOWN: usize = 50;
         let titles: HashMap<(String, String), (Option<String>, String)> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| {
                 let task = row.task.as_ref()?;
                 let project = company.projects.get(row.project)?.id.clone();
@@ -1508,8 +1506,7 @@ impl Shell {
                 None => (String::new(), "Chat and memory upkeep".to_string(), spend.usd, None),
                 Some(key) => {
                     let found = company
-                        .rows
-                        .iter()
+                        .task_rows()
                         .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == spend.project))
                         .find_map(|row| row.task.as_ref().filter(|task| &task.key == key).map(|task| (row, task)));
                     match found {

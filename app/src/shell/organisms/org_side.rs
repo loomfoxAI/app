@@ -148,7 +148,7 @@ pub(in crate::shell) fn worker_runs<'a>(fox: &FoxView, company: &'a CompanyView)
 /// The worker's tasks, with the id of the project each is in.
 fn worker_tasks<'a>(fox: &FoxView, company: &'a CompanyView) -> impl Iterator<Item = (&'a str, &'a TaskRow)> {
     let id = fox.id.clone();
-    company.rows.iter().filter(move |row| row.fox.as_deref() == Some(id.as_str())).filter_map(|row| {
+    company.task_rows().filter(move |row| row.fox.as_deref() == Some(id.as_str())).filter_map(|row| {
         let task = row.task.as_ref().filter(|task| !task.archived)?;
         Some((company.projects.get(row.project)?.id.as_str(), task))
     })
@@ -538,8 +538,7 @@ impl Shell {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let short_id = |project: &str, key: &str| {
             company
-                .rows
-                .iter()
+                .task_rows()
                 .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == project))
                 .filter_map(|row| row.task.as_ref())
                 .find(|task| task.key == key)
@@ -959,6 +958,7 @@ mod tests {
                 fox("scout", "piper"),
                 fox("wren", "piper"),
             ],
+            folder_rows: Vec::new(),
             rows: vec![
                 task("fern", "1", TaskStatus::Doing, ""),
                 task("fern", "2", TaskStatus::Review, ""),

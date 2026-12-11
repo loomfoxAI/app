@@ -303,7 +303,7 @@ impl Shell {
             .and_then(|n| company.home.goals.iter().find(|goal| goal.n == n))
             .map(|goal| goal.title.clone());
         let repo = project.external.as_ref().or(project.repo.as_ref()).map(|path| crate::shell::display_path(path));
-        let branch = company.rows.iter().find(|row| row.project == ix && row.task.is_none()).map(|row| row.label.clone());
+        let branch = company.task_rows().find(|row| row.project == ix && row.task.is_none()).map(|row| row.label.clone());
         let line = [goal, repo, branch].into_iter().flatten().collect::<Vec<_>>().join(" · ");
 
         let faces = agents.iter().filter_map(|id| company.profile(id)).take(4).enumerate().fold(div().flex().items_center(), |row, (n, fox)| {
@@ -534,8 +534,7 @@ impl Shell {
     /// Live runs first, then what happened to its tasks lately.
     fn project_runs(&self, company: &CompanyView, project: &ProjectView, now: u64, overview: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let task_ids: Vec<String> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter(|row| company.projects.get(row.project).is_some_and(|other| other.id == project.id))
             .filter_map(|row| row.task.as_ref().and_then(|task| task.id.clone()))
             .collect();

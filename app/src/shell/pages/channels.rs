@@ -145,8 +145,7 @@ pub(in crate::shell) struct Finished {
 fn finished_tasks(company: &CompanyView) -> Vec<(String, std::path::PathBuf, String, String)> {
     use loomfox_core::task::TaskStatus;
     let mut out: Vec<(String, std::path::PathBuf, String, String)> = company
-        .rows
-        .iter()
+        .task_rows()
         .filter_map(|row| {
             let task = row.task.as_ref().filter(|task| matches!(task.status, TaskStatus::Review | TaskStatus::Done))?;
             let project = company.projects.get(row.project)?;
@@ -305,7 +304,7 @@ pub(in crate::shell) fn picks(bots: &[(&str, &str)], word: &str, notes: bool) ->
 
 /// The company's task with short id `id` (`ALX-11`), with its project and bot.
 fn task_row<'a>(company: &'a CompanyView, id: &str) -> Option<&'a WorktreeRow> {
-    company.rows.iter().find(|row| row.task.as_ref().and_then(|task| task.id.as_deref()) == Some(id))
+    company.task_rows().find(|row| row.task.as_ref().and_then(|task| task.id.as_deref()) == Some(id))
 }
 
 /// The company's tasks that `posts` name, each once, first named first.

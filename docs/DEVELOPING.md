@@ -1157,8 +1157,10 @@ address and title).
     tasks that wait on you: one in review ("Piper wants a review of KTS-4", Review opens its
     page; approving is done there, not from the card) and one held for you ("No longer
     waiting" clears its block). The header line has no repo for a folder project.
-  - A folder project's tasks are rows of the company (`data.rs`) like a code project's, with
-    no You row and kind NotGit, so Home, the project page and channels' task cards show them.
+  - A folder project's tasks live in `CompanyView::folder_rows`, not `rows`: Code mode reads
+    `rows` and takes every row for a git checkout. Companies mode reads `task_rows()` (rows,
+    then folder rows), so Home, the project, bot and task pages and channels' task cards show
+    them. Before this, a company with only folder projects showed its tasks nowhere.
   - Channels and notes: the composer's box is bare inside its card, with `@` and `/` (start a
     command) under it; a note's actions and a skill's answer are drawn as on the board (chips,
     and the answer in a card that carries Pin and Make a task). Task ids in a post are plain
