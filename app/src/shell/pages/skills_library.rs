@@ -1622,7 +1622,7 @@ impl Shell {
 
         let viewer = self.skill_viewer(skill, picked.as_deref(), theme, cx);
         let side = div()
-            .w(px(300.0))
+            .w(px(340.0))
             .flex_none()
             .flex()
             .flex_col()
@@ -1650,7 +1650,8 @@ impl Shell {
                         .items_start()
                         .gap_4()
                         .child(files_panel)
-                        .child(viewer)
+                        // The file takes what is left, so the side cards stay in the window.
+                        .child(div().flex_1().min_w_0().child(viewer))
                         .child(side),
                 ),
         )

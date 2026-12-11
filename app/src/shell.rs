@@ -1329,10 +1329,16 @@ impl Shell {
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
         match kind {
             "task" => self.open_task_id(arg, window, cx),
-            // `task-activity:<id>` opens the task on its Activity tab.
-            "task-activity" => {
+            // `task-activity:<id>`, `task-related:<id>` and `task-browser:<id>` open the task on
+            // that tab.
+            "task-activity" | "task-related" | "task-browser" => {
+                use crate::shell::pages::task_page::TaskTab;
                 self.open_task_id(arg, window, cx);
-                self.tp.tab = crate::shell::pages::task_page::TaskTab::Activity;
+                self.tp.tab = match kind {
+                    "task-activity" => TaskTab::Activity,
+                    "task-related" => TaskTab::Related,
+                    _ => TaskTab::Browser,
+                };
             },
             // Hire a bot; on a first hire its dialog opens on its own. `hire-goal:<template>`
             // opens the dialog with that template picked, `hire-face:<template>` goes on to Make
