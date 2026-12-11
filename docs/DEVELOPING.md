@@ -145,6 +145,22 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
+- `waitlist` is the Market waitlist behind Storefront's paywall. `joined(globe)` reads
+  `globes/{account}/waitlist.toml` and `remember(globe, sent)` writes it:
+
+  ```toml
+  [market]
+  joined = "2026-12-11T04:00:00Z"   # when Join was pressed
+  sent = true                       # false: kept on this Mac only, no email sent
+  ```
+
+  The email is never written to disk. `send(base, email)` posts
+  `{"email", "modes": ["market"], "source": "app-storefront", "website": ""}` to
+  `{base}/api/waitlist` (the `loomfoxAI/waitlist` service) with `curl`, the body on its stdin.
+  `base_url()` is `LOOMFOX_WAITLIST_URL`, used only when it is `https://` (or `http://` to
+  `localhost`, `127.0.0.1` or `[::1]`; any other address makes Join show an error and save
+  nothing); there is no built-in address. The email box takes
+  Return as Join.
 
 ### Session records (loomfox-agents)
 
@@ -888,9 +904,14 @@ address and title).
   - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
     and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not
     "connected". Pricing for buyers and hosting are not shown: the app has no data for them.
-  - Storefront has no data model yet (no packages, orders or releases, and Market isn't open), so
-    it shows empty cards, the company's workflows as "not listed" and what a release would carry.
-    No button there publishes or opens Market.
+  - Storefront is only the Pro paywall (design board 25) with the Market waitlist in place of
+    Upgrade to Pro: Market isn't open, so there are no packages, orders, releases, payments or
+    accounts, and the cards behind the paywall are empty. Publish and New package are disabled.
+    Join sends the email only when you press it, and only when `LOOMFOX_WAITLIST_URL` is set
+    (no release build sets it yet). Without it, the join is kept on this Mac (`sent = false`) and
+    nobody is told. A failed send shows the service's error and isn't remembered. The waitlist is
+    per globe, not per company, and there is no way to leave it from the app (delete
+    `waitlist.toml`).
   - Spend per project comes from each usage line's `project`; lines written before lines named
     their project count toward the company only. A task's spend in the tasks table is over every
     month, as on its page.

@@ -51,6 +51,8 @@ pub struct CompanyView {
     pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
     /// What arrived for you, by unread key (see [`loomfox_core::unread`]).
     pub arrivals: std::collections::BTreeMap<String, Vec<u64>>,
+    /// The globe joined the Market waitlist (Storefront's paywall).
+    pub waitlist: Option<loomfox_core::waitlist::Joined>,
 }
 
 /// Whose run a session is and what it is on.
@@ -681,6 +683,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
     let company_path = company.path.clone();
+    let waitlist = loomfox_core::waitlist::joined(&globe);
     CompanyView {
         initials: company.initials(),
         icon: company.icon(),
@@ -702,6 +705,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             .map(|workflow| (workflow.id.clone(), loomfox_core::workflow_run::list(&company_path, &workflow.id)))
             .collect(),
         workflows: loomfox_core::workflow::list(&company_path),
+        waitlist,
     }
 }
 

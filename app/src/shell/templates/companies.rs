@@ -584,6 +584,7 @@ impl Shell {
         };
         let spend =
             spend.map(|spend| div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element());
+        let pro = crate::shell::pages::storefront::pro_tag(&crate::tokens::fonts::mono(cx)).into_any_element();
         let projects =
             company.projects.iter().enumerate().filter(|(_, project)| !project.hidden).map(|(ix, project)| {
                 let id = project.id.clone();
@@ -688,7 +689,7 @@ impl Shell {
                         .child(nav("skills", "Skills".into(), Page::Skills, None, cx))
                         .child(nav("connectors", "Connectors".into(), Page::Connectors, None, cx))
                         .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
-                        .child(nav("storefront", "Storefront".into(), Page::Storefront, None, cx)),
+                        .child(nav("storefront", "Storefront".into(), Page::Storefront, Some(pro), cx)),
                 ),
             )
     }

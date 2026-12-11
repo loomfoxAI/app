@@ -54,6 +54,7 @@ pub mod task_state;
 pub mod time;
 pub mod unread;
 pub mod usage;
+pub mod waitlist;
 pub mod worker;
 pub mod workflow;
 pub mod workflow_chat;
