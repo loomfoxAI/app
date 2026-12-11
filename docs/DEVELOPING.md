@@ -88,7 +88,10 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   (`read`, `click`, `fill`, `send`, `pay`, `download`, each `own`, `ask` or `never`). Missing keys default to reading, clicking and filling
   on its own, asking before sending, paying and downloading, and asking before opening any
   unlisted site. Paying and unlisted sites can't be set to `own`; the setters refuse it and the
-  reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
+  reader treats a hand-written `own` as `ask`. `always` (`[{ host, action }]`) lists the actions
+  the user allowed on one exact host with "Always on this site" (`browser::always_on_site`, only
+  from that button); the worker then takes them there without asking, unless the site or the
+  action is set to `never`. Paying is never added. `add_site` takes a host or a URL and keeps only the
   host (lowercased, without `www.`). Settings › a bot › **Browser** edits these; in its Add a
   site field, Return adds the site, and a site that can't be added shows its error under the field.
   A listed site covers its subdomains (`example.com` covers `shop.example.com`), the most
@@ -857,6 +860,14 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+- **Task page**: the design's plan steps, file attachments and per-step sub-agent progress have
+  no data; Plan reads only a checklist written in the description, and Files lists the branch's
+  changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage
+  show none. Activity and Related keep their earlier data (runs, history, mentions, overlaps).
+- **Task Browser tab**: offscreen screenshots can't embed a web view, so the page area there is
+  blank or names the last page. Always on this site can't be undone from the app yet; remove the
+  line from `always` in the bot's `fox.toml`. Live cost per browser step isn't recorded, only the
+  task's total.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
   rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
   finds none saved, so the user signs in. Page reading covers the main frame only
@@ -966,12 +977,27 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
 - **Browser approvals in the app.** A waiting browser approval shows in Needs you (Home and
   Inbox) as a card with Deny, Take over and Allow once; its Approval page shows the step and the
   page with the same three buttons. The bot's Browser tab has a strip above the page: whose
-  browser it is, or its first waiting step with the same buttons. Allow once approves, and Deny
-  declines. Take over declines with a note and opens the bot's tab in Code on that page, so the
+  browser it is, or its first waiting step with the same buttons plus Always on this site (not
+  for paying or signing in). Allow once approves, and Deny declines. Always on this site approves
+  with a note and adds the action and host to the bot's `always` list, so the next such step
+  there goes on its own. Nothing approves a step without the user's click. Take over declines with a note and opens the bot's tab in Code on that page, so the
   user can take the step themselves. A bot with a waiting browser approval shows as "needs you",
   and one that took a step in the last two minutes as "browsing" (`HomeView::browsing`, from
-  `browser::last_steps`). A task page's Steps tab lists every bot's steps for that task, newest
-  first, from `browser::task_steps`.
+  `browser::last_steps`).
+- **Task page.** Tabs Chat, Activity, Related and Browser. Chat starts with run cards (worker,
+  duration, tokens, cost, outcome, transcript); a live run shows its detail, its cost so far and
+  how many sub-tasks are done, with Stop. The Waiting on you banner says what the bot needs:
+  the task's blocked reason when it is blocked on you, else the session's last detail. The
+  Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
+  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about),
+  Plan (the description's `- [ ]` / `- [x]` checklist, `task::checklist`), Files (what its
+  branch changed) and Tasks (parent, sub-tasks, what it waits for, what it blocks).
+- **Task Browser tab.** Shows the assigned bot's Browser tab (the same native page, over the
+  task page) with Back to task and Message (opens Chat with the reply addressed to the bot).
+  When the bot has no tab open, it names the last page and offers Open its browser. Beside the
+  page: its first waiting browser approval for this task with Allow once (I signed in),
+  Always on this site and Deny, every bot's steps for the task oldest first
+  (`browser::task_steps`), what its rules let it do on the page's site, and the task's cost.
 - **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
   needed.
 - **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through

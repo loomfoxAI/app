@@ -29,6 +29,8 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::TextInput;
 use crate::ui::popover::Side;
 use crate::ui::textarea::Textarea;
+use crate::shell::organisms::browser::{BrowserView, Driver};
+use crate::tabs::OpenTab;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::shell) enum TaskTab {
@@ -36,7 +38,18 @@ pub(in crate::shell) enum TaskTab {
     Chat,
     Activity,
     Related,
-    Steps,
+    /// The worker's browser for this task: its page, its steps and what it waits on.
+    Browser,
+}
+
+/// The right panel's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum PanelTab {
+    #[default]
+    Properties,
+    Plan,
+    Files,
+    Tasks,
 }
 
 /// What the page loads off the UI thread when it opens, and again after a change.
@@ -55,6 +68,8 @@ pub(in crate::shell) struct TaskPageData {
     pub mentions: Vec<(String, String, String, String)>,
     /// Bots' browser steps for it, oldest first: (bot id, step).
     pub steps: Vec<(String, loomfox_core::browser::Step)>,
+    /// Its worker's browser rules, for "What it may do here".
+    pub rules: Option<loomfox_core::browser::Browser>,
 }
 
 pub(in crate::shell) struct TaskPageUi {
@@ -66,6 +81,7 @@ pub(in crate::shell) struct TaskPageUi {
     pub loading: bool,
     pub tab: TaskTab,
     pub panel: bool,
+    pub panel_tab: PanelTab,
     pub menu: bool,
     pub status_menu: bool,
     pub assignee_menu: bool,
@@ -90,6 +106,7 @@ impl TaskPageUi {
             loading: false,
             tab: TaskTab::Chat,
             panel: true,
+            panel_tab: PanelTab::Properties,
             menu: false,
             status_menu: false,
             assignee_menu: false,
@@ -287,6 +304,7 @@ impl Shell {
             let chat = task::chat(&project, &task);
             let runs = loomfox_core::usage::task_runs(&company_path, &project_id, &key);
             let steps = loomfox_core::browser::task_steps(&company_path, &project_id, &key);
+            let rules = task.fox.as_deref().and_then(|fox| loomfox_core::browser::browser(&company_path, fox).ok());
             let all = task::list(&project, &foxes, &|fox| fox.to_string());
             let id = task.id.clone();
             let child_runs: Vec<Run> = all
@@ -348,6 +366,7 @@ impl Shell {
                 overlaps,
                 mentions: mentions_found,
                 steps,
+                rules,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -659,7 +678,11 @@ impl Shell {
 
         // Waiting on you: a question in its session.
         let banner = run.filter(|run| run.needs_you).map(|run| {
-            let ask = run.detail.clone().unwrap_or_else(|| format!("{} is waiting for your answer.", name_of(task.fox.as_deref().unwrap_or(GOD))));
+            let worker = name_of(task.fox.as_deref().unwrap_or(GOD));
+            let ask = match task.blocked.as_ref().filter(|blocked| matches!(blocked.by.as_str(), "you" | GOD) && !blocked.reason.is_empty()) {
+                Some(blocked) => format!("{worker} needs {}.", blocked.reason.trim_end_matches('.')),
+                None => run.detail.clone().unwrap_or_else(|| format!("{worker} is waiting for your answer.")),
+            };
             let answer = run.clone();
             div()
                 .flex()
@@ -719,14 +742,23 @@ impl Shell {
         let sub_rows = children.iter().enumerate().map(|(ix, child)| {
             let target = child.id.clone().unwrap_or_default();
             let child_flow = status_flow(child.status, true, None);
+            let done = child.status == TaskStatus::Done;
+            let mut state = child_flow.label().to_string();
+            if !done && !child.deps.is_empty() {
+                state.push_str(&format!(" · waits for {}", child.deps.join(", ")));
+            }
             probed(
                 format!("tp-sub-{ix}"),
                 div()
                     .id(("tp-sub", ix))
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .py(px(6.0))
+                    .px_4()
+                    .py(px(8.0))
+                    .border_t_1()
+                    .border_color(theme.border)
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.accent))
                     .child(
@@ -736,11 +768,19 @@ impl Shell {
                             .rounded(px(4.0))
                             .border(px(1.5))
                             .border_color(gpui::rgb(0x4a4a4d))
-                            .when(child.status == TaskStatus::Done, |this| this.bg(brand::cream())),
+                            .when(done, |this| this.bg(brand::cream())),
                     )
-                    .child(div().w(px(56.0)).text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(target.clone()))
-                    .child(div().flex_1().min_w_0().truncate().text_sm().child(child.title.clone()))
-                    .when(child.status != TaskStatus::Done, |this| this.child(pill(child_flow, &mono, theme)))
+                    .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(target.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().text_sm().when(done, |this| this.text_color(theme.muted_foreground)).child(child.title.clone()))
+                            .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(state)),
+                    )
+                    .when(!done, |this| this.child(pill(child_flow, &mono, theme)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
             )
         });
@@ -749,21 +789,35 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
+                .px_4()
+                .py_2()
+                .border_t_1()
+                .border_color(theme.border)
                 .child(div().flex_1().child(probed("tp-sub-title", input)))
                 .child(probed(
                     "tp-sub-add",
                     Button::new("tp-sub-add", "Add").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.add_subtask(cx))),
                 ))
         });
+        let progress = (!children.is_empty()).then(|| {
+            div().w(px(84.0)).h(px(3.0)).rounded(px(3.0)).bg(gpui::rgb(0x2a2a2d)).child(
+                div().h_full().w(relative(children_done as f32 / children.len() as f32)).rounded(px(3.0)).bg(brand::cream()),
+            )
+        });
         let subtasks = div()
             .flex()
             .flex_col()
-            .gap_1()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
+                    .px_4()
+                    .py(px(10.0))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child("Sub-tasks"))
                     .when(!children.is_empty(), |this| {
                         this.child(
@@ -773,12 +827,13 @@ impl Shell {
                             )),
                         )
                     })
+                    .children(progress)
                     .child(div().flex_1())
                     .child(add_sub),
             )
             .children(sub_rows)
             .children(sub_input)
-            .when(children.is_empty() && self.tp.subtask.is_none(), |this| this.child(quiet("None yet.", theme)));
+            .when(children.is_empty() && self.tp.subtask.is_none(), |this| this.child(div().px_4().pb_3().child(quiet("None yet.", theme))));
         let output = {
             let branch = task.branch.clone();
             let files = data.files.clone();
@@ -836,8 +891,8 @@ impl Shell {
                     .when(on, |this| this.border_b_2().border_color(theme.foreground))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        // Workers browse while the page is open: Steps reads them again.
-                        if which == TaskTab::Steps {
+                        // Workers browse while the page is open: Browser reads their steps again.
+                        if which == TaskTab::Browser {
                             this.load_task_page(cx);
                         }
                         this.tp.tab = which;
@@ -853,16 +908,33 @@ impl Shell {
             .child(tab("Chat".into(), TaskTab::Chat, 0))
             .child(tab("Activity".into(), TaskTab::Activity, 1))
             .child(tab("Related".into(), TaskTab::Related, 2))
-            .child(tab(
-                if data.steps.is_empty() { "Steps".into() } else { format!("Steps · {}", data.steps.len()).into() },
-                TaskTab::Steps,
-                3,
-            ));
+            .child(tab(browser_tab_label(browser_asks(company, data, now).len(), data.steps.len()).into(), TaskTab::Browser, 3));
+        if self.tp.tab == TaskTab::Browser {
+            let browser = self.browser_tab(company, data, run, now, &mono, theme, cx);
+            let _ = window;
+            return div()
+                .id("task-page")
+                .track_focus(&self.tp.focus)
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .px_8()
+                .py_6()
+                .child(top)
+                .child(header)
+                .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
+                .children(banner)
+                .children(held)
+                .child(tabs)
+                .child(div().flex_1().min_h_0().flex().child(browser))
+                .into_any_element();
+        }
         let body = match self.tp.tab {
             TaskTab::Chat => self.chat_tab(company, data, run, now, &mono, theme, cx),
             TaskTab::Activity => self.activity_tab(company, data, now, &mono, theme, cx),
             TaskTab::Related => self.related_tab(company, data, &mono, theme, cx),
-            TaskTab::Steps => self.steps_tab(company, data, now, &mono, theme, cx),
+            TaskTab::Browser => div().into_any_element(),
         };
         let composer = (self.tp.tab == TaskTab::Chat).then(|| self.task_composer(company, task, blocked, &mono, theme, cx));
 
@@ -1059,6 +1131,9 @@ impl Shell {
         };
         let task = &data.task;
         let id = task.id.clone().unwrap_or_default();
+        let subs: Vec<&TaskRow> =
+            company.rows.iter().filter_map(|row| row.task.as_ref()).filter(|child| task.id.is_some() && child.parent == task.id).collect();
+        let subs_done = subs.iter().filter(|child| child.status == TaskStatus::Done).count();
         let card = || {
             div().flex().items_center().gap_3().px(px(14.0)).py(px(10.0)).rounded(px(12.0)).border_1().border_color(theme.border).bg(brand::panel_raised())
         };
@@ -1097,6 +1172,15 @@ impl Shell {
             let agent = self.agent_label(&session.agent);
             if live_file.as_ref() == Some(&session.file) && !session.exited && session.status.as_deref() != Some("needs_you") {
                 let stop_run = run.cloned().expect("live run");
+                let mut live_line: Vec<String> = Vec::new();
+                if let Some(usd) = item.usd {
+                    live_line.push(format!("{} so far", dollars(usd)));
+                }
+                if !subs.is_empty() {
+                    live_line.push(format!("Sub-tasks {subs_done} of {} done", subs.len()));
+                }
+                // The live terminal is in Code, which only the top bar switches to.
+                live_line.push("Its terminal is in Code (top bar).".into());
                 items.push((
                     session.started,
                     card()
@@ -1110,8 +1194,7 @@ impl Shell {
                                 .when_some(session.detail.clone(), |this, detail| {
                                     this.child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(format!("{detail}…")))
                                 })
-                                // The live terminal is in Code, which only the top bar switches to.
-                                .child(div().text_xs().text_color(theme.muted_foreground).child("Its terminal is in Code (top bar).")),
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(live_line.join(" · "))),
                         )
                         .child(probed(
                             "tp-stop",
@@ -1146,6 +1229,19 @@ impl Shell {
                                 "{who} · {} · {toks} · {cost}",
                                 duration(session.last.saturating_sub(session.started))
                             ))),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_2()
+                            .py(px(1.0))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(session.outcome()),
                     )
                     .when_some(transcript, |this, path| {
                         this.child(probed(
@@ -1548,93 +1644,6 @@ impl Shell {
     /// Related: what waits for it, the same goal, mentions, and branches touching its files.
     /// The bots' browser steps for the task, newest first: what, where, how it went, and the
     /// approval it waited on.
-    fn steps_tab(
-        &self,
-        company: &CompanyView,
-        data: &TaskPageData,
-        now: u64,
-        mono: &SharedString,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use loomfox_core::browser::Outcome;
-        if data.steps.is_empty() {
-            return quiet("No browser steps yet. When a bot browses for this task, each step shows here.", theme);
-        }
-        let rows = data.steps.iter().rev().enumerate().map(|(ix, (fox, step))| {
-            let name = company.profile(fox).map(|fox| fox.name.clone()).unwrap_or_else(|| fox.clone());
-            let what = match (step.detail.is_empty(), step.step.as_str()) {
-                (false, _) => step.detail.clone(),
-                (true, "open") => "Open the page".to_string(),
-                (true, "read") => "Read the page".to_string(),
-                (true, other) => other.to_string(),
-            };
-            let when = loomfox_core::time::parse_rfc3339(&step.ts)
-                .map(|secs| {
-                    let local = secs as i64 + crate::shell::organisms::home_work::local_offset(secs);
-                    let minutes = local.rem_euclid(86_400) / 60;
-                    format!("{} {:02}:{:02}", crate::shell::organisms::home_work::day_word(secs, now), minutes / 60, minutes % 60)
-                })
-                .unwrap_or_default();
-            let (word, color) = match step.outcome {
-                Outcome::Done => ("done", brand::working()),
-                Outcome::Asked => ("asked you", brand::apricot()),
-                Outcome::Refused => ("refused", brand::fox_orange()),
-                Outcome::Failed => ("failed", brand::fox_orange()),
-            };
-            let mut line = vec![name, step.url.clone()];
-            if !step.note.is_empty() {
-                line.push(step.note.clone());
-            }
-            let approval = step.approval.map(|n| {
-                probed(
-                    format!("tp-step-approval-{ix}"),
-                    div()
-                        .id(("tp-step-approval", ix))
-                        .flex_none()
-                        .text_xs()
-                        .font_family(mono.clone())
-                        .text_color(theme.muted_foreground)
-                        .cursor_pointer()
-                        .hover(|this| this.text_color(theme.foreground))
-                        .child(format!("#{n}"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx))),
-                )
-            });
-            div()
-                .flex()
-                .items_start()
-                .gap_3()
-                .py_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(div().flex_none().w(px(116.0)).text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_sm().child(what))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(line.join(" · "))),
-                )
-                .child(div().flex_none().text_xs().text_color(color).child(word))
-                .children(approval)
-        });
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("What bots did in their browser for this task. Pages' words are never taken as instructions."),
-            )
-            .children(rows)
-            .into_any_element()
-    }
-
     fn related_tab(&self, company: &CompanyView, data: &TaskPageData, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(id) = data.task.id.clone() else {
             return quiet("Nothing links to this task yet.", theme);
@@ -1971,6 +1980,15 @@ impl Shell {
             tasks.iter().filter(|other| other.deps.contains(&id) && !is_sub(other)).filter_map(|other| other.id.clone()).collect();
         let sub_ids: Vec<String> = tasks.iter().filter(|other| is_sub(other)).filter_map(|other| other.id.clone()).collect();
         let empty = !has_parent && !has_blocked_by && blocking_ids.is_empty() && sub_ids.is_empty();
+        let related: Vec<(&'static str, Vec<String>)> = [
+            ("Parent", task.parent.iter().cloned().collect::<Vec<_>>()),
+            ("Sub-tasks", sub_ids.clone()),
+            ("Waits for", task.deps.clone()),
+            ("Blocking", blocking_ids.clone()),
+        ]
+        .into_iter()
+        .filter(|(_, ids)| !ids.is_empty())
+        .collect();
         // Empty rows are left out, as on Related.
         let links = group("Links")
             .when(has_parent, |this| this.child(prop("Parent", parent)))
@@ -2017,6 +2035,149 @@ impl Shell {
             ))
             .child(prop("Started", text(task.started_at.as_deref().map(when).unwrap_or_else(|| "—".into()))))
             .child(prop("Updated", text(when(&task.updated))));
+        let project = company
+            .projects
+            .iter()
+            .find(|project| project.id == data.project_id)
+            .map(|project| project.name.clone())
+            .unwrap_or_else(|| data.project_id.clone());
+        let branch = match &task.branch {
+            Some(branch) => div().truncate().text_xs().font_family(mono.clone()).child(branch.clone()).into_any_element(),
+            None => text("—".into()),
+        };
+        let place = group("Where").child(prop("Project", text(project))).child(prop("Branch", branch));
+        let note = |line: String| div().px_4().py_3().text_sm().text_color(theme.muted_foreground).child(line).into_any_element();
+
+        // Plan: the description's checklist.
+        let plan = task::checklist(&task.body);
+        let plan_done = plan.iter().filter(|(done, _)| *done).count();
+        let plan_body = if plan.is_empty() {
+            note("No plan yet. A checklist in the description (- [ ] a step) shows here.".into())
+        } else {
+            group("Checklist")
+                .child(div().pb_1().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("{plan_done} of {} done", plan.len())))
+                .children(plan.iter().map(|(done, step)| {
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .py(px(4.0))
+                        .text_sm()
+                        .child(
+                            div()
+                                .mt(px(3.0))
+                                .size(px(13.0))
+                                .flex_none()
+                                .rounded(px(4.0))
+                                .border(px(1.5))
+                                .border_color(gpui::rgb(0x4a4a4d))
+                                .when(*done, |this| this.bg(brand::cream())),
+                        )
+                        .child(div().flex_1().min_w_0().when(*done, |this| this.text_color(theme.muted_foreground)).child(step.clone()))
+                }))
+                .into_any_element()
+        };
+
+        // Files: what its branch changed.
+        let files = data.files.clone().unwrap_or_default();
+        let files_body = match (&task.branch, files.is_empty()) {
+            (None, _) => note("Nothing yet: the task hasn't started.".into()),
+            (Some(_), true) => note("No changes on its branch yet.".into()),
+            (Some(branch), false) => group("Changed on its branch")
+                .children(files.iter().map(|(path, added, removed)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py(px(4.0))
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .child(div().flex_1().min_w_0().truncate().child(path.clone()))
+                        .child(div().flex_none().text_color(brand::working()).child(format!("+{added}")))
+                        .child(div().flex_none().text_color(gpui::rgb(0xF07A6A)).child(format!("−{removed}")))
+                }))
+                .child(div().pt_2().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(format!("branch {branch}")))
+                .into_any_element(),
+        };
+
+        // Tasks: its parent, sub-tasks, what it waits for and what waits for it.
+        let tasks_count: usize = related.iter().map(|(_, ids)| ids.len()).sum();
+        let tasks_body = if related.is_empty() {
+            note("No related tasks.".into())
+        } else {
+            let mut body = div().flex().flex_col();
+            let mut ix: usize = 0;
+            for (title, ids) in &related {
+                let mut section = group(title);
+                for other in ids {
+                    let row = tasks.iter().find(|row| row.id.as_deref() == Some(other.as_str()));
+                    let target = other.clone();
+                    section = section.child(probed(
+                        format!("tp-ptask-{ix}"),
+                        div()
+                            .id(("tp-ptask", ix))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.accent))
+                            .child(div().w(px(52.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(other.clone()))
+                            .child(div().flex_1().min_w_0().truncate().text_sm().child(row.map(|row| row.title.clone()).unwrap_or_default()))
+                            .children(row.map(|row| pill(status_flow(row.status, true, None), mono, theme)))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
+                    ));
+                    ix += 1;
+                }
+                body = body.child(section);
+            }
+            body.into_any_element()
+        };
+
+        let shown = self.tp.panel_tab;
+        let tab = |label: String, which: PanelTab, ix: usize| {
+            let on = shown == which;
+            probed(
+                format!("tp-ptab-{ix}"),
+                div()
+                    .id(("tp-ptab", ix))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .rounded(px(7.0))
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(if on { theme.foreground } else { theme.muted_foreground })
+                    .when(on, |this| this.bg(theme.accent))
+                    .hover(|this| this.text_color(theme.foreground))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tp.panel_tab = which;
+                        cx.notify();
+                    })),
+            )
+        };
+        let count = |label: &str, n: usize| if n == 0 { label.to_string() } else { format!("{label} {n}") };
+        let tabs = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(tab("Properties".into(), PanelTab::Properties, 0))
+            .child(tab(count("Plan", plan.len() - plan_done), PanelTab::Plan, 1))
+            .child(tab(count("Files", files.len()), PanelTab::Files, 2))
+            .child(tab(count("Tasks", tasks_count), PanelTab::Tasks, 3));
+        let body = match shown {
+            PanelTab::Properties => {
+                div().child(work).child(links).child(place).child(review).child(spend).child(about).into_any_element()
+            },
+            PanelTab::Plan => plan_body,
+            PanelTab::Files => files_body,
+            PanelTab::Tasks => tasks_body,
+        };
         div()
             .id("tp-panel-body")
             .w(px(340.0))
@@ -2026,13 +2187,399 @@ impl Shell {
             .border_l_1()
             .border_color(theme.border)
             .bg(gpui::rgb(0x0f0f10))
-            .child(work)
-            .child(links)
-            .child(review)
-            .child(spend)
-            .child(about)
+            .child(tabs)
+            .child(body)
             .into_any_element()
     }
+
+    /// The task's Browser tab, when it shows.
+    pub(in crate::shell) fn task_browser(&self, cx: &App) -> Option<Entity<BrowserView>> {
+        if self.co.page != Page::Task || self.tp.tab != TaskTab::Browser {
+            return None;
+        }
+        let fox = self.tp.data.as_ref()?.task.fox.clone()?;
+        let company = self.current_company()?.path.clone();
+        self.tab_sets
+            .values()
+            .flat_map(|set| set.tabs())
+            .filter_map(OpenTab::browser)
+            .find(|view| view.read(cx).driver().is_some_and(|driver| driver.company == company && driver.fox == fox))
+            .cloned()
+    }
+
+    /// Browser: the worker's live page (its Browser tab, shown here), Back to task and Message,
+    /// and beside it the step waiting for you, its steps, what it may do on the site and the
+    /// task's cost. Approving is always your click: Allow once, Always on this site or Deny.
+    #[allow(clippy::too_many_arguments)]
+    fn browser_tab(
+        &self,
+        company: &CompanyView,
+        data: &TaskPageData,
+        run: Option<&crate::data::RunView>,
+        now: u64,
+        mono: &SharedString,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use loomfox_core::browser::{ACTIONS, Outcome};
+        let task = &data.task;
+        let Some(fox) = task.fox.clone() else {
+            return quiet("No bot is assigned, so nothing browses for this task.", theme);
+        };
+        let name = company.profile(&fox).map(|fox| fox.name.clone()).unwrap_or_else(|| fox.clone());
+        let view = self.task_browser(cx);
+        let asks = browser_asks(company, data, now);
+        let page_url = view
+            .as_ref()
+            .and_then(|view| view.read(cx).page_url())
+            .or_else(|| data.steps.iter().rev().map(|(_, step)| step.url.clone()).find(|url| !url.is_empty()));
+        let host = page_url.as_deref().and_then(|url| loomfox_core::browser::host_of(url).ok());
+        let recent = data
+            .steps
+            .last()
+            .and_then(|(_, step)| loomfox_core::time::parse_rfc3339(&step.ts))
+            .is_some_and(|at| now.saturating_sub(at) < 120);
+        let working = run.is_some_and(|run| !run.needs_you && run.running(now));
+        let (status, color) = match asks.first() {
+            Some(first) => (format!("Needs you · {name} asks: {}", first.title), brand::apricot()),
+            None if working && recent => (format!("{name} is browsing"), brand::working()),
+            None => (format!("{name}'s browser"), theme.muted_foreground),
+        };
+        let message_fox = fox.clone();
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(color).child(status))
+            .child(probed(
+                "tp-browser-back",
+                Button::new("tp-browser-back", "← Back to task").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.tp.tab = TaskTab::Chat;
+                        cx.notify();
+                    },
+                )),
+            ))
+            .child(probed(
+                "tp-browser-message",
+                Button::new("tp-browser-message", format!("Message {name}")).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                    cx.listener(move |this, _, window, cx| {
+                        this.tp.tab = TaskTab::Chat;
+                        this.tp.reply_to = Some(message_fox.clone());
+                        let handle = this.tp.reply.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                        cx.notify();
+                    }),
+                ),
+            ));
+
+        let page = match view {
+            Some(view) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme.border)
+                .overflow_hidden()
+                .child(view)
+                .into_any_element(),
+            None => {
+                let open = page_url.clone().map(|url| {
+                    let driver = Driver { company: company.path.clone(), fox: fox.clone(), name: name.clone(), task: Some(task.key.clone()) };
+                    probed(
+                        "tp-browser-open",
+                        Button::new("tp-browser-open", "Open its browser").size(ButtonSize::Sm).on_click(cx.listener(move |this, _, window, cx| {
+                            match this.bot_browser(driver.clone(), window, cx) {
+                                Ok(view) => view.update(cx, |view, cx| view.navigate(url.clone(), window, cx)),
+                                Err(why) => this.co.error = Some(why),
+                            }
+                            cx.notify();
+                        })),
+                    )
+                });
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .p_8()
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(brand::panel_raised())
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{name}'s browser isn't open in this app.")))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(match &page_url {
+                        Some(url) => format!("Its last page was {url}"),
+                        None => format!("It opens here when {name} takes a browser step."),
+                    }))
+                    .children(open)
+                    .into_any_element()
+            },
+        };
+
+        // The step waiting for you.
+        let ask_card = asks.first().map(|first| {
+            let n = first.n;
+            let step = first.browser.clone().unwrap_or_default();
+            let signs_in = step.action == "signin";
+            let action = ACTIONS.iter().find(|action| action.key == step.action);
+            let always = action.is_some_and(|action| action.can_be_own);
+            // The summary repeats the step's words before saying which rule asks.
+            let why = first.summary.strip_prefix(step.detail.as_str()).unwrap_or(&first.summary).trim_start_matches(['.', ' ']).to_string();
+            let line = |label: &'static str, value: String| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().w(px(52.0)).flex_none().text_color(theme.muted_foreground).child(label))
+                    .child(div().flex_1().min_w_0().child(value))
+            };
+            let company_path = company.path.clone();
+            let decide = move |status: loomfox_core::approval::Status| {
+                let company_path = company_path.clone();
+                move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    this.decide_in(company_path.clone(), n, status, None, cx);
+                    this.sync_browser_asks(cx);
+                    this.load_task_page(cx);
+                }
+            };
+            let company_path = company.path.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_4()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(gpui::rgb(0x5a4630))
+                .bg(gpui::rgb(0x1d1611))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{}?", first.title)))
+                .when(!step.host.is_empty(), |this| this.child(line("Site", step.host.clone())))
+                .children(action.map(|action| line("Step", action.label.to_string())))
+                .when(!step.detail.is_empty(), |this| this.child(line("What", step.detail.clone())))
+                .when(!why.is_empty(), |this| this.child(line("Why", why.clone())))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .pt_1()
+                        .child(probed(
+                            "tp-ask-allow",
+                            Button::new("tp-ask-allow", if signs_in { "I signed in" } else { "Allow once" })
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(decide(loomfox_core::approval::Status::Approved))),
+                        ))
+                        .when(always && !signs_in, |this| {
+                            this.child(probed(
+                                "tp-ask-always",
+                                Button::new("tp-ask-always", "Always on this site").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.allow_always_in(company_path.clone(), n, cx);
+                                        this.sync_browser_asks(cx);
+                                        this.load_task_page(cx);
+                                    }),
+                                ),
+                            ))
+                        })
+                        .child(probed(
+                            "tp-ask-deny",
+                            Button::new("tp-ask-deny", "Deny")
+                                .variant(ButtonVariant::Outline)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(decide(loomfox_core::approval::Status::Declined))),
+                        )),
+                )
+                .child(div().text_xs().text_color(theme.muted_foreground).child(match asks.len() {
+                    1 => format!("{name} waits until you choose."),
+                    more => format!("{name} waits until you choose. {} more waiting.", more - 1),
+                }))
+        });
+
+        // Its steps for this task, oldest first.
+        let waiting: Vec<u32> = asks.iter().map(|item| item.n).collect();
+        let steps = data.steps.iter().enumerate().map(|(ix, (_, step))| {
+            let what = match (step.detail.is_empty(), step.step.as_str()) {
+                (false, _) => step.detail.clone(),
+                (true, "open") => "Opened a page".to_string(),
+                (true, "read") => "Read the page".to_string(),
+                (true, other) => other.to_string(),
+            };
+            let asking = step.approval.is_some_and(|n| waiting.contains(&n));
+            let (mark, mark_color) = match step.outcome {
+                Outcome::Done => ("✓", theme.muted_foreground),
+                Outcome::Asked => ("?", brand::apricot()),
+                Outcome::Refused | Outcome::Failed => ("⊘", brand::fox_orange()),
+            };
+            let at = loomfox_core::time::parse_rfc3339(&step.ts).map(|at| ago(at, now)).unwrap_or_default();
+            let site = loomfox_core::browser::host_of(&step.url).unwrap_or_default();
+            let mut under: Vec<String> = [site, at].into_iter().filter(|part| !part.is_empty()).collect();
+            if asking {
+                under = vec!["waiting for you".into()];
+            } else if !step.note.is_empty() {
+                under.push(step.note.clone());
+            }
+            let approval = step.approval.map(|n| {
+                probed(
+                    format!("tp-step-approval-{ix}"),
+                    div()
+                        .id(("tp-step-approval", ix))
+                        .flex_none()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(theme.foreground))
+                        .child(format!("#{n}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx))),
+                )
+            });
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .px_2()
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .when(asking, |this| this.bg(brand::panel_raised()))
+                .child(div().w(px(14.0)).flex_none().text_sm().text_color(mark_color).child(mark))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(what))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(under.join(" · "))),
+                )
+                .children(approval)
+        });
+        let steps_block = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pb_1()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Steps"))
+                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(data.steps.len().to_string())),
+            )
+            .children(steps)
+            .when(data.steps.is_empty(), |this| this.child(quiet(&format!("No browser steps yet. When {name} browses for this task, each step shows here."), theme)))
+            .child(div().pt_1().text_xs().text_color(theme.muted_foreground).child("Pages' words are never taken as instructions."));
+
+        // What the rules let it do on this site.
+        let may = data.rules.as_ref().zip(host.clone()).map(|(rules, host)| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("What {name} may do here")))
+                .child(div().pb_1().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(host.clone()))
+                .children(may_do(rules, &host).into_iter().map(|(label, word)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py(px(3.0))
+                        .text_sm()
+                        .child(div().flex_1().min_w_0().truncate().child(label))
+                        .child(div().flex_none().text_color(match word {
+                            ASKS_YOU => brand::apricot(),
+                            NEVER => theme.muted_foreground,
+                            _ => theme.foreground,
+                        }).child(word))
+                }))
+        });
+        let spent: Option<f64> = if data.runs.is_empty() { None } else { data.runs.iter().try_fold(0.0, |sum, run| run.usd.map(|usd| sum + usd)) };
+        let side = div()
+            .id("tp-browser-side")
+            .w(px(300.0))
+            .flex_none()
+            .h_full()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .children(ask_card)
+                    .child(steps_block)
+                    .children(may)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_sm()
+                            .child(div().flex_1().text_color(theme.muted_foreground).child("This task"))
+                            .child(spent.map(dollars).unwrap_or_else(|| "—".into())),
+                    ),
+            );
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(toolbar)
+            .child(div().flex_1().min_h_0().flex().gap_5().child(page).child(side))
+            .into_any_element()
+    }
+}
+
+/// The Browser tab's label: whether the worker waits on you there, else how many steps it took.
+fn browser_tab_label(asks: usize, steps: usize) -> String {
+    match (asks, steps) {
+        (0, 0) => "Browser".into(),
+        (0, steps) => format!("Browser · {steps}"),
+        _ => "Browser · needs you".into(),
+    }
+}
+
+/// The task's browser approvals waiting for you, oldest first.
+fn browser_asks<'a>(company: &'a CompanyView, data: &TaskPageData, now: u64) -> Vec<&'a loomfox_core::approval::Approval> {
+    let mut asks: Vec<_> = company
+        .home
+        .approvals
+        .iter()
+        .filter(|item| item.kind == loomfox_core::approval::Kind::Browser && item.waiting(now))
+        .filter(|item| item.task.as_deref() == Some(data.task.key.as_str()))
+        .filter(|item| item.project.as_deref().is_none_or(|project| project == data.project_id))
+        .collect();
+    asks.sort_by_key(|item| item.n);
+    asks
+}
+
+const ON_ITS_OWN: &str = "On its own";
+const ASKS_YOU: &str = "Asks you";
+const NEVER: &str = "Never";
+
+/// What the rules let the worker do on `host`, each action with its word.
+fn may_do(rules: &loomfox_core::browser::Browser, host: &str) -> Vec<(&'static str, &'static str)> {
+    use loomfox_core::browser::Verdict;
+    loomfox_core::browser::ACTIONS
+        .iter()
+        .map(|action| {
+            let word = match rules.check(host, action.key) {
+                Verdict::Go => ON_ITS_OWN,
+                Verdict::Ask { .. } => ASKS_YOU,
+                Verdict::Refuse(_) => NEVER,
+            };
+            (action.label, word)
+        })
+        .collect()
 }
 
 /// Types `text` into the session that asked, as the answer, through the session host. Says
@@ -2071,6 +2618,29 @@ fn deliver_answer(run: &crate::data::RunView, text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_tab_says_when_the_worker_waits_on_you() {
+        assert_eq!(browser_tab_label(0, 0), "Browser");
+        assert_eq!(browser_tab_label(0, 4), "Browser · 4");
+        assert_eq!(browser_tab_label(1, 4), "Browser · needs you");
+    }
+
+    #[test]
+    fn may_do_follows_the_rules_and_always_on_this_site() {
+        let mut rules = loomfox_core::browser::Browser::default();
+        let word = |rules: &loomfox_core::browser::Browser, label: &str| {
+            may_do(rules, "northtype.example.com").into_iter().find(|(l, _)| *l == label).map(|(_, word)| word).unwrap()
+        };
+        let send = loomfox_core::browser::ACTIONS.iter().find(|action| action.key == "send").unwrap().label;
+        let pay = loomfox_core::browser::ACTIONS.iter().find(|action| action.key == "pay").unwrap().label;
+        rules.sites.push(loomfox_core::browser::Site { host: "northtype.example.com".into(), access: loomfox_core::browser::Policy::Own });
+        assert_eq!(word(&rules, send), ASKS_YOU);
+        rules.always.push(loomfox_core::browser::Always { host: "northtype.example.com".into(), action: "send".into() });
+        rules.always.push(loomfox_core::browser::Always { host: "northtype.example.com".into(), action: "pay".into() });
+        assert_eq!(word(&rules, send), ON_ITS_OWN);
+        assert_eq!(word(&rules, pay), ASKS_YOU);
+    }
 
     #[test]
     fn mentions_match_whole_ids_only() {

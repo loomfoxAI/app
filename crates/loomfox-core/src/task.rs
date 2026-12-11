@@ -263,6 +263,23 @@ pub struct NewTask {
     pub deps: Vec<String>,
 }
 
+/// The checklist in a task's description: each `- [ ]` / `- [x]` line (also `*` and `+`), in
+/// order, as (done, text). A task's plan, as far as its description writes one down.
+pub fn checklist(body: &str) -> Vec<(bool, String)> {
+    body.lines()
+        .filter_map(|line| {
+            let rest = line.trim_start().strip_prefix(['-', '*', '+'])?.strip_prefix(' ')?.trim_start();
+            let (done, text) = if let Some(text) = rest.strip_prefix("[ ]") {
+                (false, text)
+            } else {
+                (true, rest.strip_prefix("[x]").or_else(|| rest.strip_prefix("[X]"))?)
+            };
+            let text = text.trim();
+            (!text.is_empty()).then(|| (done, text.to_string()))
+        })
+        .collect()
+}
+
 fn tasks_dir(project: &Project) -> PathBuf {
     project.path.join("tasks")
 }
@@ -1013,6 +1030,16 @@ pub fn unarchive(project: &Project, task: &Task) -> Result<Task, String> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn checklist_reads_the_descriptions_ticked_and_open_items() {
+        let body = "Write the listings.\n\n- [x] Read the price sheet\n  * [ ] Draft the last 4\n+ [X] Check prices\n- [ ]\n- plain point\n-[ ] no space";
+        assert_eq!(
+            checklist(body),
+            vec![(true, "Read the price sheet".into()), (false, "Draft the last 4".into()), (true, "Check prices".into())]
+        );
+        assert!(checklist("No plan here.").is_empty());
+    }
+
     use super::*;
     use crate::project::{NewProject, Source, create_project};
 
