@@ -289,6 +289,24 @@ impl Shell {
         text.parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.0).map(Some).ok_or(())
     }
 
+    /// The copied company's budget, if it has one.
+    fn new_company_copied_budget(&self) -> Option<&loomfox_core::usage::BudgetSettings> {
+        let from = self.new_co.as_ref()?.copy_from.as_ref()?;
+        self.companies.iter().find(|company| &company.path == from)?.home.budget.as_ref()
+    }
+
+    /// The share of the budget that alerts: the copied company's, else the usual one.
+    fn new_company_alert_pct(&self) -> u64 {
+        self.new_company_copied_budget().map_or(company_new::SOFT_ALERT_PCT, |budget| budget.soft_alert_pct)
+    }
+
+    /// The monthly limit the company will have: the one typed, else a copied one (an empty field
+    /// keeps it). Err while the field isn't a number.
+    fn new_company_limit(&self, cx: &gpui::App) -> Result<Option<f64>, ()> {
+        let typed = self.new_company_budget(cx)?;
+        Ok(effective_budget(typed, self.new_company_copied_budget().map(|budget| budget.monthly_usd)))
+    }
+
     /// The company as the page has it now.
     fn new_company_spec(&self, cx: &gpui::App) -> Option<NewCompany> {
         let new = self.new_co.as_ref()?;
@@ -815,6 +833,8 @@ impl Shell {
     }
 
     fn new_company_team_step(&self, new: &NewCo, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let name = new.name.read(cx).text().trim().to_string();
+        let company = if name.is_empty() { "the company" } else { name.as_str() };
         let option = |choice: TeamChoice, ix: usize, title: &'static str, line: String, extra: Option<AnyElement>| {
             let on = new.team == choice;
             probed(
@@ -953,6 +973,7 @@ impl Shell {
                     .child(menu),
             )
             .child(div().flex().flex_wrap().gap(px(6.0)).children(portraits))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Asleep until you create {company}")))
             .child(
                 div()
                     .text_sm()
@@ -960,6 +981,14 @@ impl Shell {
                     .child(format!("{ceo_shown} suggests the rest from your goal. You approve each hire.")),
             )
             .into_any_element();
+        let pick = div()
+            .mt_1()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(format!("After you create {company}, Hire opens with your goal filled in."))
+            .into_any_element();
+        let alert = self.new_company_alert_pct();
+        let budget_set = matches!(self.new_company_limit(cx), Ok(Some(_)));
         div()
             .flex()
             .flex_col()
@@ -971,7 +1000,7 @@ impl Shell {
                 format!("Recommended. {ceo_shown} reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve."),
                 Some(ceo),
             ))
-            .child(option(TeamChoice::Pick, 1, "Pick bots myself", "Opens Hire a bot, with your goal filled in.".into(), None))
+            .child(option(TeamChoice::Pick, 1, "Pick bots myself", "Choose each bot yourself.".into(), Some(pick)))
             .child(option(TeamChoice::JustMe, 2, "Just me for now", "An empty company. Hire anyone later from the org chart.".into(), None))
             .child(
                 div()
@@ -989,6 +1018,12 @@ impl Shell {
                             .child("for the whole company · bots pause at the limit"),
                     ),
             )
+            // No alert without a limit.
+            .when(budget_set, |this| {
+                this.child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                    "You get a heads-up at {alert}%. Every hire still needs your approval."
+                )))
+            })
             .into_any_element()
     }
 
@@ -1347,9 +1382,30 @@ impl Shell {
             loomfox_core::worker::catalog()
                 .iter()
                 .filter(|entry| new.connectors.contains(&entry.id))
-                .map(|entry| crate::shell::atoms::logos::connector_mark(&entry.id, &entry.name, 18.0).into_any_element())
+                .map(|entry| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .child(crate::shell::atoms::logos::connector_mark(&entry.id, &entry.name, 14.0))
+                        .child(entry.name.clone())
+                        .into_any_element()
+                })
                 .collect()
         };
+        // This month's spend against the budget, once the step that sets it is reached.
+        let spend = self.new_company_limit(cx).ok().filter(|_| new.step >= 2).map(|budget| {
+            outline(div().px_1().flex().flex_col().gap_1(), Spot::Team)
+                // Nothing spent yet, so the bar is all track.
+                .child(div().h(px(4.0)).rounded(px(2.0)).bg(theme.border))
+                .child(div().text_size(px(11.0)).text_color(theme.muted_foreground).child(budget_line(budget)))
+        });
         let card = match new.team {
             TeamChoice::Ceo if !goal.is_empty() && new.step >= 2 => div()
                 .flex()
@@ -1406,8 +1462,9 @@ impl Shell {
                 }
             }))
             .child(card)
+            .children(spend)
             .when(!connectors.is_empty(), |this| {
-                this.child(outline(div().flex().gap_1().p_1(), Spot::Connectors).children(connectors))
+                this.child(outline(div().flex().flex_wrap().gap_1().p_1(), Spot::Connectors).children(connectors))
             })
             .child(div().h(px(8.0)).rounded(px(4.0)).bg(theme.card))
             .child(div().h(px(8.0)).w(gpui::relative(0.7)).rounded(px(4.0)).bg(theme.card));
@@ -1436,6 +1493,24 @@ impl Shell {
                     .child(home),
             )
             .into_any_element()
+    }
+}
+
+/// Whole dollars without cents: `$100`, `$12.50`.
+fn dollars(amount: f64) -> String {
+    if amount.fract() == 0.0 { format!("${amount:.0}") } else { format!("${amount:.2}") }
+}
+
+/// The limit the company gets: the one typed, else the copied company's.
+fn effective_budget(typed: Option<f64>, copied: Option<f64>) -> Option<f64> {
+    typed.or(copied)
+}
+
+/// The preview's spend line: nothing spent yet, against the budget.
+fn budget_line(budget: Option<f64>) -> String {
+    match budget {
+        Some(limit) => format!("$0 of {} this month", dollars(limit)),
+        None => "No monthly limit".into(),
     }
 }
 
@@ -1476,4 +1551,23 @@ fn chip(id: impl Into<gpui::ElementId>, label: &str, on: bool, theme: &Theme) ->
             }
         })
         .child(label.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_spends_nothing_yet_against_the_budget() {
+        assert_eq!(budget_line(Some(100.0)), "$0 of $100 this month");
+        assert_eq!(budget_line(Some(12.5)), "$0 of $12.50 this month");
+        assert_eq!(budget_line(None), "No monthly limit");
+    }
+
+    #[test]
+    fn an_empty_budget_keeps_a_copied_limit() {
+        assert_eq!(effective_budget(Some(100.0), Some(250.0)), Some(100.0));
+        assert_eq!(effective_budget(None, Some(250.0)), Some(250.0));
+        assert_eq!(effective_budget(None, None), None);
+    }
 }
