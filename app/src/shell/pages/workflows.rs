@@ -72,8 +72,6 @@ pub(in crate::shell) struct WorkflowUi {
     pub run_note: Option<String>,
     /// A saved workflow's steps are being edited (a new one's always are); else it is read.
     pub editing: bool,
-    /// The Workflows list's filter chip.
-    pub filter: crate::shell::organisms::workflow_status::WfFilter,
     /// The workflow whose latest run the run status panel shows.
     pub status: Option<String>,
     /// Past runs lists every run, not only the latest few.
@@ -112,7 +110,6 @@ impl WorkflowUi {
             dry_seq: 0,
             run_note: None,
             editing: true,
-            filter: Default::default(),
             status: None,
             all_runs: false,
         }
