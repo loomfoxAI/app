@@ -1079,6 +1079,7 @@ mod tests {
             skills: Vec::new(),
             library: Vec::new(),
             projects: projects.clone(),
+            folder_rows: Vec::new(),
             rows: vec![task(0, "2026-12-01T10:00:00Z"), task(2, "2026-12-03T09:00:00Z")],
             home: Default::default(),
             channels: Vec::new(),

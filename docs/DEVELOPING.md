@@ -496,8 +496,8 @@ Integration tests run `/bin/sh` and check:
 - **Main**: the worktree header, then the tab bar. The header shows:
   - the bot's face (yours for You; it opens the bot's profile inside Code), the task's title
     (else the bot's name), and a line with the branch in mono, the project and the tab count;
-  - **Review changes** (a diff tab of the task's changes against its base; only for a worktree
-    with git) and **Bot profile ›** (tooltip: "N skills · M memories"), both 36px pills.
+  - **Review changes +N −M** (toggles Review changes in the centre, `toggle_review`; lit while
+    on; the counts are `diff_totals`; only for a worktree with git) and **Bot profile ›** (tooltip: "N skills · M memories"), both 36px pills.
 
   The task actions that used to sit in the header (Move to, Start, PR, Merge…, Copy branch,
   Archive, Discard task…) are in the tab strip's ⋯ menu. The strip is 42px; the selected tab
@@ -538,10 +538,37 @@ Integration tests run `/bin/sh` and check:
     painted one at a time, so they can't push a row out of line. Cursors are a block, beam or
     underline, with a hollow block when the tab is unfocused and no cursor after the process
     exits.
-- **Right panel** (300px): icon tabs for Files, Agents, Source control and Checks. Files shows the
-  real company folder tree; folders open and close on click, and clicking a file opens it in a
-  tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
-  are placeholders.
+- **Right panel** (300px, `organisms/right_panel.rs`): icon tabs (Files, Agents, Source control,
+  Checks), the chosen one underlined in fox orange.
+  - **Files**: the real company folder tree, names in mono and folders ending in `/`; folders open
+    and close on click, and clicking a file opens it in a tab (see Tab kinds). Names / Contents
+    switch between finding by name and by content. `repo/` and the folders in `worktrees/` are
+    not expanded.
+  - **Agents**: the company's live sessions (from their session files), those that need you first,
+    then those running: agent · bot, its state glyph, its branch and task, what it last said,
+    and Answer / Open (both bring its tab to the front).
+  - **Source control**: the selected worktree's branch and how many commits it is ahead of its
+    base, a commit message (empty commits as the task's title), **Commit** (`git add -A` and
+    commit, in the background) and **Ask {bot} to commit** (a message in the task's chat), the
+    uncommitted files with their letters (each opens a diff tab at that file), and **Open pull
+    request** / **Merge** (the task's own flows). The header's +/− is the whole diff against the
+    base, new files included (`review::totals`), the same figure as Review changes.
+  - **Checks**: the commands under `[checks]` in the project's `project.toml` (`tests`, `types`,
+    `lint` first, then the rest by name), run in the worktree through `sh -c` (`core::checks`).
+    A check passes on exit 0 and shows its last line. They run by themselves, when the worktree's
+    diff changes, only in a trusted repository; otherwise only on **Run checks**.
+- **Review changes** (`organisms/review_changes.rs`, `organisms/diff_view.rs`): the worktree's diff
+  against its base, read by `core::review` into files, hunks and numbered lines; a run of added
+  and removed lines is one change. The diff tab (`Form.tsx · diff`) steps File ‹ 1 of 3 › and
+  Change ‹ 2 of 7 › (also `[` / `]` and ⌥↑ / ⌥↓), with a chip per file; the current change is
+  outlined and long files fold until expanded. Review changes proper takes the tabs' place in the
+  centre (`toggle_review`, `review_body`): Unified / Split, the steppers, how many files are
+  viewed, the bot's done report as its summary with the checks as chips, each file with a Viewed
+  box (only the current one open), comments on lines (click a line number), and **Request changes
+  from {bot}** (the comments as one message in the task's chat), **Commit** and **Merge into
+  {base}**. Viewed files (with the diff they were viewed at, so a changed file comes back
+  unviewed) and comments are kept in the worktree's own git folder (`loomfox-review.toml`), never
+  in the worktree.
 - **Skills** (Companies sidebar, `pages/skills_library.rs`): a table of the company's and the
   globe's skills (Loomfox's own are left out, with a note): Skill and description, Source with
   its key or folder, Version (else the commit, else when it was last edited) and any update,
@@ -831,7 +858,8 @@ organization from its own environment and the key never lands in a file. A key i
 organization needs `DEVIN_ORG_ID` set.
 
 **Connectors & finance** (`pages/connectors.rs`, the company's Connectors page) has three cards
-and an Add MCP server button (the month's tokens are on Spend):
+in one column and an Add MCP server button (the month's tokens are on Spend; the board's Usage
+this month card has no source, as there is no `finance/usage.jsonl`):
 
 - **Connectors**: the company's own servers (`companies/{c}/connectors.toml`), each with the
   bots that have it, Share and Remove, then the globe's (`globes/{account}/connectors.toml`, the
@@ -1172,7 +1200,20 @@ address and title).
     mail to you, which Needs you and the inbox show; the bot's DM shows only the DM's own
     turns.
   - Project page: a task waiting on open dependencies says "Queued · waits on ALX-11" under its
-    title (its badge says "Waiting on ALX-11").
+    title (its badge says "Waiting on ALX-11"). The ID column shows a task's id (`KTS-4`) and
+    the Agent column its agent, its run's, else its bot's. Needs you also lists the project's
+    tasks that wait on you: one in review ("Piper wants a review of KTS-4", Review opens its
+    page; approving is done there, not from the card) and one held for you ("No longer
+    waiting" clears its block). The header line has no repo for a folder project.
+  - A folder project's tasks live in `CompanyView::folder_rows`, not `rows`: Code mode reads
+    `rows` and takes every row for a git checkout. Companies mode reads `task_rows()` (rows,
+    then folder rows), so Home, the project, bot and task pages and channels' task cards show
+    them. Before this, a company with only folder projects showed its tasks nowhere. A hard
+    budget stop targets `task_rows()` too, so a bot over budget is paused in folder tasks as well.
+  - Channels and notes: the composer's box is bare inside its card, with `@` and `/` (start a
+    command) under it; a note's actions and a skill's answer are drawn as on the board (chips,
+    and the answer in a card that carries Pin and Make a task). Task ids in a post are plain
+    text, not mono: a post is one `StyledText`, and highlights can't change the font.
   - Direct: every note and every skill's answer in your notes has Pin and Make a task. Make a
     task makes a To do task for you (no bot) in the first listed project at once, titled by the
     note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
@@ -1207,7 +1248,8 @@ address and title).
     no other bots yet) shows your brief and the CEO's one-line answer; earlier chat with the CEO
     isn't kept. First project names the first project, its channels and the workflow that works
     in it; the design's per-project budget isn't shown (no such data). Approve team approves
-    each proposed hire, then the statement, and stops at the first that fails.
+    each proposed hire, then the statement, and stops at the first that fails. The statement and
+    the team are one column, the team's rows one line each, as on the board.
   - Org chart: the header has New workflow, and the side panel's ⋯ has the same actions as a
     bot's card. The strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
@@ -1244,10 +1286,6 @@ address and title).
     project (it opens that project's page): there is no company-wide task list to send it to.
     When a hard budget stop pauses a bot, Recent activity gets "{bot} paused at its $N budget"
     (`budget_paused` in `activity.jsonl`, written once when the pause is written).
-  - Tasks of a folder project (`kind = "folder"`) are not company rows (`data::load` lists
-    tasks only for projects with a repo, since Code treats a task row as a branch), so a
-    company with only folder projects shows no tasks in Companies mode, and Home's Give
-    someone a task falls back to a folder project when there is no code one. Known gap.
   - The sidebar's subtitle counts hired bots only (a hire waiting for approval is not one yet).
   - The sidebar's rows carry the board's icons (Needs you, Home, Bots, Org chart, Workflows,
     Skills, Connectors, Spend, Storefront); Find a company says "open" on the company you're in

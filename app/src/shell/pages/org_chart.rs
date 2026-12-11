@@ -1082,8 +1082,7 @@ fn remove_words(company: &CompanyView, fox: &FoxView) -> String {
     let manager = if manager == "You" { "you".to_string() } else { manager };
     let name = &fox.name;
     let tasks = company
-        .rows
-        .iter()
+        .task_rows()
         .filter(|row| {
             row.fox.as_deref() == Some(fox.id.as_str())
                 && row.task.as_ref().is_some_and(|task| {

@@ -151,8 +151,7 @@ pub(in crate::shell) fn counts(hits: &[Hit], pages: &[PageHit], query: &str) -> 
 fn task_marks(company: &CompanyView, project: &str, key: &str, status: TaskStatus, fox: bool) -> (Flow, TaskState) {
     let now = loomfox_core::time::now_secs();
     let row = company
-        .rows
-        .iter()
+        .task_rows()
         .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == project))
         .find(|row| row.task.as_ref().is_some_and(|task| task.key == key));
     let state = row.and_then(|row| state_of_row(company, row, now)).unwrap_or_else(|| task_state::derive(status, &[], 0, now));

@@ -1419,33 +1419,9 @@ impl Shell {
         .detach();
     }
 
-    /// Review changes: a diff tab with the task's changes against its base.
-    pub(in crate::shell) fn review_changes(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((project, row, _)) = self.task_parts(&path) else { return };
-        let Some(info) = row.task.clone() else { return };
-        let item = task_of(&row, &info);
-        let mono = self.mono.clone();
-        let job = cx.background_executor().spawn(async move { task::diff(&project, &item) });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(files) => {
-                        let title = format!("Changes · {}", files.len());
-                        let view = cx.new(|cx| crate::shell::organisms::diff_view::DiffView::new(title, &files, mono, cx));
-                        this.open_view_tab(Tab::Diff(view), window, cx);
-                    },
-                    Err(error) => this.tasks.error = Some(error),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// Open pull request: pushes the task's branch and opens its pull request with `gh`, off the
     /// UI thread; what went wrong (no gh, signed out, uncommitted work) shows in the header.
-    fn open_pull_request(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_pull_request(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some((project, row, _)) = self.task_parts(&path) else { return };
         let Some(info) = row.task.clone() else { return };
         let item = task_of(&row, &info);
@@ -1543,7 +1519,7 @@ impl Shell {
     }
 
     /// Merge…: what would be merged, in a confirm dialog.
-    fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, row, _)) = self.task_parts(&path) else { return };
         let Some(info) = row.task.clone() else { return };
         let item = task_of(&row, &info);

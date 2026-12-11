@@ -771,8 +771,7 @@ impl Shell {
     fn open_task_by_ref(&mut self, project: &str, task: &str, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.current_company().and_then(|company| {
             company
-                .rows
-                .iter()
+                .task_rows()
                 .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == project))
                 .filter_map(|row| row.task.as_ref())
                 .find(|row| row.key == task || row.id.as_deref() == Some(task))
