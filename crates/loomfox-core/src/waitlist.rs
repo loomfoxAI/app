@@ -56,9 +56,25 @@ pub fn remember(globe: &Path, sent: bool) -> Result<Joined, String> {
     Ok(joined)
 }
 
-/// [`URL_VAR`]'s address, if set.
+/// [`URL_VAR`]'s address, if set. Only `https://`, or `http://` to this Mac (for a local
+/// service), so the email never goes out unencrypted.
 pub fn base_url() -> Option<String> {
-    std::env::var(URL_VAR).ok().map(|url| url.trim().trim_end_matches('/').to_string()).filter(|url| !url.is_empty())
+    usable(&std::env::var(URL_VAR).ok()?)
+}
+
+fn usable(url: &str) -> Option<String> {
+    let url = url.trim().trim_end_matches('/');
+    let host = |rest: &str| rest.split(['/', '?', '#']).next().unwrap_or("").rsplit_once('@').map_or(rest, |(_, h)| h).to_string();
+    let ok = match url.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => !host(rest).is_empty(),
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => {
+            let host = host(rest);
+            let name = host.strip_prefix('[').map_or_else(|| host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h), |v6| v6.split(']').next().unwrap_or(""));
+            matches!(name, "localhost" | "127.0.0.1" | "::1")
+        }
+        _ => false,
+    };
+    ok.then(|| url.to_string())
 }
 
 /// The email, trimmed and lowercased, if it looks like one the service takes.
@@ -67,9 +83,11 @@ pub fn email(text: &str) -> Option<String> {
     let (user, domain) = email.split_once('@')?;
     let ok = email.len() <= 254
         && !user.is_empty()
+        && !user.starts_with('.')
+        && !user.ends_with('.')
+        && !user.contains("..")
         && domain.contains('.')
-        && !domain.starts_with('.')
-        && !domain.ends_with('.')
+        && domain.split('.').all(|label| !label.is_empty() && !label.starts_with('-') && !label.ends_with('-'))
         && !email.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\')
         && !domain.contains('@');
     ok.then_some(email)
@@ -138,11 +156,22 @@ mod tests {
     #[test]
     fn only_an_email_is_sent_with_the_market_mode() {
         assert_eq!(email("  Ren@Example.COM ").as_deref(), Some("ren@example.com"));
-        for bad in ["", "ren", "ren@", "@example.com", "ren@example", "ren@.com", "ren@example.com.", "r en@example.com", "a@b@example.com"] {
+        for bad in ["", "ren", "ren@", "@example.com", "ren@example", "ren@.com", "ren@example.com.", "r en@example.com", "a@b@example.com", "ren@example..com", ".ren@example.com", "re..n@example.com", "ren@-example.com"] {
             assert_eq!(email(bad), None, "{bad}");
         }
         let body = body("ren@example.com");
         assert_eq!(body, serde_json::json!({ "email": "ren@example.com", "modes": ["market"], "source": "app-storefront", "website": "" }));
+    }
+
+    #[test]
+    fn the_address_must_be_https_unless_it_is_this_mac() {
+        assert_eq!(usable(" https://waitlist.example.com/ ").as_deref(), Some("https://waitlist.example.com"));
+        assert_eq!(usable("http://127.0.0.1:8937").as_deref(), Some("http://127.0.0.1:8937"));
+        assert_eq!(usable("http://localhost:8080/").as_deref(), Some("http://localhost:8080"));
+        assert_eq!(usable("http://[::1]:8080").as_deref(), Some("http://[::1]:8080"));
+        for bad in ["", "http://waitlist.example.com", "http://localhost.example.com", "ftp://example.com", "waitlist.example.com", "https://"] {
+            assert_eq!(usable(bad), None, "{bad}");
+        }
     }
 
     /// A one-request server answering `status`; returns its address and what it was sent.

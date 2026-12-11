@@ -157,7 +157,9 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   The email is never written to disk. `send(base, email)` posts
   `{"email", "modes": ["market"], "source": "app-storefront", "website": ""}` to
   `{base}/api/waitlist` (the `loomfoxAI/waitlist` service) with `curl`, the body on its stdin.
-  `base_url()` is `LOOMFOX_WAITLIST_URL`; there is no built-in address.
+  `base_url()` is `LOOMFOX_WAITLIST_URL`, used only when it is `https://` (or `http://` to
+  `localhost`, `127.0.0.1` or `[::1]`); there is no built-in address. The email box takes
+  Return as Join.
 
 ### Session records (loomfox-agents)
 
