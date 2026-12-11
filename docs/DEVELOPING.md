@@ -493,18 +493,18 @@ Integration tests run `/bin/sh` and check:
   Create makes the project folder first, so a git failure leaves no fox behind. It then writes
   the fox, reloads, and selects the fox in the project with a shell open. The footer's "All N
   foxes" follows. Errors show in the dialog.
-- **Main**: the fox header, then the tab bar. The header shows:
-  - the fox's avatar and name (tooltip: "Fox profile — soon"), its role, `· project`, the hidden
-    branch in mono (hover for the folder), and the git line;
-  - a "N skills · M memories" chip, whose tooltip lists which come from the fox, the company or
-    the globe;
-  - the agent's message when a tab needs you, and `IDE ▾`.
+- **Main**: the worktree header, then the tab bar. The header shows:
+  - the bot's face (yours for You; it opens the bot's profile inside Code), the task's title
+    (else the bot's name), and a line with the branch in mono, the project and the tab count;
+  - **Review changes +N −M** (toggles Review changes in the centre, `toggle_review`; lit while
+    on; the counts are `diff_totals`; only for a worktree with git) and **Bot profile ›** (tooltip: "N skills · M memories"), both 36px pills.
 
-  For You it shows a placeholder avatar, "You · your shell", the project and `main`. No budget
-  meter is drawn for you; bots' budgets are in Companies mode.
+  The task actions that used to sit in the header (Move to, Start, PR, Merge…, Copy branch,
+  Archive, Discard task…) are in the tab strip's ⋯ menu. The strip is 42px; the selected tab
+  takes the page colour with a 2px fox-orange line under it. A tab's title is the
+  conversation's (the agent's OSC title or prompt), falling back to the task's title.
   Each tab is a **live terminal**:
-  - **Tab contents**: a status icon, a shell or agent mark, the fox's avatar (when the tab runs
-    as a fox), the title and ×. The title is the program's OSC title, else the program name.
+  - **Tab contents**: a status icon, a shell or agent mark, the title and ×. The title is the program's OSC title, else the program name.
   - **Status** comes from the session record and the process (see "Session records"). Working
     is a spinning amber ring, ready an emerald check circle, needs you an orange question, failed
     a red dot and idle a dim dot; the sidebar's agent rows draw the same (`status_icon`). Green
@@ -697,7 +697,9 @@ write session records.
   that leave it are refused). Every other scheme (`file:`, `javascript:`, `vscode:`, ...) does
   nothing. Hovering shows the destination, or "Link type not allowed".
 - **File viewer**: any other file from Files, read-only. Text in mono with line numbers (the
-  first 2 MB), images drawn, other binary files described (NUL byte in the first 8 KB).
+  first 2 MB, 13px on 22px lines), images drawn, other binary files described (NUL byte in the
+  first 8 KB). Its path bar starts at the project's folder (folders muted, the name bright),
+  then the git letter and "read only", or for an image its size and bytes.
 - **Browser**: a WKWebView (wry) placed as a native child view over the tab's area. URL bar with
   back, forward and reload; Enter navigates. A bare port (`3000`) becomes
   `http://localhost:3000`, `localhost:…` and `127.0.0.1…` get `http://`, something with a dot
@@ -705,19 +707,30 @@ write session records.
   (memory only). The page is hidden when its tab isn't showing, in other modes, and while the
   + menu, Agent settings, New fox or Add fox is open (GPUI can't draw over a native view). The
   web view only loads http, https, about, data and blob URLs, so pages can't hand links to
-  other apps.
+  other apps. In Code mode the tab has its own chrome (`BrowserView::set_code_chrome`, set by
+  the shell each frame; the Companies task page keeps the plain look): icon buttons, the
+  address bar, a "{bot} · driving" chip on a bot's tab (or "You · driving" while it waits on
+  your sign-in), Take over for a step waiting on you, and a status line under the page. A
+  sign-in step shows a banner instead of the strip: "Sign in, then hand the tab back to
+  {bot}", "{bot} can't see this tab or what you type. The sign-in stays with {company}.",
+  with Cancel (deny) and Hand back to {bot} (I signed in).
 - **Mobile**: the iOS Simulator through `xcrun simctl`. The tab lists the available devices
   (booted first, then newest runtime). Picking one that is off boots it (`simctl bootstatus -b`)
   and shuts it down again when the tab closes; a device that was already booted is left
   running. The screen is a live picture: `simctl io <udid> screenshot` into a temp file about
   4 times a second, drawn in a rounded frame. Buttons: Open in Simulator, Light, Dark,
   Screenshot (to the Desktop) and Devices.
-- **Footer** (32px): plan meters (Claude, Codex), weekly token use, "Needs a look" and an
-  `All N foxes ▾` button.
+- **Footer** (32px, mono): a meter per signed-in agent plan (its most used window, "23% · 5d
+  18h"; the word "Plans" when there are no readings), the company's spend this month against
+  its budget, "Needs a look" with up to three bots (paused first, then those past their
+  budget's alert, most used first), and `All N bots ⌄`. That opens the **bot budgets** sheet:
+  the company's meter and what is unassigned, Find a bot, Most used / Name, the bots needing a
+  look (with Raise to $N, which raises and resumes) and those under the alert. Clicking a bot
+  opens its budget in Settings. Amounts are dollars a month, from `usage/<month>.jsonl`.
 
 ## The + menu
 
-A popover under the tab bar's `+` (300px):
+A popover under the tab bar's `+` (360px):
 
 1. **Search**, focused on open. Typing filters one result list grouped as Open tabs (jumps to
    the tab), Agents (starts it) and Files (the company folder, without `repo/`, `worktrees/`,
@@ -726,16 +739,18 @@ A popover under the tab bar's `+` (300px):
    order (labels only; a tab's fox/branch or a file's folder counts only as a substring, at a
    quarter). ↑/↓ move,
    Enter runs, Esc closes. Picking a file marks it in the Files panel and opens it in a tab.
-2. **Quick row**: Terminal (⌘T), Browser, Markdown file and Mobile (see Tab kinds), and a gear
-   for Agent settings.
+   "Set up Loomfox…" is found here ("setup").
+2. **Quick row**: a terminal icon (tooltip "Terminal ⌘T"), Browser, Markdown file and Mobile
+   (see Tab kinds), and a gear for Agent settings.
 3. **Agents**: one row per agent that is switched on and found on the login shell's PATH, with
    its mark and name. The default agent shows ⌘⌥T. Clicking the row starts it right away as the
-   selected row (that fox in its folder, or you in `repo/`). `›` (or →) opens **Run as**: None
-   (your shell, `repo/`) or any fox of the company. The selected fox is highlighted, and foxes
-   with no folder in this project are marked "new folder". Picking one starts the agent there,
-   creating the folder first if needed.
-4. **Not installed**: agents that are switched on but not on the PATH, dimmed and marked "Not
-   installed". Hovering shows the install command from the agent's docs; clicking copies it. Agents switched off in Agent settings are hidden.
+   selected row. `›` (or →) opens **"{agent}, as a bot"** to the menu's left: this worktree's
+   bot first ("this worktree · N open"), then the project's bots, four at first and then
+   "All N bots…"; a bot past its budget's alert shows its percent. "No bot, plain {agent}" runs
+   it as you. Every choice runs in the selected row.
+4. **Other agent CLIs**: agents that are switched on but not on the PATH, folded under one row.
+   Unfolded they are dimmed and marked "Not installed"; hovering shows the install command from
+   the agent's docs and clicking copies it. Agents switched off in Agent settings are hidden.
 5. **Agent settings…**.
 
 Built-in agents:

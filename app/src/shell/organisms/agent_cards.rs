@@ -882,10 +882,17 @@ fn agent_title(
 
 impl Shell {
     /// What a tab reads as in the tab bar: the name it was given; a terminal by
-    /// [`session_title`], as its sidebar row; anything else by its own title.
+    /// [`session_title`] without its task (the header shows that); anything else by its own title.
     pub(in crate::shell) fn tab_bar_title(&self, tab: &OpenTab, path: &Path, cx: &App) -> String {
         let Some(terminal) = tab.terminal().filter(|_| tab.name.is_none()) else { return tab.title(cx) };
         let view = terminal.read(cx);
+        // The header above already reads the task's title, so a tab reads its own conversation
+        // (or prompt), and the task's title only when it has nothing else.
+        let own = session_title(view, None, None, path);
+        let folder = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        if own != folder {
+            return own;
+        }
         let task = view
             .session_path()
             .and_then(|session| self.company_view()?.runs.get(session))

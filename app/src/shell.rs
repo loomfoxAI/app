@@ -90,7 +90,7 @@ const COMPANIES_MODE: usize = 0;
 const CODE_MODE: usize = 1;
 const MARKET_MODE: usize = 2;
 const TOP_BAR: f32 = 44.0;
-const RAIL: f32 = 64.0;
+const RAIL: f32 = 72.0;
 const SIDEBAR: f32 = 260.0;
 pub(in crate::shell) const RIGHT_PANEL: f32 = 300.0;
 const FOOTER: f32 = 32.0;
@@ -148,6 +148,8 @@ pub struct Shell {
     storage: organisms::storage::StorageUi,
     /// Each AI agent's plan usage: the status bar's Plans and its popover.
     plans: organisms::plans::PlansUi,
+    /// Code mode's footer: the bot budgets sheet from All N bots.
+    budgets: organisms::budgets::BudgetsUi,
     /// The selected worktree's folder.
     selected: Option<PathBuf>,
     right_tab: usize,
@@ -296,6 +298,7 @@ impl Shell {
             kickoff: None,
             storage: Default::default(),
             plans: Default::default(),
+            budgets: organisms::budgets::BudgetsUi::new(cx),
             selected: None,
             right_tab: 0,
             files,
@@ -306,6 +309,8 @@ impl Shell {
                 highlight: 0,
                 submenu: None,
                 run_as: None,
+                others: false,
+                all_bots: false,
                 files: Vec::new(),
                 trigger: Default::default(),
                 commands: Vec::new(),
@@ -1047,6 +1052,7 @@ impl Shell {
             || self.bar.settings.is_some()
             || self.bar.pause_all.is_some()
             || self.plans.open
+            || self.budgets.open
             || cx.has_active_drag();
         let code = self.mode == CODE_MODE;
         // A task page's Browser tab shows its worker's page in Companies.
@@ -1066,6 +1072,11 @@ impl Shell {
             || self.co.org_move.is_some();
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
             let browser = view.read(cx);
+            // code-center: a Browser tab wears Code mode's chrome there, the plain look elsewhere.
+            let company = browser.driver().and_then(|driver| {
+                self.companies.iter().find(|company| company.path == driver.company).map(|company| company.name.clone())
+            });
+            browser.set_code_chrome(code.then(|| company.unwrap_or_default()));
             if code && showing.contains(&view.entity_id()) {
                 browser.set_suppressed(overlay);
             } else if task_page == Some(view.entity_id()) {

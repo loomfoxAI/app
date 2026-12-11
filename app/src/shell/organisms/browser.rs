@@ -168,6 +168,9 @@ pub struct BrowserView {
     guard: Rc<RefCell<Guard>>,
     /// The bot's steps waiting for the user, shown on the strip above the page.
     asking: Vec<Asking>,
+    /// Drawn as a tab in Code mode (its own chrome), with the driving company's name; the
+    /// Companies task page keeps the plain look.
+    code: Rc<RefCell<Option<String>>>,
     focus: FocusHandle,
     _submit: Subscription,
     _poll: Task<()>,
@@ -232,6 +235,7 @@ impl BrowserView {
             error: Rc::default(),
             guard: Rc::default(),
             asking: Vec::new(),
+            code: Rc::default(),
             focus: cx.focus_handle(),
             _submit: submit,
             _poll: poll,
@@ -250,6 +254,11 @@ impl BrowserView {
             self.asking = asking;
             cx.notify();
         }
+    }
+
+    /// Code mode's chrome (`Some(company name)`) or the plain look (`None`).
+    pub fn set_code_chrome(&self, company: Option<String>) {
+        *self.code.borrow_mut() = company;
     }
 
     pub fn driver(&self) -> Option<Driver> {
@@ -502,45 +511,90 @@ impl BrowserView {
     }
 }
 
-impl Drop for BrowserView {
-    fn drop(&mut self) {
-        self.hide();
-    }
-}
-
-impl Focusable for BrowserView {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Render for BrowserView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let nav = |id: &'static str, label: &'static str| {
-            Button::new(id, label).variant(ButtonVariant::Ghost).size(ButtonSize::Sm)
-        };
-        let loading = self.page.borrow().loading;
-        let toolbar = div()
+impl BrowserView {
+    /// Code mode's hand-off banner: a bot waits for you to sign in on its tab.
+    fn signin_banner(&self, driver: &Driver, company: &str, ask: &Asking, theme: &crate::tokens::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let n = ask.n;
+        let company = if company.is_empty() { "the company".to_string() } else { company.to_string() };
+        div()
             .flex_none()
-            .h(px(40.0))
-            .px_2()
+            .px_4()
+            .py_2p5()
             .flex()
             .items_center()
-            .gap_1()
+            .gap_3()
+            .bg(brand::fox_orange().opacity(0.10))
             .border_b_1()
             .border_color(theme.border)
-            .child(nav("web-back", "←").on_click(cx.listener(|this, _, _, _| this.script("history.back()"))))
-            .child(nav("web-forward", "→").on_click(cx.listener(|this, _, _, _| this.script("history.forward()"))))
-            .child(nav("web-reload", if loading { "×" } else { "↻" }).on_click(cx.listener(|this, _, _, _| {
-                if this.page.borrow().loading {
-                    this.script("window.stop()");
-                } else {
-                    this.reload();
-                }
-            })))
-            .child(div().flex_1().min_w_0().child(self.url_bar.clone()));
-        let body = match self.url.clone() {
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .truncate()
+                            .child(format!("Sign in, then hand the tab back to {}", driver.name)),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(format!(
+                        "{} can't see this tab or what you type. The sign-in stays with {company}.",
+                        driver.name
+                    ))),
+            )
+            .child(
+                Button::new("web-signin-cancel", "Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Deny(n)))),
+            )
+            .child(
+                Button::new("web-signin-back", SharedString::from(format!("Hand back to {}", driver.name)))
+                    .variant(ButtonVariant::Default)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Allow(n)))),
+            )
+            .into_any_element()
+    }
+
+    /// Code mode's line under the page: who drives the tab now.
+    fn status_line(&self, driver: Option<&Driver>, theme: &crate::tokens::theme::Theme) -> Option<gpui::AnyElement> {
+        let driver = driver?;
+        let waiting = self.asking.first().is_some_and(|ask| ask.signs_in);
+        let text = if waiting {
+            format!("Waiting for you · {} paused", driver.name)
+        } else if let Some(ask) = self.asking.first() {
+            format!("{} asks: {}", driver.name, ask.title)
+        } else {
+            format!("{}'s browser · links and redirects follow its browser rules", driver.name)
+        };
+        Some(
+            div()
+                .flex_none()
+                .h(px(28.0))
+                .px_4()
+                .flex()
+                .items_center()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(brand::panel())
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .truncate()
+                .child(text)
+                .into_any_element(),
+        )
+    }
+}
+
+impl BrowserView {
+    /// The page, or the blank page with recent addresses.
+    fn page_body(&mut self, theme: &crate::tokens::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
+        match self.url.clone() {
             None => {
                 self.hide();
                 let recent = recent_urls();
@@ -618,7 +672,142 @@ impl Render for BrowserView {
                     })
                     .into_any_element()
             },
+        }
+    }
+
+    /// Code mode's Browser tab: the address bar with who drives, a sign-in hand-off banner,
+    /// the page, and a status line.
+    fn render_code(&mut self, company: &str, theme: &crate::tokens::theme::Theme, loading: bool, cx: &mut Context<Self>) -> gpui::Div {
+        use crate::tokens::icons::{CHEVRON_LEFT, CHEVRON_RIGHT, ROTATE_CW, X, icon};
+        let nav = |id: &'static str, glyph: &'static [u8]| {
+            div()
+                .id(id)
+                .flex_none()
+                .size(px(28.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .hover(|style| style.bg(brand::panel_raised()))
+                .child(icon(glyph).size(px(15.0)).text_color(theme.muted_foreground))
         };
+        let driver = self.guard.borrow().driver.clone();
+        let first = self.asking.first().cloned();
+        let signs_in = first.as_ref().is_some_and(|ask| ask.signs_in);
+        // While a bot waits on a sign-in you drive; else the bot does.
+        let chip = driver.as_ref().map(|driver| {
+            let who = if signs_in { "You".to_string() } else { driver.name.clone() };
+            div()
+                .flex_none()
+                .h(px(28.0))
+                .px_2p5()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .text_color(theme.foreground)
+                .child(div().size(px(6.0)).rounded_full().bg(if signs_in { theme.foreground } else { brand::fox_orange() }))
+                .child(format!("{who} · driving"))
+        });
+        let take = first.filter(|ask| !ask.signs_in).map(|ask| {
+            let n = ask.n;
+            Button::new("web-code-take", "Take over")
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::TakeOver(n))))
+        });
+        let toolbar = div()
+            .flex_none()
+            .h(px(44.0))
+            .px_3()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(nav("web-back", CHEVRON_LEFT).on_click(cx.listener(|this, _, _, _| this.script("history.back()"))))
+            .child(nav("web-forward", CHEVRON_RIGHT).on_click(cx.listener(|this, _, _, _| this.script("history.forward()"))))
+            .child(nav("web-reload", if loading { X } else { ROTATE_CW }).on_click(cx.listener(|this, _, _, _| {
+                if this.page.borrow().loading {
+                    this.script("window.stop()");
+                } else {
+                    this.reload();
+                }
+            })))
+            .child(div().flex_1().min_w_0().mx_1().child(self.url_bar.clone()))
+            .children(chip)
+            .children(take);
+        let banner = driver
+            .as_ref()
+            .zip(self.asking.first().filter(|ask| ask.signs_in).cloned())
+            .map(|(driver, ask)| self.signin_banner(driver, company, &ask, theme, cx));
+        // Other steps waiting for you keep the plain strip's answers.
+        let strip = driver.as_ref().filter(|_| !signs_in && !self.asking.is_empty()).map(|driver| self.strip(driver, theme, cx));
+        let status = self.status_line(driver.as_ref(), theme);
+        let body = self.page_body(theme, cx);
+        div()
+            .track_focus(&self.focus)
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .child(toolbar)
+            .children(banner)
+            .children(strip)
+            .child(body)
+            .children(status)
+    }
+}
+
+impl Drop for BrowserView {
+    fn drop(&mut self) {
+        self.hide();
+    }
+}
+
+impl Focusable for BrowserView {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for BrowserView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let nav = |id: &'static str, label: &'static str| {
+            Button::new(id, label).variant(ButtonVariant::Ghost).size(ButtonSize::Sm)
+        };
+        let loading = self.page.borrow().loading;
+        let code = self.code.borrow().clone();
+        if let Some(company) = code {
+            return self.render_code(&company, &theme, loading, cx).into_any_element();
+        }
+        let toolbar = div()
+            .flex_none()
+            .h(px(40.0))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(nav("web-back", "←").on_click(cx.listener(|this, _, _, _| this.script("history.back()"))))
+            .child(nav("web-forward", "→").on_click(cx.listener(|this, _, _, _| this.script("history.forward()"))))
+            .child(nav("web-reload", if loading { "×" } else { "↻" }).on_click(cx.listener(|this, _, _, _| {
+                if this.page.borrow().loading {
+                    this.script("window.stop()");
+                } else {
+                    this.reload();
+                }
+            })))
+            .child(div().flex_1().min_w_0().child(self.url_bar.clone()));
+        let body = self.page_body(&theme, cx);
         let strip = self.guard.borrow().driver.clone().map(|driver| self.strip(&driver, &theme, cx));
         div()
             .track_focus(&self.focus)
@@ -631,6 +820,7 @@ impl Render for BrowserView {
             .children(strip)
             .child(toolbar)
             .child(body)
+            .into_any_element()
     }
 }
 

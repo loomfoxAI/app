@@ -26,11 +26,11 @@ use crate::ui::input::TextInput;
 use crate::ui::popover::{Align, Side};
 use crate::ui::tooltip::Tooltip;
 
-/// The tab strip's height, as Orca's tab row.
-pub(in crate::shell) const STRIP: f32 = 32.0;
-/// Tab widths, as Orca's.
-const TAB_MIN: f32 = 144.0;
-const TAB_MAX: f32 = 300.0;
+/// The tab strip's height.
+pub(in crate::shell) const STRIP: f32 = 42.0;
+/// Tab widths: a tab is as wide as its title, up to the most.
+const TAB_MIN: f32 = 72.0;
+const TAB_MAX: f32 = 200.0;
 /// Drop targets, as Orca's (blue-500).
 const DROP_FILL: u32 = 0x3b82f633;
 const DROP_LINE: u32 = 0x3b82f680;
@@ -397,6 +397,12 @@ impl Shell {
         let path = self.selected.clone().unwrap_or_default();
         let handle = self.strip_scroll(&path, id, tabs.active);
         let target = self.panes.target.filter(|_| cx.has_active_drag());
+        // A file tab's path bar starts at the project's folder and carries its git letter.
+        if let Some(Tab::Viewer(viewer)) = tabs.active_tab().map(|tab| &tab.tab) {
+            let base = self.selected_row().and_then(|row| self.project_of(row)).map(|project| project.path.clone());
+            let letter = tabs.active_tab().and_then(|tab| self.file_letter(tab, cx));
+            viewer.update(cx, |viewer, _| viewer.set_context(base, letter));
+        }
         let body = match tabs.active_tab() {
             Some(tab) => div()
                 .flex_1()
@@ -613,9 +619,8 @@ impl Shell {
     ) -> AnyElement {
         let view = &pane.tabs[ix];
         let selected = ix == pane.active;
-        let (title, status, mark, fox) = (self.tab_bar_title(view, path, cx), view.status(cx), view.mark(cx), view.fox.clone());
+        let (title, status, mark) = (self.tab_bar_title(view, path, cx), view.status(cx), view.mark(cx));
         let waiting = view.terminal().map_or(0, |terminal| terminal.read(cx).waiting_mail());
-        let letter = self.file_letter(view, cx);
         let bar = matches!(target, Some(Target::Strip(pane, at)) if pane == id && at == ix);
         let dragged = DraggedTab { path: path.to_path_buf(), pane: id, ix, title: title.clone(), mark: mark.clone() };
         let card = TabCard::new(view, &title, self, cx);
@@ -634,18 +639,21 @@ impl Shell {
             .min_w(px(TAB_MIN))
             .max_w(px(TAB_MAX))
             // Fixed, not full: inside a menu's trigger the tab has no full height to fill.
-            .h(px(STRIP - 1.0))
+            .h(px(STRIP - 2.0))
             .flex()
             .items_center()
-            .gap_2()
-            .pl_3()
-            .pr_2()
+            .gap(px(6.0))
+            .pl(px(10.0))
+            .pr(px(6.0))
             .border_r_1()
-            .border_color(theme.border)
+            .border_color(gpui::rgb(0x232326))
+            .text_size(px(13.0))
             .cursor_pointer()
+            // The selected tab: the terminal's black, underlined in fox orange.
             .when(selected, |this| {
-                this.bg(theme.background)
-                    .when(focused || !split, |this| this.border_t_2().border_color(brand::fox_orange()))
+                this.bg(theme.background).when(focused || !split, |this| {
+                    this.child(div().absolute().left_0().right_0().bottom(px(-2.0)).h(px(2.0)).bg(brand::fox_orange()))
+                })
             })
             .when(!selected, |this| {
                 this.text_color(theme.muted_foreground).hover(|style| style.bg(brand::panel_raised()))
@@ -669,30 +677,13 @@ impl Shell {
             .tooltip(move |_, cx| cx.new(|_| card.clone()).into())
             .when_some(status, |this, status| this.child(status_icon(status, format!("tab-{id}-{ix}"), cx)))
             .child(tab_mark(&mark, theme))
-            .when_some(fox, |this, fox| {
-                let profile = self.current_company().and_then(|company| company.profile(&fox));
-                let portrait = profile.and_then(|profile| profile.portrait.clone());
-                this.child(foxes::fox_badge(&foxes::display(profile, &fox), portrait.as_ref(), 16.0))
-            })
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_xs()
-                    .when_some(letter, |this, (_, color)| this.text_color(color))
                     .child(title),
             )
-            .when_some(letter, |this, (letter, color)| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(color)
-                        .child(letter),
-                )
-            })
             .child(
                 div()
                     .id(("close-tab", (id as usize) << 16 | ix))
@@ -823,6 +814,7 @@ impl Shell {
                     this.close_tabs_where(id, |other| other > ix, window, cx);
                 },
             )));
+        menu = self.task_menu_items(menu, cx);
         if split {
             menu = menu.separator().item(MenuItem::new("Close split pane").destructive(true).icon_svg(X).on_select(
                 cx.listener(move |this, _, window, cx| {
@@ -910,6 +902,7 @@ impl Shell {
                 )));
             }
         }
+        menu = self.task_menu_items(menu, cx);
         if split {
             menu = menu.separator().item(MenuItem::new("Close split pane").destructive(true).icon_svg(X).on_select(
                 cx.listener(move |this, _, window, cx| {
