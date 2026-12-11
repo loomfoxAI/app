@@ -36,6 +36,12 @@ impl CompanySearch {
 const WIDTH: f32 = 360.0;
 
 /// The places in `names` of those containing `query`, ignoring case; every one for an empty query.
+/// The row lit as the field changes: the current company while every company is listed, else
+/// the first match.
+pub(in crate::shell) fn first_row(query: &str, current: usize) -> usize {
+    if query.trim().is_empty() { current } else { 0 }
+}
+
 pub(in crate::shell) fn matching<'a>(names: impl IntoIterator<Item = &'a str>, query: &str) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     names
@@ -61,8 +67,9 @@ impl Shell {
             return;
         }
         self.globe_menu.open = false;
+        self.company_find.open = false;
         self.company_search.open = true;
-        self.company_search.highlight = 0;
+        self.company_search.highlight = first_row("", self.company);
         let globe = self.active_globe().map(|globe| globe.name.clone()).unwrap_or_else(|| "this globe".into());
         self.company_search.input.update(cx, |input, cx| {
             input.set_placeholder(format!("Find a company in {globe}"), cx);
@@ -175,7 +182,13 @@ impl Shell {
             .map(|(row, &ix)| {
                 let company = &self.companies[ix];
                 let lit = row == highlight;
-                let meta = code_sidebar_subtitle(company).unwrap_or_else(|| "No bots yet".into());
+                // Each mode's own count line: bots in Companies, code projects and agents in Code.
+                let meta = if self.mode == crate::shell::COMPANIES_MODE {
+                    crate::shell::templates::companies::companies_subtitle(company)
+                } else {
+                    code_sidebar_subtitle(company)
+                };
+                let meta = meta.unwrap_or_else(|| "No bots yet".into());
                 div()
                     .id(("company-find-row", row))
                     .mx_1()
@@ -249,7 +262,8 @@ impl Shell {
                         .border_color(brand::fox_orange())
                         .bg(brand::panel())
                         .child(icon(SEARCH).size(px(14.0)).text_color(theme.muted_foreground))
-                        .child(div().flex_1().min_w_0().child(self.company_search.input.clone())),
+                        .child(div().flex_1().min_w_0().child(self.company_search.input.clone()))
+                        .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("esc")),
                 ),
             )
             .child(
@@ -257,9 +271,8 @@ impl Shell {
                     .px_3()
                     .pb_1()
                     .text_xs()
-                    .font_family(self.mono.clone())
                     .text_color(theme.muted_foreground)
-                    .child(count.to_uppercase()),
+                    .child(count),
             )
             .child(list)
             .child(div().my_1().h(px(1.0)).bg(theme.border))
@@ -270,7 +283,7 @@ impl Shell {
                     .pb_2()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Searches the companies in this globe by name."),
+                    .child("Searches the companies in this globe by name. ↑↓ to move, ↵ to open."),
             );
         div()
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -287,6 +300,13 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_current_company_is_lit_until_something_is_typed() {
+        assert_eq!(super::first_row("", 3), 3);
+        assert_eq!(super::first_row("  ", 3), 3);
+        assert_eq!(super::first_row("kit", 3), 0);
+    }
+
     #[test]
     fn a_query_keeps_the_names_containing_it_whatever_the_case() {
         let names = ["Kitsune Studio", "Lantern Labs", "Atlas", "Den"];

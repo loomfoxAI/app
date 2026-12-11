@@ -115,6 +115,8 @@ pub struct Shell {
     /// The globe switcher at the top of the rail.
     globe_menu: organisms::globes::GlobeMenu,
     company_search: organisms::company_search::CompanySearch,
+    /// ⌘K in Companies mode: search inside the company.
+    company_find: organisms::company_find::CompanyFind,
     globe_settings: pages::globe_settings::GlobeSettings,
     /// New globe, while it is open: a full page in place of the mode.
     new_globe: Option<pages::new_globe::NewGlobeUi>,
@@ -135,6 +137,8 @@ pub struct Shell {
     /// Settings › Hire a worker, beyond the shared `new_fox` form.
     hire: pages::hire_page::HireUi,
     wf: pages::workflows::WorkflowUi,
+    /// Storefront's waitlist form.
+    sf: pages::storefront::StorefrontUi,
     /// Direct › the lead: drafting a workflow by talking it through.
     direct: organisms::workflow_chat::DirectUi,
     /// The menu bar's state and dialogs.
@@ -159,6 +163,8 @@ pub struct Shell {
     new_fox: NewFoxForm,
     profile: molecules::portraits::ProfileForm,
     skills_sheet: organisms::skills_sheet::SkillsSheet,
+    /// Companies › Skills.
+    skl: pages::skills_library::SkillsUi,
     updates: organisms::update_card::UpdateState,
     tasks: organisms::tasks::TaskUi,
     projects: organisms::projects::ProjectsUi,
@@ -242,9 +248,15 @@ impl Shell {
         });
         let company_find = cx.new(|cx| TextInput::new(cx).bare());
         let company_find_events = cx.subscribe(&company_find, |this: &mut Self, _, event: &InputEvent, cx| {
-            if let InputEvent::Change(_) = event {
-                this.company_search.highlight = 0;
+            if let InputEvent::Change(text) = event {
+                this.company_search.highlight = organisms::company_search::first_row(text, this.company);
                 cx.notify();
+            }
+        });
+        let company_scope = cx.new(|cx| TextInput::new(cx).bare());
+        let company_scope_events = cx.subscribe(&company_scope, |this: &mut Self, _, event: &InputEvent, cx| {
+            if let InputEvent::Change(_) = event {
+                this.company_find_changed(cx);
             }
         });
         let globe_rename = cx.new(|cx| TextInput::new(cx).bare().placeholder("Globe name"));
@@ -264,6 +276,7 @@ impl Shell {
             globes,
             globe_menu: Default::default(),
             company_search: organisms::company_search::CompanySearch::new(company_find),
+            company_find: organisms::company_find::CompanyFind::new(company_scope),
             globe_settings: pages::globe_settings::GlobeSettings::new(globe_rename),
             new_globe: None,
             git,
@@ -277,6 +290,7 @@ impl Shell {
             ws: organisms::worker_settings::WorkerSettingsUi::new(cx),
             hire: pages::hire_page::HireUi::new(cx),
             wf: pages::workflows::WorkflowUi::new(cx),
+            sf: pages::storefront::StorefrontUi::new(cx),
             direct: organisms::workflow_chat::DirectUi::new(cx),
             bar: Default::default(),
             new_co: None,
@@ -313,6 +327,7 @@ impl Shell {
             updates: organisms::update_card::UpdateState::new(),
             profile: molecules::portraits::ProfileForm::new(cx),
             skills_sheet: organisms::skills_sheet::SkillsSheet::new(cx),
+            skl: pages::skills_library::SkillsUi::new(cx),
             tasks: organisms::tasks::TaskUi::new(cx),
             projects: organisms::projects::ProjectsUi::new(cx),
             workers: organisms::workers::WorkersUi::default(),
@@ -327,7 +342,7 @@ impl Shell {
             pruned_once: false,
             seen_sessions: Default::default(),
             _watcher: None,
-            _subscriptions: vec![activation, search_events, company_find_events, globe_rename_events, file_events],
+            _subscriptions: vec![activation, search_events, company_find_events, company_scope_events, globe_rename_events, file_events],
             window_save: None,
             root_focus: cx.focus_handle(),
             refocus: false,
@@ -433,6 +448,9 @@ impl Shell {
         // The Library list narrows as its search is typed in.
         let filter = cx.subscribe(&shell.skills_sheet.filter, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(filter);
+        // So does Companies › Skills' table.
+        let skills_search = cx.subscribe(&shell.skl.search, |_, _, _: &InputEvent, cx| cx.notify());
+        shell._subscriptions.push(skills_search);
         // The setup flow's worker preview follows the name and role as they are typed.
         for input in [shell.new_fox.name.clone(), shell.new_fox.role.clone()] {
             let typed = cx.subscribe(&input, |this, _, _: &InputEvent, cx| {
@@ -626,6 +644,11 @@ impl Shell {
         self.sync_agents(cx);
         let first = self.rows().first().map(|row| row.path.clone());
         self.select_worktree(first, window, cx);
+        if self.company_find.open {
+            self.company_find.hits.clear();
+            self.company_find.query.clear();
+            self.company_find_changed(cx);
+        }
     }
 
     fn select_worktree(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1267,7 +1290,8 @@ impl Shell {
 
     /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
     /// `workflows`, `workflow`, `spend`, `skills`, `task:{short id}`, `channel:{name}`, `notes`,
-    /// `direct:{worker id}`, `discovery` or `project:{n}[:{tab}]` (the nth project, 0 first).
+    /// `direct:{worker id}`, `new-channel`, `discovery` or `project:{n}[:{tab}]` (the nth project, 0
+    /// first).
     pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         use templates::companies::Page;
         self.set_mode(COMPANIES_MODE, window, cx);
@@ -1298,6 +1322,8 @@ impl Shell {
                     }
                 }
             },
+            // `workflow:<id>` opens a saved workflow; `workflow-status:<id>` its run on Workflows.
+            "workflow" | "workflow-status" if !arg.is_empty() => self.show_workflow(arg, kind == "workflow-status", window, cx),
             "project" => {
                 let (n, tab) = arg.split_once(':').unwrap_or((arg, ""));
                 let id = self.current_company().and_then(|company| {
@@ -1312,7 +1338,15 @@ impl Shell {
                 let page = match kind {
                     "inbox" => Page::Inbox,
                     "workers" => Page::Workers,
-                    "worker" => Page::Worker(arg.to_string()),
+                    "worker" => {
+                        // `worker:<id>:<tab>` opens one of its tabs.
+                        let (id, tab) = arg.split_once(':').unwrap_or((arg, ""));
+                        self.co.worker_tab = crate::shell::pages::bot_page::BotTab::ALL
+                            .into_iter()
+                            .find(|each| each.label().split(' ').next().is_some_and(|word| word.eq_ignore_ascii_case(tab)))
+                            .unwrap_or_default();
+                        Page::Worker(id.to_string())
+                    },
                     "org" => Page::Org,
                     "workflows" => Page::Workflows,
                     "workflow" => Page::Workflow,
@@ -1320,9 +1354,6 @@ impl Shell {
                     "skills" => Page::Skills,
                     "connectors" => Page::Connectors,
                     "storefront" => Page::Storefront,
-                    "channel" => Page::Channel(arg.to_string()),
-                    "notes" => Page::Notes,
-                    "direct" => Page::Direct(arg.to_string()),
                     "discovery" => Page::Discovery,
                     _ => Page::Home,
                 };
@@ -1379,6 +1410,16 @@ impl Shell {
         self.browse_for_project(window, cx);
     }
 
+    /// Opens Find a company, typing `query` into it when given.
+    pub fn show_find_company(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_company_search(window, cx);
+        if let Some(query) = query {
+            let query = query.to_string();
+            self.company_search.input.update(cx, |input, cx| input.set_text(query, window, cx));
+        }
+        cx.notify();
+    }
+
     /// Opens the + menu, typing `query` into its search when given.
     pub fn show_menu(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu(window, cx);
@@ -1386,6 +1427,15 @@ impl Shell {
             let query = query.to_string();
             self.menu.search.update(cx, |input, cx| input.set_text(query, window, cx));
         }
+        cx.notify();
+    }
+
+    /// Companies mode with ⌘K's search open and `query` typed in it.
+    pub fn show_company_find(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = COMPANIES_MODE;
+        self.open_company_find(window, cx);
+        let query = query.to_string();
+        self.company_find.input.update(cx, |input, cx| input.set_text(query, window, cx));
         cx.notify();
     }
 
@@ -1447,7 +1497,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             globe={:?} globe_menu={} gs={:?} company_search={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
+             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1540,6 +1590,7 @@ impl Shell {
             self.globe_menu.open,
             (&self.globe_settings.renaming, &self.globe_settings.trash, self.globes.len()),
             self.company_search.open.then(|| (self.company_search.highlight, self.company_search.input.read(cx).text().to_string())).map_or("closed".to_string(), |(row, query)| format!("{row}:{query:?}")),
+            self.company_find_state(cx),
             self.new_globe.as_ref().map(|new| new.step),
             self.tasks.assign_confirm.is_some(),
             self.onboarding.detail,
@@ -1734,6 +1785,7 @@ impl Render for Shell {
                 Some(card) => this.child(card),
                 None => this.when_some(self.setup_card(&theme, cx).filter(|_| code), |this, card| this.child(card)),
             })
+            .when_some(self.company_find_overlay(&theme, cx), |this, overlay| this.child(overlay))
             .when_some(self.setup_overlay(&theme, cx), |this, overlay| this.child(overlay))
             .child(self.install_sheet(&theme, cx))
     }

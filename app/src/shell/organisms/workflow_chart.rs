@@ -83,6 +83,7 @@ impl Shell {
     /// The left side: the view toggle, Show whole company, and the chart or the list.
     pub(in crate::shell) fn workflow_left(&self, company: &CompanyView, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let reading = !self.wf.draft.id.is_empty() && !self.wf.editing;
         let toggle = |id: &'static str, label: &'static str, on: bool, list: bool, cx: &mut Context<Self>| {
             probed(
                 id,
@@ -133,13 +134,19 @@ impl Shell {
                     .child(toggle("wf-view-chart", "Org chart", !self.wf.list_view, false, cx))
                     .child(toggle("wf-view-list", "Step list", self.wf.list_view, true, cx)),
             )
-            .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(if self.wf.list_view {
-                "Draft · drag a step to reorder"
+            .child(div().flex_1().min_w_0().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(if reading {
+                self.wf_run_label(company)
+            } else if self.wf.list_view {
+                "Draft · drag a step to reorder".to_string()
             } else {
-                "Draft · click a bot to give them a step"
+                "Draft · click a bot to give them a step".to_string()
             }))
             .when(!self.wf.list_view, |this| this.child(div().flex_none().child(whole)));
-        let body = if self.wf.list_view { self.wf_step_list(company, theme, cx) } else { self.wf_chart(company, theme, window, cx) };
+        let body = match (self.wf.list_view, reading) {
+            (true, true) => self.wf_view_step_list(company, theme, cx),
+            (true, false) => self.wf_step_list(company, theme, cx),
+            (false, _) => self.wf_chart(company, theme, window, cx),
+        };
         div()
             .flex_1()
             .min_w_0()
@@ -432,7 +439,7 @@ impl Shell {
                 .child(handoff_layer)
                 .child(div().absolute().left(k(tree.you.0)).top(k(tree.you.1)).child(probed("wf-you", you)))
                 .children(nodes)
-                .child(div().absolute().left(k(add_at.0)).top(k(add_at.1)).child(probed("wf-add-step", add))),
+                .when(self.wf.editing || self.wf.draft.id.is_empty(), |this| this.child(div().absolute().left(k(add_at.0)).top(k(add_at.1)).child(probed("wf-add-step", add)))),
         );
         let (view, fit, zoom_to) = (self.wf.view.clone(), self.wf.fit.clone(), self.wf.scale.clone());
         let (centre, scroll) = (self.wf.centre.clone(), self.wf.canvas_scroll.clone());
