@@ -1298,6 +1298,8 @@ impl Shell {
                     }
                 }
             },
+            // `workflow:<id>` opens a saved workflow; `workflow-status:<id>` its run on Workflows.
+            "workflow" | "workflow-status" if !arg.is_empty() => self.show_workflow(arg, kind == "workflow-status", window, cx),
             "project" => {
                 let id = self.current_company().and_then(|company| {
                     company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())

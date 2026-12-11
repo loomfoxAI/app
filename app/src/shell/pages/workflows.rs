@@ -17,14 +17,13 @@ use crate::shell::Shell;
 use crate::shell::organisms::prompt_input::{PromptActions, PromptInput, prompt_input};
 use crate::shell::organisms::workflow_dry_run::Dry;
 use crate::shell::pages::onboarding::probed;
-use crate::shell::templates::companies::{Page, card, error_line, page_scroll, probed_wide, quiet};
+use crate::shell::templates::companies::{Page, error_line};
 use crate::tokens::brand;
-use crate::tokens::icons::{ARROW_LEFT, PLUS, icon};
+use crate::tokens::icons::{ARROW_LEFT, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::textarea::Textarea;
-use crate::ui::tooltip::Tooltip;
 
 /// Why a schedule can be late: said under Runs when and on the list's schedule.
 pub(in crate::shell) const WHILE_OPEN: &str = "Runs while Loomfox is open";
@@ -69,6 +68,12 @@ pub(in crate::shell) struct WorkflowUi {
     pub dry_seq: u64,
     /// What Run now (or the last check) said.
     pub run_note: Option<String>,
+    /// A saved workflow's steps are being edited (a new one's always are); else it is read.
+    pub editing: bool,
+    /// The Workflows list's filter chip.
+    pub filter: crate::shell::organisms::workflow_status::WfFilter,
+    /// The workflow whose latest run the run status panel shows.
+    pub status: Option<String>,
 }
 
 impl WorkflowUi {
@@ -101,6 +106,9 @@ impl WorkflowUi {
             dry: None,
             dry_seq: 0,
             run_note: None,
+            editing: true,
+            filter: Default::default(),
+            status: None,
         }
     }
 }
@@ -110,7 +118,7 @@ fn dollars(text: &str) -> f64 {
     text.trim().trim_start_matches('$').trim().parse::<f64>().ok().filter(|usd| usd.is_finite()).unwrap_or(0.0)
 }
 
-fn budget_text(usd: f64) -> String {
+pub(in crate::shell) fn budget_text(usd: f64) -> String {
     if usd <= 0.0 {
         String::new()
     } else if usd.fract() == 0.0 {
@@ -202,6 +210,7 @@ impl Shell {
         self.wf.dry_seq += 1;
         self.wf.dry = None;
         self.wf.run_note = None;
+        self.wf.editing = true;
         self.wf.selected = (!draft.steps.is_empty()).then_some(0);
         self.wf.draft = draft;
         self.wf.fit.set(true);
@@ -264,6 +273,9 @@ impl Shell {
 
     /// A click on a worker (or You) on the chart: their first step, else a new one for them.
     pub(in crate::shell) fn wf_pick(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.wf.editing {
+            return;
+        }
         let id = match &who {
             Who::Worker { id } => Some(id.clone()),
             _ => None,
@@ -536,112 +548,23 @@ impl Shell {
         self.go(Page::Workflows, cx);
     }
 
-    /// The Workflows page: each workflow with when it runs, its steps and who, and its last run.
-    pub(in crate::shell) fn workflows_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let new = probed(
-            "wf-new",
-            Button::new("wf-new", "New workflow")
-                .size(ButtonSize::Sm)
-                .leading(icon(PLUS).size(px(14.0)))
-                .on_click(cx.listener(|this, _, window, cx| this.new_workflow(window, cx))),
-        );
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_3()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Workflows"))
-            .child(div().flex_1())
-            .child(new);
-        let body = if company.workflows.is_empty() {
-            probed(
-                "wf-empty",
-                div().flex().flex_col().gap_2().child(quiet(
-                    "No workflows yet. A workflow runs bots step by step, on a schedule or when you start it: \
-                     a weekly report, or a fix that waits for your approval. Describe one and Loomfox drafts the steps.",
-                    theme,
-                )),
-            )
-        } else {
-            let rows: Vec<AnyElement> = company
-                .workflows
-                .iter()
-                .enumerate()
-                .map(|(ix, item)| {
-                    let workers: Vec<String> =
-                        item.workers().into_iter().map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string())).collect();
-                    let open = item.clone();
-                    probed_wide(
-                        format!("wf-row-{ix}"),
-                        div()
-                            .id(("wf-row", ix))
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .gap_4()
-                            .px_4()
-                            .py_3()
-                            .cursor_pointer()
-                            .hover(|this| this.bg(theme.accent))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(div().font_weight(FontWeight::MEDIUM).truncate().child(item.name.clone()))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .min_w_0()
-                                            .text_sm()
-                                            .text_color(theme.muted_foreground)
-                                            .child(if item.when == When::Manual {
-                                                div().child(item.when.label()).into_any_element()
-                                            } else {
-                                                // A schedule only runs while the app is open: said where the next run is.
-                                                Tooltip::new(("wf-when-tip", ix), WHILE_OPEN)
-                                                    .trigger(probed(format!("wf-when-{ix}"), div().flex_none().child(item.when.label())))
-                                                    .into_any_element()
-                                            })
-                                            .child(div().min_w_0().truncate().child(format!(" · {}", item.summary()))),
-                                    )
-                                    .children(crate::shell::organisms::workflow_runs::missed_of(item, company).map(|(_, label)| {
-                                        let id = item.id.clone();
-                                        crate::shell::organisms::workflow_runs::missed_line(format!("wf-missed-{ix}"), &label, theme, cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.wf_run(id.clone(), window, cx);
-                                        }))
-                                    })),
-                            )
-                            .child(div().w(px(200.0)).text_sm().text_color(theme.muted_foreground).truncate().child(workers.join(", ")))
-                            .child(
-                                div().w(px(160.0)).text_sm().text_color(theme.muted_foreground).truncate().child(
-                                    match company.workflow_runs.get(&item.id).and_then(|runs| runs.first()) {
-                                        Some(run) => format!("Last run {}", crate::shell::organisms::workflow_runs::run_line(run, item.steps.len(), company).to_lowercase()),
-                                        None => "Last run never".to_string(),
-                                    },
-                                ),
-                            )
-                            .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(open.clone(), window, cx))),
-                    )
-                })
-                .collect();
-            card(rows, theme)
-        };
-        page_scroll("workflows-scroll", div().flex().flex_col().gap_4().max_w(px(960.0)).child(header).child(body))
-    }
-
     /// The New workflow page.
     pub(in crate::shell) fn workflow_page(&self, company: &CompanyView, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let draft = &self.wf.draft;
         let saved = !draft.id.is_empty();
-        let summary = format!(
-            "{} · {} · {}",
-            if saved { "Workflow" } else { "New workflow · draft" },
-            draft.when.label(),
-            draft.summary()
-        );
+        let reading = saved && !self.wf.editing;
+        let summary = if reading {
+            {
+                let when = draft.when.runs_when();
+                let when = match draft.when {
+                    When::Weekly { .. } => when,
+                    _ => when.to_lowercase(),
+                };
+                format!("Runs {when} · {}", draft.summary())
+            }
+        } else {
+            format!("{} · {} · {}", if saved { "Workflow · editing" } else { "New workflow · draft" }, draft.when.label(), draft.summary())
+        };
         let back = probed(
             "wf-back",
             div()
@@ -720,10 +643,14 @@ impl Shell {
                     .flex_col()
                     .gap_1()
                     .child(back)
-                    .child(name)
+                    .child(if reading {
+                        probed("wf-title", div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(draft.name.clone()))
+                    } else {
+                        name
+                    })
                     .child(probed("wf-summary", div().text_sm().text_color(theme.muted_foreground).child(summary))),
             )
-            .child(actions);
+            .child(if reading { self.wf_view_actions(cx) } else { actions.into_any_element() });
 
         let left = self.workflow_left(company, theme, window, cx);
         let right = div()
@@ -733,7 +660,10 @@ impl Shell {
             .h_full()
             .overflow_y_scroll()
             // Scrolls on its own: the cards keep their height instead of being squeezed to fit.
-            .child(
+            .when(reading, |this| {
+                this.child(div().flex().flex_col().gap_3().pb_4().children(self.wf_view_cards(company, theme, window, cx).into_iter().map(|card| div().flex_none().w_full().min_w_0().child(card))))
+            })
+            .when(!reading, |this| this.child(
                 div()
                     .flex()
                     .flex_col()
@@ -745,7 +675,7 @@ impl Shell {
                     .child(div().flex_none().child(self.wf_step_editor(company, theme, cx)))
                     .child(div().flex_none().child(self.wf_steps_card(company, theme, cx)))
                     .child(div().flex_none().child(crate::shell::templates::companies::probed_wide("wf-settings", self.wf_settings(company, theme, cx)))),
-            );
+            ));
 
         div()
             .flex_1()

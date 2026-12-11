@@ -706,7 +706,8 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
   `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
-  project's page). `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  project's page). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
+  and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
   page from the template.
@@ -855,6 +856,14 @@ address and title).
   - Spend per project comes from each usage line's `project`; lines written before lines named
     their project count toward the company only. A task's spend in the tasks table is over every
     month, as on its page.
+  - Workflows: the On switch writes `paused = true` to `workflow.toml` (left out when on), and a
+    paused workflow's schedule starts no runs; Run now still works. "Next" is worked out from the
+    schedule only while Loomfox is open, so a day it was closed is not caught up. A step's cost
+    is its dispatch's spend this month, so a run whose steps haven't dispatched (or ran in an
+    earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
+    (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
+    the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
+    until you save it. The run panel shows the latest run only.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their

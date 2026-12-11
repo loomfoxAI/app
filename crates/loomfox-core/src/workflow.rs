@@ -50,6 +50,15 @@ impl When {
             When::Manual => "Only when you run it".into(),
         }
     }
+
+    /// The Workflows list's "Runs when": "Mondays, 09:00", "Every day, 02:00", "When you run it".
+    pub fn runs_when(&self) -> String {
+        match self {
+            When::Weekly { .. } => self.label().replacen(' ', ", ", 1),
+            When::Daily { time } => format!("Every day, {time}"),
+            When::Manual => "When you run it".into(),
+        }
+    }
 }
 
 /// Who does a step.
@@ -109,6 +118,9 @@ pub struct Workflow {
     pub works_in: WorksIn,
     #[serde(default, rename = "step")]
     pub steps: Vec<Step>,
+    /// Switched off on the Workflows list: its schedule doesn't start runs until it is on again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 impl Workflow {
@@ -309,6 +321,15 @@ fn write(company: &Path, workflow: &Workflow) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let path = dir.join("workflow.toml");
     write_atomic(&path, to_toml(workflow)?.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Switches workflow `id`'s schedule off (`paused`) or on. Unlike [`save`] it isn't checked
+/// against the company: a workflow naming a bot who has left can still be switched off.
+pub fn set_paused(company: &Path, id: &str, paused: bool) -> Result<Workflow, String> {
+    let old = load(company, id)?;
+    let workflow = Workflow { paused, updated: crate::time::now(), ..old };
+    write(company, &workflow)?;
+    Ok(workflow)
 }
 
 /// Moves workflow `id`'s folder (and its runs) to `trash`.
@@ -621,6 +642,35 @@ mod tests {
         assert_eq!(workflow.summary(), "3 steps · 3 bots and you");
         assert_eq!(workflow.when.label(), "Mondays 09:00");
         assert_eq!(When::Daily { time: "07:30".into() }.label(), "Daily 07:30");
+        assert!(!text.contains("paused"), "on is the default and isn't written: {text}");
+    }
+
+    #[test]
+    fn runs_when_reads_as_the_list_says_it() {
+        assert_eq!(weekly().when.runs_when(), "Mondays, 09:00");
+        assert_eq!(When::Daily { time: "02:00".into() }.runs_when(), "Every day, 02:00");
+        assert_eq!(When::Manual.runs_when(), "When you run it");
+    }
+
+    #[test]
+    fn switching_a_workflow_off_and_on_keeps_the_rest_of_it() {
+        let root = crate::fixture::loomfox();
+        let company = Company::open(&root.path().join(crate::fixture::KS)).unwrap();
+        let workflow = Workflow {
+            name: "Nightly".into(),
+            budget_per_run: 2.0,
+            steps: vec![Step { title: "Review".into(), rule: String::new(), who: Who::Worker { id: "ren".into() } }],
+            ..Workflow::default()
+        };
+        let made = create(&company, &workflow).unwrap();
+        let off = set_paused(&company.path, &made.id, true).unwrap();
+        assert!(off.paused);
+        let read = load(&company.path, &made.id).unwrap();
+        assert!(read.paused && read.created == made.created && read.steps == made.steps);
+        assert!(std::fs::read_to_string(made.dir(&company.path).join("workflow.toml")).unwrap().contains("paused = true"));
+        assert!(!set_paused(&company.path, &made.id, false).unwrap().paused);
+        assert!(!load(&company.path, &made.id).unwrap().paused);
+        assert!(set_paused(&company.path, "../nope", true).is_err());
     }
 
     #[test]
