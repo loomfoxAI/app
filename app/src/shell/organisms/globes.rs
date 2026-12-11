@@ -328,9 +328,9 @@ impl Shell {
                     .pt_2()
                     .pb_1()
                     .text_xs()
-                    .font_family(self.mono.clone())
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .child("GLOBES ON THIS MAC"),
+                    .child("Globes on this Mac"),
             )
             .child(
                 div()

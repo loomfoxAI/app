@@ -1705,8 +1705,8 @@ impl Shell {
     }
 
     /// One mark per step, the current one wider and orange, done ones a dim orange; the marks
-    /// ease between widths and colours. Clicking one goes there. Then "STEP 2 OF 6 · YOUR
-    /// COMPANY" ("ABOUT TWO MINUTES" on the first).
+    /// ease between widths and colours. Clicking one goes there. Then "Step 2 of 6 · Your
+    /// company" ("about two minutes" on the first).
     fn progress_marks(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let step = self.onboarding.step;
         let order = self.setup_order();
@@ -1747,7 +1747,7 @@ impl Shell {
                             )
                     })),
             )
-            .child(mono_label(&label, &self.mono, theme))
+            .child(small_label(&label, theme))
     }
 
     /// Back, then "Skip for now" where a step can wait, then the step's button (⌘↵).
@@ -1869,7 +1869,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(mono_label("Your name", &self.mono, theme))
+                    .child(small_label("Your name", theme))
                     .child(probed("setup-you-name", self.onboarding.user_name.clone()))
                     .when(self.onboarding.name_from_mac, |this| {
                         this.child(div().text_sm().text_color(theme.muted_foreground).child(
@@ -1882,7 +1882,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(mono_label("Your globe", &self.mono, theme))
+                    .child(small_label("Your globe", theme))
                     .child(probed("setup-globe-name", self.onboarding.globe_name.clone()))
                     .child(
                         div()
@@ -1933,7 +1933,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(mono_label("Company name", &self.mono, theme))
+                    .child(small_label("Company name", theme))
                     .child(
                         div()
                             .flex()
@@ -1983,7 +1983,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(mono_label("What brings you here?", &self.mono, theme))
+                    .child(small_label("What brings you here?", theme))
                     .child(cards),
             )
             .into_any_element()
@@ -3520,9 +3520,9 @@ fn title_line(title: &str) -> Div {
     div().text_size(px(28.0)).line_height(px(32.0)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())
 }
 
-/// A small label in capitals, in the mono face: "YOUR NAME", "STEP 2 OF 6 · YOUR COMPANY".
-pub(in crate::shell) fn mono_label(text: &str, mono: &SharedString, theme: &Theme) -> Div {
-    div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text.to_uppercase())
+/// A small muted label in sentence case: "Your name", "Step 2 of 6 · Your company".
+pub(in crate::shell) fn small_label(text: &str, theme: &Theme) -> Div {
+    div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(text.to_string())
 }
 
 /// The flow's main button: a chalk pill, with ⌘↵ after it when `keys`.

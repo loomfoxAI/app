@@ -161,8 +161,7 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_xs()
-                    .font_family(mono.clone())
+                    .text_sm()
                     .text_color(brand::apricot())
                     .child(icon(LOCK).size(px(12.0)).text_color(brand::apricot()))
                     .child("Selling on the Market is part of Pro"),

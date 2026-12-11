@@ -472,15 +472,16 @@ impl Shell {
                 let label = group_label(row);
                 if label != group {
                     group = label;
+                    // Each kind's group heading, in sentence case like the board's.
                     list.push(
                         div()
                             .px_3()
                             .pt_3()
                             .pb_1()
                             .text_xs()
-                            .font_family(self.mono.clone())
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
-                            .child(label.to_uppercase())
+                            .child(label)
                             .into_any_element(),
                     );
                 }
@@ -678,14 +679,7 @@ impl Shell {
         let mut actions: Vec<AnyElement> = Vec::new();
         match row {
             FindRow::Hit(hit) => {
-                let kind = match hit.kind {
-                    Kind::Task => "Task",
-                    Kind::Bot => "Bot",
-                    Kind::Message => "Message",
-                    Kind::File => "File",
-                };
                 pane = pane
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(kind.to_uppercase()))
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(hit.title.clone()));
                 // The badge, then the line under it: the state's shape and words in its colour.
                 let state = match (&hit.target, hit.status) {
@@ -758,8 +752,10 @@ impl Shell {
             },
             FindRow::Page(page) => {
                 pane = pane
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(page.meta.to_uppercase()))
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(page.label.clone()));
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(page.label.clone()))
+                    .when(!page.meta.is_empty(), |this| {
+                        this.child(div().text_sm().text_color(theme.muted_foreground).child(page.meta.clone()))
+                    });
                 let open = row.clone();
                 actions.push(probed(
                     "co-search-open",

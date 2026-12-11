@@ -1022,7 +1022,7 @@ address and title).
   - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
     from your own sessions count only in the total; they have no row. Connectors shows no usage.
   - Connectors & finance: Loomfox can't tell whether a server's sign-in is done (the agent holds
-    it), so a row says which bots have it (Given / No bot), not "connected". Nothing charges a
+    it), so a row says which bots have it (given / no bot), not "connected". Nothing charges a
     buyer: the prices, packages and plan are what the company says, Market isn't open, and
     there is no count of buyers' copies running, so Hosting leaves Buyers out. Packages and the
     plan are edited in their files; the page edits only the two prices. Globe connectors are
@@ -1103,7 +1103,14 @@ address and title).
     (Loomfox can't tell that a connector's sign-in ran out), the connectors count in Waiting on
     you, and Recent activity's Full log link (there is no full log page). A hire waiting for
     you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
-    design shows one Review button.
+    design shows one Review button. Tasks' "All tasks →" shows only when the company has one
+    project (it opens that project's page): there is no company-wide task list to send it to.
+    When a hard budget stop pauses a bot, Recent activity gets "{bot} paused at its $N budget"
+    (`budget_paused` in `activity.jsonl`, written once when the pause is written).
+  - The sidebar's rows carry the board's icons (Needs you, Home, Bots, Org chart, Workflows,
+    Skills, Connectors, Spend, Storefront); Find a company says "open" on the company you're in
+    when it isn't the highlighted row. Group headings, column headers and field labels are
+    sentence case, never small capitals in the mono face, and there are no section captions.
   - Screenshot runs have no session host, so they never show Interrupted or After restart, and
     Monitoring needs a transcript with a background job.
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What

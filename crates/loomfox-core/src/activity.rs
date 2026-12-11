@@ -28,6 +28,9 @@ pub mod verb {
     pub const HIRED: &str = "hired";
     pub const REMOVED: &str = "removed";
     pub const BUDGET_ALERT: &str = "budget_alert";
+    /// A worker reached its hard monthly budget and Loomfox paused it (`fox`: the worker,
+    /// `detail`: the limit, "$60").
+    pub const BUDGET_PAUSED: &str = "budget_paused";
     /// A workflow's scheduled run came and went while Loomfox was closed (`task`: the
     /// workflow's id, `title`: its name, `detail`: the slot).
     pub const WORKFLOW_MISSED: &str = "workflow_missed";

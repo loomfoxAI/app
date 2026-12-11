@@ -9,7 +9,7 @@ use loomfox_core::globe_new::{self, Contents, HUES, NewGlobe};
 
 use crate::app_menu;
 use crate::shell::atoms::starburst::starburst;
-use crate::shell::pages::onboarding::{headline, mono_label, pill_button, probed};
+use crate::shell::pages::onboarding::{headline, pill_button, probed, small_label};
 use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::tokens::icons::{ARROW_LEFT, icon};
@@ -277,7 +277,7 @@ impl Shell {
                 };
                 div().h(px(4.0)).w(px(if ix == new.step { 28.0 } else { 12.0 })).rounded_full().bg(color)
             })))
-            .child(mono_label(&format!("Step {} of {} · {}", new.step + 1, STEPS.len(), STEPS[new.step]), &self.mono, theme));
+            .child(small_label(&format!("Step {} of {} · {}", new.step + 1, STEPS.len(), STEPS[new.step]), theme));
         let error = new.error.clone().map(|text| div().text_sm().text_color(theme.destructive).child(text));
         let left = div()
             .w(px(LEFT_W))
@@ -367,11 +367,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(mono_label("Name", &self.mono, theme))
+                    .child(small_label("Name", theme))
                     .child(probed("ng-name", new.name.clone())),
             )
             .child(
-                div().flex().flex_col().gap_2().child(mono_label("Its light", &self.mono, theme)).child(
+                div().flex().flex_col().gap_2().child(small_label("Its light", theme)).child(
                     div()
                         .flex()
                         .gap_1()
@@ -609,8 +609,8 @@ impl Shell {
             .bg(brand::panel())
             .border_1()
             .border_color(theme.border)
-            .child(div().flex().flex_col().gap_3().child(mono_label("In your switcher", &self.mono, theme)).child(row))
-            .child(div().flex().flex_col().gap_3().child(mono_label("On disk", &self.mono, theme)).child(tree))
+            .child(div().flex().flex_col().gap_3().child(small_label("In your switcher", theme)).child(row))
+            .child(div().flex().flex_col().gap_3().child(small_label("On disk", theme)).child(tree))
             .into_any_element()
     }
 }

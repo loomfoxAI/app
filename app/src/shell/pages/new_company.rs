@@ -772,7 +772,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("OR PICK ONE"))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("Or pick one"))
                     .child(div().flex().flex_wrap().gap_2().children(starters)),
             )
             .child(field(
@@ -1275,13 +1275,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_family(self.mono.clone())
-                    .text_color(theme.muted_foreground)
-                    .child("PREVIEW · updates as you type"),
-            )
+            // The preview, which updates as you type (no caption above it).
             .child(
                 div()
                     .flex_1()

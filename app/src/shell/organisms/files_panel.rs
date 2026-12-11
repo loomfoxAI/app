@@ -772,7 +772,7 @@ impl FilesPanel {
             .text_xs()
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.muted_foreground)
-            .child(div().truncate().child(shown(&name).to_uppercase()))
+            .child(div().truncate().child(shown(&name)))
             .when(self.code.is_some(), |this| {
                 this.cursor_pointer().child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground))
             });
