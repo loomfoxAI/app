@@ -91,6 +91,10 @@ pub struct FileViewer {
     /// The line a search result pointed at (1-based), highlighted.
     line: Option<usize>,
     lines_scroll: gpui::UniformListScrollHandle,
+    /// The folder the path bar starts from (the project's), and the file's git letter and its
+    /// colour: the shell sets them as it draws the tab.
+    base: Option<PathBuf>,
+    letter: Option<(&'static str, gpui::Hsla)>,
 }
 
 impl FileViewer {
@@ -108,6 +112,8 @@ impl FileViewer {
             menu_open: false,
             line: None,
             lines_scroll: gpui::UniformListScrollHandle::new(),
+            base: None,
+            letter: None,
         };
         viewer.reload();
         viewer
@@ -160,6 +166,12 @@ impl FileViewer {
         &self.path
     }
 
+    /// Where the path bar starts from, and the file's git letter.
+    pub fn set_context(&mut self, base: Option<PathBuf>, letter: Option<(&'static str, gpui::Hsla)>) {
+        self.base = base;
+        self.letter = letter;
+    }
+
     pub fn title(&self) -> String {
         self.path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default()
     }
@@ -199,19 +211,21 @@ impl Render for FileViewer {
                     .min_h_0()
                     .flex()
                     .flex_col()
+                    .pt_2()
                     .child(
                         uniform_list("viewer-lines", count, move |range, _window, _cx| {
                             range
                                 .map(|ix| {
                                     div()
-                                        .h(px(18.0))
+                                        .h(px(22.0))
                                         .w_full()
                                         .when(marked == Some(ix), |this| this.bg(mark))
                                         .flex()
-                                        .gap_3()
-                                        .px_3()
+                                        .items_center()
+                                        .gap_4()
+                                        .px_4()
                                         .font_family(mono.clone())
-                                        .text_size(px(12.5))
+                                        .text_size(px(13.0))
                                         .child(
                                             div()
                                                 .flex_none()
@@ -301,10 +315,18 @@ impl FileViewer {
                 run_open(&[open.as_os_str()]);
                 cx.notify();
             })));
+        // From the project's folder: the folders muted, the file's name bright.
+        let shown = self.base.as_deref().and_then(|base| self.path.strip_prefix(base).ok()).map(Path::to_path_buf);
+        let shown = shown.map(|path| path.display().to_string()).unwrap_or_else(|| crate::shell::display_path(&self.path));
+        let (folder, name) = match shown.rsplit_once('/') {
+            Some((folder, name)) => (format!("{folder}/"), name.to_string()),
+            None => (String::new(), shown),
+        };
         div()
             .flex_none()
-            .h(px(32.0))
-            .pl_3()
+            .h(px(34.0))
+            .pl_4()
+            .gap_2()
             .pr_1()
             .flex()
             .items_center()
@@ -313,8 +335,25 @@ impl FileViewer {
             .border_color(theme.border)
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().truncate().child(crate::shell::display_path(&self.path)))
-            .child(div().mr_1().child("read-only"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .overflow_hidden()
+                    .font_family(self.mono.clone())
+                    .whitespace_nowrap()
+                    .child(div().flex_shrink(1.0).min_w_0().truncate().child(folder))
+                    .child(div().flex_none().font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme.foreground).child(name)),
+            )
+            .when_some(self.letter, |this, (letter, color)| {
+                this.child(div().font_family(self.mono.clone()).text_color(color).child(letter)).child("·")
+            })
+            // An image says its size; text that it is read only.
+            .child(div().mr_1().child(match (&self.content, self.size) {
+                (Content::Image, Some((width, height))) => format!("{width} × {height} · {}", pan_zoom::bytes(self.bytes)),
+                _ => "read only".to_string(),
+            }))
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("viewer-header-", &bounds))
             .child(Tooltip::new("viewer-reload-tip", "Reload").trigger(small("viewer-reload", ROTATE_CW).on_click(
                 cx.listener(|this, _, _, cx| {
@@ -442,9 +481,7 @@ impl FileViewer {
                     .text_color(theme.foreground)
                     .child(scale.map(|scale| format!("{}%", (scale * 100.0).round())).unwrap_or_default()),
             )
-            .child(div().flex_1().min_w_0().truncate().ml_2().child(name))
-            .children(self.size.map(|(width, height)| div().flex_none().child(format!("{width} x {height}"))))
-            .child(div().flex_none().ml_3().mr_1().child(pan_zoom::bytes(self.bytes)));
+            .child(div().flex_1().min_w_0().truncate().ml_2().child(name));
         div()
             .flex_1()
             .min_h_0()

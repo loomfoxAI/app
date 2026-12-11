@@ -5,7 +5,6 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px};
-use loomfox_agents::SessionStatus;
 use loomfox_agents::catalog::AgentSpec;
 use loomfox_core::project::{self, NewProject, ProjectKind, Source};
 use loomfox_core::task::{self, NewTask, TaskError, TaskStatus};
@@ -14,11 +13,11 @@ use crate::shell::Shell;
 use crate::shell::molecules::foxes::{self, fox_badge, you_avatar};
 use crate::tokens::brand;
 use crate::data::{self, CompanyView, TaskRow, WorktreeRow};
-use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, GIT_BRANCH, PLUS, icon};
+use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, PLUS, icon};
 use crate::tabs::Tab;
 use crate::shell::organisms::terminal_view::Launch;
 use crate::tokens::theme::Theme;
-use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::button::{Button, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
 use crate::ui::dialog::Dialog;
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
@@ -1795,257 +1794,98 @@ impl Shell {
 
     /// Above the tabs when a task is selected: its title and status, its fox, branch and git
     /// line, and what can be done with it.
-    pub(in crate::shell) fn task_header(&self, row: &WorktreeRow, task: &TaskRow, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let company = self.company_view();
-        let profile = row.fox.as_deref().and_then(|fox| company?.profile(fox));
+    /// The selected task's actions, at the end of the tab strip's ⋯ menu: move it, its pull
+    /// request, merge, copy its branch, archive or discard it. The header keeps only Review
+    /// changes and Bot profile.
+    pub(in crate::shell) fn task_menu_items(&self, mut menu: DropdownMenu, cx: &mut Context<Self>) -> DropdownMenu {
+        let Some(row) = self.selected_row() else { return menu };
+        let Some(task) = row.task.as_ref() else { return menu };
         let path = row.path.clone();
         let started = row.exists;
-        let changed = self.git.get(&row.path).map(|status| status.changed).unwrap_or(0);
-        let has_changes = changed > 0 || task.ahead.unwrap_or(0) > 0;
-        let turn_over = matches!(self.worktree_status(&row.path, cx), SessionStatus::Ready | SessionStatus::Idle)
-            && self.worktree_agent(&row.path, cx).is_some();
-        let pill_color = match task.status {
-            TaskStatus::Doing => brand::working(),
-            TaskStatus::Review => brand::apricot(),
-            TaskStatus::Todo | TaskStatus::Done | TaskStatus::Discarded => theme.muted_foreground,
-        };
-        let mut status_menu = DropdownMenu::new("task-status", self.tasks.status_open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(160.0))
-            .trigger(
-                div()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("th-status-", &bounds))
-                    .id("task-status-pill")
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .px_2()
-                            .h(px(22.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(pill_color)
-                            .text_xs()
-                            .text_color(pill_color)
-                            .cursor_pointer()
-                            .child(task.status.label())
-                            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(pill_color)),
-                    ),
-            )
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.tasks.status_open = *open;
-                cx.notify();
-            }));
-        for status in MOVABLE {
-            let path = path.clone();
-            status_menu =
-                status_menu.item(MenuItem::new(status.label()).checked(task.status == status).on_select(
-                    cx.listener(move |this, _, window, cx| this.move_task(path.clone(), status, window, cx)),
-                ));
+        let close = |this: &mut Shell| this.panes.pane_menu = None;
+        let active = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded) && !task.archived;
+        menu = menu.separator();
+        if active {
+            for status in MOVABLE.into_iter().filter(|status| *status != task.status) {
+                let path = path.clone();
+                menu = menu.item(MenuItem::new(format!("Move to {}", status.label())).on_select(cx.listener(
+                    move |this, _, window, cx| {
+                        close(this);
+                        this.move_task(path.clone(), status, window, cx)
+                    },
+                )));
+            }
         }
-        let branch = task.branch.clone();
-        let mut more = DropdownMenu::new("task-more", self.tasks.more_open)
-            .side(Side::Bottom)
-            .align(Align::End)
-            .width(px(180.0))
-            .trigger(crate::shell::pages::onboarding::probed(
-                "task-more",
-                Button::new("task-more-trigger", "")
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .icon_only()
-                    .leading(icon(ELLIPSIS).size(px(14.0)).text_color(theme.foreground)),
-            ))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.tasks.more_open = *open;
-                cx.notify();
-            }));
-        if let Some(branch) = branch.clone() {
-            more = more.item(MenuItem::new(if self.tasks.copied { "Copied" } else { "Copy branch" }).on_select(
+        if task.archived {
+            let path = path.clone();
+            menu = menu.item(MenuItem::new("Unarchive").on_select(cx.listener(move |this, _, window, cx| {
+                close(this);
+                this.unarchive_task(path.clone(), window, cx)
+            })));
+        }
+        if active && !started {
+            let path = path.clone();
+            menu = menu.item(MenuItem::new("Start").on_select(cx.listener(move |this, _, window, cx| {
+                close(this);
+                this.start_task(path.clone(), window, cx)
+            })));
+        }
+        if let Some(number) = task.pr.filter(|_| started || task.status == TaskStatus::Done) {
+            let shown = self.tasks.prs.get(&path);
+            let label = shown.map(|pr| pr.short()).unwrap_or_else(|| format!("PR #{number}"));
+            let url = shown.map(|pr| pr.url.clone()).filter(|url| !url.is_empty());
+            menu = menu.item(MenuItem::new(format!("{label} on GitHub")).on_select(cx.listener(move |this, _, _, cx| {
+                close(this);
+                // Click checks open no browser.
+                let checking = cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_SCREENSHOT").is_some();
+                if let Some(url) = url.as_ref().filter(|_| !checking) {
+                    cx.open_url(url);
+                }
+            })));
+        }
+        if active && started && task.pr.is_none() && task.branch.is_some() {
+            let path = path.clone();
+            let busy = self.tasks.pr_busy.as_ref() == Some(&path);
+            menu = menu.item(MenuItem::new(if busy { "Opening pull request…" } else { "Open pull request" }).on_select(
+                cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    this.open_pull_request(path.clone(), cx)
+                }),
+            ));
+        }
+        // A task whose work is on GitHub is merged there, from its pull request.
+        if active && started && !task.merges_on_github {
+            let path = path.clone();
+            menu = menu.item(MenuItem::new("Merge…").on_select(cx.listener(move |this, _, window, cx| {
+                close(this);
+                this.open_merge(path.clone(), window, cx)
+            })));
+        }
+        if let Some(branch) = task.branch.clone() {
+            menu = menu.item(MenuItem::new(if self.tasks.copied { "Copied" } else { "Copy branch" }).on_select(
                 cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(branch.clone()));
                     this.tasks.copied = true;
-                    this.tasks.more_open = false;
                     cx.notify();
                 }),
             ));
         }
-        if started && !task.legacy {
+        if active && started && !task.legacy {
             let path = path.clone();
-            more = more.item(
-                MenuItem::new("Archive")
-                    .on_select(cx.listener(move |this, _, window, cx| this.archive_task(path.clone(), window, cx))),
-            );
+            menu = menu.item(MenuItem::new("Archive").on_select(cx.listener(move |this, _, window, cx| {
+                close(this);
+                this.archive_task(path.clone(), window, cx)
+            })));
         }
-        {
-            let path = path.clone();
-            more = more.item(
-                MenuItem::new("Discard task…")
-                    .on_select(cx.listener(move |this, _, _, cx| this.open_discard(path.clone(), cx))),
-            );
+        if active {
+            menu = menu.item(MenuItem::new("Discard task…").destructive(true).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    close(this);
+                    this.open_discard(path.clone(), cx)
+                },
+            )));
         }
-        let active = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded) && !task.archived;
-        let buttons = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("th-button-", &bounds))
-            .when(active && task.status == TaskStatus::Doing && started && has_changes && turn_over, |this| {
-                let path = path.clone();
-                this.child(
-                    Button::new("task-to-review", "Move to review")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.move_task(path.clone(), TaskStatus::Review, window, cx)
-                        })),
-                )
-            })
-            .when(task.archived, |this| {
-                let path = path.clone();
-                this.child(crate::shell::pages::onboarding::probed(
-                    "task-unarchive",
-                    Button::new("task-unarchive", "Unarchive")
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, window, cx| this.unarchive_task(path.clone(), window, cx))),
-                ))
-            })
-            .when(active && !started, |this| {
-                let path = path.clone();
-                this.child(
-                    Button::new("task-start", "Start")
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, window, cx| this.start_task(path.clone(), window, cx))),
-                )
-            })
-            .when_some(task.pr.filter(|_| started || task.status == TaskStatus::Done), |this, number| {
-                let shown = self.tasks.prs.get(&path);
-                let label = shown.map(|pr| pr.short()).unwrap_or_else(|| format!("PR #{number}"));
-                let tip = shown.map(|pr| format!("{} · open on GitHub", pr.summary())).unwrap_or_else(|| "Open on GitHub".into());
-                let url = shown.map(|pr| pr.url.clone()).filter(|url| !url.is_empty());
-                let button = Button::new("task-pr", label).variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
-                    cx.listener(move |_, _, _, cx| {
-                        // Click checks open no browser.
-                        let checking = cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_SCREENSHOT").is_some();
-                        if let Some(url) = url.as_ref().filter(|_| !checking) {
-                            cx.open_url(url);
-                        }
-                    }),
-                );
-                this.child(crate::shell::pages::onboarding::probed(
-                    "task-pr",
-                    crate::ui::tooltip::Tooltip::new("task-pr-tip", tip).trigger(button),
-                ))
-            })
-            .when(active && started && task.pr.is_none() && task.branch.is_some(), |this| {
-                let path = path.clone();
-                let busy = self.tasks.pr_busy.as_ref() == Some(&path);
-                this.child(crate::shell::pages::onboarding::probed(
-                    "task-open-pr",
-                    Button::new("task-open-pr", if busy { "Opening…" } else { "Open pull request" })
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_pull_request(path.clone(), cx))),
-                ))
-            })
-            // A task whose work is on GitHub is reviewed and merged there, from its PR button.
-            .when(active && started && !task.merges_on_github, |this| {
-                let (review, merge) = (path.clone(), path.clone());
-                this.child(
-                    Button::new("task-review", "Review changes")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.review_changes(review.clone(), window, cx)),
-                        ),
-                )
-                .child(
-                    Button::new("task-merge", "Merge…")
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_merge(merge.clone(), window, cx))),
-                )
-            })
-            .when(active, |this| this.child(more));
-        let who = row.fox.as_deref().map(|fox| foxes::display(profile, fox));
-        let mono = self.mono.clone();
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .h(px(52.0))
-                    .px_4()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(task.title.clone()),
-                            )
-                            .child(status_menu)
-                            .when_some(who.clone(), |this, name| {
-                                let fox = row.fox.clone().unwrap_or_default();
-                                this.child(
-                                    div()
-                                        .id("task-fox")
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .cursor_pointer()
-                                        .text_sm()
-                                        .text_color(theme.muted_foreground)
-                                        .hover(|style| style.text_color(brand::apricot()))
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.open_profile(fox.clone(), window, cx)
-                                        }))
-                                        .child(fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 18.0))
-                                        .child(name),
-                                )
-                            })
-                            .when_some(branch, |this, branch| {
-                                this.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .min_w_0()
-                                        .child(icon(GIT_BRANCH).size(px(13.0)).text_color(theme.muted_foreground))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .font_family(mono)
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(branch),
-                                        ),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(git_line(self, row)),
-                            ),
-                    )
-                    .child(buttons),
-            )
-            .when_some(self.tasks.error.clone(), |this, error| {
-                this.child(div().px_4().pb_2().child(error_box(error, theme)))
-            })
+        menu
     }
 
     // Dialogs.

@@ -169,7 +169,7 @@ pub(in crate::shell) fn limit_usd(fox: &FoxView) -> Option<f64> {
 
 /// What Raise offers a stopped bot: past both its limit and this month's spend, so raising
 /// to it always lifts the stop.
-fn budget_raise(budget: Option<loomfox_core::Budget>) -> f64 {
+pub(in crate::shell) fn budget_raise(budget: Option<loomfox_core::Budget>) -> f64 {
     budget.map_or(0.0, |budget| loomfox_core::usage::raise_past(budget.limit as f64 / 100.0, budget.used as f64 / 100.0))
 }
 

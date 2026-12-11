@@ -114,29 +114,41 @@ impl Shell {
     /// The status bar's Plans segment: signed-in agents only; a click opens the popover.
     pub(in crate::shell) fn plans_segment(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let now = now();
-        let segments: Vec<String> = self
+        // Each signed-in agent: its mark, the meter of its most used window, and when that resets.
+        let segments: Vec<AnyElement> = self
             .plan_agents()
             .into_iter()
             .filter(|agent| self.agents.found.get(agent.id()).is_some_and(Option::is_some))
             .filter_map(|agent| match self.reading(agent) {
-                Some(Reading::Ok { meters, .. }) => Some(plan_usage::segment(agent, meters, now)),
+                Some(Reading::Ok { meters, .. }) => Some((agent, plan_usage::footer_meter(meters)?)),
                 _ => None,
             })
+            .map(|(agent, meter)| {
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(crate::shell::organisms::menu::agent_mark(agent.id(), agent.name(), 13.0))
+                    .child(crate::shell::organisms::budgets::meter(56.0, meter.used / 100.0, theme.muted_foreground))
+                    .child(pct(meter.used))
+                    .when_some(meter.resets_at, |this, at| this.child(format!("· {}", plan_usage::until(at, now))))
+                    .into_any_element()
+            })
             .collect();
-        let text = segments.join("  |  ");
+        let empty = segments.is_empty();
         let trigger = div()
             .id("plans")
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(18.0))
             .px_1()
             .rounded_sm()
             .cursor_pointer()
             .hover(|this| this.bg(brand::panel_raised()))
-            .child(div().flex_none().font_weight(FontWeight::MEDIUM).child("Plans"))
-            .when(!text.is_empty(), |this| {
-                this.child(div().flex_none().text_color(theme.muted_foreground).child(text))
-            });
+            // With no plan read yet, the word opens the popover.
+            .when(empty, |this| this.child(div().flex_none().child("Plans")))
+            .children(segments);
         let open = self.plans.open;
         Popover::new("plans-popover", open)
             .side(Side::Top)
