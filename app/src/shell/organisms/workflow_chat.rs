@@ -780,12 +780,16 @@ impl Shell {
 
     /// Changes the draft's steps by hand; the lead reads the draft as it stands next time.
     pub(in crate::shell) fn direct_step_edit(&mut self, edit: workflow_chat::StepEdit, cx: &mut Context<Self>) {
+        if self.direct.busy.is_some() {
+            return;
+        }
         let Some(path) = self.current_company().map(|company| company.path.clone()) else { return };
         self.direct.who_menu = None;
         match workflow_chat::edit_step(&path, &self.direct.fox, edit) {
             Ok(draft) => {
                 self.direct.draft = Some(draft);
                 self.direct.changed.clear();
+                self.direct.dry = false;
                 self.direct.editing = None;
                 self.direct.step_error = None;
             },
