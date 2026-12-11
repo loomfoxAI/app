@@ -1924,8 +1924,7 @@ impl Shell {
             let target = task.id.clone().unwrap_or_default();
             let done = task.status == TaskStatus::Done;
             let fox = company
-                .rows
-                .iter()
+                .task_rows()
                 .find(|row| row.task.as_ref().is_some_and(|other| other.id == task.id))
                 .and_then(|row| row.fox.as_deref())
                 .and_then(|id| company.profile(id));
