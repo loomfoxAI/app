@@ -461,7 +461,7 @@ impl Shell {
                 this.wf.busy = None;
                 match reply.and_then(|reply| workflow::parse_draft(&reply, &offer).map_err(|reason| format!("Couldn't draft that: {reason}."))) {
                     Ok(draft) => {
-                        let draft = Workflow { id: this.wf.draft.id.clone(), created: this.wf.draft.created.clone(), ..draft };
+                        let draft = Workflow { id: this.wf.draft.id.clone(), created: this.wf.draft.created.clone(), paused: this.wf.draft.paused, ..draft };
                         this.wf.draft = draft;
                         this.wf.selected = (!this.wf.draft.steps.is_empty()).then_some(0);
                         this.wf.fit.set(true);

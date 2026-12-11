@@ -311,7 +311,8 @@ pub fn create(company: &Company, workflow: &Workflow) -> Result<Workflow, String
 pub fn save(company: &Company, workflow: &Workflow) -> Result<Workflow, String> {
     let old = load(&company.path, &workflow.id)?;
     validate(workflow, &Offer::of(company))?;
-    let workflow = Workflow { created: old.created, updated: crate::time::now(), ..workflow.clone() };
+    // The On switch is set by [`set_paused`] alone, so saving new steps keeps it.
+    let workflow = Workflow { created: old.created, paused: old.paused, updated: crate::time::now(), ..workflow.clone() };
     write(&company.path, &workflow)?;
     Ok(workflow)
 }
@@ -670,6 +671,10 @@ mod tests {
         assert!(std::fs::read_to_string(made.dir(&company.path).join("workflow.toml")).unwrap().contains("paused = true"));
         assert!(!set_paused(&company.path, &made.id, false).unwrap().paused);
         assert!(!load(&company.path, &made.id).unwrap().paused);
+        // Saving new steps (a draft that never read `paused`) keeps it switched off.
+        set_paused(&company.path, &made.id, true).unwrap();
+        let saved = save(&company, &Workflow { name: "Nightly checks".into(), ..made.clone() }).unwrap();
+        assert!(saved.paused && load(&company.path, &made.id).unwrap().paused);
         assert!(set_paused(&company.path, "../nope", true).is_err());
     }
 
