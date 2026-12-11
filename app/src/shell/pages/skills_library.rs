@@ -619,19 +619,17 @@ impl Shell {
             return;
         };
         let level = company.path.clone();
-        let off: Vec<String> = company
+        let (on, off): (Vec<String>, Vec<String>) = company
             .profiles
             .iter()
             .filter(|fox| !fox.pending)
             .map(|fox| fox.id.clone())
-            .filter(|id| {
-                !self
-                    .skl
+            .partition(|id| {
+                self.skl
                     .add
                     .as_ref()
                     .is_some_and(|form| form.give.contains(id))
-            })
-            .collect();
+            });
         let Some(form) = self.skl.add.as_ref() else {
             return;
         };
@@ -677,7 +675,13 @@ impl Shell {
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_default();
-            let name = name.strip_suffix(".md").unwrap_or(&name).to_string();
+            let name = match name.strip_suffix(".md") {
+                Some(stem) if added.is_file() => stem.to_string(),
+                _ => name,
+            };
+            for fox in &on {
+                skill_library::give(&company_path, fox, &name, true)?;
+            }
             for fox in &off {
                 skill_library::give(&company_path, fox, &name, false)?;
             }
@@ -2248,7 +2252,7 @@ impl Shell {
             .title(format!("Add a skill to {}", company.name))
             .description("From skills.sh, a git repository or a folder on this computer.")
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
+                if !*open && !this.skl.add.as_ref().is_some_and(|form| form.busy) {
                     this.skl.add = None;
                     cx.notify();
                 }
@@ -2277,6 +2281,7 @@ impl Shell {
                             .child(
                                 Button::new("skill-add-cancel", "Cancel")
                                     .variant(ButtonVariant::Outline)
+                                    .disabled(form.busy)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.skl.add = None;
                                         cx.notify();
