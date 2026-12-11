@@ -280,8 +280,6 @@ impl InboxFilter {
 pub(in crate::shell) struct CompaniesUi {
     pub page: Page,
     pub inbox: InboxFilter,
-    /// Workers whose budget banner you answered with Keep paused (this run only).
-    pub kept_paused: HashSet<String>,
     /// A live run waiting for you to confirm Stop.
     pub stop: Option<RunView>,
     /// Request changes: the approval and its note.
@@ -751,10 +749,7 @@ impl Shell {
         let keep =
             Button::new(("banner-keep", ix), "Keep paused").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener({
                 let id = id.clone();
-                move |this, _, _, cx| {
-                    this.co.kept_paused.insert(id.clone());
-                    cx.notify();
-                }
+                move |this, _, _, cx| this.keep_paused(&id, cx)
             }));
         let act = if budget_stop {
             // The same size as the budget alert's Raise.
@@ -1282,8 +1277,7 @@ impl Shell {
         self.co.pause_failed.remove(&(company.clone(), id.to_string()));
         match result {
             Ok(()) => {
-                self.co.kept_paused.remove(id);
-                self.co.error = None;
+                self.co.error = fox::set_kept_paused(&company, id, false).err();
                 if !manual {
                     self.set_worker_paused(id, false, cx);
                 }
@@ -1302,10 +1296,19 @@ impl Shell {
             cx.notify();
             return;
         }
-        match fox::set_paused_reason(&company, id, None) {
+        match fox::set_paused_reason(&company, id, None).and_then(|()| fox::set_kept_paused(&company, id, false)) {
             Ok(()) => self.set_worker_paused(id, false, cx),
             Err(error) => self.co.error = Some(error),
         }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Keep paused on a pause banner: hides the banner until the worker is resumed, across
+    /// restarts (`kept_paused` in its `fox.toml`).
+    fn keep_paused(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        self.co.error = fox::set_kept_paused(&company, id, true).err();
         self.reload(cx);
         cx.notify();
     }

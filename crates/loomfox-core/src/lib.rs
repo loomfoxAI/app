@@ -186,6 +186,7 @@ impl Company {
                     agent: text("agent").unwrap_or_default(),
                     pending: text("status").as_deref() == Some("pending"),
                     paused_reason: text("paused_reason").filter(|reason| !reason.is_empty()),
+                    kept_paused: table.get("kept_paused").and_then(|v| v.as_bool()).unwrap_or(false),
                     connectors: table
                         .get("connectors")
                         .and_then(|v| v.as_array())
@@ -258,6 +259,9 @@ pub struct Fox {
     pub pending: bool,
     /// Why its sessions are paused (`"budget"`), when Loomfox paused them.
     pub paused_reason: Option<String>,
+    /// You chose Keep paused on its pause banner (`kept_paused = true`), so the banner stays
+    /// hidden until it is resumed.
+    pub kept_paused: bool,
     pub connectors: Vec<String>,
     /// `[permissions]`: may ask you to hire foxes (default true).
     pub may_propose_foxes: bool,
