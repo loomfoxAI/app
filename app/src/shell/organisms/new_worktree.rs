@@ -19,6 +19,7 @@ use crate::tokens::theme::Theme;
 use crate::ui::dialog::{Modal, ModalTransition, close_button_at};
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::popover::{Align, Side};
+use crate::ui::scroll_area::ScrollArea;
 use crate::ui::switch::Switch;
 use crate::ui::tooltip::Tooltip;
 
@@ -183,6 +184,10 @@ pub(in crate::shell) struct AfterCreate {
 pub(in crate::shell) fn after_created(more: bool) -> AfterCreate {
     AfterCreate { open: more, clear_name: more, select: !more }
 }
+
+/// Half the dialog's height with Advanced closed: its top edge sits that far above the window's
+/// middle, so it opens centred and Advanced only grows it downward.
+const DIALOG_HALF: f32 = 314.0;
 
 impl Shell {
     /// Who a new worktree's branch is named after: the worker, else the user's first name.
@@ -660,7 +665,12 @@ impl Shell {
                 .text_color(theme.muted_foreground)
                 .hover(|style| style.text_color(theme.foreground))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.tasks.new_task.advanced = !this.tasks.new_task.advanced;
+                    let form = &mut this.tasks.new_task;
+                    form.advanced = !form.advanced;
+                    if form.advanced {
+                        // Advanced grows the dialog downward; past the window's bottom, show it.
+                        form.scroll.scroll_to_bottom();
+                    }
                     cx.notify();
                 }))
                 .child("Advanced")
@@ -731,11 +741,17 @@ impl Shell {
             cx.notify();
         });
         let panel = div()
+            .id("nt-panel")
             .relative()
             .w(px(540.0))
-            .p(px(28.0))
+            // Its top stays where the closed Advanced puts it; Advanced grows it downward and
+            // the fields scroll when the window is too short.
+            .flex_shrink(1.0)
+            .min_h_0()
+            .py(px(28.0))
             .flex()
             .flex_col()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .rounded(px(16.0))
             .border_1()
             .border_color(theme.border)
@@ -749,10 +765,11 @@ impl Shell {
                 spread_radius: px(-12.0),
                 inset: false,
             }])
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).mb(px(24.0)).child("Create worktree"))
+            .child(div().px(px(28.0)).text_xl().font_weight(FontWeight::SEMIBOLD).mb(px(24.0)).child("Create worktree"))
             .child(
-                div()
+                ScrollArea::new("nt-scroll").track_scroll(&form.scroll).flex_1().min_h_0().child(div()
                     .id("nt-body")
+                    .px(px(28.0))
                     .track_focus(&form.focus)
                     // Before the fields see it: ⌘↵ creates from any of them.
                     .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -761,10 +778,12 @@ impl Shell {
                             this.create_task(window, cx);
                         }
                     }))
-                    .child(body),
+                    .child(body)),
             )
-            .child(div().mt(px(28.0)).child(footer))
+            .child(div().px(px(28.0)).mt(px(28.0)).child(footer))
             .child(close_button_at("nt-close", px(20.0), move |window, cx| close(&(), window, cx), cx));
+        // The scrim's layer keeps 16px clear around the panel.
+        let room = (form.window_h - px(32.0)).max(px(200.0));
         Modal::new("new-task", form.open)
             .scrim_color(gpui::black().opacity(0.55))
             .transition(ModalTransition::DIALOG_NEW_YORK)
@@ -775,7 +794,21 @@ impl Shell {
                     cx.notify();
                 }
             }))
-            .panel(panel)
+            .panel(
+                // The whole window below the scrim: a click beside the panel closes it.
+                div()
+                    .w(px(560.0))
+                    .h(room)
+                    .pt(((room / 2.0) - px(DIALOG_HALF)).max(px(0.0)))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                        this.tasks.new_task.open = false;
+                        cx.notify();
+                    }))
+                    .child(panel),
+            )
             .into_any_element()
     }
 

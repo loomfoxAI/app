@@ -67,6 +67,10 @@ pub(in crate::shell) struct NewTaskForm {
     pub fallback: String,
     /// gh is signed in and the globe uses it: the GitHub tab works.
     pub gh_ready: bool,
+    /// The window's height, for where the dialog's top edge sits.
+    pub window_h: gpui::Pixels,
+    /// The fields' scroll, brought to Advanced when it opens.
+    pub scroll: gpui::ScrollHandle,
     /// The composer's body, focused when a chip in it is clicked, so ⌘↵ still reaches it.
     pub focus: gpui::FocusHandle,
     pub busy: bool,
@@ -194,6 +198,8 @@ impl TaskUi {
                 branch_edit: false,
                 fallback: String::new(),
                 gh_ready: false,
+                window_h: gpui::px(900.0),
+                scroll: gpui::ScrollHandle::new(),
                 focus: cx.focus_handle(),
                 busy: false,
                 error: None,
