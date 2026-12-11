@@ -604,7 +604,7 @@ impl Shell {
     }
 
     /// A bot's runs in the project: going, and asking you.
-    fn bot_runs(company: &CompanyView, project: &ProjectView, fox: &str, now: u64) -> (usize, usize) {
+    fn project_bot_runs(company: &CompanyView, project: &ProjectView, fox: &str, now: u64) -> (usize, usize) {
         let runs = || company.home.runs.iter().filter(|run| run.project == project.id && run.fox.as_deref() == Some(fox));
         (runs().filter(|run| run.running(now)).count(), runs().filter(|run| run.needs_you).count())
     }
@@ -612,7 +612,7 @@ impl Shell {
     /// A bot's word on this project: [`bot_activity`], else its state.
     fn bot_status(company: &CompanyView, project: &ProjectView, fox: &crate::data::FoxView, now: u64, id: String, theme: &Theme, cx: &App) -> AnyElement {
         use crate::shell::atoms::glyphs::Glyph;
-        let (running, asking) = Self::bot_runs(company, project, &fox.id, now);
+        let (running, asking) = Self::project_bot_runs(company, project, &fox.id, now);
         match bot_activity(running, asking) {
             Some(word) if asking > 0 => mark_label(Some(Glyph::NeedsYou), brand::apricot(), &word, id, theme, cx),
             Some(word) => mark_label(Some(Glyph::Working), brand::fox_orange(), &word, id, theme, cx),
