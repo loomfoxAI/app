@@ -1744,6 +1744,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.tasks.new_task.window_h = window.viewport_size().height;
         if self.onboarding.open && std::mem::take(&mut self.onboarding.needs_focus) {
             window.focus(&self.onboarding.focus, cx);
         }
