@@ -1072,6 +1072,7 @@ mod tests {
             foxes: Vec::new(),
             profiles: Vec::new(),
             skills: Vec::new(),
+            library: Vec::new(),
             projects: projects.clone(),
             rows: vec![task(0, "2026-12-01T10:00:00Z"), task(2, "2026-12-03T09:00:00Z")],
             home: Default::default(),
@@ -1082,6 +1083,7 @@ mod tests {
             workflows: Vec::new(),
             workflow_runs: Default::default(),
             dispatch_usd: Default::default(),
+            waitlist: None,
         };
         let mut ui = CompanyUi::default();
         assert_eq!(ordered(&projects, &company, &ui), [0, 1, 2]);
