@@ -574,7 +574,9 @@ pub fn days_in_month(month: &str) -> usize {
 /// `rows` as CSV: fields with a comma, quote or line break are quoted, quotes doubled.
 pub fn to_csv(rows: &[Vec<String>]) -> String {
     let field = |text: &String| {
-        if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.clone() }
+        // A spreadsheet runs a cell starting with one of these as a formula.
+        let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text.clone() };
+        if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
     };
     rows.iter().map(|row| row.iter().map(field).collect::<Vec<_>>().join(",") + "\n").collect()
 }
@@ -1054,5 +1056,7 @@ mod tests {
             vec!["task".to_string(), "Banner, \"wide\"".into(), "2.50".into()],
         ];
         assert_eq!(to_csv(&rows), "kind,name,usd\ntask,\"Banner, \"\"wide\"\"\",2.50\n");
+        let rows = vec![vec!["=HYPERLINK(\"x\")".to_string(), "@SUM(A1)".into(), "-1".into(), "ok".into()]];
+        assert_eq!(to_csv(&rows), "\"'=HYPERLINK(\"\"x\"\")\",'@SUM(A1),'-1,ok\n");
     }
 }
