@@ -272,10 +272,17 @@ impl Shell {
             return;
         };
         self.decide_in(company.clone(), n, Status::Approved, Some(ALWAYS), cx);
-        if self.co.error.is_none()
-            && let Err(why) = browser::always_on_site(&company, &step.fox, &step.host, &step.action)
-        {
-            self.co.error = Some(why);
+        if self.co.error.is_none() {
+            match browser::always_on_site(&company, &step.fox, &step.host, &step.action) {
+                // The rule lets the step go from now on: the one-time grant is spent, so it can't
+                // outlive the rule.
+                Ok(()) => {
+                    if let Err(why) = approval::get(&company, &n.to_string()).and_then(|item| approval::mark_used(&item)) {
+                        self.co.error = Some(why);
+                    }
+                },
+                Err(why) => self.co.error = Some(why),
+            }
         }
         self.sync_browser_asks(cx);
         cx.notify();
@@ -629,8 +636,13 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
         view.update(cx, |view, cx| {
             // An open or back may land on the site it was allowed, and so may the pages an approved
             // step leads to (an approval opens a site that asks first for that step only).
+            // "Always on this site" lets the step's pages stay on that site, as its approval would.
+            let always = host.as_deref().is_some_and(|host| {
+                browser::browser(&driver.company, &driver.fox).is_ok_and(|rules| rules.always_allows(host, action))
+            });
             let passes = step == "open"
                 || step == "back"
+                || always
                 || approval.is_some() && browser::approval_opens(&driver.company, &driver.fox, &url);
             view.pass_host(if passes { host.clone() } else { None });
             view.take_blocked();
