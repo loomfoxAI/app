@@ -42,6 +42,42 @@ pub(in crate::shell) struct ChannelData {
     pub finished: std::collections::HashMap<String, Finished>,
     /// The company's finished tasks when this was read: read again once that changes.
     done: Vec<String>,
+    /// The runs that worked here, by dispatch number: those that posted here and those a
+    /// mention here woke, each with its bot. "session N" on a post is its run's place here.
+    pub sessions: Vec<(u32, String)>,
+    /// The files each post names that are there (in the channel's folder or its project's),
+    /// by post id.
+    pub files: std::collections::HashMap<String, Vec<std::path::PathBuf>>,
+}
+
+impl ChannelData {
+    /// "session N": the place of `run` among the runs that worked here, from 1.
+    pub fn session(&self, run: u32) -> Option<usize> {
+        self.sessions.iter().position(|(n, _)| *n == run).map(|ix| ix + 1)
+    }
+}
+
+/// The words in `text` that read like a file name or path (`script-ep15.md`,
+/// `docs/plan.md`): a name, a dot and a short extension, no `://`, no leading `/` or `..`.
+fn file_words(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '(' | ')' | '`' | '"' | '\'' | '<' | '>')) {
+        let word = word.trim_end_matches(['.', ':', '!', '?']);
+        let Some((stem, ext)) = word.rsplit_once('.') else { continue };
+        // A one-letter stem is an abbreviation ("e.g"), not a file.
+        let plain = stem.chars().count() > 1
+            && (1..=5).contains(&ext.len())
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            && ext.chars().any(|c| c.is_ascii_alphabetic())
+            && !word.contains("://")
+            && !word.starts_with('/')
+            && !word.split('/').any(|part| part == ".." || part.is_empty())
+            && word.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'));
+        if plain && !out.contains(&word) {
+            out.push(word);
+        }
+    }
+    out
 }
 
 /// A finished task's work, as its card shows it: the files its branch changed (None when that
@@ -250,6 +286,21 @@ fn task_pill(status: loomfox_core::task::TaskStatus, theme: &Theme) -> gpui::Div
         .child(status.label())
 }
 
+/// What a workflow step's state says beside it in a channel's panel, in its colour; nothing
+/// for a step not reached yet.
+fn step_label(state: loomfox_core::workflow_run::StepState, theme: &Theme) -> Option<(&'static str, gpui::Hsla)> {
+    use loomfox_core::workflow_run::StepState;
+    Some(match state {
+        StepState::Done => ("Done", brand::success()),
+        StepState::Working => ("Working", brand::working()),
+        StepState::WaitingYou => ("waiting", brand::fox_orange()),
+        StepState::Paused => ("Paused", brand::apricot()),
+        StepState::Failed => ("Failed", brand::fox_orange()),
+        StepState::Stopped => ("Stopped", theme.muted_foreground),
+        StepState::Queued => return None,
+    })
+}
+
 /// "─── Today ───" between days.
 fn day_divider(day: &str, theme: &Theme) -> AnyElement {
     div()
@@ -390,6 +441,11 @@ impl Shell {
         let finished = finished_tasks(company);
         let done: Vec<String> = finished.iter().map(|(id, ..)| id.clone()).collect();
         let foxes: Vec<String> = company.profiles.iter().map(|fox| fox.id.clone()).collect();
+        // Where a file a post names is looked for: the channel's folder, then its project's.
+        let mut places = vec![channel.dir.clone()];
+        places.extend(
+            channel.project.as_deref().and_then(|id| company.projects.iter().find(|project| project.id == id)).map(|project| project.path.clone()),
+        );
         let same = self.ch.data.as_ref().is_some_and(|data| data.name == key && data.stamp == now && data.done == done);
         if (same && reading.is_empty()) || self.ch.loading {
             return;
@@ -434,7 +490,29 @@ impl Shell {
                     (id, Finished { files, usd })
                 })
                 .collect();
-            (ChannelData { name: key, posts, stamp: now, finished, done: finished_ids }, done)
+            // The runs that worked here: those that posted, and those a mention here woke.
+            let mut sessions: Vec<(u32, String)> = posts.iter().filter_map(|post| post.run.map(|n| (n, post.by.clone()))).collect();
+            if let Some(company) = &company {
+                sessions.extend(
+                    loomfox_core::dispatch::list(company)
+                        .into_iter()
+                        .filter(|run| run.channel.as_deref() == Some(key.as_str()))
+                        .map(|run| (run.n, run.worker.unwrap_or_default())),
+                );
+            }
+            sessions.sort();
+            sessions.dedup_by_key(|(n, _)| *n);
+            let files = posts
+                .iter()
+                .filter_map(|post| {
+                    let found: Vec<std::path::PathBuf> = file_words(&post.text)
+                        .into_iter()
+                        .filter_map(|word| places.iter().map(|place| place.join(word)).find(|path| path.is_file()))
+                        .collect();
+                    (!found.is_empty()).then(|| (post.id.clone(), found))
+                })
+                .collect();
+            (ChannelData { name: key, posts, stamp: now, finished, done: finished_ids, sessions, files }, done)
         });
         cx.spawn(async move |this, cx| {
             let (data, done) = job.await;
@@ -1117,6 +1195,10 @@ impl Shell {
         if let Some(goal) = goal {
             line.push(format!("goal: {}", goal.title));
         }
+        let sessions = self.ch.data.as_ref().filter(|data| data.name == name).map(|data| data.sessions.as_slice()).unwrap_or(&[]);
+        if !sessions.is_empty() {
+            line.push(crate::shell::templates::companies::plural(sessions.len(), "session", "sessions"));
+        }
         let link_label = match project {
             Some(project) => format!("project: {}", project.name),
             None => "Link project…".to_string(),
@@ -1476,6 +1558,7 @@ impl Shell {
     /// `view` picks what shows: all of it, or only the tasks or only the files.
     fn channel_panel(&self, company: &CompanyView, item: &Channel, tasks: &[&WorktreeRow], view: ChannelPanel, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono = self.mono.clone();
+        let sessions = self.ch.data.as_ref().filter(|data| data.name == item.name).map(|data| data.sessions.as_slice()).unwrap_or(&[]);
         let members: Vec<AnyElement> = item.members.iter().filter_map(|id| company.profile(id)).enumerate().map(|(ix, fox)| {
             let state = crate::shell::templates::companies::worker_state(fox, &company.home);
             let id = fox.id.clone();
@@ -1501,7 +1584,15 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(fox.name.clone()))
-                            .children(fox.role.clone().map(|role| div().text_xs().text_color(theme.muted_foreground).truncate().child(role))),
+                            .children({
+                                // Its role, and how many of its runs worked here.
+                                let worked = sessions.iter().filter(|(_, by)| *by == fox.id).count();
+                                let mut words: Vec<String> = fox.role.clone().into_iter().collect();
+                                if worked > 0 {
+                                    words.push(crate::shell::templates::companies::plural(worked, "session", "sessions"));
+                                }
+                                (!words.is_empty()).then(|| div().text_xs().text_color(theme.muted_foreground).truncate().child(words.join(" · ")))
+                            }),
                     )
                     .child(div().flex_none().child(crate::shell::templates::companies::status_label(state, format!("ch-member-{}", fox.id), theme, cx)))
                     .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Worker(id.clone()), cx))),
@@ -1581,6 +1672,13 @@ impl Shell {
             .iter()
             .filter(|flow| flow.works_in.channel.as_deref() == Some(item.name.as_str()))
             .map(|flow| {
+                // Where each step stands in the workflow's latest run.
+                let states = company
+                    .workflow_runs
+                    .get(&flow.id)
+                    .and_then(|runs| runs.first())
+                    .map(|run| loomfox_core::workflow_run::step_states(run, flow.steps.len()))
+                    .unwrap_or_default();
                 div()
                     .w_full()
                     .flex()
@@ -1588,6 +1686,7 @@ impl Shell {
                     .gap_2()
                     .child(panel_heading(format!("Workflow · {}", flow.name), theme, &mono))
                     .children(flow.steps.iter().enumerate().map(|(n, step)| {
+                        let state = states.get(n).and_then(|state| step_label(*state, theme));
                         div()
                             .w_full()
                             .flex()
@@ -1600,6 +1699,9 @@ impl Shell {
                             .border_color(theme.border)
                             .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child((n + 1).to_string()))
                             .child(div().flex_1().min_w_0().text_sm().truncate().child(step.title.clone()))
+                            .children(state.map(|(label, color)| {
+                                probed(format!("ch-step-{}-{n}", flow.id), div().flex_none().text_xs().text_color(color).child(label))
+                            }))
                     }))
                     .into_any_element()
             })
@@ -2148,6 +2250,39 @@ impl Shell {
             .enumerate()
             .map(|(k, (id, row))| self.post_task_card(company, row, &id, &format!("{ix}-{k}"), theme, cx))
             .collect();
+        let data = self.ch.data.as_ref();
+        let session = post.run.and_then(|run| data.and_then(|data| data.session(run)));
+        // The files it names that are there; a click shows one in its folder.
+        let chips: Vec<AnyElement> = data
+            .and_then(|data| data.files.get(&post.id))
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(k, path)| {
+                let shown = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                let path = path.clone();
+                probed(
+                    format!("ch-file-{ix}-{k}"),
+                    div()
+                        .id(SharedString::from(format!("ch-file-{ix}-{k}")))
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(brand::panel_raised())
+                        .text_xs()
+                        .font_family(self.mono.clone())
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.accent))
+                        .child(shown)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            crate::shell::organisms::projects::reveal(&path);
+                        })),
+                )
+            })
+            .collect();
         let id = post.id.clone();
         let root = post.thread.clone().unwrap_or_else(|| id.clone());
         let row = div()
@@ -2173,9 +2308,11 @@ impl Shell {
                             .when(!you, |this| {
                                 this.child(div().text_xs().px_1().rounded_sm().border_1().border_color(theme.border).text_color(theme.muted_foreground).child("AI"))
                             })
+                            .children(session.map(|n| div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(format!("session {n}"))))
                             .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(when))),
                     )
                     .child(div().text_sm().line_height(px(21.0)).child(StyledText::new(text).with_highlights(highlights)))
+                    .when(!chips.is_empty(), |this| this.child(div().mt_2().flex().flex_wrap().gap_2().children(chips)))
                     .children(cards)
                     .children(self.ask_box(company, post, ix, theme, cx))
                     // Named nobody: it went to the lead (see `channel::lead`).
@@ -2831,6 +2968,13 @@ mod tests {
         let many: Vec<(String, String)> = (0..9).map(|n| (format!("b{n}"), format!("B{n}"))).collect();
         let many: Vec<(&str, &str)> = many.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
         assert_eq!(picks(&many, "b", true).len(), 6);
+    }
+
+    #[test]
+    fn file_words_are_names_with_a_short_extension() {
+        let text = "Script is in script-ep15.md, notes in docs/plan.md. See https://x.io/a.html, v1.2, ../up.md, /etc/hosts.conf or e.g.";
+        assert_eq!(file_words(text), ["script-ep15.md", "docs/plan.md"]);
+        assert!(file_words("no files here, 3.5 stars").is_empty());
     }
 
     #[test]

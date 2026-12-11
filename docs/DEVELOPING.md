@@ -186,6 +186,14 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     (a task the post or its thread names). A choice posts as your reply in the thread; any
     reply of yours in the thread also answers each such message there (`orchestrate::reply`,
     then delivered to the live run), which takes it out of Needs you.
+  - A channel counts the sessions that worked in it: the runs that posted there (`run` on
+    their posts) and the runs a mention there woke (`dispatch` runs with `channel`). The header
+    says "N sessions", a run's post says "session N" (its run's place among them, oldest
+    first) and each member in the panel says how many were its own. A word in a post that
+    reads like a file name (`script-ep15.md`, `docs/plan.md`) becomes a chip when that file is
+    in the channel's folder or its project's; a click shows it in its folder. A workflow that
+    works in the channel lists its steps in the panel with where each stands in its latest run
+    (Done, Working, waiting, …; nothing for a step not reached).
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
     shows a card for each one the company has. While an agent's session runs on the task, the
     card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
