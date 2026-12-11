@@ -1082,6 +1082,7 @@ mod tests {
             runs: Default::default(),
             workflows: Vec::new(),
             workflow_runs: Default::default(),
+            dispatch_usd: Default::default(),
             waitlist: None,
         };
         let mut ui = CompanyUi::default();

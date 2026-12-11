@@ -488,7 +488,7 @@ impl Shell {
             Page::Workers => self.workers_page(company, theme, cx),
             Page::Worker(id) => self.worker_page(company, id, theme, window, cx),
             Page::Org => self.org_page(company, theme, cx),
-            Page::Workflows => self.workflows_page(company, theme, cx),
+            Page::Workflows => self.workflows_page(company, theme, window, cx),
             Page::Workflow => self.workflow_page(company, theme, window, cx),
             Page::Spend => self.spend_page(company, theme, cx),
             Page::Skills => self.skills_page(company, theme, cx),
