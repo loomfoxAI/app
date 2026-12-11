@@ -152,6 +152,8 @@ pub struct HomeView {
     pub conflicts: Vec<loomfox_core::dispatch::Run>,
     /// When each bot last took a browser step, in seconds.
     pub browsing: HashMap<String, u64>,
+    /// Each bot's agent sessions started today (local time).
+    pub runs_today: HashMap<String, DayRuns>,
 }
 
 /// A line from a task's chat (`tasks/{stem}.chat.jsonl`), for the Inbox's Messages.
@@ -840,7 +842,34 @@ fn home(
         chats: chat_lines(company),
         conflicts: loomfox_core::Company::open(company).map(|view| loomfox_core::dispatch::conflicts(&view)).unwrap_or_default(),
         browsing: loomfox_core::browser::last_steps(company),
+        runs_today: runs_today(&sessions, &by_session, now),
     }
+}
+
+/// A bot's sessions started today: how many, how long they ran (to their last report) and what
+/// they cost.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DayRuns {
+    pub runs: usize,
+    pub secs: u64,
+    pub usd: f64,
+}
+
+/// Each bot's sessions started on today's local date, with their dollars from `by_session`.
+fn runs_today(sessions: &[usage::Session], by_session: &HashMap<String, f64>, now: u64) -> HashMap<String, DayRuns> {
+    let today = loomfox_core::time::local(now).date;
+    let mut out: HashMap<String, DayRuns> = HashMap::new();
+    for session in sessions {
+        let Some(fox) = &session.fox else { continue };
+        if loomfox_core::time::local(session.started).date != today {
+            continue;
+        }
+        let day = out.entry(fox.clone()).or_default();
+        day.runs += 1;
+        day.secs += session.last.saturating_sub(session.started);
+        day.usd += by_session.get(&session.id).copied().unwrap_or(0.0);
+    }
+    out
 }
 
 /// Evidence from before this app started is told as such; screenshot builds have no host to ask.
@@ -1209,6 +1238,34 @@ mod tests {
         let companies = super::load(Some(dir.path().to_path_buf()));
         assert_eq!(companies[0].fox_name("sora"), "sora");
         assert_eq!(companies[0].profiles[0].id, "sora");
+    }
+
+    /// Today's runs count only the bot's sessions started on today's local date.
+    #[test]
+    fn runs_today_counts_each_bots_sessions_from_today() {
+        let now = loomfox_core::time::now_secs();
+        let session = |id: &str, fox: Option<&str>, started: u64, minutes: u64| loomfox_core::usage::Session {
+            id: id.to_string(),
+            fox: fox.map(str::to_string),
+            started,
+            last: started + minutes * 60,
+            ..loomfox_core::usage::Session::default()
+        };
+        // The first minute of today, local time.
+        let today = loomfox_core::time::local(now).date;
+        let midnight = (0..=now).rev().step_by(60).take_while(|at| loomfox_core::time::local(*at).date == today).last().unwrap_or(now);
+        let sessions = [
+            session("a", Some("fern"), midnight, 30),
+            session("b", Some("fern"), now, 0),
+            session("c", Some("fern"), midnight.saturating_sub(3 * 86_400), 90),
+            session("d", Some("scout"), midnight, 12),
+            session("e", None, midnight, 5),
+        ];
+        let usd: std::collections::HashMap<String, f64> = [("a", 1.5), ("c", 4.0), ("d", 0.25)].into_iter().map(|(id, usd)| (id.to_string(), usd)).collect();
+        let day = super::runs_today(&sessions, &usd, now);
+        assert_eq!(day.get("fern"), Some(&super::DayRuns { runs: 2, secs: 30 * 60, usd: 1.5 }));
+        assert_eq!(day.get("scout"), Some(&super::DayRuns { runs: 1, secs: 12 * 60, usd: 0.25 }));
+        assert_eq!(day.len(), 2);
     }
 }
 

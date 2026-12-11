@@ -860,11 +860,8 @@ The screenshot run also understands these variables:
   and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
-  page from the template. `skills:check` runs Check for updates, `skill:<name>` opens a skill's
-  page, and `skill-add:<query>` opens Add skill searching skills.sh for the query (`skill-add`
-  without one). The skills.sh search runs `npx` from the login shell's PATH, so point `SHELL` at
-  a stub that runs its command with a PATH holding a stub `npx`, and `LOOMFOX_SKILLS_HOME` at a
-  scratch home with a made-up `.agents/skills` and `.skill-lock.json`.
+  page from the template. On `org`, `org-node-<n>` selects the nth bot for the side panel,
+  `org-answer-<n>` opens the answer box on its nth live task, and `org-zoom-out` zooms out.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
@@ -1077,6 +1074,17 @@ address and title).
     isn't kept. First project names the first project, its channels and the workflow that works
     in it; the design's per-project budget isn't shown (no such data). Approve team approves
     each proposed hire, then the statement, and stops at the first that fails.
+  - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
+    its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
+    task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
+    the one that needs you most); Open profile opens its page. The panel's Answer works only
+    for a session on a task: the answer goes into the task's chat and is typed into the
+    session, as on the task page. Today counts tasks moved to Done today, sessions started
+    today (time to their last report) and their spend; there is no daily budget, so the
+    month's spend shows against the monthly one. The strip under the chart follows the newest
+    workflow run still going (else the newest); a running step shows its bot's live session on
+    the run's project. The design's per-node current-task line, monitoring detail ("Dev server
+    for KTS-12") and credits are not shown: nodes keep role and state, and spend is dollars.
   - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
     the task box, then Tasks on the left (the status bar and a row per open task with its state
     badge and one button) and the four tiles, Needs you and Recent activity on the right. Live

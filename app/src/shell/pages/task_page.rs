@@ -2598,7 +2598,7 @@ fn may_do(rules: &loomfox_core::browser::Browser, host: &str) -> Vec<(&'static s
 
 /// Types `text` into the session that asked, as the answer, through the session host. Says
 /// what happened.
-fn deliver_answer(run: &crate::data::RunView, text: &str) -> String {
+pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -> String {
     let Some(host) = crate::host::shared() else {
         return "Saved in the chat. Its session isn't running here, so answer it in its terminal when it is.".into();
     };
