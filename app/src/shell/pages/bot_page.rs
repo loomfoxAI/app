@@ -12,7 +12,7 @@ use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, Win
 use loomfox_core::activity::{self, verb};
 use loomfox_core::Level;
 use loomfox_core::task::TaskStatus;
-use loomfox_core::task_state::{Kind, TaskState, Tone};
+use loomfox_core::task_state::TaskState;
 use loomfox_core::usage::{self, FoxCosts};
 use loomfox_core::worker::{self, ASK_BEFORE, Connector};
 
@@ -266,20 +266,8 @@ pub(in crate::shell) fn pace_day(spent: f64, limit: f64, today: u32, days: u32) 
     (day <= days).then_some(day.max(today))
 }
 
-/// The Tasks tab's word for where a task stands.
-pub(in crate::shell) fn state_word(state: &TaskState, now: u64) -> &'static str {
-    if let Some(badge) = state.face(now).badge {
-        return badge.word();
-    }
-    match state.kind() {
-        Kind::Queued => "todo",
-        Kind::Review => "in review",
-        Kind::Done => "done",
-        Kind::StoppedNoReport => "stopped",
-        Kind::Unverified => "no update",
-        _ => "in progress",
-    }
-}
+/// The Tasks tab's State column: wide enough for the longest badge, "Stopped without reporting".
+const STATE_W: f32 = 200.0;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -412,18 +400,6 @@ fn cell(width: f32) -> Div {
 
 fn mono_text(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).truncate().child(text.into())
-}
-
-/// A task state's word in a rounded outline, in its tone's color.
-fn state_pill(word: &'static str, tone: Tone, theme: &Theme) -> Div {
-    let color = match tone {
-        Tone::Attention => brand::fox_orange(),
-        Tone::Failed => brand::failed(),
-        Tone::Live => brand::fox_orange(),
-        Tone::Finished => brand::success(),
-        _ => theme.muted_foreground,
-    };
-    div().flex_none().px_2().h(px(20.0)).flex().items_center().rounded_full().border_1().border_color(color.opacity(0.6)).text_xs().text_color(color).child(word)
 }
 
 fn link(id: &'static str, label: impl Into<SharedString>) -> Button {
@@ -1153,11 +1129,11 @@ impl Shell {
                     .iter()
                     .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
                 let state = crate::shell::organisms::home_work::task_state(company, &project_id, task, now);
-                let face = state.face(now);
                 let glyph = Glyph::of(&state);
-                let line = match &state {
-                    TaskState::NeedsYou { question, .. } if !question.is_empty() => format!("Needs you: {question}"),
-                    _ => face.label.clone(),
+                // The badge says where it stands; the line under the title only adds its question.
+                let question = match &state {
+                    TaskState::NeedsYou { question, .. } if !question.is_empty() => Some(format!("Needs you: {question}")),
+                    _ => None,
                 };
                 let action: Option<AnyElement> = match run.and_then(|run| run_need_actions(run, now).into_iter().next()) {
                     Some((label, act)) => Some(probed(
@@ -1199,18 +1175,9 @@ impl Shell {
                             .flex_col()
                             .gap_0p5()
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(task.title.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .text_color(glyph.color(theme))
-                                    .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-task-{ix}"), theme, cx))
-                                    .child(div().truncate().child(line)),
-                            ),
+                            .children(question.map(|line| div().text_xs().text_color(glyph.color(theme)).truncate().child(line))),
                     )
-                    .child(cell(110.0).flex().child(state_pill(state_word(&state, now), face.tone, theme)))
+                    .child(cell(STATE_W).flex().child(crate::shell::molecules::task_state::state_badge(&state, format!("worker-task-{ix}"), theme, cx)))
                     .child(cell(120.0).flex_shrink(1.0).text_sm().text_color(theme.muted_foreground).truncate().child(project.map(|p| p.name.clone()).unwrap_or_default()))
                     .child(cell(200.0).flex_shrink(1.0).child(mono_text(task.branch.clone().unwrap_or_default(), theme)))
                     .child(cell(112.0).flex().justify_end().children(action))
@@ -1234,7 +1201,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(header_row(
-                        &[("Task", Some(64.0)), ("", None), ("State", Some(110.0)), ("Project", Some(120.0)), ("Branch", Some(200.0)), ("", Some(112.0))],
+                        &[("Task", Some(64.0)), ("", None), ("State", Some(STATE_W)), ("Project", Some(120.0)), ("Branch", Some(200.0)), ("", Some(112.0))],
                         &["Project", "Branch"],
                         theme,
                     ))
@@ -1828,13 +1795,8 @@ mod tests {
     }
 
     #[test]
-    fn tabs_parse_by_first_word_and_states_have_words() {
+    fn tabs_parse_by_first_word_and_formats_read_short() {
         assert_eq!(BotTab::ALL.map(BotTab::label)[1], "Skills & memories");
-        assert_eq!(state_word(&TaskState::Queued, 0), "todo");
-        assert_eq!(state_word(&TaskState::Working { detail: None }, 0), "in progress");
-        assert_eq!(state_word(&TaskState::Review, 0), "in review");
-        assert_eq!(state_word(&TaskState::NeedsYou { question: String::new(), since: 0 }, 0), "needs you");
-        assert_eq!(state_word(&TaskState::Done, 0), "done");
         assert_eq!(took(724), "12m 04s");
         assert_eq!(took(3960), "1h 06m");
         assert_eq!(tokens(2_100_000), "2.1M");
