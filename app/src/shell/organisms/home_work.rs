@@ -950,6 +950,8 @@ impl Shell {
                             probed(probe, button).into_any_element()
                         })
                         .collect();
+                    // One button stays at the right; more go under the words, which need the width.
+                    let (below, beside) = if buttons.len() > 1 { (buttons, Vec::new()) } else { (Vec::new(), buttons) };
                     div()
                         .flex()
                         .items_center()
@@ -977,9 +979,10 @@ impl Shell {
                                         ))
                                         .child(div().min_w_0().truncate().child(head)),
                                 )
-                                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
+                                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line))
+                                .when(!below.is_empty(), |this| this.child(div().pt_2().flex().justify_end().gap_2().children(below))),
                         )
-                        .child(div().flex().flex_none().gap_2().children(buttons))
+                        .children(beside)
                         .into_any_element()
                 },
                 other => div().border_t_1().border_color(theme.border).child(self.need_row("home", ix, company, other, now, theme, cx)).into_any_element(),
