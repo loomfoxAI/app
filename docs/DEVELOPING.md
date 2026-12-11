@@ -1114,11 +1114,23 @@ address and title).
     `hired` event, so bots made before the activity log have none. "This month" counts its
     `done` events; the share approved first time isn't recorded.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+    Access is Read and write or Read only (`[connector_access]`); the design's Full access / Ask
+    first levels and per-connector use counts have no data.
+  - Skills & memories has no pending "Share with company" card and no note provenance (which
+    run or channel a note came from): a run's memory copy merges straight into the bot's
+    `MEMORY.md` (`dispatch::merge_memory`) and nothing records where a note came from. Its Add
+    skill opens the skills sheet straight on adding.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
-    runs. A workflow's step strip isn't shown.
+    runs. A row click picks the run for the card above the table (the newest when none is
+    picked): its outcome badge, task, run number, start, agent, took, cost, tokens, the
+    agent's last status line and, for a workflow step, what it handed on, with Open workflow and
+    Open task. The Workflow column ("Ship weekly video #4") shows when a listed run was a
+    workflow step (its dispatch is in a run's steps). A workflow's step strip isn't shown.
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
-    the tool and task lines to a file you pick.
+    the tool and task lines to a file you pick. The month picker lists the months with usage; a
+    past month shows every day and its average, with no "today". By task rows carry the task's
+    state shape when the task still exists.
   - Budget has no per-tool caps and no "Ask me first" when it runs out: `fox.toml` has neither.
     Past months show the spend only, not that month's limit.
 - **Task page**: the design's plan steps, file attachments and per-step sub-agent progress have

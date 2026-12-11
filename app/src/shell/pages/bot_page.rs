@@ -15,6 +15,8 @@ use loomfox_core::task::TaskStatus;
 use loomfox_core::task_state::TaskState;
 use loomfox_core::usage::{self, FoxCosts};
 use loomfox_core::worker::{self, ASK_BEFORE, Connector};
+use loomfox_core::workflow::Workflow;
+use loomfox_core::workflow_run;
 
 use crate::data::{CompanyView, FoxView, RunView, TaskRow, WorktreeRow};
 use crate::shell::Shell;
@@ -92,6 +94,11 @@ pub(in crate::shell) struct BotPage {
     /// The connector whose access menu is open.
     pub access_open: Option<String>,
     pub notice: Option<String>,
+    /// The run whose card Runs shows, by session file; None shows the newest.
+    pub run: Option<PathBuf>,
+    /// The month Costs shows (`2026-11`); None is this month.
+    pub cost_month: Option<String>,
+    pub cost_month_open: bool,
     data: RefCell<Option<Rc<BotData>>>,
 }
 
@@ -113,6 +120,8 @@ struct BotData {
     run_numbers: HashMap<PathBuf, u32>,
     month: String,
     costs: FoxCosts,
+    /// The month Costs was asked to show instead of this one, and its costs.
+    picked: Option<(String, FoxCosts)>,
     past: Vec<(String, f64)>,
     /// The connectors its bots can be given: the company's own and its globe's switched on here.
     connectors: Vec<Connector>,
@@ -125,9 +134,10 @@ struct BotData {
 }
 
 impl BotData {
-    fn load(company: &CompanyView, fox: &FoxView) -> Self {
+    fn load(company: &CompanyView, fox: &FoxView, picked: Option<&str>) -> Self {
         let path = &company.path;
         let month = usage::this_month();
+        let picked = picked.filter(|picked| *picked != month).map(|picked| (picked.to_string(), usage::fox_costs(path, &fox.id, picked)));
         let soul_edited = std::fs::metadata(fox.path.join("SOUL.md"))
             .and_then(|meta| meta.modified())
             .ok()
@@ -182,6 +192,7 @@ impl BotData {
             runs: usage::fox_runs(path, &fox.id),
             run_numbers,
             costs: usage::fox_costs(path, &fox.id, &month),
+            picked,
             past: usage::fox_past_months(path, &fox.id, &month),
             month,
             connectors: worker::usable_connectors(path),
@@ -427,16 +438,23 @@ impl Shell {
         self.co.bot.tasks = TaskFilter::Open;
         self.co.bot.access_open = None;
         self.co.bot.notice = None;
+        self.co.bot.run = None;
+        self.co.bot.cost_month = None;
+        self.co.bot.cost_month_open = false;
     }
 
     fn bot_data(&self, company: &CompanyView, fox: &FoxView) -> Rc<BotData> {
         let mut cached = self.co.bot.data.borrow_mut();
+        let picked = self.co.bot.cost_month.as_deref();
         if let Some(data) = cached.as_ref().filter(|data| {
-            data.fox == fox.id && data.company == company.path && data.read.elapsed() < Duration::from_secs(5)
+            data.fox == fox.id
+                && data.company == company.path
+                && data.read.elapsed() < Duration::from_secs(5)
+                && data.picked.as_ref().map(|(month, _)| month.as_str()) == picked.filter(|picked| *picked != data.month)
         }) {
             return data.clone();
         }
-        let data = Rc::new(BotData::load(company, fox));
+        let data = Rc::new(BotData::load(company, fox, picked));
         *cached = Some(data.clone());
         data
     }
@@ -900,7 +918,7 @@ impl Shell {
             Some(probed(
                 "worker-add-skill",
                 outline("worker-add-skill", "Add skill").on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_skills_sheet(sheet_id.clone(), window, cx)
+                    this.open_skills_sheet_adding(sheet_id.clone(), window, cx)
                 })),
             )),
             div()
@@ -1220,39 +1238,70 @@ impl Shell {
                 Some(((project, task.key.clone()), (task.id.clone(), task.title.clone())))
             })
             .collect();
-        let numbered = data.runs.iter().take(SHOWN).any(|run| data.run_numbers.contains_key(&run.session.file));
-        let table: Vec<AnyElement> = data
-            .runs
+        let listed: Vec<&usage::Run> = data.runs.iter().take(SHOWN).collect();
+        let numbered = listed.iter().any(|run| data.run_numbers.contains_key(&run.session.file));
+        let flows: Vec<Option<FromWorkflow>> = listed
             .iter()
-            .take(SHOWN)
+            .map(|run| {
+                data.run_numbers.get(&run.session.file).and_then(|n| from_workflow(&company.workflows, &company.workflow_runs, *n))
+            })
+            .collect();
+        let any_flow = flows.iter().any(Option::is_some);
+        let picked = self
+            .co
+            .bot
+            .run
+            .as_ref()
+            .and_then(|file| listed.iter().position(|run| &run.session.file == file))
+            .unwrap_or(0);
+        // What each row says: its outcome, its task and how long it took.
+        let face = |run: &usage::Run| {
+            let session = &run.session;
+            let live = company.home.runs.iter().find(|live| live.file == session.file);
+            let (glyph, word): (Glyph, String) = match live {
+                Some(live) => (Glyph::of(&live.state), live.state.face(now).label),
+                None => crate::shell::molecules::task_state::run_outcome(session),
+            };
+            let found = session.task.as_ref().and_then(|key| titles.get(&(session.project.clone(), key.clone())));
+            let task = match (&session.task, found) {
+                (Some(_), Some((Some(id), title))) => format!("{title} · {id}"),
+                (Some(_), Some((None, title))) => title.clone(),
+                (Some(key), None) => format!("Task {key}"),
+                (None, _) => format!("{} · no task", session.project),
+            };
+            let end = if live.is_some_and(|live| live.reachable) { now } else { session.last };
+            (glyph, word, task, end.saturating_sub(session.started), live.is_some_and(|live| live.running(now)))
+        };
+        let table: Vec<AnyElement> = listed
+            .iter()
             .enumerate()
             .map(|(ix, run)| {
                 let session = &run.session;
-                let live = company.home.runs.iter().find(|live| live.file == session.file);
-                let (glyph, word): (Glyph, String) = match live {
-                    Some(live) => (Glyph::of(&live.state), live.state.face(now).label),
-                    None => crate::shell::molecules::task_state::run_outcome(session),
-                };
-                let task = session.task.as_ref().map(|key| {
-                    match titles.get(&(session.project.clone(), key.clone())) {
-                        Some((Some(id), title)) => format!("{title} · {id}"),
-                        Some((None, title)) => title.clone(),
-                        None => format!("Task {key}"),
-                    }
-                });
-                let task = task.unwrap_or_else(|| format!("{} · no task", session.project));
-                let end = if live.is_some_and(|live| live.reachable) { now } else { session.last };
+                let (glyph, word, task, took_secs, running) = face(run);
+                let file = session.file.clone();
+                let flow = flows[ix].as_ref().map(|flow| flow.label()).unwrap_or_default();
                 div()
+                    .id(("worker-run", ix))
                     .flex()
                     .items_center()
                     .gap_3()
                     .px_4()
                     .h(px(44.0))
-                    .when(live.is_some_and(|live| live.running(now)), |this| this.bg(brand::fox_orange().opacity(0.06)))
+                    .cursor_pointer()
+                    .when(running, |this| this.bg(brand::fox_orange().opacity(0.06)))
+                    .when(ix == picked, |this| this.bg(theme.accent))
+                    .hover(|this| this.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.co.bot.run = Some(file.clone());
+                        cx.notify();
+                    }))
                     .when(numbered, |this| {
                         this.child(cell(48.0).child(mono_text(data.run_numbers.get(&session.file).map(|n| format!("#{n}")).unwrap_or_default(), theme)))
                     })
                     .child(div().flex_1().min_w(px(MIN_TITLE)).text_sm().truncate().child(task))
+                    .when(any_flow, |this| {
+                        this.child(cell(160.0).flex_shrink(1.0).text_xs().text_color(theme.muted_foreground).truncate().child(flow))
+                    })
                     .child(cell(90.0).flex_shrink(1.0).text_xs().text_color(theme.muted_foreground).truncate().child(self.agent_label(&session.agent)))
                     .child(
                         cell(200.0)
@@ -1265,14 +1314,23 @@ impl Shell {
                             .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-run-{ix}"), theme, cx))
                             .child(div().truncate().child(word)),
                     )
-                    .child(cell(72.0).text_sm().text_color(theme.muted_foreground).child(took(end.saturating_sub(session.started))))
+                    .child(cell(72.0).text_sm().text_color(theme.muted_foreground).child(took(took_secs)))
                     .child(cell(64.0).text_sm().font_weight(FontWeight::MEDIUM).child(run.usd.map(cents).unwrap_or_else(|| "—".into())))
                     .child(cell(96.0).text_xs().text_color(theme.muted_foreground).child(when(session.started, now)))
                     .into_any_element()
             })
             .collect();
         let total = data.runs.len();
-        boxed(
+        let mut columns: Vec<(&'static str, Option<f32>)> = Vec::new();
+        if numbered {
+            columns.push(("Run", Some(48.0)));
+        }
+        columns.push(("Task", None));
+        if any_flow {
+            columns.push(("Workflow", Some(160.0)));
+        }
+        columns.extend([("Agent", Some(90.0)), ("Status", Some(200.0)), ("Took", Some(72.0)), ("Cost", Some(64.0)), ("Started", Some(96.0))]);
+        let list = boxed(
             titled("Runs", (total > SHOWN).then(|| format!("latest {SHOWN} of {total}")), theme),
             None,
             if table.is_empty() {
@@ -1281,35 +1339,108 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .child(header_row(
-                        &[("Run", Some(48.0)), ("Task", None), ("Agent", Some(90.0)), ("Status", Some(200.0)), ("Took", Some(72.0)), ("Cost", Some(64.0)), ("Started", Some(96.0))][usize::from(!numbered)..],
-                        &["Agent", "Status"],
-                        theme,
-                    ))
+                    .child(header_row(&columns, &["Workflow", "Agent", "Status"], theme))
                     .child(rows(table, theme))
             },
             theme,
-        )
-        .into_any_element()
+        );
+        let Some(run) = listed.get(picked) else { return list.into_any_element() };
+        let session = &run.session;
+        let (glyph, word, task, took_secs, _) = face(run);
+        let flow = flows[picked].as_ref();
+        let number = data.run_numbers.get(&session.file).map(|n| format!("Run #{n} · ")).unwrap_or_default();
+        let by = match flow {
+            Some(flow) if flow.run.slot.is_some() => format!(" · by schedule, {}", flow.label()),
+            Some(flow) => format!(" · {}", flow.label()),
+            None => String::new(),
+        };
+        let mut facts = vec![format!("took {}", took(took_secs)), run.usd.map(cents).unwrap_or_else(|| "no cost recorded".into())];
+        if let (Some(input), Some(output)) = (run.input, run.output) {
+            facts.push(format!("{} tokens in · {} out", tokens(input + run.cached.unwrap_or(0)), tokens(output)));
+        }
+        // What it did: the last thing its agent said, and what its workflow step handed on.
+        // A bare hook event name ("SessionStart") says nothing, so only sentences show.
+        let said = session.detail.clone().filter(|detail| detail.trim().contains(' '));
+        let handed = flow.map(|flow| flow.step.report.trim().to_string()).filter(|report| !report.is_empty());
+        let task_link = session
+            .task
+            .as_ref()
+            .filter(|key| titles.contains_key(&(session.project.clone(), (*key).clone())))
+            .map(|key| (session.project.clone(), key.clone()));
+        let workflow = flow.map(|flow| flow.workflow.clone());
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when_some(workflow, |this, workflow| {
+                this.child(probed(
+                    "worker-run-workflow",
+                    outline("worker-run-workflow", "Open workflow").on_click(cx.listener(move |this, _, window, cx| {
+                        this.wf_open(workflow.clone(), window, cx)
+                    })),
+                ))
+            })
+            .when_some(task_link, |this, (project, key)| {
+                this.child(probed(
+                    "worker-run-task",
+                    outline("worker-run-task", "Open task").on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_task_page(&project, &key, window, cx)
+                    })),
+                ))
+            });
+        let card = boxed(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(task))
+                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(format!(
+                    "{number}started {} · {}{by}",
+                    when(session.started, now),
+                    self.agent_label(&session.agent)
+                ))),
+            Some(crate::shell::molecules::task_state::glyph_badge(glyph, word, "worker-run-card", theme, cx)),
+            div()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_sm().text_color(theme.muted_foreground).child(facts.join(" · ")))
+                .when_some(said, |this, said| this.child(div().text_sm().child(said)))
+                .when_some(handed, |this, handed| {
+                    this.child(div().text_sm().text_color(theme.muted_foreground).child(format!("Handed on: {handed}")))
+                })
+                .child(actions),
+            theme,
+        );
+        div().flex().flex_col().gap_4().child(crate::shell::templates::companies::probed_wide("worker-run-card", card)).child(list).into_any_element()
     }
 
-    /// Each task cost line's short id and title, else the key.
-    fn cost_rows(company: &CompanyView, costs: &FoxCosts) -> Vec<(String, String, f64)> {
+    /// Each task cost line's short id and title (else the key), and where the task stands now
+    /// when it still exists.
+    fn cost_rows(company: &CompanyView, costs: &FoxCosts, now: u64) -> Vec<(String, String, f64, Option<TaskState>)> {
         costs
             .by_task
             .iter()
             .map(|spend| match &spend.task {
-                None => (String::new(), "Chat and memory upkeep".to_string(), spend.usd),
+                None => (String::new(), "Chat and memory upkeep".to_string(), spend.usd, None),
                 Some(key) => {
-                    let task = company
+                    let found = company
                         .rows
                         .iter()
                         .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == spend.project))
-                        .filter_map(|row| row.task.as_ref())
-                        .find(|task| &task.key == key);
-                    match task {
-                        Some(task) => (task.id.clone().unwrap_or_else(|| key.clone()), task.title.clone(), spend.usd),
-                        None => (key.clone(), format!("{} task {key}", spend.project), spend.usd),
+                        .find_map(|row| row.task.as_ref().filter(|task| &task.key == key).map(|task| (row, task)));
+                    match found {
+                        Some((row, task)) => {
+                            let run = company
+                                .home
+                                .runs
+                                .iter()
+                                .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == spend.project);
+                            let state = crate::shell::organisms::home_work::task_state(company, task, row.fox.as_deref(), run, now);
+                            (task.id.clone().unwrap_or_else(|| key.clone()), task.title.clone(), spend.usd, Some(state))
+                        },
+                        None => (key.clone(), format!("{} task {key}", spend.project), spend.usd, None),
                     }
                 },
             })
@@ -1317,20 +1448,25 @@ impl Shell {
     }
 
     fn bot_costs(&self, company: &CompanyView, fox: &FoxView, data: &BotData, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let costs = &data.costs;
+        let (shown_month, costs) = match &data.picked {
+            Some((month, costs)) => (month.as_str(), costs),
+            None => (data.month.as_str(), &data.costs),
+        };
+        let current = shown_month == data.month;
         let today = loomfox_core::time::civil(now).0;
-        let day = today.get(8..10).and_then(|d| d.parse::<usize>().ok()).unwrap_or(1).max(1);
+        let today_day = current.then(|| today.get(8..10).and_then(|d| d.parse::<usize>().ok()).unwrap_or(1).max(1));
+        let day = cost_days(costs.by_day.len(), today_day);
         let today_usd = costs.by_day.get(day - 1).copied().unwrap_or(0.0);
         let shown = &costs.by_day[..day.min(costs.by_day.len())];
         let most = shown.iter().copied().fold(0.0_f64, f64::max);
-        let month_word = MONTHS[data.month.get(5..7).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1).clamp(1, 12) - 1];
+        let month_word = MONTHS[shown_month.get(5..7).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1).clamp(1, 12) - 1];
         let bars = div().h(px(120.0)).flex().items_end().gap_1().children(shown.iter().enumerate().map(|(ix, usd)| {
             let height = if most > 0.0 { (usd / most * 116.0).max(if *usd > 0.0 { 3.0 } else { 1.0 }) } else { 1.0 };
             div()
                 .flex_1()
                 .h(px(height as f32))
                 .rounded_t(px(2.0))
-                .bg(if ix + 1 == day { brand::fox_orange() } else { brand::fox_orange().opacity(0.45) })
+                .bg(if current && ix + 1 == day { brand::fox_orange() } else { brand::fox_orange().opacity(0.45) })
         }));
         let axis = div()
             .flex()
@@ -1338,10 +1474,16 @@ impl Shell {
             .text_xs()
             .text_color(theme.muted_foreground)
             .children([1, 8, 15, 22].into_iter().filter(|d| *d < day).map(|d| div().child(format!("{month_word} {d}"))))
-            .child(div().child("Today"));
+            .child(div().child(if current { "Today".to_string() } else { format!("{month_word} {day}") }));
+        let summary = if current {
+            format!("spent so far · {} a day on average · {} today", cents(costs.usd / day as f64), cents(today_usd))
+        } else {
+            format!("spent · {} a day on average", cents(costs.usd / day as f64))
+        };
+        let nothing = if current { "Nothing spent this month." } else { "Nothing spent that month." };
         let month = boxed(
-            titled(month_name(&data.month), None, theme),
-            Some(div().text_xs().text_color(theme.muted_foreground).child("This month").into_any_element()),
+            titled(month_name(shown_month), None, theme),
+            Some(self.bot_month_picker(company, &data.month, shown_month, theme, cx)),
             div()
                 .p_4()
                 .flex()
@@ -1354,11 +1496,7 @@ impl Shell {
                         .items_baseline()
                         .gap_2()
                         .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(cents(costs.usd)))
-                        .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                            "spent so far · {} a day on average · {} today",
-                            cents(costs.usd / day as f64),
-                            cents(today_usd)
-                        ))),
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(summary)),
                 )
                 .child(crate::shell::templates::companies::probed_wide("worker-costs-chart", bars))
                 .child(axis)
@@ -1399,13 +1537,14 @@ impl Shell {
         let by_tool = boxed(
             titled("By tool", None, theme),
             None,
-            if tools.is_empty() { div().p_4().child(quiet("Nothing spent this month.", theme)) } else { rows(tools, theme) },
+            if tools.is_empty() { div().p_4().child(quiet(nothing, theme)) } else { rows(tools, theme) },
             theme,
         );
-        let lines = Self::cost_rows(company, costs);
+        let lines = Self::cost_rows(company, costs, now);
         let task_rows: Vec<AnyElement> = lines
             .iter()
-            .map(|(id, title, usd)| {
+            .enumerate()
+            .map(|(ix, (id, title, usd, state))| {
                 div()
                     .flex()
                     .items_center()
@@ -1413,7 +1552,22 @@ impl Shell {
                     .px_4()
                     .h(px(40.0))
                     .child(cell(64.0).child(mono_text(id.clone(), theme)))
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(title.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().min_w_0().text_sm().truncate().child(title.clone()))
+                            .when_some(state.as_ref(), |this, state| {
+                                let glyph = Glyph::of(state);
+                                this.child(probed(
+                                    format!("worker-cost-task-{ix}-{}", glyph.name()),
+                                    crate::shell::glyph_mark(glyph, 12.0, format!("worker-cost-task-{ix}"), theme, cx),
+                                ))
+                            }),
+                    )
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(cents(*usd)))
                     .into_any_element()
             })
@@ -1423,11 +1577,11 @@ impl Shell {
             for spend in &costs.by_agent {
                 csv.push(vec!["tool".into(), spend.agent.clone(), spend.models.join(" "), spend.tokens.to_string(), format!("{:.2}", spend.usd)]);
             }
-            for (id, title, usd) in &lines {
+            for (id, title, usd, _) in &lines {
                 csv.push(vec!["task".into(), id.clone(), title.clone(), String::new(), format!("{usd:.2}")]);
             }
             let text = usage::to_csv(&csv);
-            let name = format!("{}-costs-{}.csv", fox.id, data.month);
+            let name = format!("{}-costs-{shown_month}.csv", fox.id);
             let start = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| company.path.clone());
             probed(
                 "worker-costs-export",
@@ -1457,7 +1611,7 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .child(if task_rows.is_empty() { div().p_4().child(quiet("Nothing spent this month.", theme)) } else { rows(task_rows, theme) })
+                .child(if task_rows.is_empty() { div().p_4().child(quiet(nothing, theme)) } else { rows(task_rows, theme) })
                 .child(
                     div()
                         .flex()
@@ -1473,6 +1627,48 @@ impl Shell {
             theme,
         );
         halves(div().flex().flex_col().gap_4().child(month).child(by_tool), by_task)
+    }
+
+    /// Costs' month: "This month", or one of the months the company has usage for.
+    fn bot_month_picker(&self, company: &CompanyView, this_month: &str, shown: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut months = company.home.spend_months.clone();
+        if !months.iter().any(|month| month == this_month) {
+            months.insert(0, this_month.to_string());
+        }
+        let label = |month: &str| {
+            if month == this_month { "This month".to_string() } else { format!("{} {}", month_name(month), month.get(..4).unwrap_or_default()) }
+        };
+        let chip = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .h(px(28.0))
+            .px_2p5()
+            .rounded_full()
+            .border_1()
+            .border_color(theme.border)
+            .text_xs()
+            .cursor_pointer()
+            .hover(|this| this.border_color(theme.ring))
+            .child(label(shown))
+            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
+        let mut menu = DropdownMenu::new("worker-costs-month-menu", self.co.bot.cost_month_open)
+            .side(Side::Bottom)
+            .width(px(200.0))
+            .trigger(probed("worker-costs-month", chip))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.co.bot.cost_month_open = *open;
+                cx.notify();
+            }));
+        for month in months {
+            let current = month == this_month;
+            menu = menu.item(MenuItem::new(label(&month)).checked(month == shown).on_select(cx.listener(move |this, _, _, cx| {
+                this.co.bot.cost_month_open = false;
+                this.co.bot.cost_month = (!current).then(|| month.clone());
+                cx.notify();
+            })));
+        }
+        menu.into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1698,6 +1894,46 @@ impl Shell {
 }
 
 /// The two columns most tabs use: a wide one, and a narrow one at the right.
+/// The workflow run a dispatch was a step of: the workflow, the run, its number ("#4") and the
+/// step as the run took it.
+struct FromWorkflow<'a> {
+    workflow: &'a Workflow,
+    run: &'a workflow_run::Run,
+    number: usize,
+    step: &'a workflow_run::StepRun,
+}
+
+impl FromWorkflow<'_> {
+    /// "Ship weekly video #4".
+    fn label(&self) -> String {
+        format!("{} #{}", self.workflow.name, self.number)
+    }
+}
+
+/// Which workflow run dispatch `n` was a step of, if any.
+fn from_workflow<'a>(
+    workflows: &'a [Workflow],
+    runs: &'a HashMap<String, Vec<workflow_run::Run>>,
+    n: u32,
+) -> Option<FromWorkflow<'a>> {
+    workflows.iter().find_map(|workflow| {
+        let list = runs.get(&workflow.id)?;
+        list.iter().find_map(|run| {
+            let step = run.steps.iter().find(|step| step.dispatch == Some(n))?;
+            Some(FromWorkflow { workflow, run, number: workflow_run::number(list, &run.id)?, step })
+        })
+    })
+}
+
+/// How many of a month's `days` Costs draws and averages over: up to today in this month
+/// (`today` its day, from 1), every day in a past one.
+fn cost_days(days: usize, today: Option<usize>) -> usize {
+    match today {
+        Some(today) => today.clamp(1, days.max(1)),
+        None => days.max(1),
+    }
+}
+
 fn columns(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
     div()
         .flex()
@@ -1733,6 +1969,35 @@ fn where_line(connector: &Connector) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dispatch_finds_the_workflow_run_it_was_a_step_of() {
+        let workflow = Workflow { id: "weekly".into(), name: "Ship weekly video".into(), ..Workflow::default() };
+        let step = |step: usize, dispatch: u32| workflow_run::StepRun { step, dispatch: Some(dispatch), report: format!("step {step}"), ..Default::default() };
+        // Newest first, as workflow_run::list gives them.
+        let runs = HashMap::from([(
+            "weekly".to_string(),
+            vec![
+                workflow_run::Run { id: "r2".into(), slot: Some("2026-12-11 09:00".into()), steps: vec![step(0, 7), step(1, 9)], ..Default::default() },
+                workflow_run::Run { id: "r1".into(), steps: vec![step(0, 3)], ..Default::default() },
+            ],
+        )]);
+        let workflows = [workflow];
+        let found = from_workflow(&workflows, &runs, 9).expect("dispatch 9 is a step");
+        assert_eq!((found.label(), found.run.id.as_str(), found.step.report.as_str()), ("Ship weekly video #2".to_string(), "r2", "step 1"));
+        assert_eq!(from_workflow(&workflows, &runs, 3).map(|found| found.label()), Some("Ship weekly video #1".to_string()));
+        assert!(from_workflow(&workflows, &runs, 4).is_none());
+        assert!(from_workflow(&[], &runs, 9).is_none());
+    }
+
+    #[test]
+    fn costs_draw_this_month_up_to_today_and_a_past_month_whole() {
+        assert_eq!(cost_days(31, Some(12)), 12);
+        assert_eq!(cost_days(30, None), 30);
+        assert_eq!(cost_days(28, Some(40)), 28);
+        assert_eq!(cost_days(0, None), 1);
+        assert_eq!(cost_days(31, Some(0)), 1);
+    }
 
     #[test]
     fn what_a_bot_may_do_lists_only_its_rules_and_off_ones_cannot_be_turned_on() {

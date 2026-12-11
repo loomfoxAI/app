@@ -212,7 +212,7 @@ impl Shell {
         let working =
             states.iter().filter(|(_, state)| matches!(state, WorkerState::Working | WorkerState::Browsing)).count();
         page = page
-            .child(self.spend_tiles(report, current, today, budget, working, &mono, theme))
+            .child(self.spend_tiles(report, current, today, budget, working, theme))
             .child(
                 // The breakdowns go under the chart and table when the two don't fit side by side.
                 div()
@@ -397,7 +397,6 @@ impl Shell {
         today: u32,
         budget: Option<f64>,
         working: usize,
-        mono: &SharedString,
         theme: &Theme,
     ) -> AnyElement {
         let days = report.by_day.len() as u32;
@@ -416,13 +415,7 @@ impl Shell {
                     .border_1()
                     .border_color(theme.border)
                     .bg(brand::panel_raised())
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(label.to_uppercase()),
-                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(label))
                     .child(value)
                     .child(under),
             )
