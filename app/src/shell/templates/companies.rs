@@ -220,7 +220,9 @@ pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<Stri
             counts_as_working(worker_state(fox, &company.home), &runs, now)
         })
         .count();
-    counts(&[(company.profiles.len(), "bot", "bots"), (working, "working", "working")])
+    // A hire waiting for your approval isn't a bot yet.
+    let bots = company.profiles.iter().filter(|fox| !fox.pending).count();
+    counts(&[(bots, "bot", "bots"), (working, "working", "working")])
 }
 
 /// Whether a bot counts in "N working": browsing, or one of its sessions running by the same
@@ -341,27 +343,20 @@ pub(in crate::shell) struct CompaniesUi {
     pub bot: crate::shell::pages::bot_page::BotPage,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
-    /// The org chart hides live tasks (Show live tasks unchecked).
-    pub org_hide_tasks: bool,
     /// The org chart's selected worker, by id; None: the one that needs you most.
     pub org_selected: Option<String>,
     /// Answering a waiting session from the org chart's panel: its session file and the answer.
     pub org_answer: Option<(PathBuf, Entity<TextInput>)>,
     /// What happened to the last answer sent from the org chart's panel.
     pub org_notice: Option<String>,
-    /// The org chart's zoom (−, +, Fit); None at 100%.
-    pub org_fit: Option<f32>,
     /// The org chart card whose ⋯ menu is open, by worker id.
     pub org_menu: Option<String>,
     /// Remove {name} from the company?: the worker, and Keep its skills and memory.
     pub org_remove: Option<(String, bool)>,
     /// A card dropped on another, waiting for Change manager: (worker, new manager).
     pub org_move: Option<(String, String)>,
-    /// The org chart canvas's last drawn size, for centering and Fit.
+    /// The org chart's last drawn width (and height), to fit a wide chart.
     pub org_view: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
-    /// The org chart canvas's scroll, and the chart width it was last centered on You for.
-    pub org_scroll: gpui::ScrollHandle,
-    pub org_centered: std::rc::Rc<std::cell::Cell<f32>>,
     /// Hard stops already written (or tried) this month, by (month, company, worker): a write
     /// that fails isn't retried on every refresh.
     pub budget_tried: HashSet<(String, PathBuf, String)>,
@@ -849,14 +844,14 @@ impl Shell {
         div()
             .flex()
             .items_center()
-            .gap_4()
-            .px_4()
-            .py_3()
-            .rounded_lg()
+            .gap_3()
+            .px(px(14.0))
+            .py(px(9.0))
+            .rounded(px(12.0))
             .border_1()
-            .border_color(brand::fox_orange().opacity(0.35))
-            .bg(brand::fox_orange().opacity(0.06))
-            .child(div().flex_none().text_color(brand::fox_orange()).child("⚠"))
+            .border_color(gpui::rgb(0x5a4630))
+            .bg(gpui::rgb(0x1d1711))
+            .child(icon(crate::tokens::icons::TRIANGLE_ALERT).size(px(16.0)).flex_none().text_color(brand::fox_orange()))
             .child(
                 div()
                     .flex_1()

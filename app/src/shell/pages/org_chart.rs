@@ -11,13 +11,13 @@ use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, can
 use loomfox_core::approval::{Kind, Status};
 use loomfox_core::fox::{self, GOD};
 
-use crate::shell::templates::companies::{Page, WorkerState, elapsed, error_line, worker_state};
+use crate::shell::templates::companies::{Page, WorkerState, error_line, worker_state};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::organisms::org_side;
 use crate::shell::{Shell, glyph_mark};
 use crate::tokens::brand;
-use crate::data::{CompanyView, FoxView, RunView};
-use crate::tokens::icons::{ELLIPSIS, MINUS, PLUS, icon};
+use crate::data::{CompanyView, FoxView};
+use crate::tokens::icons::{ELLIPSIS, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
@@ -28,6 +28,7 @@ use crate::ui::tooltip::Tooltip;
 
 pub(in crate::shell) const NODE_W: f32 = 248.0;
 /// A worker with a broken line: room for "No manager · can't take tasks".
+#[cfg(test)]
 const LOOSE_W: f32 = 290.0;
 pub(in crate::shell) const NODE_H: f32 = 70.0;
 pub(in crate::shell) const GAP_X: f32 = 40.0;
@@ -36,22 +37,21 @@ const ROW_GAP: f32 = 72.0;
 pub(in crate::shell) const LINE: f32 = 2.0;
 const PAD: f32 = 32.0;
 /// What hangs under a node starts this far below it.
-const BELOW_GAP: f32 = 10.0;
-const TASK_H: f32 = 52.0;
-const TASK_GAP: f32 = 6.0;
-const NOTE_H: f32 = 22.0;
-/// Zoom never makes the chart smaller than this, or larger than `MAX_SCALE`.
-const MIN_SCALE: f32 = 0.3;
-const MAX_SCALE: f32 = 2.0;
-const ZOOM_STEP: f32 = 0.1;
+const BELOW_GAP: f32 = 8.0;
+const NOTE_H: f32 = 18.0;
+/// An org chart card: a 30px face, the name with its role, and a line of up to two rows.
+pub(in crate::shell) const ORG_W: f32 = 172.0;
+pub(in crate::shell) const ORG_H: f32 = 68.0;
+/// The chart is never drawn smaller than this to fit its card.
+const MIN_SCALE: f32 = 0.5;
+/// The dots behind the chart.
+const DOT: f32 = 14.0;
 /// The + under a hovered card, with its dark ring.
 const ADD: f32 = 26.0;
 const ADD_RING: f32 = 4.0;
 /// The grid behind the chart: a fine one, and a stronger line every fifth.
 const GRID: f32 = 24.0;
 const GRID_MAJOR: f32 = 120.0;
-/// The ids of a manager's "Hire for …'s team" slots, after the worker's index.
-const SLOT: &str = "\u{1}slot-";
 
 pub(in crate::shell) fn hex(value: u32) -> Hsla {
     rgb(value).into()
@@ -64,6 +64,11 @@ pub(in crate::shell) fn line_color() -> Hsla {
 /// The dashed, broken-line brown of a hire waiting for you and a worker with no manager.
 pub(in crate::shell) fn waiting_color() -> Hsla {
     hex(0x6a4430)
+}
+
+/// The org chart's lines.
+fn stem_color() -> Hsla {
+    hex(0x3a3a3d)
 }
 
 pub(in crate::shell) fn node_bg() -> Hsla {
@@ -108,10 +113,36 @@ pub(in crate::shell) struct Layout {
     pub height: f32,
 }
 
+/// The sizes a chart is laid out with: its nodes, the gaps between them and the lines.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::shell) struct Metrics {
+    pub node_w: f32,
+    pub node_h: f32,
+    pub gap_x: f32,
+    /// From the bottom of a row (and what hangs under it) to the top of the next.
+    pub row_gap: f32,
+    pub pad: f32,
+    pub line: f32,
+}
+
+impl Metrics {
+    /// A workflow's chart: roomy cards.
+    pub(in crate::shell) const WORKFLOW: Metrics =
+        Metrics { node_w: NODE_W, node_h: NODE_H, gap_x: GAP_X, row_gap: ROW_GAP, pad: PAD, line: LINE };
+    /// The org chart: compact cards, a 22px stem down to a 1px bus and 22px down again.
+    pub(in crate::shell) const ORG: Metrics =
+        Metrics { node_w: ORG_W, node_h: ORG_H, gap_x: 14.0, row_gap: 44.0, pad: 0.0, line: 1.0 };
+}
+
 /// Places You and `items` as a tree, top-down, each node centered over the nodes under it.
 /// Rows are shared by depth; a row is as tall as the tallest thing hanging under its nodes.
 /// Loose workers (and anyone under them) go to the right of You's tree, one row down.
 pub(in crate::shell) fn layout(items: &[Item]) -> Layout {
+    layout_with(items, &Metrics::WORKFLOW)
+}
+
+/// [`layout`] with the given sizes.
+pub(in crate::shell) fn layout_with(items: &[Item], m: &Metrics) -> Layout {
     let index: HashMap<&str, usize> = items.iter().enumerate().map(|(ix, item)| (item.id.as_str(), ix)).collect();
     // Children of You (key None) and of each item. An unknown manager makes a loose root.
     let mut children: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
@@ -165,22 +196,23 @@ pub(in crate::shell) fn layout(items: &[Item]) -> Layout {
         let d = depth[ix].unwrap_or(1);
         below[d] = below[d].max(item.below);
     }
-    let mut top = vec![PAD; rows];
+    let mut top = vec![m.pad; rows];
     for d in 1..rows {
-        top[d] = top[d - 1] + NODE_H + below[d - 1] + ROW_GAP;
+        top[d] = top[d - 1] + m.node_h + below[d - 1] + m.row_gap;
     }
     // Each subtree's width.
     fn span(
+        m: &Metrics,
         node: Option<usize>,
         d: usize,
         items: &[Item],
         kids: &dyn Fn(Option<usize>, usize) -> Vec<usize>,
         memo: &mut HashMap<Option<usize>, f32>,
     ) -> f32 {
-        let own = node.map(|ix| items[ix].w).unwrap_or(NODE_W);
+        let own = node.map(|ix| items[ix].w).unwrap_or(m.node_w);
         let under = kids(node, d);
-        let total: f32 = under.iter().map(|&child| span(Some(child), d + 1, items, kids, memo)).sum::<f32>()
-            + GAP_X * under.len().saturating_sub(1) as f32;
+        let total: f32 = under.iter().map(|&child| span(m, Some(child), d + 1, items, kids, memo)).sum::<f32>()
+            + m.gap_x * under.len().saturating_sub(1) as f32;
         let width = own.max(total);
         memo.insert(node, width);
         width
@@ -189,6 +221,7 @@ pub(in crate::shell) fn layout(items: &[Item]) -> Layout {
     let mut out = Layout { at: vec![(0.0, 0.0); items.len()], ..Default::default() };
     #[allow(clippy::too_many_arguments)]
     fn place(
+        m: &Metrics,
         node: Option<usize>,
         d: usize,
         left: f32,
@@ -199,7 +232,7 @@ pub(in crate::shell) fn layout(items: &[Item]) -> Layout {
         out: &mut Layout,
     ) {
         let width = spans[&node];
-        let own = node.map(|ix| items[ix].w).unwrap_or(NODE_W);
+        let own = node.map(|ix| items[ix].w).unwrap_or(m.node_w);
         let mut x = left + (width - own) / 2.0;
         let put = |x: f32, out: &mut Layout| match node {
             Some(ix) => out.at[ix] = (x, top[d]),
@@ -210,13 +243,13 @@ pub(in crate::shell) fn layout(items: &[Item]) -> Layout {
         if under.is_empty() {
             return;
         }
-        let total: f32 = under.iter().map(|child| spans[&Some(*child)]).sum::<f32>() + GAP_X * (under.len() - 1) as f32;
+        let total: f32 = under.iter().map(|child| spans[&Some(*child)]).sum::<f32>() + m.gap_x * (under.len() - 1) as f32;
         let mut at = left + (width - total) / 2.0;
         let mut centers = Vec::new();
         for &child in &under {
-            place(Some(child), d + 1, at, items, kids, spans, top, out);
+            place(m, Some(child), d + 1, at, items, kids, spans, top, out);
             centers.push((out.at[child].0 + items[child].w / 2.0, items[child].dashed));
-            at += spans[&Some(child)] + GAP_X;
+            at += spans[&Some(child)] + m.gap_x;
         }
         // Over the middle of its first and last report, staying inside its own span.
         if let (Some(first), Some(last)) = (centers.first(), centers.last()) {
@@ -225,112 +258,82 @@ pub(in crate::shell) fn layout(items: &[Item]) -> Layout {
         }
         // Down from the manager, across a bus, down to each worker.
         let from = x + own / 2.0;
-        let bottom = top[d] + NODE_H;
+        let bottom = top[d] + m.node_h;
         let child_top = top[d + 1];
-        let bus = child_top - ROW_GAP / 2.0;
+        let bus = child_top - m.row_gap / 2.0;
         let straight = centers.len() == 1 && (centers[0].0 - from).abs() < 0.5;
         if straight {
             out.segments.push(Segment {
-                x: from - LINE / 2.0,
+                x: from - m.line / 2.0,
                 y: bottom,
-                w: LINE,
+                w: m.line,
                 h: child_top - bottom,
                 dashed: centers[0].1,
             });
             return;
         }
-        out.segments.push(Segment { x: from - LINE / 2.0, y: bottom, w: LINE, h: bus - bottom, dashed: false });
+        out.segments.push(Segment { x: from - m.line / 2.0, y: bottom, w: m.line, h: bus - bottom, dashed: false });
         let low = centers.iter().map(|c| c.0).fold(from, f32::min);
         let high = centers.iter().map(|c| c.0).fold(from, f32::max);
         out.segments.push(Segment {
-            x: low - LINE / 2.0,
-            y: bus - LINE / 2.0,
-            w: high - low + LINE,
-            h: LINE,
+            x: low - m.line / 2.0,
+            y: bus - m.line / 2.0,
+            w: high - low + m.line,
+            h: m.line,
             dashed: false,
         });
         for (center, dashed) in centers {
-            out.segments.push(Segment { x: center - LINE / 2.0, y: bus, w: LINE, h: child_top - bus, dashed });
+            out.segments.push(Segment { x: center - m.line / 2.0, y: bus, w: m.line, h: child_top - bus, dashed });
         }
     }
-    let tree = span(None, 0, items, &kids, &mut spans);
-    place(None, 0, PAD, items, &kids, &spans, &top, &mut out);
-    let mut left = PAD + tree + GAP_X * 2.0;
+    let tree = span(m, None, 0, items, &kids, &mut spans);
+    place(m, None, 0, m.pad, items, &kids, &spans, &top, &mut out);
+    let mut left = m.pad + tree + m.gap_x * 2.0;
     for &root in &roots {
         if depth[root] != Some(1) || spans.contains_key(&Some(root)) {
             continue;
         }
-        let width = span(Some(root), 1, items, &kids, &mut spans);
-        place(Some(root), 1, left, items, &kids, &spans, &top, &mut out);
-        left += width + GAP_X * 2.0;
+        let width = span(m, Some(root), 1, items, &kids, &mut spans);
+        place(m, Some(root), 1, left, items, &kids, &spans, &top, &mut out);
+        left += width + m.gap_x * 2.0;
     }
-    out.width = left - GAP_X * 2.0 + PAD;
-    out.height = top[rows - 1] + NODE_H + below[rows - 1] + PAD;
+    out.width = left - m.gap_x * 2.0 + m.pad;
+    out.height = top[rows - 1] + m.node_h + below[rows - 1] + m.pad;
     out
 }
 
 impl Shell {
-    /// The org chart page: its header bar, the tree, and what the lines mean.
+    /// The org chart page: its header, the chart card (the status strip over the tree) and the
+    /// latest workflow run under it, with the selected bot's panel on the right.
     pub(in crate::shell) fn org_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let now = loomfox_core::time::now_secs();
-        let show_tasks = !self.co.org_hide_tasks;
-        let runs = |fox: &FoxView| -> Vec<&RunView> {
-            company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).collect()
-        };
         let mut items: Vec<Item> = company
             .profiles
             .iter()
             .map(|fox| {
                 let state = worker_state(fox, &company.home);
-                let tasks = if show_tasks { runs(fox).len() } else { 0 };
-                let note = matches!(state, WorkerState::Pending | WorkerState::NoManager | WorkerState::OverBudget)
-                    || fox.paused_reason.is_some();
-                let below = if tasks > 0 {
-                    BELOW_GAP + tasks as f32 * TASK_H + (tasks - 1) as f32 * TASK_GAP
-                } else if note {
-                    BELOW_GAP + NOTE_H
-                } else {
-                    0.0
-                };
-                let loose = state == WorkerState::NoManager;
+                let note = matches!(state, WorkerState::Pending | WorkerState::NoManager);
                 let parent = (fox.reports_to != GOD && !fox.reports_to.is_empty()).then(|| fox.reports_to.clone());
                 Item {
                     id: fox.id.clone(),
                     parent,
-                    loose,
-                    w: if loose { LOOSE_W } else { NODE_W },
-                    below,
+                    loose: state == WorkerState::NoManager,
+                    w: ORG_W,
+                    below: if note { BELOW_GAP + NOTE_H } else { 0.0 },
                     dashed: fox.pending,
                 }
             })
             .collect();
-        // No workers: a dashed "Hire your first worker" node under You.
+        // No bots: a dashed "Hire your first bot" node under You.
         let empty = items.is_empty();
         if empty {
-            items.push(Item { id: String::new(), parent: None, loose: false, w: NODE_W, below: 0.0, dashed: true });
+            items.push(Item { id: String::new(), parent: None, loose: false, w: ORG_W, below: 0.0, dashed: true });
         }
-        // A manager's row ends in a dashed slot to hire into its team.
-        for (ix, fox) in company.profiles.iter().enumerate() {
-            let manages = !fox.pending
-                && worker_state(fox, &company.home) != WorkerState::NoManager
-                && company.profiles.iter().any(|other| other.id != fox.id && other.reports_to == fox.id);
-            if manages {
-                items.push(Item {
-                    id: format!("{SLOT}{ix}"),
-                    parent: Some(fox.id.clone()),
-                    loose: false,
-                    w: NODE_W,
-                    below: 0.0,
-                    dashed: true,
-                });
-            }
-        }
-        let tree = layout(&items);
-        let scale = self.co.org_fit.unwrap_or(1.0);
-        let k = move |value: f32| px(value * scale);
+        let m = Metrics::ORG;
+        let tree = layout_with(&items, &m);
+        // A chart wider than its card is drawn smaller, to fit.
         let (view_w, _) = self.co.org_view.get();
-        let offset = ((view_w - tree.width * scale) / 2.0).max(0.0);
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let scale = fit_scale(tree.width, view_w);
+        let k = move |value: f32| px(value * scale);
         let selected = org_side::selected_worker(self.co.org_selected.as_deref(), company);
         let selected_id = selected.map(|fox| fox.id.clone());
 
@@ -338,9 +341,9 @@ impl Shell {
             let line = div().absolute().left(k(segment.x)).top(k(segment.y));
             if segment.dashed {
                 // A vertical dashed line: the left border of an empty box.
-                line.w(px(0.0)).h(k(segment.h)).border_l(k(LINE)).border_dashed().border_color(waiting_color())
+                line.w(px(0.0)).h(k(segment.h)).border_l(px(1.0)).border_dashed().border_color(waiting_color())
             } else {
-                line.w(k(segment.w)).h(k(segment.h)).bg(line_color())
+                line.w(k(segment.w).max(px(1.0))).h(k(segment.h).max(px(1.0))).bg(stem_color())
             }
         });
 
@@ -348,111 +351,106 @@ impl Shell {
             .absolute()
             .left(k(tree.you.0))
             .top(k(tree.you.1))
-            .w(k(NODE_W))
-            .h(k(NODE_H - 2.0))
+            .w(k(ORG_W))
+            .h(k(ORG_H))
             .flex()
             .items_center()
             .gap(k(10.0))
-            .px(k(14.0))
+            .px(k(11.0))
             .rounded(k(10.0))
             .border_1()
             .border_color(line_color())
             .bg(node_bg())
-            .child(self.user_avatar(32.0 * scale, theme))
+            .child(self.user_avatar(30.0 * scale, theme))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.user_label()))
-                    .child(
-                        div()
-                            .font_family(mono.clone())
-                            .text_size(k(11.0))
-                            .text_color(theme.muted_foreground)
-                            .child("GOD · approves"),
-                    ),
+                    .gap(k(3.0))
+                    .child(name_row(self.user_label(), Some("GOD".into()), scale, theme))
+                    .child(div().text_size(k(12.5)).text_color(theme.muted_foreground).child("Approves runs")),
             );
 
         let mut nodes: Vec<AnyElement> = Vec::new();
         let mut hanging: Vec<AnyElement> = Vec::new();
         for (ix, fox) in company.profiles.iter().enumerate() {
             let (x, y) = tree.at[ix];
-            let item = &items[ix];
             let state = worker_state(fox, &company.home);
-            // "role · status": the role gives way first, so the status always shows.
-            let (role, status, status_color) = match state {
-                WorkerState::Pending => (None, "Waiting for you".to_string(), brand::fox_orange()),
-                WorkerState::NoManager => (None, "No manager · can't take tasks".to_string(), brand::apricot()),
-                _ => (
-                    fox.role.as_deref().filter(|role| !role.is_empty()).map(crate::shell::organisms::workflow_chat::role_label),
-                    org_side::standing(fox, company).label().to_string(),
-                    org_side::standing(fox, company).color(theme),
-                ),
-            };
-            let working = matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou);
-            let dim = matches!(state, WorkerState::Paused | WorkerState::OverBudget);
-            let border = match state {
-                WorkerState::Pending | WorkerState::NoManager => waiting_color(),
-                _ if working => brand::fox_orange(),
-                _ => line_color(),
+            let role = fox.role.as_deref().filter(|role| !role.is_empty()).map(crate::shell::organisms::workflow_chat::role_label);
+            let line = org_side::node_line(fox, company);
+            let color = match line.glyph {
+                Some(glyph) if glyph.quiet() => theme.muted_foreground,
+                Some(glyph) => glyph.color(theme),
+                None if state == WorkerState::NoManager => brand::fox_orange(),
+                None => brand::apricot(),
             };
             let id = fox.id.clone();
             let target = fox.id.clone();
             let hired = !fox.pending;
             let pending = fox.pending;
             let selected = selected_id.as_deref() == Some(fox.id.as_str());
-            let standing = org_side::standing(fox, company);
+            let group: SharedString = format!("org-group-{ix}").into();
             let node = div()
                 .id(("org-node", ix))
-                .w(k(item.w))
-                .h(k(NODE_H))
+                .relative()
+                .w(k(ORG_W))
+                .h(k(ORG_H))
                 .flex()
                 .items_center()
                 .gap(k(10.0))
-                .px(k(14.0))
+                .px(k(11.0))
                 .rounded(k(10.0))
                 .border_1()
-                .border_color(border)
-                .when(selected, |this| this.border_2().border_color(cream()))
+                .border_color(match state {
+                    WorkerState::Pending | WorkerState::NoManager => waiting_color(),
+                    _ => line_color(),
+                })
                 .when(fox.pending, |this| this.border_dashed())
                 .bg(if fox.pending { hex(0x1a1410) } else { node_bg() })
-                .when(dim, |this| this.opacity(0.8))
+                .when(selected, |this| this.border_color(brand::fox_orange()).bg(hex(0x1f1610)))
+                .when(!selected, |this| this.hover(|this| this.border_color(hex(0x4a4a4e))))
+                .when(matches!(state, WorkerState::Paused | WorkerState::OverBudget), |this| this.opacity(0.8))
                 .cursor_pointer()
-                .hover(|this| this.bg(hex(0x1c1c1f)))
-                .child(org_badge(fox, scale))
+                .child(org_face(fox, 30.0 * scale))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .text_size(k(14.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .truncate()
-                                .child(fox.name.clone()),
-                        )
+                        .gap(k(3.0))
+                        .child(name_row(fox.name.clone(), role, scale, theme))
                         .child(
                             div()
                                 .flex()
+                                .items_start()
+                                .gap(k(7.0))
                                 .min_w_0()
-                                .font_family(mono.clone())
-                                .text_size(k(11.0))
-                                .items_center()
-                                .gap(k(4.0))
-                                .text_color(status_color)
-                                .children(standing.glyph().filter(|_| hired).map(|glyph| {
-                                    glyph_mark(glyph, 11.0 * scale, format!("org-node-glyph-{ix}"), theme, cx)
+                                .text_size(k(12.5))
+                                .line_height(k(16.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(color)
+                                .children(line.glyph.map(|glyph| {
+                                    div().flex_none().mt(k(2.0)).child(glyph_mark(glyph, 12.0 * scale, format!("org-node-glyph-{ix}"), theme, cx))
                                 }))
-                                .when_some(role, |this, role| {
-                                    this.child(div().min_w_0().truncate().child(role))
-                                        .child(div().flex_none().child(" · "))
-                                })
-                                .child(div().flex_none().child(status)),
+                                .child(div().min_w_0().line_clamp(2).child(line.text)),
                         ),
                 )
-                .when(hired, |this| this.child(self.org_menu(Some(ix), company, fox, scale, cx)))
+                // The ⋯ menu shows on hover, over the card's top right.
+                .when(hired, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .top(k(4.0))
+                            .right(k(4.0))
+                            .invisible()
+                            .group_hover(group.clone(), |this| this.visible())
+                            .when(self.co.org_menu.as_deref() == Some(fox.id.as_str()), |this| this.visible())
+                            .child(self.org_menu(Some(ix), company, fox, scale, cx)),
+                    )
+                })
                 .when(hired, |this| {
                     let drag = OrgDrag { id: fox.id.clone(), name: fox.name.clone() };
                     this.on_drag(drag, |drag: &OrgDrag, _, _, cx| cx.new(|_| drag.clone()))
@@ -472,8 +470,7 @@ impl Shell {
                     this.co.org_selected = Some(id.clone());
                     cx.notify();
                 }));
-            // On hover, a + under the card: hire someone who reports to this worker.
-            let group: SharedString = format!("org-group-{ix}").into();
+            // On hover, a + under the card: hire someone who reports to this bot.
             let ring = ADD + ADD_RING * 2.0;
             let add = hired.then(|| {
                 let under = fox.id.clone();
@@ -485,7 +482,7 @@ impl Shell {
                     .justify_center()
                     .rounded_full()
                     .border(k(ADD_RING))
-                    .border_color(hex(0x0b0b0c))
+                    .border_color(node_bg())
                     .bg(hex(0xf6f5f4))
                     .cursor_pointer()
                     .active(|this| this.opacity(0.85))
@@ -494,15 +491,13 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.hire_under(&under, window, cx)));
                 div()
                     .absolute()
-                    .left(k(item.w / 2.0 - ring / 2.0))
-                    .top(k(NODE_H - ring / 2.0))
+                    .left(k(ORG_W / 2.0 - ring / 2.0))
+                    .top(k(ORG_H - ring / 2.0))
                     .invisible()
                     .group_hover(group.clone(), |this| this.visible())
                     .child(probed(
                         format!("org-add-{ix}"),
-                        Tooltip::new(("org-add-tip", ix), format!("Hire someone who reports to {}", fox.name))
-                            .side(Side::Bottom)
-                            .trigger(plus),
+                        Tooltip::new(("org-add-tip", ix), format!("Hire someone who reports to {}", fox.name)).side(Side::Bottom).trigger(plus),
                     ))
             });
             nodes.push(
@@ -511,146 +506,53 @@ impl Shell {
                     .absolute()
                     .left(k(x))
                     .top(k(y))
-                    .w(k(item.w))
-                    .h(k(NODE_H + ring / 2.0))
+                    .w(k(ORG_W))
+                    .h(k(ORG_H + ring / 2.0))
                     .child(probed(format!("org-node-{ix}"), node))
                     .children(add)
                     .into_any_element(),
             );
 
-            // What hangs under the node: its live tasks, else a note or the one-click fix.
-            let below_top = y + NODE_H + BELOW_GAP;
-            let tasks = if show_tasks { runs(fox) } else { Vec::new() };
-            if !tasks.is_empty() {
-                for (n, run) in tasks.into_iter().enumerate() {
-                    let top = below_top + n as f32 * (TASK_H + TASK_GAP);
-                    hanging.push(self.task_card(company, run, ix, n, (x, top, item.w), now, scale, &mono, theme, cx));
-                }
-            } else {
-                let note = |text: String| {
-                    div()
-                        .absolute()
-                        .left(k(x))
-                        .top(k(below_top))
-                        .w(k(item.w))
-                        .flex()
-                        .justify_center()
-                        .font_family(mono.clone())
-                        .text_size(k(12.0))
-                        .text_color(theme.muted_foreground)
-                        .child(text)
-                        .into_any_element()
-                };
-                match state {
-                    WorkerState::OverBudget => hanging.push(note("Stopped at budget".into())),
-                    WorkerState::Paused => hanging.push(note("Paused".into())),
-                    WorkerState::Pending => {
-                        let hire = company.home.approvals.iter().find(|approval| {
-                            approval.kind == Kind::Hire
-                                && approval.status != Status::Approved
-                                && approval.hire.as_ref().is_some_and(|hire| hire.fox == fox.id)
-                        });
-                        if let Some(n) = hire.map(|approval| approval.n) {
-                            let link = div()
-                                .id(("org-hire", ix))
-                                .text_size(k(12.5))
-                                .text_color(brand::apricot())
-                                .cursor_pointer()
-                                .hover(|this| this.text_color(brand::fox_orange()))
-                                .child("Review hire request")
-                                .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)));
-                            hanging.push(
-                                div()
-                                    .absolute()
-                                    .left(k(x))
-                                    .top(k(below_top))
-                                    .w(k(item.w))
-                                    .flex()
-                                    .justify_center()
-                                    .child(probed(format!("org-hire-{ix}"), link))
-                                    .into_any_element(),
-                            );
-                        }
-                    },
-                    WorkerState::NoManager => {
-                        let link = div()
-                            .text_size(k(12.5))
-                            .text_color(brand::apricot())
-                            .cursor_pointer()
-                            .hover(|this| this.text_color(brand::fox_orange()))
-                            .child(format!("Choose who {} reports to", fox.name));
-                        hanging.push(
-                            div()
-                                .absolute()
-                                .left(k(x))
-                                .top(k(below_top))
-                                .w(k(item.w))
-                                .flex()
-                                .justify_center()
-                                .child(self.reports_picker(ix, company, fox, link, cx))
-                                .into_any_element(),
-                        );
-                    },
-                    _ => {},
-                }
+            // Under a hire waiting for you, or a bot with no manager: the one-click next step.
+            let below_top = y + ORG_H + BELOW_GAP;
+            let link = |text: String| {
+                div()
+                    .text_size(k(12.0))
+                    .text_color(brand::apricot())
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(brand::fox_orange()))
+                    .child(text)
+            };
+            let under = |child: AnyElement| {
+                div().absolute().left(k(x)).top(k(below_top)).w(k(ORG_W)).flex().justify_center().child(child).into_any_element()
+            };
+            match state {
+                WorkerState::Pending => {
+                    let hire = company.home.approvals.iter().find(|approval| {
+                        approval.kind == Kind::Hire
+                            && approval.status != Status::Approved
+                            && approval.hire.as_ref().is_some_and(|hire| hire.fox == fox.id)
+                    });
+                    if let Some(n) = hire.map(|approval| approval.n) {
+                        let link = link("Review hire request".into())
+                            .id(("org-hire", ix))
+                            .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)));
+                        hanging.push(under(probed(format!("org-hire-{ix}"), link)));
+                    }
+                },
+                WorkerState::NoManager => {
+                    hanging.push(under(self.reports_picker(ix, company, fox, link(format!("Choose who {} reports to", fox.name)), cx)));
+                },
+                _ => {},
             }
-        }
-
-        for (n, item) in items.iter().enumerate().skip(company.profiles.len()) {
-            let Some(owner) = item.id.strip_prefix(SLOT).and_then(|ix| ix.parse::<usize>().ok()) else { continue };
-            let Some(manager) = company.profiles.get(owner) else { continue };
-            let (x, y) = tree.at[n];
-            let under = manager.id.clone();
-            let slot = div()
-                .id(("org-slot", owner))
-                .w(k(NODE_W))
-                .h(k(NODE_H))
-                .flex()
-                .items_center()
-                .gap(k(10.0))
-                .px(k(14.0))
-                .rounded(k(10.0))
-                .border(k(1.5))
-                .border_dashed()
-                .border_color(waiting_color())
-                .bg(brand::fox_orange().opacity(0.04))
-                .text_color(brand::apricot())
-                .cursor_pointer()
-                .hover(|this| this.bg(brand::fox_orange().opacity(0.08)))
-                .child(icon(PLUS).size(k(14.0)).text_color(brand::apricot()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .text_size(k(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .truncate()
-                                .child(format!("Hire for {}’s team", manager.name)),
-                        )
-                        .child(
-                            div()
-                                .text_size(k(12.0))
-                                .text_color(theme.muted_foreground)
-                                .truncate()
-                                .child(format!("Reports to {}", manager.name)),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, window, cx| this.hire_under(&under, window, cx)));
-            nodes.push(
-                div().absolute().left(k(x)).top(k(y)).child(probed(format!("org-slot-{owner}"), slot)).into_any_element(),
-            );
         }
 
         if empty {
             let (x, y) = tree.at[0];
             let hire = div()
                 .id("org-hire-first")
-                .w(k(NODE_W))
-                .h(k(NODE_H))
+                .w(k(ORG_W))
+                .h(k(ORG_H))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -659,7 +561,7 @@ impl Shell {
                 .border_1()
                 .border_dashed()
                 .border_color(waiting_color())
-                .text_size(k(14.0))
+                .text_size(k(13.5))
                 .text_color(brand::apricot())
                 .cursor_pointer()
                 .hover(|this| this.text_color(brand::fox_orange()).border_color(brand::fox_orange()))
@@ -669,104 +571,103 @@ impl Shell {
             nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed("org-hire-first", hire)).into_any_element());
         }
 
-        let canvas = div().id("org-canvas").size_full().overflow_scroll().track_scroll(&self.co.org_scroll).child(
-            div()
-                .relative()
-                .ml(px(offset))
-                .w(k(tree.width))
-                .h(k(tree.height))
-                .children(segments)
-                .child(probed("org-you", you))
-                .children(hanging)
-                .children(nodes),
-        );
-        // The canvas's size, for centering and for Fit; drawn again when it changes.
-        // A chart wider than the view opens scrolled to You.
+        // The tree, centred in the card; its width is measured so a wide chart can fit.
         let view = self.co.org_view.clone();
-        let (scroll, centered) = (self.co.org_scroll.clone(), self.co.org_centered.clone());
-        let (wide, you_center) = (tree.width * scale, (tree.you.0 + NODE_W / 2.0) * scale);
-        let canvas = div()
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .bg(hex(0x0b0b0c))
-            .child(grid())
+        let chart = div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(k(tree.width))
+                    .h(k(tree.height))
+                    .children(segments)
+                    .child(probed("org-you", you))
+                    .children(hanging)
+                    .children(nodes),
+            );
+        let measured = div()
+            .w_full()
             .on_children_prepainted(move |bounds, window, _| {
-                // The first child is the grid, which fills the canvas too.
-                if let Some(bounds) = bounds.get(1) {
+                if let Some(bounds) = bounds.first() {
                     let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-                    if view.get() != size {
+                    if view.get().0 != size.0 {
                         view.set(size);
-                        window.refresh();
-                    }
-                    if centered.get() != wide && size.0 > 0.0 {
-                        centered.set(wide);
-                        let x = (you_center - size.0 / 2.0).clamp(0.0, (wide - size.0).max(0.0));
-                        scroll.set_offset(gpui::point(px(-x), px(0.0)));
                         window.refresh();
                     }
                 }
             })
-            .child(canvas)
-            .child(self.zoom_control(&tree, theme, cx));
-
-        div()
-            .flex_1()
-            .min_w_0()
+            .child(chart);
+        let card = div()
+            .relative()
+            .flex_none()
+            .w_full()
             .flex()
             .flex_col()
-            .child(self.org_header(company, theme, cx))
-            .when_some(self.co.error.clone(), |this, error| {
-                this.child(div().px_8().pt_3().child(error_line(error, theme)))
-            })
+            .p(px(18.0))
+            .pb(px(22.0))
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(line_color())
+            .bg(node_bg())
+            .overflow_hidden()
+            .child(dots())
+            .when(!empty, |this| this.child(div().mb(px(18.0)).child(self.org_status_strip(company, theme, cx))))
+            .child(measured);
+
+        // The panel runs the page's full height, beside the header and the chart.
+        div()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .min_w_0()
+            .flex()
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .flex()
+                    .flex_col()
+                    .child(self.org_header(company, theme, cx))
                     .child(
                         div()
+                            .id("org-content")
                             .flex_1()
-                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .when(!empty, |this| this.child(self.org_status_strip(company, theme, cx)))
-                            .child(canvas)
+                            .when_some(self.co.error.clone(), |this, error| this.child(div().px_4().py_3().child(error_line(error, theme))))
+                            .child(probed("org-chart", card))
                             .children(self.org_workflow_strip(company, theme, cx)),
-                    )
-                    .children(selected.map(|fox| self.org_panel(company, fox, theme, cx))),
+                    ),
             )
+            .children(selected.map(|fox| self.org_panel(company, fox, theme, cx)))
             .into_any_element()
     }
 
-    /// "Org chart & workflows", the counts (workflows too), Show live tasks, Ask {CEO} to plan the team and Hire a
-    /// worker.
+    /// "Org chart & workflows", how many bots and workflows, New workflow and New bot.
     fn org_header(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let workers = company.profiles.iter().filter(|fox| !fox.pending).count();
-        let working = company
-            .profiles
-            .iter()
-            .filter(|fox| matches!(worker_state(fox, &company.home), WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou))
-            .count();
+        let bots = company.profiles.iter().filter(|fox| !fox.pending).count();
         let waiting = company.profiles.iter().filter(|fox| fox.pending).count();
         let summary = crate::shell::templates::companies::counts(&[
-            (workers, "bot", "bots"),
-            (working, "working", "working"),
+            (bots, "bot", "bots"),
             (waiting, "waiting for approval", "waiting for approval"),
             (company.workflows.len(), "workflow", "workflows"),
         ])
         .unwrap_or_default();
-        let ceo = self.ceo().map(|(_, ceo)| (ceo.name.clone(), ceo.portrait.clone()));
         div()
             .flex_none()
-            .h(px(72.0))
-            .px_8()
+            .h(px(64.0))
+            .px(px(22.0))
             .flex()
             .items_center()
-            .gap(px(14.0))
+            .gap(px(12.0))
             .border_b_1()
             .border_color(line_color())
-            .bg(brand::panel())
             .child(
                 div()
                     .flex_none()
@@ -778,39 +679,6 @@ impl Shell {
             // The summary gives way (truncates) before the actions do.
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(summary))
             .child(probed(
-                "org-tasks",
-                Checkbox::new("org-tasks", !self.co.org_hide_tasks).label("Show live tasks").on_toggle(cx.listener(
-                    |this, on: &bool, _, cx| {
-                        this.co.org_hide_tasks = !*on;
-                        cx.notify();
-                    },
-                )),
-            ))
-            .children(ceo.map(|(name, portrait)| {
-                probed(
-                    "org-ask-ceo",
-                    div()
-                        .id("org-ask-ceo")
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px(px(14.0))
-                        .py(px(7.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(line_color())
-                        .bg(node_bg())
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .hover(|this| this.border_color(theme.ring))
-                        .child(crate::shell::molecules::foxes::fox_avatar(&name, portrait.as_ref(), 18.0))
-                        .child(format!("Ask {name} to plan the team"))
-                        .on_click(cx.listener(|this, _, window, cx| this.ask_ceo_to_plan(window, cx))),
-                )
-            }))
-            .child(probed(
                 "org-new-workflow",
                 Button::new("org-new-workflow", "New workflow")
                     .variant(ButtonVariant::Outline)
@@ -820,130 +688,12 @@ impl Shell {
             ))
             .child(probed(
                 "org-new-worker",
-                crate::shell::pages::onboarding::pill_button(
-                    "org-new-worker",
-                    "Hire a bot".into(),
-                    false,
-                    cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)),
-                )
-                .flex_none()
-                .child(icon(PLUS).size(px(14.0)).text_color(hex(0x0b0b0c))),
+                org_side::action_pill("org-new-worker", "New bot", true)
+                    .h(px(34.0))
+                    .px(px(14.0))
+                    .text_size(px(13.5))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx))),
             ))
-    }
-
-    /// −, the zoom as a percentage (back to 100%), + and Fit, over the chart's bottom right.
-    fn zoom_control(&self, tree: &Layout, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let scale = self.co.org_fit.unwrap_or(1.0);
-        let (width, height) = (tree.width, tree.height);
-        let part = |id: &'static str, content: AnyElement, first: bool| {
-            div()
-                .id(id)
-                .h(px(32.0))
-                .px(px(11.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(13.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme.muted_foreground)
-                .cursor_pointer()
-                .hover(|this| this.bg(hex(0x232326)).text_color(theme.foreground))
-                .when(!first, |this| this.border_l_1().border_color(line_color()))
-                .child(content)
-        };
-        let set = |this: &mut Shell, scale: f32, cx: &mut Context<Shell>| {
-            let scale = scale.clamp(MIN_SCALE, MAX_SCALE);
-            this.co.org_fit = ((scale - 1.0).abs() > 0.001).then_some(scale);
-            cx.notify();
-        };
-        div()
-            .absolute()
-            .right(px(24.0))
-            .bottom(px(20.0))
-            .flex()
-            .items_center()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(line_color())
-            .bg(node_bg())
-            .overflow_hidden()
-            .child(probed(
-                "org-zoom-out",
-                part("org-zoom-out", icon(MINUS).size(px(14.0)).text_color(theme.muted_foreground).into_any_element(), true)
-                    .on_click(cx.listener(move |this, _, _, cx| set(this, scale - ZOOM_STEP, cx))),
-            ))
-            .child(probed(
-                "org-zoom-reset",
-                part("org-zoom-reset", format!("{}%", (scale * 100.0).round() as u32).into_any_element(), false)
-                    .on_click(cx.listener(move |this, _, _, cx| set(this, 1.0, cx))),
-            ))
-            .child(probed(
-                "org-zoom-in",
-                part("org-zoom-in", icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground).into_any_element(), false)
-                    .on_click(cx.listener(move |this, _, _, cx| set(this, scale + ZOOM_STEP, cx))),
-            ))
-            .child(probed(
-                "org-fit",
-                part("org-fit", "Fit".into_any_element(), false).on_click(cx.listener(move |this, _, _, cx| {
-                    let (view_w, view_h) = this.co.org_view.get();
-                    let fit = (view_w / width).min(view_h / height).min(1.0);
-                    set(this, fit, cx);
-                })),
-            ))
-            .into_any_element()
-    }
-
-    /// A live task under its worker: what it works on, and "# channel · elapsed". Clicking it
-    /// opens the task's page, or the channel (its project, in Code mode) for a session with no task.
-    #[allow(clippy::too_many_arguments)]
-    fn task_card(
-        &self,
-        company: &CompanyView,
-        run: &RunView,
-        ix: usize,
-        n: usize,
-        (x, y, w): (f32, f32, f32),
-        now: u64,
-        scale: f32,
-        mono: &SharedString,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let k = move |value: f32| px(value * scale);
-        let project = company.projects.iter().position(|project| project.id == run.project);
-        let channel = project.map(|p| company.projects[p].name.clone()).unwrap_or_else(|| run.project.clone());
-        let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| channel.clone());
-        let task = run.task_key.clone().map(|key| (run.project.clone(), key));
-        let project_id = run.project.clone();
-        let card = div()
-            .id(SharedString::from(format!("org-task-{ix}-{n}")))
-            .w(k(w))
-            .h(k(TASK_H))
-            .flex()
-            .flex_col()
-            .justify_center()
-            .px(k(10.0))
-            .rounded(k(8.0))
-            .border_1()
-            .border_color(line_color())
-            .bg(brand::panel())
-            .cursor_pointer()
-            .hover(|this| this.border_color(brand::fox_orange()))
-            .child(div().text_size(k(12.5)).truncate().child(what))
-            .child(
-                div()
-                    .font_family(mono.clone())
-                    .text_size(k(11.0))
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(format!("# {channel} · {}", elapsed(run.started, now))),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| match &task {
-                Some((project, key)) => this.open_task_page(project, key, window, cx),
-                // No task: the project's page, still in Companies.
-                None => this.open_project_page(&project_id, cx),
-            }));
-        div().absolute().left(k(x)).top(k(y)).child(probed(format!("org-task-{ix}-{n}"), card)).into_any_element()
     }
 
     /// The reporting-line picker, opened from `trigger`: You, then every worker that isn't
@@ -1377,8 +1127,14 @@ fn end_sessions(files: Vec<String>, cx: &mut Context<Shell>) {
 /// A worker's face on the chart: its portrait, else its initial on cream (dashed while it
 /// waits for your approval).
 pub(in crate::shell) fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
-    let size = px(32.0 * scale);
+    org_face(fox, 32.0 * scale)
+}
+
+/// [`org_badge`] `size` across.
+fn org_face(fox: &FoxView, size: f32) -> AnyElement {
+    let scale = size / 32.0;
     let radius = px(6.0 * scale);
+    let size = px(size);
     if let Some(portrait) = &fox.portrait {
         return img(portrait.clone()).flex_none().size(size).rounded(radius).into_any_element();
     }
@@ -1398,6 +1154,51 @@ pub(in crate::shell) fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
         badge.bg(cream()).text_color(hex(0x1a1410))
     }
     .child(initial)
+    .into_any_element()
+}
+
+/// The scale that fits a chart `width` wide into `view` (1 until the view is measured, never
+/// above 1 nor below [`MIN_SCALE`]).
+pub(in crate::shell) fn fit_scale(width: f32, view: f32) -> f32 {
+    if view <= 0.0 || width <= view { 1.0 } else { (view / width).max(MIN_SCALE) }
+}
+
+/// "Fern  Frontend": a name, then its role small and muted.
+fn name_row(name: impl Into<SharedString>, role: Option<String>, scale: f32, theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_baseline()
+        .gap(px(6.0 * scale))
+        .min_w_0()
+        .whitespace_nowrap()
+        .child(div().flex_none().text_size(px(13.5 * scale)).font_weight(FontWeight::SEMIBOLD).text_color(hex(0xf6f5f4)).child(name.into()))
+        .children(role.map(|role| div().min_w_0().truncate().text_size(px(12.5 * scale)).text_color(theme.muted_foreground).child(role)))
+        .into_any_element()
+}
+
+/// The dotted ground of the chart card.
+fn dots() -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        |bounds, _, window, _| {
+            let color = hex(0x2a2a2d);
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let mut y = DOT / 2.0;
+            while y < h {
+                let mut x = DOT / 2.0;
+                while x < w {
+                    let at = gpui::point(bounds.origin.x + px(x - 0.75), bounds.origin.y + px(y - 0.75));
+                    window.paint_quad(gpui::fill(gpui::Bounds::new(at, gpui::size(px(1.5), px(1.5))), color).corner_radii(px(0.75)));
+                    x += DOT;
+                }
+                y += DOT;
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
     .into_any_element()
 }
 
@@ -1531,6 +1332,21 @@ mod tests {
         let tree = layout(&items);
         assert!(tree.at[1].1 >= tree.at[0].1 + NODE_H + 120.0 + ROW_GAP - 0.01);
         assert!(tree.height >= tree.at[1].1 + NODE_H);
+    }
+
+    #[test]
+    fn a_chart_wider_than_its_card_is_drawn_smaller_to_fit() {
+        assert_eq!(fit_scale(800.0, 0.0), 1.0, "not measured yet");
+        assert_eq!(fit_scale(600.0, 800.0), 1.0, "never larger than life");
+        assert!((fit_scale(1000.0, 800.0) - 0.8).abs() < 1e-6);
+        assert_eq!(fit_scale(4000.0, 800.0), MIN_SCALE);
+        // The org chart's compact cards: four side by side fit a 780px card at full size.
+        let mut items = vec![item("morgan", None)];
+        items.extend(["a", "b", "c", "d"].map(|id| Item { w: ORG_W, ..item(id, Some("morgan")) }));
+        items[0].w = ORG_W;
+        let tree = layout_with(&items, &Metrics::ORG);
+        assert!(tree.width <= 4.0 * ORG_W + 3.0 * 14.0 + 0.01);
+        assert_eq!(fit_scale(tree.width, 780.0), 1.0);
     }
 
     #[test]

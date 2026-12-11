@@ -23,7 +23,7 @@ use crate::shell::Shell;
 use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::organisms::worker_settings::pill_chip;
-use crate::shell::pages::onboarding::probed;
+use crate::shell::pages::onboarding::{chalk_button, probed};
 use crate::shell::templates::companies::{
     Page, WorkerState, dollars, error_line, manager_name, mark_label, month_name, page_scroll, quiet,
     run_need_actions, worker_state,
@@ -74,9 +74,9 @@ impl BotTab {
 /// Which of the bot's tasks the Tasks tab lists.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::shell) enum TaskFilter {
-    #[default]
     Open,
     Done,
+    #[default]
     All,
 }
 
@@ -126,6 +126,10 @@ struct BotData {
     /// When it was hired (its `hired` event).
     joined: Option<u64>,
     done_this_month: usize,
+    /// Of those, the ones that went to review once and were done: approved first time.
+    first_time_this_month: usize,
+    /// Each of its done tasks (by short id): when it was done, and whether first time.
+    done: HashMap<String, (u64, bool)>,
     runs: Vec<usage::Run>,
     /// Run numbers, by session file.
     run_numbers: HashMap<PathBuf, u32>,
@@ -140,8 +144,71 @@ struct BotData {
     alert: Option<u64>,
     /// MEMORY.md of the bot, the company and the globe: (level, file, its notes).
     memories: Vec<(Level, PathBuf, Vec<String>)>,
-    /// The skills it sees: (name, level, where it came from).
-    skills: Vec<(String, Level, String)>,
+    /// The skills it sees: (name, level, where it came from, how it has it: Linked or Own copy).
+    skills: Vec<(String, Level, String, &'static str)>,
+    /// Its connectors' use, read from its runs' transcripts the first time Connectors asks.
+    connector_use: RefCell<Option<Rc<ConnectorUse>>>,
+}
+
+/// What a bot did through its connectors, from the tool calls in its runs' transcripts: an MCP
+/// tool is called `mcp__{connector id}__{tool}`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct ConnectorUse {
+    /// Per connector id: its calls this month, and when it was last called.
+    pub by_connector: HashMap<String, (usize, u64)>,
+    /// The latest calls, newest first: (when, connector id, tool, what it was about, task key).
+    pub recent: Vec<ConnectorCall>,
+}
+
+/// One call through a connector: (when, connector id, tool, what it was about, task key).
+pub(in crate::shell) type ConnectorCall = (u64, String, String, Option<String>, Option<String>);
+
+impl ConnectorUse {
+    /// Reads the calls of `runs` (newest first), counting this month's (`month_start` in seconds).
+    pub(in crate::shell) fn from_calls<'a>(
+        calls: impl IntoIterator<Item = (&'a usage::Step, Option<&'a str>)>,
+        month_start: u64,
+        keep: usize,
+    ) -> Self {
+        let mut out = ConnectorUse::default();
+        let mut all = Vec::new();
+        for (call, task) in calls {
+            let Some((connector, tool)) = call.tool.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) else { continue };
+            let entry = out.by_connector.entry(connector.to_string()).or_insert((0, 0));
+            if call.at >= month_start {
+                entry.0 += 1;
+            }
+            entry.1 = entry.1.max(call.at);
+            all.push((call.at, connector.to_string(), tool.to_string(), call.target.clone(), task.map(str::to_string)));
+        }
+        all.sort_by_key(|call| std::cmp::Reverse(call.0));
+        all.truncate(keep);
+        out.recent = all;
+        out
+    }
+}
+
+/// From the activity log: worker `fox`'s tasks done this month, how many of those went to review
+/// only once (approved first time), and every done task's (when, first time) by short id.
+pub(in crate::shell) fn done_tasks(events: &[activity::Event], fox: &str, month_start: &str) -> (usize, usize, HashMap<String, (u64, bool)>) {
+    let mut reviews: HashMap<&str, usize> = HashMap::new();
+    for event in events.iter().filter(|event| event.verb == verb::REVIEW) {
+        if let Some(task) = event.task.as_deref() {
+            *reviews.entry(task).or_default() += 1;
+        }
+    }
+    let mut done: HashMap<String, (u64, bool)> = HashMap::new();
+    let (mut month, mut first) = (0, 0);
+    for event in events.iter().filter(|event| event.verb == verb::DONE && event.fox.as_deref() == Some(fox)) {
+        let Some(task) = event.task.as_deref() else { continue };
+        let once = reviews.get(task).copied().unwrap_or(0) <= 1;
+        if event.ts.as_str() >= month_start {
+            month += 1;
+            first += usize::from(once);
+        }
+        done.insert(task.to_string(), (loomfox_core::time::parse_rfc3339(&event.ts).unwrap_or(0), once));
+    }
+    (month, first, done)
 }
 
 impl BotData {
@@ -170,27 +237,44 @@ impl BotData {
             let notes = loomfox_core::skills::memory_notes(&loomfox_core::read_regular(&file).unwrap_or_default());
             (level, file, notes)
         };
+        let events: Vec<activity::Event> = loomfox_core::read_regular(&activity::file(path))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        let (done_this_month, first_time_this_month, done) = done_tasks(&events, &fox.id, &month_start);
+        // Hired before the log kept hires: the day its folder was made.
+        let made = std::fs::metadata(&fox.path)
+            .and_then(|meta| meta.created())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_secs());
         let lock = loomfox_core::skills::home().map(|home| loomfox_core::skills::read_lock(&home)).unwrap_or_default();
         let skills = fox
             .skills
             .iter()
             .map(|(name, level)| {
-                let source = match level {
+                // The company's and the globe's reach it through links; its own is a link into
+                // the library or a folder of its own.
+                let (source, how) = match level {
                     Level::Fox => {
                         let own = fox.path.join("skills").join(name);
                         let linked = std::fs::symlink_metadata(&own).is_ok_and(|meta| meta.file_type().is_symlink());
                         match lock.skills.get(name) {
-                            Some(entry) if linked => entry.source.clone(),
-                            _ if linked => "Linked".into(),
-                            _ => "Local".into(),
+                            Some(_) if linked => ("skills.sh".into(), "Linked"),
+                            _ if linked => ("Local".into(), "Linked"),
+                            _ => ("Local".into(), "Own copy"),
                         }
                     },
-                    Level::Company => "Company".into(),
-                    Level::Globe => "Globe".into(),
+                    Level::Company => ("Company".into(), "Linked"),
+                    Level::Globe => ("Globe".into(), "Linked"),
                 };
-                (name.clone(), *level, source)
+                (name.clone(), *level, source, how)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Its own first, then the company's, then the globe's.
+        let mut skills = skills;
+        skills.sort_by_key(|(name, level, _, _)| (matches!(level, Level::Company) as u8 + 2 * matches!(level, Level::Globe) as u8, name.clone()));
         BotData {
             fox: fox.id.clone(),
             company: path.clone(),
@@ -198,8 +282,10 @@ impl BotData {
             settings: worker::settings(path, &fox.id).unwrap_or_default(),
             model: worker::model(path, &fox.id),
             soul_edited,
-            joined: at(activity::latest(path, verb::HIRED, &fox.id)),
-            done_this_month: activity::count_since(path, verb::DONE, &fox.id, &month_start),
+            joined: at(activity::latest(path, verb::HIRED, &fox.id)).or(made),
+            done_this_month,
+            first_time_this_month,
+            done,
             runs: usage::fox_runs(path, &fox.id),
             run_numbers,
             costs: usage::fox_costs(path, &fox.id, &month),
@@ -214,7 +300,27 @@ impl BotData {
                 memory(Level::Globe, &company.globe),
             ],
             skills,
+            connector_use: RefCell::new(None),
         }
+    }
+
+    /// Its connectors' use over its runs of the last two months.
+    fn connector_use(&self, now: u64) -> Rc<ConnectorUse> {
+        if let Some(found) = self.connector_use.borrow().as_ref() {
+            return found.clone();
+        }
+        let month_start = loomfox_core::time::parse_rfc3339(&format!("{}-01T00:00:00Z", self.month)).unwrap_or(0);
+        let since = now.saturating_sub(62 * 86_400);
+        let steps: Vec<(usage::Steps, Option<String>)> = self
+            .runs
+            .iter()
+            .filter(|run| run.session.last >= since)
+            .map(|run| (usage::session_steps(&run.session), run.session.task.clone()))
+            .collect();
+        let calls = steps.iter().flat_map(|(steps, task)| steps.calls.iter().map(move |call| (call, task.as_deref())));
+        let found = Rc::new(ConnectorUse::from_calls(calls, month_start, 3));
+        *self.connector_use.borrow_mut() = Some(found.clone());
+        found
     }
 }
 
@@ -304,6 +410,29 @@ pub(in crate::shell) fn pace_day(spent: f64, limit: f64, today: u32, days: u32) 
 /// The Tasks tab's State column: wide enough for the longest badge, "Stopped without reporting".
 const STATE_W: f32 = 200.0;
 
+/// soul.md's lines: the text field's line height, and the line numbers' column.
+const SOUL_LINE: f32 = 20.0;
+const SOUL_GUTTER: f32 = 36.0;
+
+/// How soul.md draws a line while it is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoulLine {
+    Heading,
+    Comment,
+    Text,
+}
+
+fn soul_line_kind(line: &str) -> SoulLine {
+    let line = line.trim_start();
+    if line.starts_with('#') {
+        SoulLine::Heading
+    } else if line.starts_with("<!--") {
+        SoulLine::Comment
+    } else {
+        SoulLine::Text
+    }
+}
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// "Dec 9" for a `2026-12-09` date.
@@ -386,6 +515,47 @@ fn boxed(title: impl IntoElement, right: Option<AnyElement>, body: impl IntoElem
         .child(body)
 }
 
+/// A bordered table with no title bar: the Tasks and Runs tabs' lists.
+fn table_card(body: impl IntoElement, theme: &Theme) -> Div {
+    div().flex().flex_col().rounded_lg().border_1().border_color(theme.border).bg(brand::panel_raised()).overflow_hidden().child(body)
+}
+
+/// Where a state sorts on the Tasks tab: live work first, done last.
+fn state_rank(state: &TaskState) -> u8 {
+    match state {
+        TaskState::Working { .. } | TaskState::Monitoring { .. } => 0,
+        TaskState::NeedsYou { .. } | TaskState::WaitingOnYou { .. } | TaskState::StoppedNoReport { .. } => 1,
+        TaskState::Interrupted { .. } | TaskState::Failed { .. } | TaskState::Unverified { .. } => 2,
+        TaskState::NoSession | TaskState::Queued | TaskState::WaitingOn { .. } | TaskState::Paused { .. } | TaskState::Idle => 3,
+        TaskState::Review => 4,
+        TaskState::Done => 5,
+    }
+}
+
+/// The line under a task on the Tasks tab, where it says more than the state's own words:
+/// "Working · 12m", "Interrupted 2h ago", "Waiting for Piper’s review", "Done Dec 5 · approved
+/// first time". `done` is when it was done and whether it went to review once; `updated` the
+/// task's last change, for a done task the log missed.
+fn task_line(state: &TaskState, started: Option<u64>, done: Option<(u64, bool)>, updated: &str, reviewer: &str, now: u64) -> Option<String> {
+    match state {
+        TaskState::Working { .. } => started.map(|at| format!("Working · {}", loomfox_core::time::age(at, now))),
+        TaskState::Interrupted { since } => Some(format!("Interrupted {}", loomfox_core::time::ago(*since, now))),
+        TaskState::Review => Some(format!("Waiting for {reviewer} review")),
+        TaskState::Done => {
+            let date = match done {
+                Some((at, _)) if at > 0 => Some(short_date(&loomfox_core::time::local(at).date)),
+                _ => loomfox_core::time::parse_rfc3339(updated).map(|at| short_date(&loomfox_core::time::local(at).date)),
+            };
+            let first = if done.is_some_and(|(_, once)| once) { " · approved first time" } else { "" };
+            Some(match date {
+                Some(date) => format!("Done {date}{first}"),
+                None => format!("Done{first}"),
+            })
+        },
+        _ => None,
+    }
+}
+
 /// A card title with a muted note after it ("Skills  6 in use").
 fn titled(title: impl Into<SharedString>, note: Option<String>, theme: &Theme) -> Div {
     div()
@@ -460,9 +630,9 @@ impl Shell {
         self.co.bot.company = path;
         self.co.bot.fox = id.to_string();
         self.co.bot.soul_saved = soul.clone();
-        self.co.bot.soul = Some(cx.new(|cx| Textarea::new(cx).multi_line(16).placeholder("Who this bot is: temperament, voice, what it cares about.").default_value(soul)));
+        self.co.bot.soul = Some(cx.new(|cx| Textarea::new(cx).multi_line(16).bare().font_size(px(12.5)).placeholder("Who this bot is: temperament, voice, what it cares about.").default_value(soul)));
         self.co.bot.monthly = Some(cx.new(|cx| TextInput::new(cx).placeholder("No limit").default_value(limit.unwrap_or_default())));
-        self.co.bot.tasks = TaskFilter::Open;
+        self.co.bot.tasks = TaskFilter::All;
         self.co.bot.access_open = None;
         self.co.bot.notice = None;
         self.co.bot.run = None;
@@ -584,8 +754,8 @@ impl Shell {
         let body = match tab {
             BotTab::Profile => self.bot_profile(company, fox, &data, &connectors, theme, window, cx),
             BotTab::Memory => self.bot_memory(company, fox, &data, theme, cx),
-            BotTab::Connectors => self.bot_connectors(fox, &data, theme, cx),
-            BotTab::Tasks => self.bot_tasks(company, fox, &tasks, now, theme, cx),
+            BotTab::Connectors => self.bot_connectors(fox, &data, now, theme, cx),
+            BotTab::Tasks => self.bot_tasks(company, fox, &data, &tasks, now, theme, cx),
             BotTab::Runs => self.bot_runs(company, &data, now, theme, cx),
             BotTab::Costs => self.bot_costs(company, fox, &data, now, theme, cx),
             BotTab::Budget => self.bot_budget(company, fox, &data, now, theme, cx),
@@ -639,6 +809,7 @@ impl Shell {
         let sep = || div().text_color(theme.muted_foreground).child("·");
         let message_id = fox.id.clone();
         let assign_id = fox.id.clone();
+        let pending = fox.pending;
         div()
             .flex()
             .items_center()
@@ -685,9 +856,18 @@ impl Shell {
             ))
             .child(probed(
                 "worker-assign",
-                Button::new("worker-assign", "Assign task").size(ButtonSize::Sm).disabled(fox.pending).on_click(cx.listener(
-                    move |this, _, window, cx| this.new_task_for(Some(assign_id.clone()), window, cx),
-                )),
+                // The board's primary white pill, as Home's Send, at the Message button's height.
+                chalk_button(
+                    "worker-assign",
+                    "Assign task",
+                    cx.listener(move |this, _, window, cx| {
+                        if !pending {
+                            this.new_task_for(Some(assign_id.clone()), window, cx);
+                        }
+                    }),
+                )
+                .h(px(28.0))
+                .when(pending, |this| this.opacity(0.5).cursor_default()),
             ))
             .into_any_element()
     }
@@ -700,7 +880,7 @@ impl Shell {
         data: &BotData,
         connectors: &[&Connector],
         theme: &Theme,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let folder = fox.path.strip_prefix(&company.path).map(|p| format!("{}/", p.display())).unwrap_or_else(|_| crate::shell::display_path(&fox.path));
@@ -730,7 +910,7 @@ impl Shell {
                 .child(div().text_sm().font_family("Menlo").font_weight(FontWeight::SEMIBOLD).child("soul.md"))
                 .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(format!("{soul_path}{}", edited_on.unwrap_or_default()))),
             Some(state),
-            div().p_3().children(self.co.bot.soul.clone().map(|input| probed("worker-soul", input))),
+            self.soul_editor(window, theme, cx),
             theme,
         );
         let id = fox.id.clone();
@@ -767,10 +947,7 @@ impl Shell {
         }
         identity.push(identity_row(
             "This month",
-            text(match data.done_this_month {
-                1 => "1 task done".into(),
-                n => format!("{n} tasks done"),
-            }),
+            text(month_line(data.done_this_month, data.first_time_this_month)),
         ));
         identity.push(identity_row("Folder", mono_text(folder, theme).into_any_element()));
         let identity = boxed(
@@ -816,6 +993,56 @@ impl Shell {
             .collect();
         let may = boxed(titled(format!("What {} may do", fox.name), None, theme), None, rows(rule_rows, theme), theme);
         columns(soul, div().flex().flex_col().gap_4().child(identity).child(may))
+    }
+
+    /// soul.md as a line-numbered markdown file: headings drawn in the brand's colour while it is
+    /// read, the plain text field (in the same monospace lines) once clicked.
+    fn soul_editor(&self, window: &mut Window, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(input) = self.co.bot.soul.clone() else { return div().into_any_element() };
+        let (text, focused) = {
+            let field = input.read(cx);
+            (field.text().to_string(), field.is_focused(window))
+        };
+        let lines: Vec<&str> = text.split('\n').collect();
+        let number = |n: usize| {
+            div()
+                .flex_none()
+                .w(px(SOUL_GUTTER))
+                .pr_3()
+                .h(px(SOUL_LINE))
+                .flex()
+                .justify_end()
+                .text_xs()
+                .text_color(theme.muted_foreground.opacity(0.7))
+                .child(n.to_string())
+        };
+        let body = div().px_3().py_4().font_family("Menlo").text_size(px(12.5)).line_height(px(SOUL_LINE));
+        if focused || text.trim().is_empty() {
+            return body
+                .flex()
+                .child(div().flex_none().flex().flex_col().children((1..=lines.len().max(1)).map(number)))
+                .child(div().flex_1().min_w_0().child(probed("worker-soul", input)))
+                .into_any_element();
+        }
+        let rows = lines.iter().enumerate().map(|(ix, line)| {
+            let (color, weight) = match soul_line_kind(line) {
+                SoulLine::Heading => (brand::fox_orange(), FontWeight::SEMIBOLD),
+                SoulLine::Comment => (theme.muted_foreground, FontWeight::NORMAL),
+                SoulLine::Text => (theme.foreground, FontWeight::NORMAL),
+            };
+            div()
+                .flex()
+                .items_start()
+                .child(number(ix + 1))
+                .child(div().flex_1().min_w_0().min_h(px(SOUL_LINE)).text_color(color).font_weight(weight).child(line.to_string()))
+        });
+        probed(
+            "worker-soul",
+            body.id("worker-soul-read").cursor_text().flex().flex_col().children(rows).on_click(cx.listener(move |_, _, window, cx| {
+                window.focus(&input.focus_handle(cx), cx);
+                cx.notify();
+            })),
+        )
     }
 
     fn bot_memory(&self, company: &CompanyView, fox: &FoxView, data: &BotData, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -928,7 +1155,7 @@ impl Shell {
         let skill_rows: Vec<AnyElement> = data
             .skills
             .iter()
-            .map(|(name, level, source)| {
+            .map(|(name, level, source, how)| {
                 let from = match level {
                     Level::Fox => fox.name.clone(),
                     Level::Company => company.name.clone(),
@@ -943,6 +1170,7 @@ impl Shell {
                     .child(div().flex_1().min_w_0().text_xs().font_family("Menlo").truncate().child(name.clone()))
                     .child(cell(130.0).flex().items_center().gap_2().text_sm().child(dot(level_color(*level, theme))).child(div().truncate().child(from)))
                     .child(cell(90.0).text_xs().text_color(theme.muted_foreground).truncate().child(source.clone()))
+                    .child(cell(64.0).text_xs().text_color(theme.muted_foreground).truncate().child(*how))
                     .into_any_element()
             })
             .collect();
@@ -958,7 +1186,7 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .child(header_row(&[("Skill", None), ("From", Some(130.0)), ("Source", Some(90.0))], &[], theme))
+                .child(header_row(&[("Skill", None), ("From", Some(130.0)), ("Source", Some(90.0)), ("", Some(64.0))], &[], theme))
                 .child(if skill_rows.is_empty() { div().p_4().child(quiet("No skills yet.", theme)) } else { rows(skill_rows, theme) }),
             theme,
         );
@@ -968,7 +1196,14 @@ impl Shell {
             .gap_4()
             .when(!clashes.is_empty(), |this| this.child(boxed(titled("Edits to merge", None, theme), None, rows(clashes, theme), theme)))
             .child(memory);
-        halves(left, skills)
+        // Even halves, so skill names keep their width.
+        div()
+            .flex()
+            .items_start()
+            .gap_4()
+            .child(div().flex_1().min_w_0().child(left))
+            .child(div().flex_1().min_w_0().child(skills))
+            .into_any_element()
     }
 
     /// An open memory note: its editor, then where it lives, as the board's card asks of a new
@@ -1016,7 +1251,8 @@ impl Shell {
             .into_any_element()
     }
 
-    fn bot_connectors(&self, fox: &FoxView, data: &BotData, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn bot_connectors(&self, fox: &FoxView, data: &BotData, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let used = data.connector_use(now);
         let (have, missing): (Vec<&Connector>, Vec<&Connector>) = data.connectors.iter().partition(|c| fox.connectors.contains(&c.id));
         let what_for = |connector: &Connector| {
             let about = worker::entry(&connector.catalog).map(|entry| entry.description.clone()).unwrap_or_default();
@@ -1089,6 +1325,16 @@ impl Shell {
                     )
                     .child(div().flex_1().min_w_0().text_sm().text_color(theme.muted_foreground).child(what_for(connector)))
                     .child(cell(150.0).child(menu))
+                    .child(
+                        cell(LAST_USED_W).flex().flex_col().text_xs().text_color(theme.muted_foreground).map(|this| {
+                            match used.by_connector.get(&connector.id) {
+                                Some((count, last)) => this.child(div().text_color(theme.foreground).child(when(*last, now))).when(*count > 0, |this| {
+                                    this.child(if *count == 1 { "1 use this month".to_string() } else { format!("{count} uses this month") })
+                                }),
+                                None => this.child("Not used yet"),
+                            }
+                        }),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -1139,25 +1385,53 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .child(header_row(&[("", Some(28.0)), ("Connector", Some(200.0)), ("What for", None), ("Access", Some(150.0))], &[], theme))
+                    .child(header_row(
+                        &[("", Some(28.0)), ("Connector", Some(200.0)), ("What for", None), ("Access", Some(150.0)), ("Last used", Some(LAST_USED_W))],
+                        &[],
+                        theme,
+                    ))
                     .child(rows(rows_have, theme))
             },
             theme,
         );
-        div()
+        let left = div()
             .flex()
             .flex_col()
             .gap_4()
-            .max_w(px(900.0))
             .child(can_use)
-            .when(!rows_missing.is_empty(), |this| this.child(boxed(titled("No access", None, theme), None, rows(rows_missing, theme), theme)))
-            .into_any_element()
+            .when(!rows_missing.is_empty(), |this| this.child(boxed(titled("No access", None, theme), None, rows(rows_missing, theme), theme)));
+        // The latest calls it made through them, from its runs' transcripts.
+        let recent: Vec<AnyElement> = used
+            .recent
+            .iter()
+            .map(|(at, connector, tool, target, _)| {
+                let name = data.connectors.iter().find(|c| &c.id == connector).map(|c| c.name.clone()).unwrap_or_else(|| connector.clone());
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .px_4()
+                    .py_2p5()
+                    .child(div().text_sm().truncate().child(tool_words(tool, target.as_deref())))
+                    .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(format!("{name} · {}", loomfox_core::time::ago(*at, now))))
+                    .into_any_element()
+            })
+            .collect();
+        let recent = boxed(
+            titled("Recent use", None, theme),
+            None,
+            if recent.is_empty() { div().p_4().child(quiet("Nothing yet. Its runs' calls to these show here.", theme)) } else { rows(recent, theme) },
+            theme,
+        );
+        columns(left, recent)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn bot_tasks(
         &self,
         company: &CompanyView,
         fox: &FoxView,
+        data: &BotData,
         tasks: &[(&WorktreeRow, &TaskRow)],
         now: u64,
         theme: &Theme,
@@ -1192,34 +1466,33 @@ impl Shell {
                     this.new_task_for(Some(assign_id.clone()), window, cx)
                 })),
             ));
-        let mut shown: Vec<&(&WorktreeRow, &TaskRow)> = tasks
+        let reviewer = if manager_name(company, fox) == "You" { "your".to_string() } else { format!("{}’s", manager_name(company, fox)) };
+        let mut shown: Vec<(&WorktreeRow, &TaskRow, Option<&RunView>, TaskState)> = tasks
             .iter()
             .filter(|(_, task)| match filter {
                 TaskFilter::Open => !done(task),
                 TaskFilter::Done => done(task),
                 TaskFilter::All => true,
             })
+            .map(|(row, task)| {
+                let project_id = company.projects.get(row.project).map(|p| p.id.as_str()).unwrap_or_default();
+                let run: Option<&RunView> =
+                    company.home.runs.iter().find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
+                let state = crate::shell::organisms::home_work::task_state(company, task, row.fox.as_deref(), run, now);
+                (*row, *task, run, state)
+            })
             .collect();
-        // Open ones first, the latest change first within each.
-        shown.sort_by(|a, b| done(a.1).cmp(&done(b.1)).then_with(|| b.1.updated.cmp(&a.1.updated)));
+        // What moves first: live work, then what waits on you, what broke, what is queued, what
+        // waits for review, and what is done; the latest change first within each.
+        shown.sort_by(|a, b| state_rank(&a.3).cmp(&state_rank(&b.3)).then_with(|| b.1.updated.cmp(&a.1.updated)));
         let table: Vec<AnyElement> = shown
             .into_iter()
             .enumerate()
-            .map(|(ix, (row, task))| {
+            .map(|(ix, (row, task, run, state))| {
                 let project = company.projects.get(row.project);
                 let project_id = project.map(|p| p.id.clone()).unwrap_or_default();
-                let run: Option<&RunView> = company
-                    .home
-                    .runs
-                    .iter()
-                    .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
-                let state = crate::shell::organisms::home_work::task_state(company, task, row.fox.as_deref(), run, now);
-                let glyph = Glyph::of(&state);
-                // The badge says where it stands; the line under the title only adds its question.
-                let question = match &state {
-                    TaskState::NeedsYou { question, .. } if !question.is_empty() => Some(format!("Needs you: {question}")),
-                    _ => None,
-                };
+                let id = task.id.clone().unwrap_or_else(|| task.key.clone());
+                let line = task_line(&state, run.map(|run| run.started), data.done.get(&id).copied(), &task.updated, &reviewer, now);
                 let action: Option<AnyElement> = match run.and_then(|run| run_need_actions(run, now).into_iter().next()) {
                     Some((label, act)) => Some(probed(
                         format!("worker-task-act-{ix}"),
@@ -1247,7 +1520,7 @@ impl Shell {
                     .items_center()
                     .gap_3()
                     .px_4()
-                    .py_2p5()
+                    .py_3()
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.accent))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_page(&open_project, &open_key, window, cx)))
@@ -1260,7 +1533,7 @@ impl Shell {
                             .flex_col()
                             .gap_0p5()
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(task.title.clone()))
-                            .children(question.map(|line| div().text_xs().text_color(glyph.color(theme)).truncate().child(line))),
+                            .child(crate::shell::molecules::task_state::state_line(&state, line, format!("worker-task-line-{ix}"), now, theme, cx)),
                     )
                     .child(cell(STATE_W).flex().child(crate::shell::molecules::task_state::state_badge(&state, format!("worker-task-{ix}"), theme, cx)))
                     .child(cell(120.0).flex_shrink(1.0).text_sm().text_color(theme.muted_foreground).truncate().child(project.map(|p| p.name.clone()).unwrap_or_default()))
@@ -1269,9 +1542,7 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
-        let list = boxed(
-            titled("Tasks", None, theme),
-            None,
+        let list = table_card(
             if table.is_empty() {
                 div().p_4().child(quiet(
                     match filter {
@@ -1332,11 +1603,11 @@ impl Shell {
                 None => crate::shell::molecules::task_state::run_outcome(session),
             };
             let found = session.task.as_ref().and_then(|key| titles.get(&(session.project.clone(), key.clone())));
-            let task = match (&session.task, found) {
-                (Some(_), Some((Some(id), title))) => format!("{title} · {id}"),
-                (Some(_), Some((None, title))) => title.clone(),
-                (Some(key), None) => format!("Task {key}"),
-                (None, _) => format!("{} · no task", session.project),
+            // Its title, and what follows it muted: the task's id, or the project of a chat.
+            let task: (String, Option<String>) = match (&session.task, found) {
+                (Some(_), Some((id, title))) => (title.clone(), id.clone()),
+                (Some(key), None) => (format!("Task {key}"), None),
+                (None, _) => ("Chat".to_string(), Some(session.project.clone())),
             };
             let end = if live.is_some_and(|live| live.reachable) { now } else { session.last };
             (glyph, word, task, end.saturating_sub(session.started), live.is_some_and(|live| live.running(now)))
@@ -1368,11 +1639,20 @@ impl Shell {
                     .when(numbered, |this| {
                         this.child(cell(48.0).child(mono_text(data.run_numbers.get(&session.file).map(|n| format!("#{n}")).unwrap_or_default(), theme)))
                     })
-                    .child(div().flex_1().min_w(px(MIN_TITLE)).text_sm().truncate().child(task))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(MIN_TITLE))
+                            .flex()
+                            .items_baseline()
+                            .gap_1p5()
+                            .text_sm()
+                            .child(div().flex_shrink_0().max_w(px(320.0)).truncate().font_weight(FontWeight::MEDIUM).child(task.0))
+                            .children(task.1.map(|more| div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {more}")))),
+                    )
                     .when(any_flow, |this| {
                         this.child(cell(160.0).flex_shrink(1.0).text_xs().text_color(theme.muted_foreground).truncate().child(flow))
                     })
-                    .child(cell(90.0).flex_shrink(1.0).text_xs().text_color(theme.muted_foreground).truncate().child(self.agent_label(&session.agent)))
                     .child(
                         cell(200.0)
                             .flex_shrink(1.0)
@@ -1399,18 +1679,28 @@ impl Shell {
         if any_flow {
             columns.push(("Workflow", Some(160.0)));
         }
-        columns.extend([("Agent", Some(90.0)), ("Status", Some(200.0)), ("Took", Some(72.0)), ("Cost", Some(64.0)), ("Started", Some(96.0))]);
-        let list = boxed(
-            titled("Runs", (total > SHOWN).then(|| format!("latest {SHOWN} of {total}")), theme),
-            None,
+        columns.extend([("Status", Some(200.0)), ("Took", Some(72.0)), ("Cost", Some(64.0)), ("Started", Some(96.0))]);
+        let list = table_card(
             if table.is_empty() {
                 div().p_4().child(quiet("No runs yet.", theme))
             } else {
                 div()
                     .flex()
                     .flex_col()
-                    .child(header_row(&columns, &["Workflow", "Agent", "Status"], theme))
+                    .child(header_row(&columns, &["Workflow", "Status"], theme))
                     .child(rows(table, theme))
+                    .when(total > SHOWN, |this| {
+                        this.child(
+                            div()
+                                .px_4()
+                                .py_2()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("The latest {SHOWN} of {total} runs")),
+                        )
+                    })
             },
             theme,
         );
@@ -1473,7 +1763,10 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_0p5()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(task))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(match task {
+                    (title, Some(more)) => format!("{title} · {more}"),
+                    (title, None) => title,
+                }))
                 .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(format!(
                     "{number}started {} · {}{by}",
                     when(session.started, now),
@@ -1591,7 +1884,14 @@ impl Shell {
             .enumerate()
             .map(|(ix, spend)| {
                 let name = if spend.agent.is_empty() { "Unknown agent".to_string() } else { self.agent_label(&spend.agent) };
-                let models = spend.models.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+                // "Sonnet 5.5": the price list's name less "Claude", else the id as written.
+                let models = spend
+                    .models
+                    .iter()
+                    .take(2)
+                    .map(|model| usage::price(model).map(|price| price.name.trim_start_matches("Claude ").to_string()).unwrap_or_else(|| model.clone()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 let line = if models.is_empty() { format!("{} tokens", tokens(spend.tokens)) } else { format!("{} tokens · {models}", tokens(spend.tokens)) };
                 div()
                     .flex()
@@ -1967,7 +2267,11 @@ impl Shell {
                     .px_4()
                     .h(px(40.0))
                     .text_sm()
-                    .child(div().flex_1().child(format!("{} {}", month_name(month), month.get(..4).unwrap_or_default())))
+                    .child(div().flex_1().child(if month.get(..4) == data.month.get(..4) {
+                        month_name(month).to_string()
+                    } else {
+                        format!("{} {}", month_name(month), month.get(..4).unwrap_or_default())
+                    }))
                     .child(div().font_weight(FontWeight::MEDIUM).child(cents(*usd)))
                     .into_any_element()
             })
@@ -2011,6 +2315,15 @@ fn from_workflow<'a>(
     })
 }
 
+/// Identity's "This month": "14 tasks done · 92% approved first time".
+fn month_line(done: usize, first_time: usize) -> String {
+    let tasks = if done == 1 { "1 task done".to_string() } else { format!("{done} tasks done") };
+    if done == 0 {
+        return tasks;
+    }
+    format!("{tasks} · {}% approved first time", (first_time * 100 + done / 2) / done)
+}
+
 /// How many of a month's `days` Costs draws and averages over: up to today in this month
 /// (`today` its day, from 1), every day in a past one.
 fn cost_days(days: usize, today: Option<usize>) -> usize {
@@ -2039,6 +2352,23 @@ fn halves(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
         .child(div().flex_1().min_w_0().child(left))
         .child(div().w(px(440.0)).flex_none().min_w_0().child(right))
         .into_any_element()
+}
+
+/// Connectors' Last used column.
+const LAST_USED_W: f32 = 120.0;
+
+/// A connector call in words: "Generate image: 4 images for Ep 16" for `generate_image`.
+fn tool_words(tool: &str, target: Option<&str>) -> String {
+    let words = tool.replace(['_', '-'], " ");
+    let mut chars = words.chars();
+    let words = match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    };
+    match target {
+        Some(target) => format!("{words}: {target}"),
+        None => words,
+    }
 }
 
 /// Where a connector's server is: its URL, or the command it runs.
@@ -2143,6 +2473,85 @@ mod tests {
         assert_eq!(pace_day(61.0, 60.0, 10, 31), Some(10));
         assert_eq!(pace_day(0.0, 60.0, 10, 31), None);
         assert_eq!(pace_day(5.0, 0.0, 10, 31), None);
+    }
+
+    fn event(ts: &str, verb: &str, task: &str, fox: &str) -> activity::Event {
+        activity::Event {
+            ts: ts.into(),
+            by: "GOD".into(),
+            verb: verb.into(),
+            task: Some(task.into()),
+            title: None,
+            fox: Some(fox.into()),
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn done_tasks_count_the_month_and_those_approved_first_time() {
+        let events = [
+            event("2026-11-28T09:00:00Z", verb::REVIEW, "KTS-1", "wren"),
+            event("2026-11-30T09:00:00Z", verb::DONE, "KTS-1", "wren"),
+            // Sent back once: two reviews.
+            event("2026-12-02T09:00:00Z", verb::REVIEW, "KTS-2", "wren"),
+            event("2026-12-03T09:00:00Z", verb::REVIEW, "KTS-2", "wren"),
+            event("2026-12-04T09:00:00Z", verb::DONE, "KTS-2", "wren"),
+            event("2026-12-05T09:00:00Z", verb::REVIEW, "KTS-3", "wren"),
+            event("2026-12-06T09:00:00Z", verb::DONE, "KTS-3", "wren"),
+            event("2026-12-06T10:00:00Z", verb::DONE, "KTS-4", "fern"),
+        ];
+        let (month, first, done) = done_tasks(&events, "wren", "2026-12-01T00:00:00Z");
+        assert_eq!((month, first), (2, 1));
+        assert_eq!(done.len(), 3);
+        assert!(done["KTS-1"].1 && !done["KTS-2"].1 && done["KTS-3"].1);
+        assert_eq!(month_line(month, first), "2 tasks done · 50% approved first time");
+        assert_eq!(month_line(0, 0), "0 tasks done");
+        assert_eq!(month_line(1, 1), "1 task done · 100% approved first time");
+    }
+
+    #[test]
+    fn connector_use_reads_mcp_calls_by_connector() {
+        let call = |at: u64, tool: &str, target: Option<&str>| usage::Step {
+            at,
+            tool: tool.into(),
+            target: target.map(str::to_string),
+            ..usage::Step::default()
+        };
+        let calls = [
+            call(100, "mcp__higgsfield__generate_image", Some("4 images")),
+            call(50, "mcp__higgsfield__generate_image", None),
+            call(300, "Read", Some("SOUL.md")),
+            call(200, "mcp__gdrive__upload", Some("ep16.zip")),
+        ];
+        let used = ConnectorUse::from_calls(calls.iter().map(|call| (call, Some("4"))), 80, 2);
+        assert_eq!(used.by_connector["higgsfield"], (1, 100));
+        assert_eq!(used.by_connector["gdrive"], (1, 200));
+        assert!(!used.by_connector.contains_key("Read"));
+        let recent: Vec<(u64, &str)> = used.recent.iter().map(|(at, id, ..)| (*at, id.as_str())).collect();
+        assert_eq!(recent, [(200, "gdrive"), (100, "higgsfield")]);
+        assert_eq!(tool_words("generate_image", Some("4 images")), "Generate image: 4 images");
+        assert_eq!(tool_words("upload", None), "Upload");
+    }
+
+    #[test]
+    fn task_lines_say_more_than_the_badge() {
+        let now = 10_000;
+        assert_eq!(task_line(&TaskState::Working { detail: None }, Some(now - 720), None, "", "Piper’s", now).as_deref(), Some("Working · 12m"));
+        assert_eq!(task_line(&TaskState::Interrupted { since: now - 7200 }, None, None, "", "your", now).as_deref(), Some("Interrupted 2h ago"));
+        assert_eq!(task_line(&TaskState::Review, None, None, "", "Piper’s", now).as_deref(), Some("Waiting for Piper’s review"));
+        let line = task_line(&TaskState::Done, None, Some((1_765_000_000, true)), "", "your", now).unwrap();
+        assert!(line.starts_with("Done ") && line.ends_with(" · approved first time"), "{line}");
+        assert_eq!(task_line(&TaskState::Queued, None, None, "", "your", now), None);
+        assert!(state_rank(&TaskState::Working { detail: None }) < state_rank(&TaskState::NeedsYou { question: String::new(), since: 0 }));
+        assert!(state_rank(&TaskState::Review) < state_rank(&TaskState::Done));
+        assert!(state_rank(&TaskState::Queued) < state_rank(&TaskState::Review));
+    }
+
+    #[test]
+    fn soul_lines_mark_headings_and_comments() {
+        assert_eq!(soul_line_kind("## How I work"), SoulLine::Heading);
+        assert_eq!(soul_line_kind("<!-- How Fern talks -->"), SoulLine::Comment);
+        assert_eq!(soul_line_kind("- Short."), SoulLine::Text);
     }
 
     #[test]

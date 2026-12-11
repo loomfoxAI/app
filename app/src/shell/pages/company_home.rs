@@ -17,7 +17,7 @@ use crate::shell::organisms::setup_guide::Progress;
 use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::data::{self, CompanyView, FoxView};
-use crate::tokens::icons::{CHEVRON_DOWN, PLUS, icon};
+use crate::tokens::icons::{CHEVRON_DOWN, NETWORK, PLUS, icon};
 use crate::shell::organisms::terminal_view::Launch;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -41,7 +41,8 @@ pub(in crate::shell) struct HomeComposer {
 impl HomeComposer {
     pub fn new(cx: &mut gpui::App) -> Self {
         Self {
-            text: cx.new(|cx| Textarea::new(cx).placeholder("What should get done? A sentence is enough.")),
+            // Bare: Home draws its one-line frame (it still grows as the text wraps).
+            text: cx.new(|cx| Textarea::new(cx).placeholder("What should get done? A sentence is enough.").bare()),
             worker: None,
             worker_open: false,
             goal: None,
@@ -105,6 +106,10 @@ impl Shell {
 
         let mut needs = self.all_needs(company, now, cx);
         needs.retain(|need| !matches!(need, Need::Approval(item) if proposed.iter().any(|(own, _)| own.n == item.n)));
+        // A bot paused at its budget asks through its banner above; Needs you doesn't repeat it.
+        needs.retain(|need| !matches!(need, Need::Budget(fox) if states.iter().any(|(shown, state)| {
+            shown.id == fox.id && matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !shown.kept_paused
+        })));
         let working = count(WorkerState::Working) + count(WorkerState::Browsing) + count(WorkerState::NeedsYou);
         let has_work = working > 0 || home.doing + home.review > 0 || home.spend > 0.0 || !needs.is_empty();
         if has_work {
@@ -114,7 +119,7 @@ impl Shell {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_5()
+                .gap(px(14.0))
                 .child(self.work_tiles(company, &states, &needs, now, theme, cx))
                 .child(self.needs_card(company, &needs, now, theme, cx))
                 .child(self.activity_card(company, now, theme, cx));
@@ -124,7 +129,7 @@ impl Shell {
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_5()
+                .gap_4()
                 .child(self.home_composer(company, theme, cx))
                 .child(self.tasks_card(company, now, theme, cx));
             return page_scroll(
@@ -132,16 +137,17 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_5()
+                    .gap_4()
                     .child(self.home_header(company, true, theme, cx))
                     .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                     .children(self.brief_editor(theme, cx))
-                    .children(self.setup_line(company, theme, cx))
-                .children(self.cleanup_offer(true, theme, cx))
+                    // The setup line is first-run only: a company with tasks is past it.
+                    .when(!company.rows.iter().any(|row| row.task.is_some()), |this| this.children(self.setup_line(company, theme, cx)))
+                    .children(self.cleanup_offer(true, theme, cx))
                     .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                     .children(banners)
                     .children(alerts)
-                    .child(div().flex().items_start().gap_5().child(left).child(right)),
+                    .child(div().flex().items_start().gap(px(18.0)).child(left).child(right)),
             );
         }
 
@@ -247,22 +253,22 @@ impl Shell {
                 )),
             }
         }));
-        let pill = |id: &'static str, label: &'static str, plus: bool| {
+        let pill = |id: &'static str, label: &'static str, glyph: &'static [u8]| {
             div()
                 .id(id)
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .px_3()
-                .py(px(7.0))
+                .h(px(34.0))
+                .px(px(11.0))
                 .rounded_full()
                 .border_1()
                 .border_color(theme.border)
-                .text_sm()
+                .text_size(px(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .hover(|this| this.border_color(theme.ring))
-                .when(plus, |this| this.child(icon(PLUS).size(px(13.0)).text_color(theme.foreground)))
+                .child(icon(glyph).size(px(13.0)).text_color(theme.foreground))
                 .child(label)
         };
         div()
@@ -280,8 +286,8 @@ impl Shell {
                     .child(
                         div()
                             .font_family(crate::tokens::fonts::headline())
-                            .text_size(px(34.0))
-                            .line_height(px(36.0))
+                            .text_size(px(32.0))
+                            .line_height(px(34.0))
                             .text_color(brand::cream())
                             .truncate()
                             .child(company.name.clone()),
@@ -295,11 +301,11 @@ impl Shell {
                     .gap_2()
                     .child(probed(
                         "home-org",
-                        pill("home-org", "Org chart", false).on_click(cx.listener(|this, _, _, cx| this.go(Page::Org, cx))),
+                        pill("home-org", "Org chart", NETWORK).on_click(cx.listener(|this, _, _, cx| this.go(Page::Org, cx))),
                     ))
                     .child(probed(
                         "home-hire",
-                        pill("home-hire", "Hire", true)
+                        pill("home-hire", "Hire", PLUS)
                             .on_click(cx.listener(|this, _, window, cx| this.open_new_fox(window, cx))),
                     )),
             )
@@ -415,13 +421,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .px_3()
-                    .py(px(6.0))
+                    .px(px(11.0))
+                    .py(px(5.0))
                     .rounded_full()
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.background)
-                    .text_sm()
+                    .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
                     .hover(|this| this.border_color(theme.ring))
@@ -486,7 +492,9 @@ impl Shell {
                 );
                 div()
                     .flex()
-                    .items_end()
+                    // With ideas the chips wrap, and Send sits at the bottom.
+                    .when(has_tasks, |this| this.items_center())
+                    .when(!has_tasks, |this| this.items_end())
                     .gap_3()
                     .child(
                         div()
@@ -513,17 +521,33 @@ impl Shell {
                     .child(div().flex_none().child(probed("home-send", send)))
             },
         };
+        let field = div()
+            .id("home-task-field")
+            .px(px(12.0))
+            .py(px(10.0))
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .w_full()
+            .cursor_text()
+            .child(div().w_full().child(self.home.text.clone()))
+            .on_click(cx.listener(|this, _, window, cx| {
+                let handle = this.home.text.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }));
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
+            .gap(px(10.0))
+            .px(px(14.0))
+            .py(px(12.0))
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border)
             .bg(brand::panel_raised())
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Give someone a task"))
-            .child(probed("home-task", self.home.text.clone()))
+            .child(probed("home-task", field))
             .child(row)
             .into_any_element()
     }
@@ -776,18 +800,18 @@ impl Shell {
             .flex()
             .items_center()
             .gap(px(6.0))
-            .px_3()
-            .py(px(6.0))
+            .px(px(11.0))
+            .py(px(5.0))
             .max_w(px(260.0))
             .rounded_full()
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .text_sm()
+            .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .hover(|this| this.border_color(theme.ring))
-            .child(crate::shell::organisms::home_work::target_icon(12.0))
+            .child(crate::shell::organisms::home_work::target_icon(13.0))
             .child(div().min_w_0().truncate().child(label))
             .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut menu = DropdownMenu::new("home-goal-menu", self.home.goal_open)
