@@ -1,19 +1,26 @@
-//! New worktree: a project's "+" and its New worktree row open this composer: the bot (or you),
-//! the task, the branch it gets (`{bot}/{task}`), the agent, and what will run.
+//! Create worktree: a project's "+" and its New worktree row open this dialog. The bot (or you),
+//! the project and where it runs; what it is made from (a name, a pull request or issue, an
+//! existing branch, or an exact branch name) and from which base; the agent; and, under
+//! Advanced, the branch it gets (`{bot}/{task}`) and what will run.
 
 use gpui::{
     AnyElement, Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
+use loomfox_core::github;
 
 use crate::shell::Shell;
 use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::organisms::menu::agent_mark;
+use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
-use crate::tokens::icons::{GIT_BRANCH, SQUARE_TERMINAL, icon};
+use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRONS_UP_DOWN, FOLDER_PLUS, GIT_BRANCH, GITHUB, MONITOR, SEARCH, SPARKLES, SQUARE_TERMINAL, TERMINAL, icon};
 use crate::tokens::theme::Theme;
-use crate::ui::button::{Button, ButtonVariant};
-use crate::ui::dialog::Dialog;
+use crate::ui::dialog::{Modal, ModalTransition, close_button_at};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::popover::{Align, Side};
+use crate::ui::switch::Switch;
+use crate::ui::tooltip::Tooltip;
 
 /// Two words for a new worktree's name, picked from the clock: "quiet-otter".
 pub(in crate::shell) fn random_name(seed: u64) -> String {
@@ -35,6 +42,148 @@ pub(in crate::shell) fn name_slug(name: &str) -> String {
     slug.chars().take(48).collect::<String>().trim_end_matches(['-', '_']).to_string()
 }
 
+/// What a new worktree is made from: the icon tabs under Create From.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum CreateFrom {
+    /// A new branch from a name (or whatever the field recognises: `#1234`, a branch, a URL).
+    #[default]
+    Name,
+    /// A pull request or issue on GitHub.
+    GitHub,
+    /// On top of an existing branch.
+    Branch,
+    /// A branch named exactly as typed.
+    Custom,
+}
+
+impl CreateFrom {
+    pub(in crate::shell) const ALL: [CreateFrom; 4] = [CreateFrom::Name, CreateFrom::GitHub, CreateFrom::Branch, CreateFrom::Custom];
+
+    pub(in crate::shell) fn placeholder(self) -> &'static str {
+        match self {
+            CreateFrom::Name => "Type a name, #1234, branch or GitHub URL",
+            CreateFrom::GitHub => "#1234, or a pull request or issue URL",
+            CreateFrom::Branch => "An existing branch, like main or origin/fix-login",
+            CreateFrom::Custom => "The exact branch name, like release/2.1",
+        }
+    }
+
+    fn tip(self) -> &'static str {
+        match self {
+            CreateFrom::Name => "New from a name",
+            CreateFrom::GitHub => "From a pull request or issue",
+            CreateFrom::Branch => "From an existing branch",
+            CreateFrom::Custom => "Exact branch name",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            CreateFrom::Name => "name",
+            CreateFrom::GitHub => "github",
+            CreateFrom::Branch => "branch",
+            CreateFrom::Custom => "custom",
+        }
+    }
+}
+
+/// What Create makes: the task's title, its branch, the base it starts from, and the note the
+/// agent gets (a pull request's or issue's link).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct Plan {
+    pub title: String,
+    pub branch: String,
+    pub base: Option<String>,
+    pub body: String,
+}
+
+/// What the field asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum Ask {
+    Ready(Plan),
+    /// A pull request or issue, read with gh before anything is made.
+    GitHub(github::Ref),
+    /// Why it can't be made as typed.
+    Wrong(String),
+}
+
+/// `branch`, or with `-2`, `-3`… after it when the repository has that branch already.
+pub(in crate::shell) fn unique_branch(branch: String, branches: &[String]) -> String {
+    let taken = |name: &str| branches.iter().any(|have| have == name || have.strip_prefix("origin/") == Some(name));
+    if !taken(&branch) {
+        return branch;
+    }
+    (2..).map(|n| format!("{branch}-{n}")).find(|name| !taken(name)).unwrap_or(branch)
+}
+
+/// What `from` and the field's `text` make. `fallback` names it when the field is empty,
+/// `owner` heads its branch (`{owner}/{task}`), `branches` are the repository's, `base` the
+/// picked base.
+pub(in crate::shell) fn plan(from: CreateFrom, text: &str, fallback: &str, owner: &str, branches: &[String], base: Option<&str>) -> Ask {
+    let text = text.trim();
+    let named = |title: &str, base: Option<String>| Plan {
+        title: title.to_string(),
+        branch: unique_branch(format!("{owner}/{}", name_slug(title)), branches),
+        base,
+        body: String::new(),
+    };
+    match from {
+        CreateFrom::Name if text.is_empty() => Ask::Ready(named(fallback, base.map(str::to_string))),
+        CreateFrom::Name => match github::parse_ref(text) {
+            Some(reference) => Ask::GitHub(reference),
+            None if branches.iter().any(|branch| branch == text) => plan(CreateFrom::Branch, text, fallback, owner, branches, base),
+            None => Ask::Ready(named(text, base.map(str::to_string))),
+        },
+        CreateFrom::GitHub => match github::parse_ref(text) {
+            Some(reference) => Ask::GitHub(reference),
+            None => Ask::Wrong("Type #1234, or paste a pull request or issue URL.".into()),
+        },
+        CreateFrom::Branch if text.is_empty() => Ask::Wrong("Type the branch to start from.".into()),
+        CreateFrom::Branch if !branches.iter().any(|branch| branch == text) => Ask::Wrong(format!("There's no branch {text} here.")),
+        CreateFrom::Branch => {
+            let title = text.strip_prefix("origin/").unwrap_or(text).rsplit('/').next().unwrap_or(text);
+            Ask::Ready(named(title, Some(text.to_string())))
+        },
+        CreateFrom::Custom if text.is_empty() => Ask::Wrong("Type the branch name.".into()),
+        CreateFrom::Custom => Ask::Ready(Plan { title: text.to_string(), branch: text.to_string(), base: base.map(str::to_string), body: String::new() }),
+    }
+}
+
+/// A pull request or issue, read with gh: its title names it; a pull request starts from its
+/// branch (fetched from origin when it isn't here), an issue from `base`.
+pub(in crate::shell) fn plan_from_item(item: &github::Item, owner: &str, branches: &[String], base: Option<&str>) -> Plan {
+    let start = match (item.pull, &item.head) {
+        (true, Some(head)) if branches.iter().any(|branch| branch == head) => Some(head.clone()),
+        (true, Some(head)) => Some(format!("origin/{head}")),
+        _ => base.map(str::to_string),
+    };
+    Plan {
+        title: item.title.clone(),
+        branch: unique_branch(format!("{owner}/{}", name_slug(&item.title)), branches),
+        base: start,
+        body: item.url.clone(),
+    }
+}
+
+/// The bot a new worktree starts with: the one whose "+" opened it, if it can take work, else
+/// you (None).
+pub(in crate::shell) fn default_bot(opened_from: Option<&str>, can_work: &[String]) -> Option<String> {
+    opened_from.filter(|fox| can_work.iter().any(|can| can == fox)).map(str::to_string)
+}
+
+/// What happens after Create: with Create more on, the dialog stays open with an empty name;
+/// otherwise it closes and the new worktree is selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct AfterCreate {
+    pub open: bool,
+    pub clear_name: bool,
+    pub select: bool,
+}
+
+pub(in crate::shell) fn after_created(more: bool) -> AfterCreate {
+    AfterCreate { open: more, clear_name: more, select: !more }
+}
+
 impl Shell {
     /// Who a new worktree's branch is named after: the worker, else the user's first name.
     pub(in crate::shell) fn branch_owner(&self, fox: Option<&str>) -> String {
@@ -47,222 +196,560 @@ impl Shell {
         }
     }
 
-    /// The branch a new worktree gets: `{owner}/{slug}`.
-    pub(in crate::shell) fn new_worktree_branch(&self, cx: &gpui::App) -> String {
+    /// What the dialog would make now; None without a project.
+    pub(in crate::shell) fn new_worktree_ask(&self, cx: &gpui::App) -> Option<Ask> {
         let form = &self.tasks.new_task;
-        format!("{}/{}", self.branch_owner(form.fox.as_deref()), name_slug(form.title.read(cx).text().as_ref()))
+        let owner = self.branch_owner(form.fox.as_deref());
+        let ask = plan(form.from, form.title.read(cx).text().as_ref(), &form.fallback, &owner, &form.branches, form.base.as_deref());
+        Some(match ask {
+            Ask::Ready(mut plan) => {
+                // Advanced's branch, once edited, is the branch.
+                let edited = form.branch.read(cx).text().trim().to_string();
+                if form.branch_edit && !edited.is_empty() {
+                    plan.branch = edited;
+                }
+                Ask::Ready(plan)
+            },
+            other => other,
+        })
     }
 
-    /// The New worktree composer: who works in it, the task, the branch it gets, the agent, and
-    /// what will run.
+    pub(in crate::shell) fn new_worktree_plan_from(&self, item: &github::Item, cx: &gpui::App) -> Plan {
+        let form = &self.tasks.new_task;
+        let mut plan = plan_from_item(item, &self.branch_owner(form.fox.as_deref()), &form.branches, form.base.as_deref());
+        let edited = form.branch.read(cx).text().trim().to_string();
+        if form.branch_edit && !edited.is_empty() {
+            plan.branch = edited;
+        }
+        plan
+    }
+
+    /// The branch a new worktree gets, as Advanced shows it.
+    pub(in crate::shell) fn new_worktree_branch(&self, cx: &gpui::App) -> String {
+        match self.new_worktree_ask(cx) {
+            Some(Ask::Ready(plan)) => plan.branch,
+            Some(Ask::GitHub(reference)) => format!("{}/… (from #{})", self.branch_owner(self.tasks.new_task.fox.as_deref()), reference.number),
+            _ => format!("{}/…", self.branch_owner(self.tasks.new_task.fox.as_deref())),
+        }
+    }
+
+    /// A tab under Create From: the field's placeholder follows it.
+    pub(in crate::shell) fn set_create_from(&mut self, from: CreateFrom, cx: &mut Context<Self>) {
+        self.tasks.new_task.from = from;
+        self.tasks.new_task.title.update(cx, |input, cx| input.set_placeholder(from.placeholder(), cx));
+        cx.notify();
+    }
+
+    /// Whether the GitHub tab works: gh signed in, and the globe uses it.
+    pub(in crate::shell) fn check_new_worktree_github(&mut self, cx: &mut Context<Self>) {
+        let globe = self.clone_globe();
+        let job = cx.background_executor().spawn(async move { globe.as_deref().map(github::check) });
+        cx.spawn(async move |this, cx| {
+            let access = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.tasks.new_task.gh_ready = matches!(access, Some(github::Access::Ready(_)));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The company's bots that can take work.
+    fn working_bots(&self) -> Vec<String> {
+        let Some(company) = self.company_view() else { return Vec::new() };
+        company.foxes.iter().filter(|fox| company.profile(fox).is_none_or(|p| p.blocked.is_none())).cloned().collect()
+    }
+
+    /// Create worktree.
     pub(in crate::shell) fn new_worktree_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.company_view() else { return div().into_any_element() };
         let form = &self.tasks.new_task;
         let Some(project) = company.projects.get(form.project) else { return div().into_any_element() };
         let code = project.repo.is_some();
-        let label = |text: &'static str| div().text_sm().text_color(theme.muted_foreground).child(text);
-        let section = |label: gpui::Div, body: AnyElement| div().flex().flex_col().gap(px(8.0)).child(label).child(body);
-        let chip = |id: SharedString, on: bool, lead: AnyElement, text: String| {
+        let label = |text: &'static str| div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(text);
+        let optional = |text: &'static str| {
             div()
-                .id(id)
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .pl(px(10.0))
-                .pr(px(12.0))
-                .h(px(38.0))
-                .rounded(px(9.0))
+                .gap(px(6.0))
+                .child(label(text))
+                .child(div().text_xs().text_color(theme.muted_foreground).child("Optional"))
+        };
+        // A dropdown's face: full width, quiet outline.
+        let field = |id: &'static str, open: bool, lead: AnyElement, text: String, tail: Option<AnyElement>| {
+            div()
+                .id(id)
+                .w_full()
+                .h(px(44.0))
+                .px(px(14.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .rounded(px(10.0))
                 .border_1()
+                .border_color(if open { brand::fox_orange().opacity(0.7) } else { theme.border })
+                .bg(theme.background)
                 .cursor_pointer()
                 .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .border_color(if on { brand::fox_orange() } else { theme.border })
-                .when(on, |this| this.bg(brand::fox_orange().opacity(0.08)))
-                .hover(|style| style.bg(brand::panel_raised()))
+                .hover(|style| style.border_color(theme.muted_foreground.opacity(0.5)))
                 .child(lead)
-                .child(text)
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .children(tail)
+                .child(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.muted_foreground))
         };
 
-        // Bot: the company's bots who can take work, then you.
-        let mut people: Vec<AnyElement> = Vec::new();
-        for fox in company.foxes.iter().filter(|fox| company.profile(fox).is_none_or(|p| p.blocked.is_none())) {
-            let profile = company.profile(fox);
+        // Bot: you, then the company's bots that can take work. The branch follows it.
+        let bot_face = match form.fox.as_deref() {
+            Some(fox) => fox_badge(&company.fox_name(fox), company.profile(fox).and_then(|p| p.portrait.as_ref()), 20.0),
+            None => self.user_avatar(20.0, theme),
+        };
+        let bot_name = form.fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "You".into());
+        let mut bots = DropdownMenu::new("nt-bot", form.bot_open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .full_width(true)
+            .trigger(probed("nt-bot", field("nt-bot-trigger", form.bot_open, bot_face, bot_name, None)))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.new_task.bot_open = *open;
+                cx.notify();
+            }))
+            .item(MenuItem::new("You").icon(self.user_avatar(18.0, theme)).checked(form.fox.is_none()).on_select(cx.listener(|this, _, _, cx| {
+                this.tasks.new_task.bot_open = false;
+                this.pick_new_worktree_assignee(None, cx);
+            })));
+        for fox in self.working_bots() {
+            let profile = company.profile(&fox);
             let id = fox.clone();
-            people.push(
-                chip(
-                    SharedString::from(format!("nt-who-{fox}")),
-                    form.fox.as_deref() == Some(fox.as_str()),
-                    fox_badge(&company.fox_name(fox), profile.and_then(|p| p.portrait.as_ref()), 20.0),
-                    company.fox_name(fox),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_new_worktree_assignee(Some(id.clone()), cx)))
-                .into_any_element(),
+            bots = bots.item(
+                MenuItem::new(company.fox_name(&fox))
+                    .icon(fox_badge(&company.fox_name(&fox), profile.and_then(|p| p.portrait.as_ref()), 18.0))
+                    .checked(form.fox.as_deref() == Some(fox.as_str()))
+                    .on_select(cx.listener(move |this, _, _, cx| {
+                        this.tasks.new_task.bot_open = false;
+                        this.pick_new_worktree_assignee(Some(id.clone()), cx);
+                    })),
             );
         }
-        people.push(
-            chip("nt-who-you".into(), form.fox.is_none(), self.user_avatar(20.0, theme), "You".into())
-                .on_click(cx.listener(|this, _, _, cx| this.pick_new_worktree_assignee(None, cx)))
-                .into_any_element(),
-        );
-        let bots = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.0))
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-who-", &bounds))
-            .children(people);
 
-        // The branch it gets: `{bot}/{task}`.
-        let branch = self.new_worktree_branch(cx);
-        let (owner, slug) = branch.split_once('/').map(|(a, b)| (format!("{a}/"), b.to_string())).unwrap_or_default();
-        let branch_box = div()
-            .h(px(40.0))
-            .px(px(12.0))
+        // Project, with Add project beside its label, and where it runs.
+        let mut projects = DropdownMenu::new("nt-project", form.project_open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .full_width(true)
+            .trigger(probed(
+                "nt-project",
+                field("nt-project-trigger", form.project_open, crate::shell::molecules::project_tile::project_tile(project, 18.0), project.name.clone(), None),
+            ))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.new_task.project_open = *open;
+                cx.notify();
+            }));
+        for (ix, other) in company.projects.iter().enumerate() {
+            projects = projects.item(
+                MenuItem::new(other.name.clone())
+                    .icon(crate::shell::molecules::project_tile::project_tile(other, 18.0))
+                    .checked(ix == form.project)
+                    .on_select(cx.listener(move |this, _, window, cx| {
+                        this.tasks.new_task.project_open = false;
+                        this.pick_new_worktree_project(ix, window, cx);
+                    })),
+            );
+        }
+        let add_project = self.add_project_menu_in(
+            "nt-add-project",
+            form.add_open,
+            |this, open| this.tasks.new_task.add_open = open,
+            true,
+            probed(
+                "nt-add-project",
+                div()
+                    .id("nt-add-project-trigger")
+                    .size(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(brand::panel_raised()))
+                    .child(icon(FOLDER_PLUS).size(px(14.0)).text_color(theme.muted_foreground)),
+            ),
+            cx,
+        );
+        let run_on = DropdownMenu::new("nt-run-on", form.run_open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .full_width(true)
+            .trigger(probed(
+                "nt-run-on",
+                field("nt-run-on-trigger", form.run_open, icon(MONITOR).size(px(15.0)).text_color(theme.muted_foreground).into_any_element(), "Local Mac".into(), None),
+            ))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.new_task.run_open = *open;
+                cx.notify();
+            }))
+            .item(MenuItem::new("Local Mac").icon_svg(MONITOR).checked(true).on_select(cx.listener(|this, _, _, cx| {
+                this.tasks.new_task.run_open = false;
+                cx.notify();
+            })));
+        let columns = div()
             .flex()
-            .items_center()
-            .gap(px(8.0))
-            .rounded(px(9.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.background)
+            .gap(px(12.0))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .child(gpui::StyledText::new(format!("{owner}{slug}")).with_highlights(
-                        [(0..owner.len(), gpui::HighlightStyle { color: Some(theme.muted_foreground), ..Default::default() })],
-                    )),
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .child(div().h(px(22.0)).flex().items_center().justify_between().child(label("Project")).child(add_project))
+                    .child(projects),
             )
-            .child(icon(GIT_BRANCH).size(px(14.0)).text_color(theme.muted_foreground));
-
-        // Agent: an agent found on this Mac, or a blank terminal (only for you).
-        let mut agents: Vec<AnyElement> = Vec::new();
-        for spec in self.installed_agents() {
-            let id = spec.id.clone();
-            agents.push(
-                chip(
-                    SharedString::from(format!("nt-agent-{}", spec.id)),
-                    form.agent.as_deref() == Some(spec.id.as_str()),
-                    agent_mark(&spec.id, &spec.name, 16.0).into_any_element(),
-                    spec.name.clone(),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tasks.new_task.agent = Some(id.clone());
-                    cx.notify();
-                }))
-                .into_any_element(),
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .child(div().h(px(22.0)).flex().items_center().child(label("Run on")))
+                    .child(run_on),
             );
-        }
-        if form.fox.is_none() {
-            agents.push(
-                chip(
-                    "nt-agent-none".into(),
-                    form.agent.is_none(),
-                    icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground).into_any_element(),
-                    "Blank terminal".into(),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.tasks.new_task.agent = None;
-                    cx.notify();
-                }))
-                .into_any_element(),
-            );
-        }
-        let agent = div()
-            .flex()
-            .flex_wrap()
-            .gap(px(8.0))
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-agent-", &bounds))
-            .children(agents);
 
-        // What Create and start runs: the worktree, then the agent as the bot.
-        let folder = format!("work/…-{}", name_slug(form.title.read(cx).text().as_ref()));
-        let agent_name = form
-            .agent
-            .as_deref()
-            .map(|id| self.installed_agents().into_iter().find(|spec| spec.id == id).map(|spec| spec.name.clone()).unwrap_or_else(|| id.to_string()));
-        let then = match (agent_name, &form.fox) {
-            (Some(agent), Some(fox)) => Some(format!("{agent} as {}", company.fox_name(fox))),
-            (Some(agent), None) => Some(agent),
-            (None, _) => None,
-        };
-        let mono = self.mono.clone();
-        let will_run = div()
+        // Create From: the base branch, the tabs, and the field.
+        let base_label = form.base.clone().unwrap_or_else(|| "HEAD".into());
+        let mut bases = DropdownMenu::new("nt-base", form.base_open)
+            .side(Side::Bottom)
+            .align(Align::End)
+            .width(px(240.0))
+            .trigger(probed(
+                "nt-base",
+                div()
+                    .id("nt-base-trigger")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(9.0))
+                    .h(px(26.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .font_family(self.mono.clone())
+                    .text_size(px(12.0))
+                    .hover(|style| style.bg(brand::panel_raised()))
+                    .child(icon(GIT_BRANCH).size(px(12.0)).text_color(theme.muted_foreground))
+                    .child(base_label)
+                    .child(icon(CHEVRONS_UP_DOWN).size(px(12.0)).text_color(theme.muted_foreground)),
+            ))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.new_task.base_open = *open;
+                cx.notify();
+            }));
+        for branch in form.branches.iter().take(16) {
+            let pick = branch.clone();
+            bases = bases.item(MenuItem::new(branch.clone()).checked(form.base.as_deref() == Some(branch.as_str())).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    this.tasks.new_task.base_open = false;
+                    this.tasks.new_task.base = Some(pick.clone());
+                    cx.notify();
+                },
+            )));
+        }
+        let tabs = div().flex().gap(px(6.0)).border_b_1().border_color(theme.border).children(CreateFrom::ALL.into_iter().map(|from| {
+            let on = form.from == from;
+            let disabled = from == CreateFrom::GitHub && !form.gh_ready;
+            let tint = if on { brand::apricot() } else { theme.muted_foreground };
+            let glyph: AnyElement = match from {
+                CreateFrom::Name => icon(SPARKLES).size(px(15.0)).text_color(tint).into_any_element(),
+                CreateFrom::GitHub => icon(GITHUB).size(px(15.0)).text_color(tint).into_any_element(),
+                CreateFrom::Branch => icon(GIT_BRANCH).size(px(15.0)).text_color(tint).into_any_element(),
+                CreateFrom::Custom => div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child("Aa").into_any_element(),
+            };
+            let tab = div()
+                .id(SharedString::from(format!("nt-from-{}", from.id())))
+                .w(px(44.0))
+                .h(px(34.0))
+                .mb(px(-1.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_b_2()
+                .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                .text_color(if on { brand::apricot() } else { theme.muted_foreground })
+                .when(disabled, |this| this.opacity(0.4))
+                .when(!disabled, |this| {
+                    this.cursor_pointer().hover(|style| style.text_color(theme.foreground)).on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_create_from(from, cx);
+                        let handle = this.tasks.new_task.title.read(cx).focus_handle(cx);
+                        window.focus(&handle, cx);
+                    }))
+                })
+                .child(glyph);
+            let tip = if disabled { "Connect GitHub (Add project › Clone from GitHub) to start from a pull request or issue" } else { from.tip() };
+            probed(format!("nt-from-{}", from.id()), Tooltip::new(SharedString::from(format!("nt-from-tip-{}", from.id())), tip).trigger(tab))
+        }));
+        let search = div()
+            .h(px(44.0))
             .px(px(14.0))
-            .py(px(12.0))
-            .rounded(px(9.0))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .rounded(px(10.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.background)
-            .font_family(mono)
-            .text_size(px(12.5))
+            .child(icon(SEARCH).size(px(14.0)).text_color(theme.muted_foreground))
+            .child(crate::shell::templates::companies::probed_wide("nt-name-field", div().flex_1().min_w_0().child(form.title.clone())));
+        let create_from = div()
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(14.0))
-                    .child(div().flex_none().w(px(64.0)).whitespace_nowrap().text_color(theme.muted_foreground).child("will run"))
-                    .child(div().min_w_0().child(if code {
-                        format!("git worktree add {folder} -b {branch}")
-                    } else {
-                        format!("mkdir {folder}")
-                    })),
-            )
-            .children(then.map(|then| {
-                div()
-                    .flex()
-                    .gap(px(14.0))
-                    .child(div().flex_none().w(px(64.0)).whitespace_nowrap().text_color(theme.muted_foreground).child("then"))
-                    .child(div().min_w_0().child(then))
+            .gap(px(10.0))
+            .child(div().flex().items_center().justify_between().child(optional("Create From")).when(code, |this| this.child(bases)))
+            .child(tabs)
+            .child(search);
+
+        // Agent: Claude Code first by default; a blank terminal only for you.
+        let installed = self.installed_agents();
+        let picked = form.agent.as_deref().and_then(|id| installed.iter().find(|spec| spec.id == id));
+        let (agent_lead, agent_name): (AnyElement, String) = match picked {
+            Some(spec) => (agent_mark(&spec.id, &spec.name, 16.0).into_any_element(), spec.name.clone()),
+            None => (icon(SQUARE_TERMINAL).size(px(15.0)).text_color(theme.muted_foreground).into_any_element(), "Blank terminal".into()),
+        };
+        let mut agents = DropdownMenu::new("nt-agent", form.agent_open)
+            .side(Side::Top)
+            .align(Align::Start)
+            .full_width(true)
+            .trigger(probed(
+                "nt-agent",
+                field(
+                    "nt-agent-trigger",
+                    form.agent_open,
+                    agent_lead,
+                    agent_name,
+                    Some(icon(TERMINAL).size(px(13.0)).text_color(theme.muted_foreground).into_any_element()),
+                ),
+            ))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.tasks.new_task.agent_open = *open;
+                cx.notify();
             }));
+        for spec in &installed {
+            let id = spec.id.clone();
+            agents = agents.item(
+                MenuItem::new(spec.name.clone())
+                    .icon(agent_mark(&spec.id, &spec.name, 16.0))
+                    .checked(form.agent.as_deref() == Some(spec.id.as_str()))
+                    .on_select(cx.listener(move |this, _, _, cx| {
+                        this.tasks.new_task.agent_open = false;
+                        this.tasks.new_task.agent = Some(id.clone());
+                        cx.notify();
+                    })),
+            );
+        }
+        if form.fox.is_none() {
+            agents = agents.separator().item(MenuItem::new("Blank terminal").icon_svg(SQUARE_TERMINAL).checked(form.agent.is_none()).on_select(
+                cx.listener(|this, _, _, cx| {
+                    this.tasks.new_task.agent_open = false;
+                    this.tasks.new_task.agent = None;
+                    cx.notify();
+                }),
+            ));
+        }
+
+        // Advanced: the branch it gets (editable) and what will run.
+        let branch = self.new_worktree_branch(cx);
+        let advanced = form.advanced.then(|| {
+            let branch_row: AnyElement = if form.branch_edit {
+                crate::shell::templates::companies::probed_wide("nt-branch", div().w_full().child(form.branch.clone()))
+            } else {
+                let (owner, slug) = branch.split_once('/').map(|(a, b)| (format!("{a}/"), b.to_string())).unwrap_or((String::new(), branch.clone()));
+                let shown = branch.clone();
+                crate::shell::templates::companies::probed_wide(
+                    "nt-branch",
+                    div()
+                        .id("nt-branch-box")
+                        .h(px(44.0))
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .rounded(px(9.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .cursor_text()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let form = &mut this.tasks.new_task;
+                            form.branch_edit = true;
+                            form.branch.update(cx, |input, cx| {
+                                input.set_text(shown.clone(), window, cx);
+                                input.select_all(window, cx);
+                            });
+                            let handle = form.branch.read(cx).focus_handle(cx);
+                            window.focus(&handle, cx);
+                            cx.notify();
+                        }))
+                        .child(icon(GIT_BRANCH).size(px(13.0)).text_color(theme.muted_foreground))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(self.mono.clone())
+                                .text_size(px(12.5))
+                                .child(gpui::StyledText::new(format!("{owner}{slug}")).with_highlights([(
+                                    0..owner.len(),
+                                    gpui::HighlightStyle { color: Some(theme.muted_foreground), ..Default::default() },
+                                )])),
+                        )
+                        .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("Edit")),
+                )
+            };
+            let folder = format!("work/…-{}", branch.rsplit('/').next().unwrap_or_default());
+            let then = match (picked.map(|spec| spec.name.clone()), &form.fox) {
+                (Some(agent), Some(fox)) => Some(format!("{agent} as {}", company.fox_name(fox))),
+                (Some(agent), None) => Some(agent),
+                (None, _) => None,
+            };
+            let lookup = match self.new_worktree_ask(cx) {
+                Some(Ask::GitHub(reference)) => Some(format!("gh {} view {}", if reference.pull == Some(false) { "issue" } else { "pr" }, reference.number)),
+                _ => None,
+            };
+            let base = form.base.clone().unwrap_or_else(|| "HEAD".into());
+            let line = |head: &'static str, text: String| {
+                div()
+                    .flex()
+                    .gap(px(14.0))
+                    .child(div().flex_none().w(px(64.0)).whitespace_nowrap().text_color(theme.muted_foreground).child(head))
+                    .child(div().min_w_0().child(text))
+            };
+            let will_run = div()
+                .px(px(14.0))
+                .py(px(12.0))
+                .rounded(px(9.0))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.background)
+                .font_family(self.mono.clone())
+                .text_size(px(12.5))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(lookup.map(|lookup| line("first", lookup)))
+                .child(line(
+                    "will run",
+                    if code { format!("git worktree add {folder} -b {branch} {base}") } else { format!("mkdir {folder}") },
+                ))
+                .children(then.map(|then| line("then", then)));
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .when(code, |this| this.child(div().flex().flex_col().gap(px(7.0)).child(label("Branch")).child(branch_row)))
+                .child(will_run)
+        });
+        let advanced_toggle = probed(
+            "nt-advanced",
+            div()
+                .id("nt-advanced")
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .cursor_pointer()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .hover(|style| style.text_color(theme.foreground))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.tasks.new_task.advanced = !this.tasks.new_task.advanced;
+                    cx.notify();
+                }))
+                .child("Advanced")
+                .child(icon(if form.advanced { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(13.0)).text_color(theme.muted_foreground)),
+        );
 
         let body = div()
             .flex()
             .flex_col()
-            .gap(px(18.0))
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-section-", &bounds))
-            .child(section(label("Bot"), bots.into_any_element()))
-            .child(section(label("Task"), crate::shell::pages::onboarding::probed("nt-name-field", form.title.clone().into_any_element())))
-            .when(code, |this| this.child(section(label("Branch"), crate::shell::templates::companies::probed_wide("nt-branch", branch_box))))
-            .child(section(label("Agent"), agent.into_any_element()))
-            .child(will_run)
+            .gap(px(20.0))
+            .child(div().flex().flex_col().gap(px(7.0)).child(label("Bot")).child(bots))
+            .child(columns)
+            .child(create_from)
+            .child(div().flex().flex_col().gap(px(7.0)).child(optional("Agent")).child(agents))
+            .child(advanced_toggle)
+            .children(advanced)
             .when_some(form.error.clone(), |this, error| this.child(crate::shell::organisms::tasks::error_box(error, theme)));
 
+        let busy = form.busy;
         let footer = div()
             .w_full()
             .flex()
             .items_center()
-            .justify_end()
-            .gap_2()
+            .justify_between()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-footer-", &bounds))
-            .child(Button::new("nt-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(|this, _, _, cx| {
-                this.tasks.new_task.open = false;
-                cx.notify();
-            })))
             .child({
-                let busy = form.busy;
                 let this = cx.entity().downgrade();
-                let label = if busy { "Creating…".to_string() } else if form.agent.is_some() { "Create and start".into() } else { "Create".into() };
-                crate::shell::pages::onboarding::pill_button("nt-create", label, false, move |_, window, cx| {
-                    if !busy {
-                        let _ = this.update(cx, |this, cx| this.create_task(window, cx));
-                    }
+                Switch::new("nt-more", form.more).label("Create more").on_toggle(move |on, _, cx| {
+                    let on = *on;
+                    let _ = this.update(cx, |this, cx| {
+                        this.tasks.new_task.more = on;
+                        cx.notify();
+                    });
                 })
-                .when(busy, |this| this.opacity(0.6).cursor_default())
-            });
-        Dialog::new("new-task", form.open)
-            .width(px(560.0))
-            .initial_focus(form.title.read(cx).focus_handle(cx))
-            .title(format!("New worktree in {}", project.name))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.tasks.new_task.open = false;
-                    cx.notify();
-                }
-            }))
+            })
+            .child(
+                div()
+                    .id("nt-create")
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .pl(px(16.0))
+                    .pr(px(8.0))
+                    .h(px(40.0))
+                    .rounded(px(10.0))
+                    .bg(brand::fox_orange())
+                    .text_color(brand::ink())
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(busy, |this| this.opacity(0.6))
+                    .when(!busy, |this| {
+                        this.cursor_pointer().hover(|style| style.opacity(0.92)).on_click(cx.listener(|this, _, window, cx| this.create_task(window, cx)))
+                    })
+                    .child(if busy { "Creating…" } else { "Create" })
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(1.0))
+                            .rounded(px(5.0))
+                            .bg(brand::ink().opacity(0.14))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("⌘↵"),
+                    ),
+            );
+        let close = cx.listener(|this, _: &(), _, cx| {
+            this.tasks.new_task.open = false;
+            cx.notify();
+        });
+        let panel = div()
+            .relative()
+            .w(px(540.0))
+            .p(px(28.0))
+            .flex()
+            .flex_col()
+            .rounded(px(16.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.card)
+            .text_color(theme.foreground)
+            .text_sm()
+            .shadow(vec![gpui::BoxShadow {
+                color: gpui::black().opacity(0.45),
+                offset: gpui::point(px(0.0), px(24.0)),
+                blur_radius: px(60.0),
+                spread_radius: px(-12.0),
+                inset: false,
+            }])
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).mb(px(24.0)).child("Create worktree"))
             .child(
                 div()
                     .id("nt-body")
@@ -276,14 +763,26 @@ impl Shell {
                     }))
                     .child(body),
             )
-            .footer(footer)
+            .child(div().mt(px(28.0)).child(footer))
+            .child(close_button_at("nt-close", px(20.0), move |window, cx| close(&(), window, cx), cx));
+        Modal::new("new-task", form.open)
+            .scrim_color(gpui::black().opacity(0.55))
+            .transition(ModalTransition::DIALOG_NEW_YORK)
+            .initial_focus(form.title.read(cx).focus_handle(cx))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.tasks.new_task.open = false;
+                    cx.notify();
+                }
+            }))
+            .panel(panel)
             .into_any_element()
     }
 
-    /// Opens the composer for `fox` from outside it ("New task for {name}" in a worker's menu):
-    /// the worker starts its own agent, and the dialog asks only for the project and the task.
-    /// None is a task for you, with the whole composer.
+    /// Opens the dialog for `fox` from outside it (a bot's "+" or "New task for {name}"): that
+    /// bot, with its own agent. None is a worktree for you.
     pub(in crate::shell) fn assign_new_worktree(&mut self, fox: Option<String>, cx: &mut Context<Self>) {
+        let fox = default_bot(fox.as_deref(), &self.working_bots());
         let installed = self.installed_agents();
         let own = fox
             .as_deref()
@@ -298,7 +797,7 @@ impl Shell {
         }
     }
 
-    /// Assign to: the agent stays unless it was a blank terminal, which only you can have.
+    /// Bot: the agent stays unless it was a blank terminal, which only you can have.
     fn pick_new_worktree_assignee(&mut self, fox: Option<String>, cx: &mut Context<Self>) {
         let placeholder = if fox.is_some() {
             "What needs doing, and how to tell it's done."
@@ -313,6 +812,7 @@ impl Shell {
             .or_else(|| self.installed_agents().first().map(|spec| spec.id.clone()));
         let form = &mut self.tasks.new_task;
         form.fox = fox;
+        form.branch_edit = false;
         if form.fox.is_some() && form.agent.is_none() {
             form.agent = fallback;
         }
@@ -343,11 +843,58 @@ impl Shell {
 mod tests {
     use super::*;
 
+    fn branches() -> Vec<String> {
+        ["main", "fern/booking-form", "origin/main", "origin/bram/slots"].map(String::from).to_vec()
+    }
+
     #[test]
     fn names_are_two_words_and_slug_into_a_branch() {
         let name = random_name(42);
         assert_eq!(name.split('-').count(), 2, "{name}");
         assert_eq!(name_slug("Fix the Booking calendar"), "fix-the-booking-calendar");
         assert_eq!(name_slug(""), "worktree");
+    }
+
+    #[test]
+    fn a_name_makes_a_bot_branch_from_the_picked_base() {
+        let ask = plan(CreateFrom::Name, "Fix the calendar", "quiet-otter", "fern", &branches(), Some("main"));
+        let Ask::Ready(plan) = ask else { panic!("{ask:?}") };
+        assert_eq!((plan.title.as_str(), plan.branch.as_str(), plan.base.as_deref()), ("Fix the calendar", "fern/fix-the-calendar", Some("main")));
+        let Ask::Ready(empty) = super::plan(CreateFrom::Name, "  ", "quiet-otter", "me", &branches(), Some("main")) else { panic!() };
+        assert_eq!((empty.title.as_str(), empty.branch.as_str()), ("quiet-otter", "me/quiet-otter"), "an empty field takes the fallback name");
+        let Ask::Ready(taken) = super::plan(CreateFrom::Name, "booking form", "x", "fern", &branches(), Some("main")) else { panic!() };
+        assert_eq!(taken.branch, "fern/booking-form-2", "a branch that exists gets a number");
+    }
+
+    #[test]
+    fn the_name_tab_recognises_pull_requests_and_branches() {
+        assert_eq!(plan(CreateFrom::Name, "#12", "x", "fern", &branches(), None), Ask::GitHub(github::Ref { number: 12, pull: None }));
+        let Ask::Ready(on_branch) = plan(CreateFrom::Name, "origin/bram/slots", "x", "fern", &branches(), Some("main")) else { panic!() };
+        assert_eq!((on_branch.branch.as_str(), on_branch.base.as_deref()), ("fern/slots", Some("origin/bram/slots")));
+    }
+
+    #[test]
+    fn the_other_tabs_ask_for_what_they_name() {
+        assert!(matches!(plan(CreateFrom::GitHub, "fix login", "x", "me", &branches(), None), Ask::Wrong(_)));
+        assert!(matches!(plan(CreateFrom::Branch, "nope", "x", "me", &branches(), None), Ask::Wrong(_)));
+        let Ask::Ready(exact) = plan(CreateFrom::Custom, "release/2.1", "x", "me", &branches(), Some("main")) else { panic!() };
+        assert_eq!((exact.branch.as_str(), exact.base.as_deref()), ("release/2.1", Some("main")), "Aa takes the name exactly");
+        let item = github::Item { pull: true, number: 7, title: "Paginate slots".into(), url: "https://github.com/o/r/pull/7".into(), head: Some("bram/slots".into()) };
+        let from_pr = plan_from_item(&item, "fern", &branches(), Some("main"));
+        assert_eq!((from_pr.branch.as_str(), from_pr.base.as_deref(), from_pr.body.as_str()), ("fern/paginate-slots", Some("origin/bram/slots"), "https://github.com/o/r/pull/7"));
+    }
+
+    #[test]
+    fn the_bot_defaults_to_the_one_whose_plus_opened_it() {
+        let can = ["fern".to_string(), "bram".to_string()];
+        assert_eq!(default_bot(Some("fern"), &can).as_deref(), Some("fern"));
+        assert_eq!(default_bot(None, &can), None, "from a project's +: you");
+        assert_eq!(default_bot(Some("scout"), &can), None, "a bot that can't take work: you");
+    }
+
+    #[test]
+    fn create_more_stays_open_with_an_empty_name() {
+        assert_eq!(after_created(true), AfterCreate { open: true, clear_name: true, select: false });
+        assert_eq!(after_created(false), AfterCreate { open: false, clear_name: false, select: true });
     }
 }

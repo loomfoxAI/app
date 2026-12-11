@@ -485,10 +485,20 @@ Integration tests run `/bin/sh` and check:
     agent's line, bot face and "project · branch". A card that needs you shows only its state and
     title: a click opens its terminal, where the agent's question is answered (nothing is typed
     from a card). Failed cards have Open terminal, finished ones Review. Mark all read / Clear done close the list.
-- **New worktree** (a project's + or "+ New worktree"): "New worktree in {project}", Bot (the
-  company's bots that can take work, then You), Task, Branch (`{bot}/{task}`, read only), Agent
-  (agents found on this Mac; Blank terminal for You), and what Create runs ("will run git
-  worktree add … -b {branch}", "then {agent} as {bot}"). ⌘↵ creates from any field.
+- **Create worktree** (a project's + or "+ New worktree"), one 540px dialog over a dimmed window, × and Esc close it:
+  - Bot: You, then the company's bots that can take work. It starts on the bot whose + opened
+    it, else You; the branch follows it (`{bot}/{task}`).
+  - Project (its folder+ opens the Add project menu) and Run on (Local Mac, the only place).
+  - Create From (optional), with the base branch pill on its right, and four tabs: sparkle (a new
+    branch from a name; `#1234`, a PR/issue URL or an existing branch typed here are recognised),
+    GitHub (a pull request or issue read with `gh pr|issue view`; a pull request starts from its
+    branch; disabled with a tooltip until gh is connected), branch (on top of an existing branch)
+    and Aa (the branch named exactly as typed). An empty name takes a random two-word one.
+  - Agent (optional): agents found on this Mac, Claude Code first; Blank terminal for You.
+  - Advanced (collapsed): the branch, editable, and what Create runs ("will run git worktree add
+    … -b {branch} {base}", "then {agent} as {bot}").
+  - Create more keeps the dialog open with an empty name after Create; Create ⌘↵ creates from
+    any field.
 
   Rows are read again:
   - off the UI thread every 5 seconds,
