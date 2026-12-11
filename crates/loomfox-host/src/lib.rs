@@ -582,5 +582,48 @@ mod tests {
             app.spawn(&spec, GridSize::default(), meta).unwrap();
             wait_for("the plugin to go with its session", || !plugin.exists());
         }
+
+        #[test]
+        fn a_program_that_isnt_reading_stalls_only_itself() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            // Raw mode, as an agent runs, and busy: its terminal takes about 1 KB, then waits.
+            let (spec, meta) = sh("stty raw -echo; sleep 5", json!({}));
+            let (_stuck, stuck) = app.spawn(&spec, GridSize::default(), meta).unwrap();
+            let (spec, meta) = sh("stty -echo; cat", json!({}));
+            let (terminal, other) = app.spawn(&spec, GridSize::default(), meta).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            app.type_into(stuck.id, &vec![b'x'; 64 << 10]).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            let sent = Instant::now();
+            // A second paste and a list: neither waits on the stuck program.
+            let lines: Vec<u8> = b"pasted line of code\r".iter().copied().cycle().take(20 * 3000).collect();
+            app.type_into(other.id, &lines).unwrap();
+            app.type_into(other.id, b"still here\r").unwrap();
+            assert!(sent.elapsed() < Duration::from_millis(500), "sending waited on the stuck program");
+            assert!(app.list().is_ok());
+            wait_for("the other tab's echo", || screen(&terminal).contains("still here"));
+            assert!(sent.elapsed() < Duration::from_secs(3), "the other tab waited {:?}", sent.elapsed());
+        }
+
+        #[test]
+        fn a_trust_prompt_drawn_in_pieces_after_much_output_is_seen_soon() {
+            let (tmp, dir) = host();
+            let app = connect(&dir);
+            let record = tmp.path().join("s.jsonl");
+            std::fs::write(&record, "").unwrap();
+            // 3 MB first (more than the saved 2 MB), then the prompt over three reads.
+            let script = "yes 'compiling foo \x1b[32mok\x1b[0m' | head -c 3000000; \
+                printf '\x1b[2J Quick safety check\r\n \x1b[36m❯\x1b[0m 1. Yes,'; sleep 0.3; \
+                printf '\x1b[1C I\x1b[1Ctrust'; sleep 0.3; printf ' this\x1b[3;5Hfolder\r\n'; sleep 5";
+            let (spec, meta) = sh(script, json!({ "session": record.to_string_lossy() }));
+            let started = Instant::now();
+            app.spawn(&spec, GridSize::default(), meta).unwrap();
+            wait_for("Needs you for the trust prompt", || {
+                std::fs::read_to_string(&record).unwrap_or_default().contains(server::TRUST_DETAIL)
+            });
+            // Scanning the whole saved output after every read took over 8 s here.
+            assert!(started.elapsed() < Duration::from_secs(4), "seen after {:?}", started.elapsed());
+        }
     }
 }
