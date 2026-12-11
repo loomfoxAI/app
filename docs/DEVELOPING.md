@@ -349,7 +349,10 @@ Unit tests build a tempdir fixture of a small `~/loomfox`.
 PTY. It uses `alacritty_terminal` (Apache-2.0) for the PTY, the parser and the screen. None of
 its code comes from Zed's GPL `terminal` or `terminal_view` crates. The handle offers:
 
-- `write`, and `paste`, which uses bracketed paste when the program asks for it.
+- `write`, and `paste`, which uses bracketed paste when the program asks for it. Pasted text
+  goes through `sanitize_paste` first (control characters, ESC and 8-bit CSI among them, are
+  dropped but tabs and line breaks), so it can't end the paste early; an answer typed in from
+  the task page uses the same rule.
 - `resize(GridSize)` and `scroll(lines)` through the scrollback (10,000 lines).
 - `snapshot()`: the visible cells (char, fg, bg, bold, italic, underline, strikeout,
   wide-character halves), the cursor's position and shape, and app-cursor mode.

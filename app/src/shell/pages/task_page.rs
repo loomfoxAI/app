@@ -2738,10 +2738,12 @@ impl Shell {
     }
 }
 
-/// `text` safe inside a bracketed paste: every control character (C0, DEL and C1, ESC among
-/// them) is dropped but plain newlines, so nothing in it can end the paste and be typed as keys.
+/// `text` safe inside a bracketed paste: the terminal's own paste rule
+/// ([`loomfox_term::sanitize_paste`]: every control character, ESC, DEL and C1 among them, is
+/// dropped but tabs and line breaks), with line breaks as `\n`, so nothing in it can end the
+/// paste and be typed as keys.
 fn pasteable(text: &str) -> String {
-    text.chars().filter(|ch| *ch == '\n' || !ch.is_control()).collect()
+    loomfox_term::sanitize_paste(text).replace('\r', "\n")
 }
 
 /// Types `text` into the session that asked, as the answer, through the session host. Says
