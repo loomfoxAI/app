@@ -142,7 +142,7 @@ impl Shell {
                     .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                     .children(self.brief_editor(theme, cx))
                     // The setup line is first-run only: a company with tasks is past it.
-                    .when(!company.rows.iter().any(|row| row.task.is_some()), |this| this.children(self.setup_line(company, theme, cx)))
+                    .when(!company.task_rows().any(|row| row.task.is_some()), |this| this.children(self.setup_line(company, theme, cx)))
                     .children(self.cleanup_offer(true, theme, cx))
                     .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                     .children(banners)

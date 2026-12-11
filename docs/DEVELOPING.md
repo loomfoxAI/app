@@ -1243,10 +1243,6 @@ address and title).
     project (it opens that project's page): there is no company-wide task list to send it to.
     When a hard budget stop pauses a bot, Recent activity gets "{bot} paused at its $N budget"
     (`budget_paused` in `activity.jsonl`, written once when the pause is written).
-  - Tasks of a folder project (`kind = "folder"`) are not company rows (`data::load` lists
-    tasks only for projects with a repo, since Code treats a task row as a branch), so a
-    company with only folder projects shows no tasks in Companies mode, and Home's Give
-    someone a task falls back to a folder project when there is no code one. Known gap.
   - The sidebar's subtitle counts hired bots only (a hire waiting for approval is not one yet).
   - The sidebar's rows carry the board's icons (Needs you, Home, Bots, Org chart, Workflows,
     Skills, Connectors, Spend, Storefront); Find a company says "open" on the company you're in
