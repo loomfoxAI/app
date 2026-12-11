@@ -29,6 +29,8 @@ pub(in crate::shell) struct DirectUi {
     pub draft: Option<Workflow>,
     /// The steps the last reply changed.
     pub changed: Vec<usize>,
+    /// The last reply changed the budget per run.
+    pub budget_changed: bool,
     /// "Reed is drafting…" while a reply is on its way.
     pub busy: Option<String>,
     /// Why the last reply couldn't be read; Try again asks again.
@@ -82,6 +84,7 @@ impl DirectUi {
             turns: Vec::new(),
             draft: None,
             changed: Vec::new(),
+            budget_changed: false,
             busy: None,
             error: None,
             run: 0,
@@ -129,6 +132,7 @@ impl Shell {
             self.direct.busy = None;
             self.direct.error = None;
             self.direct.changed.clear();
+            self.direct.budget_changed = false;
             self.direct.created = None;
             self.direct.dry = false;
         }
@@ -255,6 +259,7 @@ impl Shell {
                             && before.as_ref() != Some(after)
                         {
                             this.direct.changed = workflow_chat::changed_steps(before.as_ref(), after);
+                            this.direct.budget_changed = before.as_ref().map(|before| before.budget_per_run) != Some(after.budget_per_run);
                             this.direct.dry = false;
                         }
                     },
@@ -366,11 +371,12 @@ impl Shell {
     pub(in crate::shell) fn dm_state(&self) -> String {
         let dm = &self.direct;
         format!(
-            "{}|turns:{}|draft:{}|changed:{}|busy:{}|err:{}|created:{}|side:{}",
+            "{}|turns:{}|draft:{}|changed:{}{}|busy:{}|err:{}|created:{}|side:{}",
             dm.fox,
             dm.turns.len(),
             dm.draft.as_ref().map(|draft| draft.steps.len().to_string()).unwrap_or_else(|| "none".into()),
             dm.changed.iter().map(usize::to_string).collect::<Vec<_>>().join("+"),
+            if dm.budget_changed { "+budget" } else { "" },
             dm.busy.is_some(),
             dm.error.is_some(),
             match &dm.created {
@@ -682,6 +688,7 @@ impl Shell {
                     "{} a run · pauses and asks you if it goes over",
                     crate::shell::templates::companies::dollars(draft.budget_per_run)
                 )))
+                .when(dm.budget_changed, |this| this.child(changed_pill("dm-budget-changed".into())))
         });
         let created = dm.created.clone().map(|created| match created {
             Ok(id) => probed(
@@ -789,6 +796,7 @@ impl Shell {
             Ok(draft) => {
                 self.direct.draft = Some(draft);
                 self.direct.changed.clear();
+                self.direct.budget_changed = false;
                 self.direct.dry = false;
                 self.direct.editing = None;
                 self.direct.step_error = None;
