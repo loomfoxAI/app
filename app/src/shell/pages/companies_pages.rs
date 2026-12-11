@@ -8,8 +8,8 @@ use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::GOD;
 
 use crate::shell::templates::companies::{
-    InboxFilter, Page, card, dollars, error_line, heading, limit_usd, list_row, manager_name, mark_label, month_name,
-    over_budget, page_scroll, probed_wide, quiet, run_line, spend_line, status_label, token_count, worker_state,
+    InboxFilter, Page, card, dollars, error_line, limit_usd, list_row, manager_name, month_name,
+    page_scroll, probed_wide, quiet, spend_line, status_label, token_count, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
