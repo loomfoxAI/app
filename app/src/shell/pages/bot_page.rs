@@ -491,9 +491,12 @@ impl Shell {
         saved
     }
 
-    /// Past its hard stop, whatever its pause reason says.
+    /// Past its hard stop, or still paused by one (from last month, say).
     fn bot_over_budget(&self) -> bool {
-        self.current_company().is_some_and(|company| usage::over_budget(&company.path, &self.co.bot.fox))
+        let id = &self.co.bot.fox;
+        self.current_company().is_some_and(|company| {
+            usage::over_budget(&company.path, id) || company.profile(id).and_then(|fox| fox.paused_reason.as_deref()) == Some("budget")
+        })
     }
 
     pub(in crate::shell) fn worker_page(
