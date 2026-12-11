@@ -607,6 +607,36 @@ mod tests {
         }
 
         #[test]
+        fn typing_stays_quick_while_eight_agents_flood_output() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            let (spec, meta) = sh("stty -echo; cat", json!({}));
+            let (shell, _) = app.spawn(&spec, GridSize::default(), meta).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            // Eight agents dumping a build log as fast as they can, each in its own lane.
+            let flood = "yes 'compiling loomfox \x1b[32mok\x1b[0m \x1b[1mcrate\x1b[22m done' | head -c 8000000; sleep 3";
+            let floods: Vec<_> = (0..8)
+                .map(|_| {
+                    let (spec, meta) = sh(flood, json!({}));
+                    app.spawn(&spec, GridSize::default(), meta).unwrap().0
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(200));
+            let mut slowest = Duration::ZERO;
+            for probe in 0..10 {
+                let token = format!("probe{probe}z");
+                let typed = Instant::now();
+                shell.write(format!("{token}\r").into_bytes());
+                wait_for("the echo", || screen(&shell).contains(&token));
+                slowest = slowest.max(typed.elapsed());
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            // One thread parsing every tab in turn took about a second here.
+            assert!(slowest < Duration::from_millis(250), "typing waited {slowest:?} behind the flood");
+            drop(floods);
+        }
+
+        #[test]
         fn a_trust_prompt_drawn_in_pieces_after_much_output_is_seen_soon() {
             let (tmp, dir) = host();
             let app = connect(&dir);

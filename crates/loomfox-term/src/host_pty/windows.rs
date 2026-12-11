@@ -80,7 +80,7 @@ impl Pty {
         self.pid
     }
 
-    pub fn output(&self) -> io::Result<Box<dyn Read + Send>> {
+    pub fn output(&self) -> io::Result<Box<dyn super::PtyOutput>> {
         let guard = lock(&self.master);
         let master = guard.as_ref().ok_or_else(|| other("the console is closed"))?;
         let inner = master.try_clone_reader().map_err(other)?;
@@ -202,6 +202,8 @@ impl Output {
         Ok(data)
     }
 }
+
+impl super::PtyOutput for Output {}
 
 impl Read for Output {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
