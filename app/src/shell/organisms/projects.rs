@@ -654,8 +654,8 @@ impl Shell {
             .mt_2()
             .px_2()
             .pt_1()
-            .font_family(self.mono.clone())
             .text_size(px(11.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(theme.muted_foreground);
         let row = if editing {
             row.child(chevron)
@@ -696,7 +696,7 @@ impl Shell {
                     }
                 }))
                 .child(chevron)
-                .child(name.to_uppercase())
+                .child(name.to_string())
                 .into_any_element()
         };
         div()

@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use loomfox_agents::SessionStatus;
 
 use gpui::{Animation, AnimationExt, AnyElement, App, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use loomfox_core::activity;
 use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::{self, GOD};
 
@@ -22,7 +23,7 @@ use crate::ui::motion;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::{CODE_MODE, SIDEBAR, Shell};
 use crate::tokens::brand;
-use crate::tokens::icons::{FOLDER, icon};
+use crate::tokens::icons::{BOT, CIRCLE_DOLLAR_SIGN, FOLDER, HOUSE, INBOX, NETWORK, PLUG, ROUTE, STORE, ZAP, icon};
 use crate::data::{CompanyView, FoxView, HomeView, RunView};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -399,6 +400,8 @@ pub(in crate::shell) struct BudgetStop {
     pub company: PathBuf,
     pub id: String,
     pub name: String,
+    /// The monthly limit it hit, for the activity line ("paused at its $60 budget").
+    pub limit: Option<f64>,
     pub write: bool,
 }
 
@@ -418,7 +421,7 @@ pub(in crate::shell) fn budget_stops(
                 let write = reason != Some("budget")
                     && reason != Some("manual")
                     && !tried.contains(&(month.to_string(), company.path.clone(), fox.id.clone()));
-                BudgetStop { company: company.path.clone(), id: fox.id.clone(), name: fox.name.clone(), write }
+                BudgetStop { company: company.path.clone(), id: fox.id.clone(), name: fox.name.clone(), limit: limit_usd(fox), write }
             })
         })
         .collect()
@@ -440,6 +443,12 @@ pub(in crate::shell) fn write_budget_stops(
             Ok(()) => {
                 wrote = true;
                 failed.remove(&key);
+                let event = activity::Event::new(activity::verb::BUDGET_PAUSED).fox(Some(&stop.id));
+                let event = match stop.limit {
+                    Some(limit) => event.detail(dollars(limit)),
+                    None => event,
+                };
+                activity::append(&stop.company, &event);
             },
             Err(error) => {
                 failed.insert(key, format!("Couldn't pause {}: {error}", stop.name));
@@ -619,7 +628,7 @@ impl Shell {
         let subtitle = companies_subtitle(company);
         let need_count = self.all_needs(company, now, cx).len();
         let page = self.co.page.clone();
-        let nav = |id: &'static str, label: String, target: Page, extra: Option<AnyElement>, cx: &mut Context<Self>| {
+        let nav = |id: &'static str, glyph: &'static [u8], label: String, target: Page, extra: Option<AnyElement>, cx: &mut Context<Self>| {
             let selected = page == target
                 || (target == Page::Inbox && matches!(page, Page::Approval(_)))
                 || (target == Page::Workers && matches!(page, Page::Worker(_)))
@@ -641,7 +650,16 @@ impl Shell {
                     .cursor_pointer()
                     .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
                     .hover(|this| this.bg(theme.accent))
-                    .child(div().truncate().child(label))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(glyph).size(px(15.0)).flex_none().text_color(if selected { theme.accent_foreground } else { theme.muted_foreground }))
+                            .child(div().min_w_0().truncate().child(label)),
+                    )
                     .children(extra)
                     .on_click(cx.listener(move |this, _, _, cx| this.go(target.clone(), cx))),
             )
@@ -759,7 +777,7 @@ impl Shell {
                         .px_2()
                         .pb_3()
                         .child({
-                            let row = nav("needs", "Needs you".into(), Page::Inbox, badge, cx);
+                            let row = nav("needs", INBOX, "Needs you".into(), Page::Inbox, badge, cx);
                             div().relative().child(row).when(rose, |this| {
                                 this.child(
                                     div()
@@ -777,7 +795,7 @@ impl Shell {
                                 )
                             })
                         })
-                        .child(nav("home", "Home".into(), Page::Home, None, cx))
+                        .child(nav("home", HOUSE, "Home".into(), Page::Home, None, cx))
                         .child(channels_heading)
                         .children(channels)
                         .child(new_channel)
@@ -787,13 +805,13 @@ impl Shell {
                         .child(projects_heading)
                         .children(projects)
                         .child(section("Company"))
-                        .child(nav("workers", "Bots".into(), Page::Workers, None, cx))
-                        .child(nav("org", "Org chart".into(), Page::Org, None, cx))
-                        .child(nav("workflows", "Workflows".into(), Page::Workflows, None, cx))
-                        .child(nav("skills", "Skills".into(), Page::Skills, None, cx))
-                        .child(nav("connectors", "Connectors".into(), Page::Connectors, None, cx))
-                        .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
-                        .child(nav("storefront", "Storefront".into(), Page::Storefront, Some(pro), cx)),
+                        .child(nav("workers", BOT, "Bots".into(), Page::Workers, None, cx))
+                        .child(nav("org", NETWORK, "Org chart".into(), Page::Org, None, cx))
+                        .child(nav("workflows", ROUTE, "Workflows".into(), Page::Workflows, None, cx))
+                        .child(nav("skills", ZAP, "Skills".into(), Page::Skills, None, cx))
+                        .child(nav("connectors", PLUG, "Connectors".into(), Page::Connectors, None, cx))
+                        .child(nav("spend", CIRCLE_DOLLAR_SIGN, "Spend".into(), Page::Spend, spend, cx))
+                        .child(nav("storefront", STORE, "Storefront".into(), Page::Storefront, Some(pro), cx)),
                 ),
             )
     }
@@ -2051,6 +2069,14 @@ mod tests {
         // Another reason gives way to the budget's.
         assert_eq!(reason(root.path(), "beta", "ren"), "\"budget\"");
         assert!(failed.is_empty());
+        // Recent activity says so, once, with the limit it hit.
+        let alpha = root.path().join("globes/demo/companies/alpha");
+        let paused: Vec<_> = loomfox_core::activity::recent(&alpha, 10)
+            .into_iter()
+            .filter(|event| event.verb == loomfox_core::activity::verb::BUDGET_PAUSED)
+            .collect();
+        assert_eq!(paused.len(), 1);
+        assert_eq!((paused[0].fox.as_deref(), paused[0].detail.as_deref()), (Some("sora"), Some("$60")));
     }
 
     #[test]

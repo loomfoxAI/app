@@ -176,6 +176,7 @@ impl Shell {
         };
         let globe = self.active_globe().map(|globe| globe.name.clone()).unwrap_or_else(|| "this globe".into());
         let highlight = self.company_search.highlight.min(matches.len().saturating_sub(1));
+        let current = self.company;
         let rows: Vec<AnyElement> = matches
             .iter()
             .enumerate()
@@ -211,7 +212,8 @@ impl Shell {
                             .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(company.name.clone()))
                             .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(meta)),
                     )
-                    .when(lit, |this| this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("↵")))
+                    // ↵ on the highlighted row; the company you're in says it's open.
+                    .children(company_find_hint(lit, ix == current).map(|hint| div().flex_none().text_xs().text_color(theme.muted_foreground).child(hint)))
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_company(ix, window, cx)))
                     .into_any_element()
             })
@@ -298,8 +300,28 @@ impl Shell {
     }
 }
 
+/// The right-hand word on a Find a company row: ↵ where Enter goes, else "open" on the company
+/// you're already in.
+fn company_find_hint(highlighted: bool, current: bool) -> Option<&'static str> {
+    if highlighted {
+        Some("↵")
+    } else if current {
+        Some("open")
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_company_you_are_in_says_open_unless_it_is_highlighted() {
+        assert_eq!(super::company_find_hint(true, true), Some("↵"));
+        assert_eq!(super::company_find_hint(false, true), Some("open"));
+        assert_eq!(super::company_find_hint(true, false), Some("↵"));
+        assert_eq!(super::company_find_hint(false, false), None);
+    }
+
     #[test]
     fn the_current_company_is_lit_until_something_is_typed() {
         assert_eq!(super::first_row("", 3), 3);
@@ -316,3 +338,4 @@ mod tests {
         assert!(super::matching(names, "zzz").is_empty());
     }
 }
+
