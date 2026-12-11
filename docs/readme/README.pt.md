@@ -90,7 +90,7 @@ os seus plugins e hooks pessoais, mas mantêm as suas regras de permissão.
 ## Agentes suportados
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
-Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Devin CLI · Claude Agent Teams
 
 Qualquer outro agente de linha de comando pode ser adicionado em Settings › Agents. O Loomfox roda os agentes que você
 tem instalados e com login feito, usando o login de cada um.

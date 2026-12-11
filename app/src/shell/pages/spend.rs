@@ -198,7 +198,7 @@ impl Shell {
             let banners: Vec<AnyElement> = states
                 .iter()
                 .filter(|(fox, state)| {
-                    matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !self.co.kept_paused.contains(&fox.id)
+                    matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !fox.kept_paused
                 })
                 .enumerate()
                 .map(|(ix, (fox, _))| self.pause_banner(ix, fox, theme, cx))
@@ -415,7 +415,7 @@ impl Shell {
                     .border_1()
                     .border_color(theme.border)
                     .bg(brand::panel_raised())
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(label))
                     .child(value)
                     .child(under),
             )

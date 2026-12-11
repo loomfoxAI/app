@@ -334,45 +334,6 @@ pub(crate) fn pop(key: &str, size: f32, element: impl IntoElement, play: bool, c
         .into_any_element()
 }
 
-thread_local! {
-    /// Natural widths measured by [`follow_width`], by key.
-    static WIDTHS: RefCell<HashMap<String, f32>> = RefCell::default();
-}
-
-/// `content` in a box whose width follows `measure`'s natural width on `motion::SPRING`: when
-/// the content changes size (a status pill's word), the box grows or shrinks to it instead of
-/// jumping. `measure` is the new content drawn unseen, out of the layout, to read its width.
-/// The width snaps under Reduce Motion.
-pub(crate) fn follow_width(key: &str, measure: AnyElement, content: AnyElement, cx: &App) -> AnyElement {
-    let width = WIDTHS.with(|widths| widths.borrow().get(key).copied());
-    let playback = if motion::reduced(cx) { gpui::SpringPlayback::Completed } else { gpui::SpringPlayback::Running };
-    let key_owned = key.to_string();
-    let probe = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .opacity(0.0)
-        .on_children_prepainted(move |bounds, window, _| {
-            if let Some(bounds) = bounds.first() {
-                let wide = f32::from(bounds.size.width);
-                let changed = WIDTHS.with(|widths| widths.borrow_mut().insert(key_owned.clone(), wide).is_none_or(|old| (old - wide).abs() > 0.5));
-                if changed {
-                    window.refresh();
-                }
-            }
-        })
-        .child(measure);
-    let inner = div().whitespace_nowrap().overflow_hidden().child(content);
-    let inner = match width {
-        // Not measured yet: as wide as it is (the first frame never animates).
-        None => inner.into_any_element(),
-        Some(width) => inner
-            .with_spring(format!("width-{key}"), SpringAnimation::new(spring()).to(width).playback(playback), |this, width| this.w(px(width)))
-            .into_any_element(),
-    };
-    div().relative().child(probe).child(inner).into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use loomfox_agents::session::{self, SessionEvent};
-use loomfox_term::{HostPty, PtyExit, PtyInput, SpawnSpec};
+use loomfox_term::lanes::{Lane, Priority};
+use loomfox_term::{HostPty, PtyExit, PtyInput, PtyOutput, SpawnSpec};
 use serde_json::{Value, json};
 
 pub use crate::transport::prepare_dir;
@@ -21,12 +22,54 @@ const IDLE: Duration = Duration::from_secs(600);
 /// After a hang-up, how long a program gets before it is killed.
 const KILL_GRACE: Duration = Duration::from_secs(2);
 
+/// Most typed bytes a session holds for a program that isn't reading; more is dropped.
+const INPUT_CAP: usize = 1 << 20;
+
+/// A session's input queue: its own thread writes to the PTY, so a program that stops reading
+/// stalls only itself, never the app's other frames.
+#[derive(Clone)]
+struct Typing {
+    queue: Sender<Vec<u8>>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Typing {
+    fn start(mut input: PtyInput) -> Self {
+        use std::sync::atomic::Ordering;
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (queue, typed) = mpsc::channel::<Vec<u8>>();
+        let left = pending.clone();
+        std::thread::spawn(move || {
+            for bytes in typed {
+                let ok = input.write_all(&bytes).is_ok();
+                left.fetch_sub(bytes.len(), Ordering::SeqCst);
+                if !ok {
+                    break;
+                }
+            }
+        });
+        Self { queue, pending }
+    }
+
+    /// Queues `bytes`; false when the program already has [`INPUT_CAP`] waiting.
+    fn push(&self, bytes: Vec<u8>) -> bool {
+        use std::sync::atomic::Ordering;
+        if self.pending.load(Ordering::SeqCst) + bytes.len() > INPUT_CAP {
+            return false;
+        }
+        self.pending.fetch_add(bytes.len(), Ordering::SeqCst);
+        self.queue.send(bytes).is_ok()
+    }
+}
+
 struct Session {
     info: Info,
     ring: VecDeque<u8>,
     /// Gone once the program has exited.
     pty: Option<HostPty>,
-    input: Option<PtyInput>,
+    input: Option<Typing>,
+    /// Its output's lane: someone typing into it puts it ahead of the others.
+    lane: Lane,
     /// Clients that see this session's output.
     watchers: Vec<(u64, Sender<Frame>)>,
     /// The one client whose input and resizes reach the program: the last to attach or to be
@@ -140,14 +183,25 @@ pub fn run(dir: &Path) -> io::Result<()> {
 
 /// One app: frames in on this thread, frames out on a writer thread.
 fn serve(stream: Stream, state: Shared) {
-    let Ok(mut out) = stream.try_clone() else { return };
+    let Ok(out) = stream.try_clone() else { return };
     let (sender, frames) = mpsc::channel::<Frame>();
     let writer = std::thread::spawn(move || {
-        for frame in frames {
-            if frame.write(&mut out).is_err() {
+        // Everything already queued goes out in one write.
+        let mut batch = io::BufWriter::with_capacity(256 << 10, &out);
+        'send: for frame in &frames {
+            if frame.write(&mut batch).is_err() {
+                break;
+            }
+            while let Ok(more) = frames.try_recv() {
+                if more.write(&mut batch).is_err() {
+                    break 'send;
+                }
+            }
+            if batch.flush().is_err() {
                 break;
             }
         }
+        drop(batch);
         let _ = out.shutdown(std::net::Shutdown::Both);
     });
     let client = {
@@ -219,12 +273,15 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
                     if session.taking == Some(client) {
                         session.taking = None;
                         session.last_typed = Instant::now();
+                        session.lane.typed();
                         session.typed_at = Some(std::time::SystemTime::now());
                     }
-                    session.input.as_ref()?.try_clone().ok()
+                    session.input.clone()
                 });
-            if let Some(mut input) = input {
-                let _ = input.write_all(&frame.body);
+            if let Some(input) = input
+                && !input.push(frame.body)
+            {
+                eprintln!("loomfox host: input for session {} dropped: its program isn't reading, or has closed", frame.id);
             }
         },
         kind::INJECT => {
@@ -234,10 +291,12 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
                 .filter(|session| session.watchers.iter().any(|(watcher, _)| *watcher == client))
                 .and_then(|session| {
                     session.active = Some(client);
-                    session.input.as_ref()?.try_clone().ok()
+                    session.input.clone()
                 });
-            if let Some(mut input) = input {
-                let _ = input.write_all(&frame.body);
+            if let Some(input) = input
+                && !input.push(frame.body)
+            {
+                eprintln!("loomfox host: input for session {} dropped: its program isn't reading, or has closed", frame.id);
             }
         },
         kind::RESIZE => {
@@ -276,6 +335,8 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
         return reply(json!({ "error": "could not open the terminal" }));
     };
     let pid = pty.pid();
+    let lane = Lane::default();
+    lane.opened();
     let mut guard = lock(state);
     guard.next_id += 1;
     let id = guard.next_id;
@@ -288,7 +349,8 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
             info,
             ring: VecDeque::new(),
             pty: Some(pty),
-            input: Some(input),
+            input: Some(Typing::start(input)),
+            lane: lane.clone(),
             watchers: vec![(client, sender.clone())],
             active: Some(client),
             killed: false,
@@ -304,7 +366,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
     drop(guard);
     let reader = {
         let state = state.clone();
-        std::thread::spawn(move || pump(&state, id, output))
+        std::thread::spawn(move || pump(&state, id, &lane, output))
     };
     let state = state.clone();
     std::thread::spawn(move || wait(&state, id, exit, reader));
@@ -329,19 +391,29 @@ fn spec_from(request: &Value) -> Option<SpawnSpec> {
 }
 
 /// Copies the program's output into the ring and to the watching apps.
-fn pump(state: &Shared, id: u64, mut output: Box<dyn Read + Send>) {
+fn pump(state: &Shared, id: u64, lane: &Lane, mut output: Box<dyn PtyOutput>) {
     let mut buffer = vec![0; 64 * 1024];
+    let mut priority = Priority::default();
     loop {
-        let n = match output.read(&mut buffer) {
+        let mut n = match output.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => n,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             // EIO once the program and everything it started have closed the terminal.
             Err(_) => break,
         };
+        // In a flood, wait for one of the lanes' cores, then take everything waiting by now in
+        // the same go: the lock and the wakeups below happen once per batch, not once per KB.
+        let _core = lane.work(&mut priority);
+        while buffer.len() - n >= 4096 && output.ready() {
+            match output.read(&mut buffer[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(more) => n += more,
+            }
+        }
         let bytes = &buffer[..n];
-        let mut state = lock(state);
-        let Some(session) = state.sessions.get_mut(&id) else { break };
+        let mut guard = lock(state);
+        let Some(session) = guard.sessions.get_mut(&id) else { break };
         session.ring.extend(bytes);
         session.output_seq += 1;
         session.last_output = Instant::now();
@@ -351,10 +423,19 @@ fn pump(state: &Shared, id: u64, mut output: Box<dyn Read + Send>) {
         // Claude Code's and Codex's first-run trust prompts come before any hook can say so:
         // the session shows as Needs you. Loomfox never answers them.
         let file = session.info.meta["session"].as_str().map(PathBuf::from);
-        let asked = if session.trust_asked || file.is_none() { None } else { asks_trust(session.ring.make_contiguous()) };
+        // Only the new bytes and what came just before them: a prompt drawn over several reads
+        // is still whole, and the cost no longer grows with the saved output.
+        let window: Option<Vec<u8>> = (!session.trust_asked && file.is_some()).then(|| {
+            let start = session.ring.len().saturating_sub(n + TRUST_TAIL);
+            session.ring.range(start..).copied().collect()
+        });
+        drop(guard);
+        let asked = window.as_deref().and_then(asks_trust);
         if let Some(detail) = asked {
-            session.trust_asked = true;
-            drop(state);
+            match lock(state).sessions.get_mut(&id) {
+                Some(session) if !session.trust_asked => session.trust_asked = true,
+                _ => continue,
+            }
             if let Some(path) = file {
                 let detail = Some(detail.to_string());
                 let status = SessionEvent::Status { status: loomfox_agents::SessionStatus::NeedsYou, detail };
@@ -363,6 +444,9 @@ fn pump(state: &Shared, id: u64, mut output: Box<dyn Read + Send>) {
         }
     }
 }
+
+/// How much earlier output the trust scan looks at with each read.
+const TRUST_TAIL: usize = 16 << 10;
 
 /// What a session at Claude Code's trust prompt says it needs.
 pub const TRUST_DETAIL: &str = "Claude Code asks you to trust this folder once";

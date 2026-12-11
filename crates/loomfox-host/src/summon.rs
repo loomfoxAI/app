@@ -233,6 +233,27 @@ pub fn step(
     }
 }
 
+/// You stop a workflow run: it is saved as stopped ([`loomfox_core::workflow_run::stop`]) before
+/// anything ends, so a step's late `loomfox done` can't move it on, then the live sessions of
+/// the step it was on end in `host` (none when no host runs), as Stop on a live run does.
+/// Returns how many sessions it ended.
+pub fn stop(host: Option<&Arc<Host>>, company: &Company, run: &mut loomfox_core::workflow_run::Run) -> Result<usize, String> {
+    let live = loomfox_core::workflow_run::stop(&company.path, run)?;
+    let sessions = host.map(|host| host.list().unwrap_or_default()).unwrap_or_default();
+    let mut ended = 0;
+    for n in live {
+        let Some(record) = dispatch::get(company, n) else { continue };
+        let file = record.session_file.to_string_lossy().into_owned();
+        for info in sessions.iter().filter(|info| info.exited.is_none() && info.meta["session"].as_str() == Some(file.as_str())) {
+            if let Some(host) = host {
+                host.kill_session(info.id).map_err(|error| format!("Could not end {}'s session: {error}", record.worker.as_deref().unwrap_or("its bot")))?;
+                ended += 1;
+            }
+        }
+    }
+    Ok(ended)
+}
+
 /// Why a mention waits, as one line: the reason, then that the worker sees it on its next run.
 /// The same words in the thread's note, under the app's composer and in the CLI.
 pub fn waiting_line(why: &str) -> String {
@@ -422,6 +443,45 @@ mod tests {
         assert_eq!(note.thread.as_deref(), Some(posted.post.id.as_str()));
         assert_eq!(note.text, "Wren is paused · over budget. They'll see it on their next run.");
         assert_eq!(waiting_line("Link #x to a project so bots can be woken."), "Link #x to a project so bots can be woken. They'll see it on their next run.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_workflow_run_ends_its_steps_session_and_the_run_reads_as_stopped() {
+        use loomfox_core::workflow::{Step, Who, Workflow, WorksIn};
+        use loomfox_core::workflow_run::{self, Next, Status};
+        let (_tmp, host, company) = fixture();
+        let workflow = Workflow {
+            id: "nightly".into(),
+            name: "Nightly".into(),
+            budget_per_run: 5.0,
+            works_in: WorksIn { project: Some("shop".into()), channel: None },
+            steps: vec![Step { title: "Tidy".into(), rule: String::new(), who: Who::Worker { id: "fern".into() } }],
+            ..Workflow::default()
+        };
+        let workflow = loomfox_core::workflow::create(&company, &workflow).unwrap();
+        let (mut run, next) = workflow_run::start_now(&company, &workflow).unwrap();
+        let Next::Dispatch { worker, project, task, prompt } = next else { panic!("{next:?}") };
+        // `step` would pick fern's agent from the globe; a stand-in that only sleeps instead.
+        let sleeper = AgentSpec { args: vec!["-c".into(), "sleep 30".into()], ..stub() };
+        let home = company.projects().into_iter().find(|candidate| candidate.id == project).unwrap();
+        let found = loomfox_core::task::start(&home, &loomfox_core::orchestrate::find_task(&home, &[], &task).unwrap()).unwrap();
+        let start_with = Start { project: &home, worker: &worker, prompt, task: Some(&found), by: None, goal: None, channel: None };
+        let n = start(&host, &company, sleeper, start_with).unwrap();
+        workflow_run::record_dispatch(&mut run, n).unwrap();
+        let file = dispatch::get(&company, n).unwrap().session_file;
+        let session = || host.list().unwrap().into_iter().find(|info| info.meta["session"].as_str() == file.to_str());
+        assert!(session().is_some_and(|info| info.exited.is_none()), "the step's session runs");
+        assert_eq!(stop(Some(&host), &company, &mut run).unwrap(), 1);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while session().is_some_and(|info| info.exited.is_none()) {
+            assert!(Instant::now() < deadline, "its session never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!live_files(&host).contains(&file));
+        let read = workflow_run::get(&company.path, &workflow.id, &run.id).unwrap();
+        assert_eq!((read.status, read.reason.as_str()), (Status::Stopped, "You stopped it at step 1."));
+        assert!(stop(Some(&host), &company, &mut run).is_err(), "already stopped");
     }
 
     #[test]

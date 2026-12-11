@@ -90,7 +90,7 @@ Slack と同じ感覚でチャンネルに投稿できます。ボットを @ �
 ## 対応エージェント
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
-Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Devin CLI · Claude Agent Teams
 
 ほかのコマンドラインのエージェントも Settings › Agents から追加できます。Loomfox が動かすのは、あなたがインストールして
 サインイン済みのエージェントです。サインインもそれぞれのエージェント自身のものを使います。

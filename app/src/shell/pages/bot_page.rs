@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::activity::{self, verb};
 use loomfox_core::Level;
 use loomfox_core::task::TaskStatus;
 use loomfox_core::task_state::TaskState;
-use loomfox_core::usage::{self, FoxCosts};
+use loomfox_core::usage::{self, FoxCosts, OnLimit};
 use loomfox_core::worker::{self, ASK_BEFORE, Connector};
 use loomfox_core::workflow::Workflow;
 use loomfox_core::workflow_run;
@@ -99,7 +99,18 @@ pub(in crate::shell) struct BotPage {
     /// The month Costs shows (`2026-11`); None is this month.
     pub cost_month: Option<String>,
     pub cost_month_open: bool,
+    /// The memory note open for editing on Skills & memories.
+    pub note: Option<NoteEdit>,
     data: RefCell<Option<Rc<BotData>>>,
+}
+
+/// A memory note being edited: its level, file, place there and text as read, and the editor.
+pub(in crate::shell) struct NoteEdit {
+    level: Level,
+    file: PathBuf,
+    ix: usize,
+    was: String,
+    input: Entity<TextInput>,
 }
 
 /// What the tabs read from the bot's folder, the company's usage and its activity log. Read
@@ -207,25 +218,38 @@ impl BotData {
     }
 }
 
+/// A connector's access levels on the Connectors tab: Ask first tells the bot to ask you in
+/// Needs you before it changes anything through it.
+pub(in crate::shell) const ACCESS_LEVELS: [(&str, &str); 3] = [("write", "Read and write"), ("ask", "Ask first"), ("read", "Read only")];
+
 /// One of the bot's rules on Profile's "What {name} may do": its words, whether it holds, and
-/// how to turn it off. Only rules the bot already has are listed, and a switch only narrows.
+/// what its switch writes. Its switch turns it off and back on.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::shell) struct MayDo {
     pub label: String,
     pub note: Option<&'static str>,
     pub on: bool,
-    pub narrow: Narrow,
+    pub key: RuleKey,
 }
 
-/// What turning a [`MayDo`] off writes.
+/// What a [`MayDo`]'s switch writes.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::shell) enum Narrow {
-    /// Takes the connector (by id) away.
+pub(in crate::shell) enum RuleKey {
+    /// Gives or takes the connector (by id).
     Connector(String),
-    /// Sets a `[permissions]` switch off.
+    /// A `[permissions]` switch.
     Permission(&'static str),
-    /// Adds the item to "Ask before".
+    /// The item's "Ask before": off means it asks.
     AskBefore(&'static str),
+}
+
+/// Turns the bot's rule on or off.
+pub(in crate::shell) fn set_rule(company: &Path, id: &str, key: &RuleKey, on: bool) -> Result<(), String> {
+    match key {
+        RuleKey::Connector(connector) => worker::set_connector(company, id, connector, on),
+        RuleKey::Permission(key) => loomfox_core::fox::set_permission(company, id, key, on),
+        RuleKey::AskBefore(key) => worker::set_ask_before(company, id, key, !on),
+    }
 }
 
 /// The bot's rules: each connector it has, its `[permissions]`, and what it does without asking
@@ -238,26 +262,26 @@ pub(in crate::shell) fn may_do(
 ) -> Vec<MayDo> {
     let mut out: Vec<MayDo> = connectors
         .iter()
-        .map(|(id, name)| MayDo { label: format!("Use {name}"), note: None, on: true, narrow: Narrow::Connector(id.clone()) })
+        .map(|(id, name)| MayDo { label: format!("Use {name}"), note: None, on: true, key: RuleKey::Connector(id.clone()) })
         .collect();
     out.push(MayDo {
         label: "Propose new bots".into(),
         note: Some("Always needs your approval"),
         on: may_propose_foxes,
-        narrow: Narrow::Permission("may_propose_foxes"),
+        key: RuleKey::Permission("may_propose_foxes"),
     });
     out.push(MayDo {
         label: "Publish without asking".into(),
         note: None,
         on: may_publish_without_asking,
-        narrow: Narrow::Permission("may_publish_without_asking"),
+        key: RuleKey::Permission("may_publish_without_asking"),
     });
     for (key, label) in ASK_BEFORE.iter().filter(|(key, _)| *key != "publish") {
         out.push(MayDo {
             label: format!("{label} without asking"),
             note: None,
             on: !ask_before.iter().any(|item| item == key),
-            narrow: Narrow::AskBefore(key),
+            key: RuleKey::AskBefore(key),
         });
     }
     out
@@ -276,6 +300,9 @@ pub(in crate::shell) fn pace_day(spent: f64, limit: f64, today: u32, days: u32) 
     let day = (limit / per_day).ceil() as u32;
     (day <= days).then_some(day.max(today))
 }
+
+/// The Tasks tab's State column: wide enough for the longest badge, "Stopped without reporting".
+const STATE_W: f32 = 200.0;
 
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -441,6 +468,30 @@ impl Shell {
         self.co.bot.run = None;
         self.co.bot.cost_month = None;
         self.co.bot.cost_month_open = false;
+        self.co.bot.note = None;
+    }
+
+    /// Saves the open note: edited where it is, or moved to the bot's memory (`to` Fox) or its
+    /// company's (`to` Company).
+    fn save_note(&mut self, to: Level, cx: &mut Context<Self>) {
+        let Some(note) = self.co.bot.note.take() else { return };
+        let new = note.input.read(cx).text().to_string();
+        let (file, ix, was) = (note.file.clone(), note.ix, note.was.clone());
+        let what = if to == note.level { "the memory" } else { "where the memory lives" };
+        let saved = self.bot_save(what, cx, move |co, id| {
+            let level = match to {
+                Level::Company => co.to_path_buf(),
+                _ => loomfox_core::fox::fox_dir(co, id)?,
+            };
+            if to == note.level || new.trim().is_empty() {
+                loomfox_core::skills::edit_note(&file, ix, &was, &new)
+            } else {
+                loomfox_core::skills::move_note(&file, ix, &was, &new, &level)
+            }
+        });
+        if !saved {
+            self.co.bot.note = Some(note);
+        }
     }
 
     fn bot_data(&self, company: &CompanyView, fox: &FoxView) -> Rc<BotData> {
@@ -740,18 +791,10 @@ impl Shell {
             .into_iter()
             .enumerate()
             .map(|(ix, rule)| {
-                let narrow = rule.narrow.clone();
-                // Only narrows: a rule that is off stays off here.
-                let switch = Switch::new(("worker-may", ix), rule.on).disabled(!rule.on).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
-                    if *on {
-                        return;
-                    }
-                    let narrow = narrow.clone();
-                    this.bot_save("what it may do", cx, move |co, id| match &narrow {
-                        Narrow::Connector(connector) => worker::set_connector(co, id, connector, false),
-                        Narrow::Permission(key) => loomfox_core::fox::set_permission(co, id, key, false),
-                        Narrow::AskBefore(key) => worker::set_ask_before(co, id, key, true),
-                    });
+                let key = rule.key.clone();
+                let switch = Switch::new(("worker-may", ix), rule.on).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
+                    let (key, on) = (key.clone(), *on);
+                    this.bot_save("what it may do", cx, move |co, id| set_rule(co, id, &key, on));
                 }));
                 div()
                     .flex()
@@ -772,35 +815,7 @@ impl Shell {
                     .into_any_element()
             })
             .collect();
-        let settings_id = fox.id.clone();
-        let may = boxed(
-            titled(format!("What {} may do", fox.name), None, theme),
-            None,
-            div()
-                .flex()
-                .flex_col()
-                .child(rows(rule_rows, theme))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px_4()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(div().flex_1().child("Turning a rule on is in Settings."))
-                        .child(probed(
-                            "worker-may-settings",
-                            link("worker-may-settings", "Settings").on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_worker_settings(settings_id.clone(), window, cx)
-                            })),
-                        )),
-                ),
-            theme,
-        );
+        let may = boxed(titled(format!("What {} may do", fox.name), None, theme), None, rows(rule_rows, theme), theme);
         columns(soul, div().flex().flex_col().gap_4().child(identity).child(may))
     }
 
@@ -812,12 +827,19 @@ impl Shell {
             Level::Company => format!("{} · company memory", company.name),
             Level::Globe => "Your globe · globe memory".to_string(),
         };
+        let editing = self.co.bot.note.as_ref();
         let notes: Vec<AnyElement> = data
             .memories
             .iter()
-            .flat_map(|(level, _, notes)| notes.iter().map(move |note| (*level, note)))
-            .map(|(level, note)| {
-                div()
+            .flat_map(|(level, file, notes)| notes.iter().enumerate().map(move |(ix, note)| (*level, file, ix, note)))
+            .enumerate()
+            .map(|(row, (level, file, ix, note))| {
+                let open = editing.is_some_and(|edit| edit.file == *file && edit.ix == ix);
+                if let (true, Some(edit)) = (open, editing) {
+                    return self.note_editor(company, fox, edit, theme, cx);
+                }
+                let line = div()
+                    .id(("worker-note", row))
                     .flex()
                     .items_start()
                     .gap_3()
@@ -832,8 +854,21 @@ impl Shell {
                             .flex_col()
                             .child(div().text_sm().child(note.clone()))
                             .child(div().text_xs().text_color(theme.muted_foreground).child(source(level))),
-                    )
-                    .into_any_element()
+                    );
+                // The bot's and its company's notes open for editing; the globe's are read here.
+                if level == Level::Globe {
+                    return line.into_any_element();
+                }
+                let (file, was) = (file.clone(), note.clone());
+                probed(
+                    format!("worker-note-{row}"),
+                    line.cursor_pointer().hover(|this| this.bg(theme.accent)).on_click(cx.listener(move |this, _, window, cx| {
+                        let input = cx.new(|cx| TextInput::new(cx).default_value(was.clone()));
+                        window.focus(&input.focus_handle(cx), cx);
+                        this.co.bot.note = Some(NoteEdit { level, file: file.clone(), ix, was: was.clone(), input });
+                        cx.notify();
+                    })),
+                )
             })
             .collect();
         let open: Option<AnyElement> = own.filter(|file| file.is_file()).map(|file| {
@@ -937,6 +972,51 @@ impl Shell {
         halves(left, skills)
     }
 
+    /// An open memory note: its editor, then where it lives, as the board's card asks of a new
+    /// note: Share with the company, or Keep it the bot's. Either saves the edit.
+    fn note_editor(&self, company: &CompanyView, fox: &FoxView, edit: &NoteEdit, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let place = |id: &'static str, label: String, to: Level, primary: bool, cx: &mut Context<Self>| {
+            let button = Button::new(id, label).size(ButtonSize::Xs);
+            let button = if primary { button } else { button.variant(ButtonVariant::Outline) };
+            probed(id, button.on_click(cx.listener(move |this, _, _, cx| this.save_note(to, cx))))
+        };
+        let cancel = probed(
+            "worker-note-cancel",
+            link("worker-note-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+                this.co.bot.note = None;
+                cx.notify();
+            })),
+        );
+        let here = match edit.level {
+            Level::Company => format!("{} · company memory · empty removes it", company.name),
+            _ => format!("{} · bot memory · empty removes it", fox.name),
+        };
+        div()
+            .m_3()
+            .px_3p5()
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .rounded_lg()
+            .border_1()
+            .border_color(brand::fox_orange().opacity(0.35))
+            .bg(brand::fox_orange().opacity(0.06))
+            .child(probed("worker-note-input", edit.input.clone()))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(here))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(place("worker-note-share", format!("Share with {}", company.name), Level::Company, true, cx))
+                    .child(place("worker-note-keep", format!("Keep it {}’s", fox.name), Level::Fox, false, cx))
+                    .child(cancel),
+            )
+            .into_any_element()
+    }
+
     fn bot_connectors(&self, fox: &FoxView, data: &BotData, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (have, missing): (Vec<&Connector>, Vec<&Connector>) = data.connectors.iter().partition(|c| fox.connectors.contains(&c.id));
         let what_for = |connector: &Connector| {
@@ -952,7 +1032,7 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(ix, connector)| {
-                let read_only = data.settings.access.get(&connector.id).is_some_and(|level| level == "read");
+                let level = worker::access_level(data.settings.access.get(&connector.id).map(String::as_str));
                 let open = self.co.bot.access_open.as_deref() == Some(connector.id.as_str());
                 let trigger = div()
                     .id(("worker-access", ix))
@@ -967,7 +1047,7 @@ impl Shell {
                     .border_color(theme.border)
                     .text_xs()
                     .cursor_pointer()
-                    .child(div().flex_1().child(if read_only { "Read only" } else { "Read and write" }))
+                    .child(div().flex_1().child(ACCESS_LEVELS.iter().find(|(key, _)| *key == level).map_or("Read and write", |(_, label)| *label)))
                     .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
                 let id = connector.id.clone();
                 let mut menu = DropdownMenu::new(("worker-access-menu", ix), open)
@@ -981,12 +1061,12 @@ impl Shell {
                             cx.notify();
                         }
                     }));
-                for (label, read) in [("Read and write", false), ("Read only", true)] {
+                for (key, label) in ACCESS_LEVELS {
                     let id = id.clone();
-                    menu = menu.item(MenuItem::new(label).checked(read_only == read).on_select(cx.listener(move |this, _, _, cx| {
+                    menu = menu.item(MenuItem::new(label).checked(level == key).on_select(cx.listener(move |this, _, _, cx| {
                         this.co.bot.access_open = None;
                         let id = id.clone();
-                        this.bot_save("the access", cx, move |co, worker| worker::set_access(co, worker, &id, read));
+                        this.bot_save("the access", cx, move |co, worker| worker::set_access_level(co, worker, &id, key));
                     })));
                 }
                 menu = menu.item(MenuItem::new("Remove access").on_select(cx.listener(move |this, _, _, cx| {
@@ -1135,11 +1215,11 @@ impl Shell {
                     .iter()
                     .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
                 let state = crate::shell::organisms::home_work::task_state(company, task, row.fox.as_deref(), run, now);
-                let face = state.face(now);
                 let glyph = Glyph::of(&state);
-                let line = match &state {
-                    TaskState::NeedsYou { question, .. } if !question.is_empty() => format!("Needs you: {question}"),
-                    _ => face.label.clone(),
+                // The badge says where it stands; the line under the title only adds its question.
+                let question = match &state {
+                    TaskState::NeedsYou { question, .. } if !question.is_empty() => Some(format!("Needs you: {question}")),
+                    _ => None,
                 };
                 let action: Option<AnyElement> = match run.and_then(|run| run_need_actions(run, now).into_iter().next()) {
                     Some((label, act)) => Some(probed(
@@ -1181,18 +1261,9 @@ impl Shell {
                             .flex_col()
                             .gap_0p5()
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(task.title.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .text_xs()
-                                    .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
-                                    .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-task-{ix}"), theme, cx))
-                                    .child(div().truncate().child(line)),
-                            ),
+                            .children(question.map(|line| div().text_xs().text_color(glyph.color(theme)).truncate().child(line))),
                     )
-                    .child(cell(110.0).flex().child(crate::shell::molecules::task_state::state_badge(&state, format!("worker-task-{ix}"), theme, cx)))
+                    .child(cell(STATE_W).flex().child(crate::shell::molecules::task_state::state_badge(&state, format!("worker-task-{ix}"), theme, cx)))
                     .child(cell(120.0).flex_shrink(1.0).text_sm().text_color(theme.muted_foreground).truncate().child(project.map(|p| p.name.clone()).unwrap_or_default()))
                     .child(cell(200.0).flex_shrink(1.0).child(mono_text(task.branch.clone().unwrap_or_default(), theme)))
                     .child(cell(112.0).flex().justify_end().children(action))
@@ -1216,7 +1287,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(header_row(
-                        &[("Task", Some(64.0)), ("", None), ("State", Some(110.0)), ("Project", Some(120.0)), ("Branch", Some(200.0)), ("", Some(112.0))],
+                        &[("Task", Some(64.0)), ("", None), ("State", Some(STATE_W)), ("Project", Some(120.0)), ("Branch", Some(200.0)), ("", Some(112.0))],
                         &["Project", "Branch"],
                         theme,
                     ))
@@ -1282,6 +1353,7 @@ impl Shell {
                 let flow = flows[ix].as_ref().map(|flow| flow.label()).unwrap_or_default();
                 div()
                     .id(("worker-run", ix))
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap_3()
@@ -1317,7 +1389,7 @@ impl Shell {
                     .child(cell(72.0).text_sm().text_color(theme.muted_foreground).child(took(took_secs)))
                     .child(cell(64.0).text_sm().font_weight(FontWeight::MEDIUM).child(run.usd.map(cents).unwrap_or_else(|| "—".into())))
                     .child(cell(96.0).text_xs().text_color(theme.muted_foreground).child(when(session.started, now)))
-                    .into_any_element()
+                    .map(|row| crate::shell::templates::companies::probed_wide(format!("worker-run-row-{ix}"), row))
             })
             .collect();
         let total = data.runs.len();
@@ -1380,13 +1452,23 @@ impl Shell {
                     })),
                 ))
             })
-            .when_some(task_link, |this, (project, key)| {
-                this.child(probed(
+            .map(|this| match task_link {
+                Some((project, key)) => this.child(probed(
                     "worker-run-task",
                     outline("worker-run-task", "Open task").on_click(cx.listener(move |this, _, window, cx| {
                         this.open_task_page(&project, &key, window, cx)
                     })),
-                ))
+                )),
+                // A session on no task opens its project: Companies mode either way.
+                None if session.task.is_none() => {
+                    let project = session.project.clone();
+                    this.child(probed(
+                        "worker-run-project",
+                        outline("worker-run-project", "Open project")
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_project_page(&project, cx))),
+                    ))
+                },
+                None => this,
             });
         let card = boxed(
             div()
@@ -1766,7 +1848,7 @@ impl Shell {
         };
         let label = |text: &'static str| div().w(px(140.0)).flex_none().text_sm().text_color(theme.muted_foreground).child(text);
         let line = || div().flex().items_center().gap_3().px_4().py_2p5();
-        let raise = fox.budget.map(|budget| usage::suggested_raise(budget.limit as f64 / 100.0));
+        let raise = fox.budget.map(|budget| usage::raise_past(budget.limit as f64 / 100.0, budget.used as f64 / 100.0));
         let raise_id = fox.id.clone();
         let monthly = line()
             .child(label("Monthly limit"))
@@ -1800,17 +1882,24 @@ impl Shell {
                 )
             })));
             let stop = line().child(label("When it runs out")).child(div().flex().flex_wrap().gap_2().children(
-                [(true, format!("Pause {} and tell me", fox.name)), (false, "Keep going".to_string())].into_iter().map(|(on, words)| {
+                [
+                    (OnLimit::Pause, format!("Pause {} and tell me", fox.name)),
+                    (OnLimit::Ask, "Ask me first".to_string()),
+                    (OnLimit::KeepGoing, "Keep going".to_string()),
+                ]
+                .into_iter()
+                .map(|(on_limit, words)| {
+                    let key = on_limit.key();
                     probed(
-                        format!("worker-stop-{on}"),
-                        pill_chip(("worker-stop", on as usize), words, budget.hard_stop == on, theme).on_click(cx.listener(move |this, _, _, cx| {
-                            if !on && this.bot_over_budget() {
+                        format!("worker-stop-{key}"),
+                        pill_chip(("worker-stop", on_limit as usize), words, budget.on_limit == on_limit, theme).on_click(cx.listener(move |this, _, _, cx| {
+                            if on_limit == OnLimit::KeepGoing && this.bot_over_budget() {
                                 // Keep going ends the stop the budget made.
                                 let id = this.co.bot.fox.clone();
-                                this.change_budget_and_resume(&id, String::new(), cx, |co, id| loomfox_core::fox::set_hard_stop(co, id, false));
+                                this.change_budget_and_resume(&id, String::new(), cx, move |co, id| loomfox_core::fox::set_on_limit(co, id, on_limit));
                                 this.co.bot.data.replace(None);
                             } else {
-                                this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_hard_stop(co, id, on));
+                                this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_on_limit(co, id, on_limit));
                             }
                         })),
                     )
@@ -2000,7 +2089,7 @@ mod tests {
     }
 
     #[test]
-    fn what_a_bot_may_do_lists_only_its_rules_and_off_ones_cannot_be_turned_on() {
+    fn what_a_bot_may_do_lists_only_its_rules() {
         let connectors = vec![("higgsfield".to_string(), "Higgsfield".to_string())];
         let rules = may_do(&connectors, false, false, &["merge".to_string(), "hire".to_string(), "spend".to_string(), "email".to_string()]);
         let labels: Vec<(&str, bool)> = rules.iter().map(|rule| (rule.label.as_str(), rule.on)).collect();
@@ -2016,14 +2105,38 @@ mod tests {
                 ("Sending email without asking", false),
             ]
         );
-        // Every rule only narrows: turning it off takes the connector away, sets a permission
-        // off or adds an "Ask before".
-        assert_eq!(rules[0].narrow, Narrow::Connector("higgsfield".into()));
-        assert_eq!(rules[1].narrow, Narrow::Permission("may_propose_foxes"));
-        assert_eq!(rules[3].narrow, Narrow::AskBefore("merge"));
+        // Each switch writes the connector, a permission or an "Ask before".
+        assert_eq!(rules[0].key, RuleKey::Connector("higgsfield".into()));
+        assert_eq!(rules[1].key, RuleKey::Permission("may_propose_foxes"));
+        assert_eq!(rules[3].key, RuleKey::AskBefore("merge"));
         let open = may_do(&[], true, true, &[]);
         assert!(open.iter().all(|rule| rule.on));
         assert!(!open.iter().any(|rule| rule.label.starts_with("Use ")));
+    }
+
+    #[test]
+    fn a_rule_switched_off_switches_back_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = tmp.path();
+        std::fs::create_dir_all(company.join("foxes/wren")).unwrap();
+        std::fs::write(company.join("foxes/wren/fox.toml"), "name = \"Wren\"\n").unwrap();
+        let read = || {
+            let fox = loomfox_core::Company { id: "co".into(), name: "Co".into(), path: company.to_path_buf() }
+                .foxes()
+                .into_iter()
+                .find(|fox| fox.id == "wren")
+                .unwrap();
+            let asks = worker::settings(company, "wren").unwrap().ask_before;
+            (fox.may_propose_foxes, fox.may_publish_without_asking, asks)
+        };
+        assert_eq!(read(), (true, false, Vec::<String>::new()));
+        for on in [false, true] {
+            set_rule(company, "wren", &RuleKey::Permission("may_propose_foxes"), on).unwrap();
+            set_rule(company, "wren", &RuleKey::Permission("may_publish_without_asking"), !on).unwrap();
+            set_rule(company, "wren", &RuleKey::AskBefore("merge"), on).unwrap();
+            let asks = if on { Vec::new() } else { vec!["merge".to_string()] };
+            assert_eq!(read(), (on, !on, asks), "switched {}", if on { "back on" } else { "off" });
+        }
     }
 
     #[test]
@@ -2036,7 +2149,7 @@ mod tests {
     }
 
     #[test]
-    fn tabs_parse_by_first_word_and_states_have_words() {
+    fn tabs_parse_by_first_word_and_formats_read_short() {
         assert_eq!(BotTab::ALL.map(BotTab::label)[1], "Skills & memories");
         assert_eq!(took(724), "12m 04s");
         assert_eq!(took(3960), "1h 06m");
