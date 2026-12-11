@@ -13,7 +13,7 @@ use loomfox_core::activity::{self, verb};
 use loomfox_core::Level;
 use loomfox_core::task::TaskStatus;
 use loomfox_core::task_state::{Kind, TaskState, Tone};
-use loomfox_core::usage::{self, FoxCosts};
+use loomfox_core::usage::{self, FoxCosts, OnLimit};
 use loomfox_core::worker::{self, ASK_BEFORE, Connector};
 
 use crate::data::{CompanyView, FoxView, RunView, TaskRow, WorktreeRow};
@@ -1651,17 +1651,24 @@ impl Shell {
                 )
             })));
             let stop = line().child(label("When it runs out")).child(div().flex().flex_wrap().gap_2().children(
-                [(true, format!("Pause {} and tell me", fox.name)), (false, "Keep going".to_string())].into_iter().map(|(on, words)| {
+                [
+                    (OnLimit::Pause, format!("Pause {} and tell me", fox.name)),
+                    (OnLimit::Ask, "Ask me first".to_string()),
+                    (OnLimit::KeepGoing, "Keep going".to_string()),
+                ]
+                .into_iter()
+                .map(|(on_limit, words)| {
+                    let key = on_limit.key();
                     probed(
-                        format!("worker-stop-{on}"),
-                        pill_chip(("worker-stop", on as usize), words, budget.hard_stop == on, theme).on_click(cx.listener(move |this, _, _, cx| {
-                            if !on && this.bot_over_budget() {
+                        format!("worker-stop-{key}"),
+                        pill_chip(("worker-stop", on_limit as usize), words, budget.on_limit == on_limit, theme).on_click(cx.listener(move |this, _, _, cx| {
+                            if on_limit == OnLimit::KeepGoing && this.bot_over_budget() {
                                 // Keep going ends the stop the budget made.
                                 let id = this.co.bot.fox.clone();
-                                this.change_budget_and_resume(&id, String::new(), cx, |co, id| loomfox_core::fox::set_hard_stop(co, id, false));
+                                this.change_budget_and_resume(&id, String::new(), cx, move |co, id| loomfox_core::fox::set_on_limit(co, id, on_limit));
                                 this.co.bot.data.replace(None);
                             } else {
-                                this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_hard_stop(co, id, on));
+                                this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_on_limit(co, id, on_limit));
                             }
                         })),
                     )

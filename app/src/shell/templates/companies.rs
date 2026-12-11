@@ -102,9 +102,9 @@ pub(in crate::shell) fn browser_asks(fox: &FoxView, home: &HomeView) -> bool {
     })
 }
 
-/// At its limit with a hard stop.
+/// At its limit (and this month's allowed extra) with a stop: Pause or Ask me first.
 pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
-    fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
+    fox.budget.is_some_and(|budget| budget.stops())
 }
 
 /// The status component: a mark and its word, in the state's color. Working and needs you take
@@ -884,17 +884,28 @@ impl Shell {
             },
             Need::Budget(fox) => {
                 let limit = limit_usd(fox).unwrap_or_default();
-                (
-                    fox.name.clone(),
-                    fox.portrait.clone(),
-                    format!("Raise {}'s budget", fox.name),
-                    self.co
-                        .pause_failed
-                        .get(&(company.path.clone(), fox.id.clone()))
-                        .cloned()
-                        .unwrap_or_else(|| format!("paused at its {} monthly budget", dollars(limit))),
-                    "Raise budget",
-                )
+                let failed = self.co.pause_failed.get(&(company.path.clone(), fox.id.clone())).cloned();
+                // Ask me first asks to allow more spend; the row opens Budget to raise the limit.
+                if fox.budget.is_some_and(|budget| budget.on_limit == loomfox_core::usage::OnLimit::Ask) {
+                    let more = loomfox_core::usage::suggested_raise(limit) - limit;
+                    (
+                        fox.name.clone(),
+                        fox.portrait.clone(),
+                        format!("Allow {} more spend?", fox.name),
+                        failed.unwrap_or_else(|| {
+                            format!("Waiting at its {} monthly budget · Allow once lets it spend {} more this month", dollars(limit), dollars(more))
+                        }),
+                        "Allow once",
+                    )
+                } else {
+                    (
+                        fox.name.clone(),
+                        fox.portrait.clone(),
+                        format!("Raise {}'s budget", fox.name),
+                        failed.unwrap_or_else(|| format!("paused at its {} monthly budget", dollars(limit))),
+                        "Raise budget",
+                    )
+                }
             },
         };
         // What the row and its button do.
@@ -911,6 +922,9 @@ impl Shell {
                 (Page::Worker(worker.clone()), NeedAction::Settle(worker))
             },
             Need::Setup(failed) => (Page::Home, NeedAction::OpenTab(failed.path.clone(), failed.pane, failed.ix)),
+            Need::Budget(fox) if fox.budget.is_some_and(|budget| budget.on_limit == loomfox_core::usage::OnLimit::Ask) => {
+                (Page::Worker(fox.id.clone()), NeedAction::Allow(fox.id.clone()))
+            },
             Need::Budget(fox) => {
                 (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), limit_usd(fox).unwrap_or_default()))
             },
@@ -1029,6 +1043,7 @@ impl Shell {
                 }
             },
             NeedAction::Raise(id, limit) => self.raise_and_resume(&id, loomfox_core::usage::suggested_raise(limit), cx),
+            NeedAction::Allow(id) => self.change_budget_and_resume(&id, String::new(), cx, loomfox_core::usage::allow_once),
             NeedAction::Reply(mail) => {
                 let input = cx.new(|cx| TextInput::new(cx).placeholder("Your answer"));
                 window.focus(&input.focus_handle(cx), cx);
@@ -1517,6 +1532,8 @@ pub(in crate::shell) enum NeedAction {
     Approve(u32),
     Answer(RunView),
     Raise(String, f64),
+    /// Ask me first's Allow once: more spend this month, the limit unchanged.
+    Allow(String),
     /// Answer a message to you.
     Reply(loomfox_core::mail::Mail),
     /// Mark a done report read.
@@ -1913,6 +1930,27 @@ mod tests {
         // Another reason gives way to the budget's.
         assert_eq!(reason(root.path(), "beta", "ren"), "\"budget\"");
         assert!(failed.is_empty());
+    }
+
+    #[test]
+    fn an_ask_me_first_bot_waits_at_its_limit_until_you_allow_once() {
+        let root = two_companies("");
+        let beta = root.path().join("globes/demo/companies/beta");
+        std::fs::write(
+            beta.join("foxes/ren/fox.toml"),
+            "name = \"Ren\"\nreports_to = \"GOD\"\n\n[budget]\nmonthly_usd = 60\nhard_stop = \"ask\"\n",
+        )
+        .unwrap();
+        let month = loomfox_core::usage::this_month();
+        let asks = |companies: &[crate::data::CompanyView]| {
+            let beta = companies.iter().find(|company| company.path == beta).unwrap();
+            let need = super::needs(beta, 0).iter().any(|need| matches!(need, super::Need::Budget(fox) if fox.id == "ren"));
+            let stop = budget_stops(companies, &HashSet::new(), &month).iter().any(|stop| stop.id == "ren");
+            (need, stop)
+        };
+        assert_eq!(asks(&crate::data::load(Some(root.path().to_path_buf()))), (true, true), "a Needs you item, and its runs wait");
+        loomfox_core::usage::allow_once(&beta, "ren").unwrap();
+        assert_eq!(asks(&crate::data::load(Some(root.path().to_path_buf()))), (false, false), "allowed once, it goes on");
     }
 
     #[test]

@@ -1114,8 +1114,13 @@ address and title).
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
     the tool and task lines to a file you pick.
-  - Budget has no per-tool caps and no "Ask me first" when it runs out: `fox.toml` has neither.
-    Past months show the spend only, not that month's limit.
+  - Budget's "When it runs out" is Pause {name} and tell me, Ask me first or Keep going
+    (`[budget] hard_stop` = `true`, `"ask"` or `false`; an older Loomfox reads `"ask"` as a
+    pause). Ask me first stops the bot at its limit as Pause does (its sessions pause, its next
+    run waits, the pause banner shows), and Needs you asks "Allow {name} more spend?": Allow once
+    lets it spend a raise's worth more this month (`extra_month` / `extra_usd`, the limit
+    unchanged), the row opens Budget to raise the limit, and the banner's Keep paused keeps it
+    paused. There are no per-tool caps. Past months show the spend only, not that month's limit.
 - **Task page**: the design's plan steps, file attachments and per-step sub-agent progress have
   no data; Plan reads only a checklist written in the description, and Files lists the branch's
   changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage

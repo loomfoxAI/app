@@ -295,7 +295,8 @@ pub fn fox_json(here: &Here, fox: &loomfox_core::Fox) -> Value {
             "spent_usd": budget.used as f64 / 100.0,
             "percent": budget.percent(),
             "soft_alert_pct": budget.soft_pct,
-            "hard_stop": budget.hard_stop,
+            "hard_stop": budget.on_limit != loomfox_core::usage::OnLimit::KeepGoing,
+            "on_limit": budget.on_limit.key(),
         })),
         "permissions": {
             "may_propose_foxes": fox.may_propose_foxes,

@@ -178,7 +178,8 @@ impl Company {
                     limit: (settings.monthly_usd * 100.0).round() as u64,
                     used: (spend.get(&id).copied().unwrap_or(0.0) * 100.0).round() as u64,
                     soft_pct: settings.soft_alert_pct,
-                    hard_stop: settings.hard_stop,
+                    on_limit: settings.on_limit,
+                    extra: (settings.extra_usd * 100.0).round() as u64,
                 });
                 Fox {
                     reports_to: text("reports_to").unwrap_or_default(),
@@ -272,8 +273,10 @@ pub struct Budget {
     pub used: u64,
     /// The soft alert, as a percentage of the limit.
     pub soft_pct: u64,
-    /// Pause the fox's sessions at the limit.
-    pub hard_stop: bool,
+    /// What happens at the limit.
+    pub on_limit: usage::OnLimit,
+    /// More you allowed this month past the limit (Allow once), in cents.
+    pub extra: u64,
 }
 
 impl Budget {
@@ -290,6 +293,11 @@ impl Budget {
     /// At the limit or past it.
     pub fn over(&self) -> bool {
         self.used >= self.limit
+    }
+
+    /// The budget stops the fox: Pause or Ask me first, at the limit and this month's extra.
+    pub fn stops(&self) -> bool {
+        usage::stops(self.on_limit, self.limit, self.extra, self.used)
     }
 }
 
