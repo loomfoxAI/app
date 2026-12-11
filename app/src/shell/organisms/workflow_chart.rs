@@ -259,6 +259,7 @@ impl Shell {
         };
         let badges = |steps: &[usize], fox: Option<&str>, mono: SharedString| {
             let size = BADGE * scale.max(0.8);
+            // Drawn after the card (not in it) on an opaque disc, so the card's border never crosses a number.
             div().absolute().left(k(12.0)).top(k(-10.0)).flex().gap(px(6.0)).children(steps.iter().map(|ix| match state_on(*ix, fox) {
                 Some(cell) => div()
                     .flex_none()
@@ -274,7 +275,7 @@ impl Shell {
                     .text_color(hex(0x1a1410))
                     .child((ix + 1).to_string()),
                 None => step_number(ix + 1, !reading && Some(*ix) == self.wf.selected, size, mono.clone()),
-            }))
+            }).map(|badge| div().flex_none().rounded_full().bg(hex(0x0b0b0c)).child(badge)))
         };
         // The card's line while a step of its is under way (or stopped there): that step's state.
         let live_line = |steps: &[usize], fox: Option<&str>| {
@@ -327,6 +328,7 @@ impl Shell {
         let you_steps = numbers(&|who| *who == Who::You);
         let you_selected = !reading && selected_who.as_ref() == Some(&Who::You);
         let you_live = live_line(&you_steps, None);
+        let you_badges = badges(&you_steps, None, mono.clone());
         let you = div()
             .id("wf-you")
             .relative()
@@ -357,7 +359,7 @@ impl Shell {
                         },
                     )),
             )
-            .when(!you_steps.is_empty(), |this| this.child(badges(&you_steps, None, mono.clone())))
+
             .on_click(cx.listener(|this, _, window, cx| this.wf_pick(Who::You, window, cx)));
 
         let mut nodes: Vec<AnyElement> = Vec::new();
@@ -417,9 +419,17 @@ impl Shell {
                                 .child(line),
                         ),
                 )
-                .when(taking, |this| this.child(badges(&steps, Some(fox.id.as_str()), mono.clone())))
+
                 .on_click(cx.listener(move |this, _, window, cx| this.wf_pick(Who::Worker { id: id.clone() }, window, cx)));
-            nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed(format!("wf-node-{}", fox.id), node)).into_any_element());
+            nodes.push(
+                div()
+                    .absolute()
+                    .left(k(x))
+                    .top(k(y))
+                    .child(probed(format!("wf-node-{}", fox.id), node))
+                    .when(taking, |this| this.child(badges(&steps, Some(fox.id.as_str()), mono.clone())))
+                    .into_any_element(),
+            );
         }
 
         // Add a step: anyone, or hire someone first.
@@ -501,7 +511,14 @@ impl Shell {
                 .h(k(height))
                 .children(segments)
                 .child(handoff_layer)
-                .child(div().absolute().left(k(tree.you.0)).top(k(tree.you.1)).child(probed("wf-you", you)))
+                .child(
+                    div()
+                        .absolute()
+                        .left(k(tree.you.0))
+                        .top(k(tree.you.1))
+                        .child(probed("wf-you", you))
+                        .when(!you_steps.is_empty(), |this| this.child(you_badges)),
+                )
                 .children(nodes)
                 .when(self.wf.editing || self.wf.draft.id.is_empty(), |this| this.child(div().absolute().left(k(add_at.0)).top(k(add_at.1)).child(probed("wf-add-step", add)))),
         );
