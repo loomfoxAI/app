@@ -1243,14 +1243,26 @@ address and title).
     the other (added there first, then removed here); an empty note is removed. Only that note's
     lines change. Globe notes are read only here. There is no "saved from #channel" line or
     pending-note card: where a note came from isn't recorded.
-  - The bot page has no soul history and no line numbers in the soul editor. Joined is its
-    `hired` event, so bots made before the activity log have none. "This month" counts its
-    `done` events; the share approved first time isn't recorded.
+  - Profile shows `SOUL.md` as line-numbered monospace lines, headings in the brand colour;
+    clicking it opens the plain text field in the same lines (the numbers count hard lines, so a
+    soft-wrapped line shifts them while editing). There is no soul History button: earlier
+    versions aren't kept. Joined is its `hired` event, else the day its folder was made. "This
+    month" counts its `done` events; "approved first time" is the share of those tasks that went
+    to review once (a task sent back reaches review again).
   - Connectors' access is Read and write, Ask first or Read only (`[connector_access]` = `write`,
     `ask` or `read`). Like Read only, Ask first is a rule in the bot's instructions, not enforced
     by the server: it asks you with `loomfox send --to GOD` (Needs you) before changing anything
     through the connector; the server is told `LOOMFOX_ACCESS=write`.
-  - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+  - Connectors' Last used and Recent use come from the tool calls in the bot's runs' Claude
+    Code transcripts of the last two months (an MCP tool is `mcp__{connector id}__{tool}`), read
+    when the tab opens. Codex and Devin runs keep no transcript Loomfox reads, so their calls
+    don't show. There is no Full log page, and the board's account line under a connector's name
+    (`studio@kitsune`) isn't known: its URL or command shows instead.
+  - Tasks lists all the bot's tasks by default, live work first, then what waits on you, what
+    broke, what is queued, in review and done; the line under each says how long it has worked,
+    when it was interrupted, whose review it waits for, or when it was done and whether first
+    time. Runs and Tasks are bare tables (no title bar), as on the boards. Runs' top card is the
+    picked run (its facts, last words, task and workflow), not the board's workflow step strip; a chat run (no task) reads "Chat · project".
   - Skills & memories' Add skill opens the skills sheet straight on adding.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
     runs. A row click picks the run for the card above the table (the newest when none is
