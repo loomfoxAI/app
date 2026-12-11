@@ -451,7 +451,11 @@ impl Shell {
             let last_color = run.map(|run| status_color(run.status, theme)).filter(|_| run.is_some_and(|run| run.status != Status::Done)).unwrap_or(theme.muted_foreground);
             let next = workflow_run::next(item, &local).unwrap_or_else(|| "—".into());
             let id = item.id.clone();
-            let toggle = Switch::new(("wf-on", ix), !item.paused).on_toggle(cx.listener(move |this, on: &bool, _, cx| this.wf_set_on(id.clone(), *on, cx)));
+            // Stops the click here: the row's own click would open the workflow.
+            let toggle = Switch::new(("wf-on", ix), !item.paused).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
+                cx.stop_propagation();
+                this.wf_set_on(id.clone(), *on, cx);
+            }));
             let status_id = item.id.clone();
             let missed = crate::shell::organisms::workflow_runs::missed_of(item, company).map(|(_, label)| {
                 let id = item.id.clone();
