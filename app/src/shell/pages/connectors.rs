@@ -292,6 +292,10 @@ impl Shell {
                     if editing {
                         this.save_prices(cx);
                     } else {
+                        if let Some(Err(error)) = this.current_company().map(|c| finance::pricing_editable(&c.path)) {
+                            this.ws.error = Some(error);
+                            return cx.notify();
+                        }
                         let pricing = this.current_company().map(|c| finance::pricing(&c.path)).unwrap_or_default();
                         let text = |n: Option<f64>| n.map(finance::credits).unwrap_or_default();
                         this.ws.price_in.update(cx, |input, cx| input.set_text(text(pricing.input_per_m), window, cx));
@@ -356,7 +360,9 @@ impl Shell {
             let (input, output) = prices?;
             finance::set_prices(co, input, output)
         });
-        if self.ws.error.is_none() {
+        // Closed when saved, and when the file stopped parsing: Edit reloads it once it is fixed.
+        let editable = self.current_company().is_some_and(|c| finance::pricing_editable(&c.path).is_ok());
+        if self.ws.error.is_none() || !editable {
             self.ws.pricing_for = None;
         }
     }

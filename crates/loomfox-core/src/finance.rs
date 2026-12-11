@@ -116,10 +116,7 @@ pub fn set_prices(company: &Path, input_per_m: Option<f64>, output_per_m: Option
         return Err("A price is a number of credits, 0 or more.".into());
     }
     let path = pricing_path(company);
-    let mut table: toml::Table = match crate::read_regular(&path) {
-        Some(text) => text.parse().map_err(|_| format!("{PRICING} can't be read. Fix it, then set the prices again."))?,
-        None => toml::Table::new(),
-    };
+    let mut table = pricing_table(&path)?;
     for (key, value) in [("input_per_m", input_per_m), ("output_per_m", output_per_m)] {
         match value {
             Some(n) => table.insert(key.into(), toml::Value::Float(n)),
@@ -131,6 +128,20 @@ pub fn set_prices(company: &Path, input_per_m: Option<f64>, output_per_m: Option
         std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
     crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The pricing file as a table: empty when there is none, an error when it doesn't parse.
+fn pricing_table(path: &Path) -> Result<toml::Table, String> {
+    match crate::read_regular(path) {
+        Some(text) => text.parse().map_err(|_| format!("{PRICING} can't be read. Fix it, then edit the prices.")),
+        None => Ok(toml::Table::new()),
+    }
+}
+
+/// Whether the prices can be edited: not while the pricing file doesn't parse, since an editor
+/// filled from it would clear prices the file still has.
+pub fn pricing_editable(company: &Path) -> Result<(), String> {
+    pricing_table(&pricing_path(company)).map(|_| ())
 }
 
 /// Where the company runs; this Mac unless the plan file says Loomfox servers.
@@ -194,12 +205,14 @@ mod tests {
         let broken = "input_per_m = 2\n[[package]\nname = \"Launch kit\"\n";
         std::fs::write(pricing_path(co), broken).unwrap();
         assert!(set_prices(co, Some(3.0), None).is_err(), "a file that doesn't parse is left for you to fix");
+        assert!(pricing_editable(co).is_err());
         assert_eq!(std::fs::read_to_string(pricing_path(co)).unwrap(), broken);
         set_prices(co, Some(2.5), Some(10.0)).unwrap_err();
         std::fs::write(pricing_path(co), "[[package]]\nname = \"Launch kit\"\ncredits = 400\n\n[[package]]\nname = \"Thumbs\"\n").unwrap();
         assert!(set_prices(co, Some(f64::NAN), None).is_err());
         set_prices(co, None, Some(8.0)).unwrap();
         let read = pricing(co);
+        assert!(pricing_editable(co).is_ok());
         assert_eq!((read.input_per_m, read.output_per_m), (None, Some(8.0)));
         assert_eq!(read.packages.len(), 2);
     }

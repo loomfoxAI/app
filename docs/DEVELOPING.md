@@ -674,7 +674,8 @@ and an Add MCP server button:
   `credits`, `what`) for one-time packages. Edit sets or clears the two prices
   (`finance::set_prices`, which keeps the packages and the rest of the file); a price that isn't
   a number 0 or more is refused, and reads as not set when hand-written (the other price and
-  the packages still read). A file that doesn't parse is left alone: Edit says to fix it first.
+  the packages still read). A file that doesn't parse is left alone: Edit says to fix it first and doesn't
+  open, and a save that finds it broken closes the editor.
   The editor is tied to the company it was opened in.
 - **Hosting** reads `finance/subscription/plan.toml`: `runs_on` (`"this-mac"`, the default, or
   `"loomfox"` for Loomfox servers), `plan` and `billing`. A missing or broken file reads as this
