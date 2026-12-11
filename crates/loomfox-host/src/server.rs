@@ -336,6 +336,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
     };
     let pid = pty.pid();
     let lane = Lane::default();
+    lane.opened();
     let mut guard = lock(state);
     guard.next_id += 1;
     let id = guard.next_id;

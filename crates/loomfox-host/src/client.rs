@@ -184,6 +184,7 @@ impl Host {
     pub fn spawn(self: &Arc<Self>, spec: &SpawnSpec, size: GridSize, meta: Value) -> io::Result<(Terminal, Info)> {
         let id = Arc::new(OnceLock::new());
         let lane = Lane::default();
+        lane.opened();
         let backend = Arc::new(Remote { host: self.clone(), id: id.clone(), lane: lane.clone() });
         let (terminal_parts, answer, token) = {
             let mut routes = lock(&self.routes);
@@ -219,6 +220,7 @@ impl Host {
     pub fn attach(self: &Arc<Self>, info: &Info) -> io::Result<Terminal> {
         let id = Arc::new(OnceLock::from(info.id));
         let lane = Lane::default();
+        lane.opened();
         let backend = Arc::new(Remote { host: self.clone(), id, lane: lane.clone() });
         let (mut terminal, feed) = Terminal::remote(backend, info.pid, &info.program, info.size);
         if let Some(code) = info.exited {

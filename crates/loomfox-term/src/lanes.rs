@@ -7,7 +7,7 @@
 //! cores). The lane someone typed into in the last few seconds skips both: it never waits, and
 //! it runs at the interactive priority.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -24,12 +24,22 @@ const TYPING: Duration = Duration::from_secs(5);
 pub struct Lane {
     /// When it was last typed into: milliseconds since [`epoch`], plus one; 0 is never.
     typed: Arc<AtomicU64>,
+    /// Just opened: its next piece of work (the screen so far, or a new program's first output)
+    /// skips the queue, so a tab opened during a flood shows at once.
+    opened: Arc<AtomicBool>,
 }
 
 impl Lane {
     /// Someone typed into this lane's terminal.
     pub fn typed(&self) {
         self.typed.store(now(), Ordering::Relaxed);
+    }
+
+    /// Someone opened this lane's terminal (started it, or attached to it to see it): its next
+    /// piece of work comes first instead of waiting behind other lanes' floods. Only that one,
+    /// so eight agents started together are still held to the [`CORES`] once they flood.
+    pub fn opened(&self) {
+        self.opened.store(true, Ordering::Relaxed);
     }
 
     /// Whether someone typed into it in the last few seconds.
@@ -42,7 +52,7 @@ impl Lane {
     /// [`CORES`] unless the lane is being typed into, and sets the thread's priority to match.
     /// The work holds the core until the returned permit drops.
     pub fn work(&self, priority: &mut Priority) -> Option<Permit> {
-        let interactive = self.interactive();
+        let interactive = self.opened.swap(false, Ordering::Relaxed) || self.interactive();
         priority.set(interactive);
         (!interactive).then(|| gate().enter())
     }
@@ -161,5 +171,16 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(50));
         drop(held);
         assert!(!Lane::default().interactive(), "a lane nobody typed into isn't interactive");
+    }
+
+    #[test]
+    fn a_lane_just_opened_skips_the_queue_once() {
+        let held: Vec<Permit> = (0..gate().cores).map(|_| gate().enter()).collect();
+        let lane = Lane::default();
+        lane.opened();
+        assert!(lane.work(&mut Priority::default()).is_none(), "its first screen holds no core");
+        assert!(!lane.interactive(), "opening it isn't typing into it");
+        drop(held);
+        assert!(lane.work(&mut Priority::default()).is_some(), "after that it takes its turn");
     }
 }
