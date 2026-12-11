@@ -21,7 +21,12 @@
 //!
 //! Your post that @-mentions nobody, outside a thread, goes to the company's lead (its CEO, see
 //! [`lead`]) as if you had mentioned them: they answer in the thread or hand the work out. The
-//! post records it ([`Post::lead`]) so the channel can say so. No lead, no rule.
+//! post records it ([`Post::lead`]) so the channel can say so. No lead, no rule. A channel set
+//! to [`Unmentioned::Nobody`] (`unmentioned = "nobody"`) skips this: there, nobody answers a
+//! post that names nobody.
+//!
+//! A reply in a thread can also be shown in the channel ([`Post::also_in_channel`]); it calls
+//! the same people as any reply.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -51,10 +56,30 @@ pub struct Channel {
     /// Worker ids who see every message; anyone can still be @-mentioned.
     #[serde(default)]
     pub members: Vec<String>,
+    /// Who answers your post that @-mentions nobody.
+    #[serde(default, skip_serializing_if = "Unmentioned::is_lead")]
+    pub unmentioned: Unmentioned,
     #[serde(default)]
     pub created: String,
     #[serde(skip)]
     pub dir: PathBuf,
+}
+
+/// Who answers your post that @-mentions nobody, outside a thread.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Unmentioned {
+    /// The company's lead reads it and hands the work out (see [`lead`]).
+    #[default]
+    Lead,
+    /// Nobody: bots only act when called.
+    Nobody,
+}
+
+impl Unmentioned {
+    fn is_lead(&self) -> bool {
+        *self == Unmentioned::Lead
+    }
 }
 
 impl Channel {
@@ -86,6 +111,16 @@ pub struct Post {
     /// Your post that named nobody went to this worker, the company's lead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<String>,
+    /// A reply in a thread that is also shown in the channel.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub also_in_channel: bool,
+}
+
+impl Post {
+    /// Shown in the channel itself: not in a thread, or a reply also sent to the channel.
+    pub fn in_channel(&self) -> bool {
+        self.thread.is_none() || self.also_in_channel
+    }
 }
 
 /// The company's lead, who gets your posts that @-mention nobody: its hired CEO (by role).
@@ -136,6 +171,7 @@ pub struct NewChannel {
     pub goal: Option<u32>,
     pub project: Option<String>,
     pub members: Vec<String>,
+    pub unmentioned: Unmentioned,
 }
 
 /// Makes a channel. Refuses an empty or taken name.
@@ -163,6 +199,7 @@ pub fn create(company: &Path, new: &NewChannel) -> Result<Channel, String> {
         goal: new.goal,
         project: new.project.clone().filter(|project| !project.is_empty()),
         members,
+        unmentioned: new.unmentioned,
         created: crate::time::rfc3339(std::time::SystemTime::now()),
         dir: dir.clone(),
     };
@@ -192,6 +229,39 @@ pub fn set_project(company: &Company, channel: &Channel, project: Option<&str>) 
     Ok(changed)
 }
 
+/// Adds `worker` (a hired worker's id) to the channel's members: it sees every message.
+pub fn invite(company: &Company, channel: &Channel, worker: &str) -> Result<Channel, String> {
+    if !company.foxes().iter().any(|fox| fox.id == worker && !fox.pending) {
+        return Err(format!("There is no bot {worker} to invite."));
+    }
+    let mut changed = channel.clone();
+    if !changed.members.iter().any(|member| member == worker) {
+        changed.members.push(worker.to_string());
+    }
+    let text = toml::to_string(&changed).map_err(|error| error.to_string())?;
+    crate::write_atomic(&channel.dir.join("channel.toml"), text.as_bytes()).map_err(|error| error.to_string())?;
+    Ok(changed)
+}
+
+/// The task ids (`ALX-11`) `text` names, each once, in order: capital letters, a dash and a
+/// number, as words of their own.
+pub fn task_ids(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for word in text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        let Some((prefix, number)) = word.split_once('-') else { continue };
+        let named = (2..=6).contains(&prefix.len())
+            && prefix.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && prefix.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && !number.is_empty()
+            && number.len() <= 6
+            && number.chars().all(|c| c.is_ascii_digit());
+        if named && !found.iter().any(|id| id == word) {
+            found.push(word.to_string());
+        }
+    }
+    found
+}
+
 /// Makes the channel New company recorded as `first_channel`, linked to the company's first
 /// goal, if it isn't there yet. Safe to call on every load.
 pub fn ensure_first(company: &Path) -> Option<Channel> {
@@ -204,7 +274,7 @@ pub fn ensure_first(company: &Path) -> Option<Channel> {
     }
     let goal = crate::goal::list(company).into_iter().map(|goal| goal.n).min();
     let members = Company::open(company).map(|company| company.foxes().into_iter().map(|fox| fox.id).collect()).unwrap_or_default();
-    create(company, &NewChannel { name, purpose: String::new(), goal, project: None, members }).ok()
+    create(company, &NewChannel { name, goal, members, ..NewChannel::default() }).ok()
 }
 
 /// A channel's posts, oldest first. A line cut off by a crash mid-write is skipped.
@@ -333,6 +403,19 @@ pub fn post(
     thread: Option<&str>,
     live: Live,
 ) -> Result<Posted, String> {
+    post_with(company, channel, sender, text, thread, false, live)
+}
+
+/// [`post`], with a reply in a thread also shown in the channel when `also_in_channel`.
+pub fn post_with(
+    company: &Company,
+    channel: &Channel,
+    sender: &Sender,
+    text: &str,
+    thread: Option<&str>,
+    also_in_channel: bool,
+    live: Live,
+) -> Result<Posted, String> {
     if matches!(sender, Sender::Unregistered) {
         return Err("Only you and sessions Loomfox started can post to a channel.".into());
     }
@@ -361,7 +444,7 @@ pub fn post(
     let named = mentions(company, text);
     // Nobody named, outside a thread: the lead hands it out (see the module notes).
     let lead = match (sender, &thread) {
-        (Sender::You, None) if named.is_empty() => lead(company).map(|fox| fox.id),
+        (Sender::You, None) if named.is_empty() && channel.unmentioned == Unmentioned::Lead => lead(company).map(|fox| fox.id),
         _ => None,
     };
     let called: Vec<Mention> = named
@@ -386,6 +469,7 @@ pub fn post(
         mentions: called.iter().map(Mention::key).collect(),
         usd_micros: None,
         lead: lead.clone(),
+        also_in_channel: also_in_channel && thread.is_some(),
     };
     append(channel, &post)?;
     let answer_in = thread.clone().unwrap_or_else(|| post.id.clone());
@@ -469,6 +553,7 @@ pub fn note_to_self(company: &Company, text: &str, live: Live) -> Result<Posted,
         mentions: called.iter().map(Mention::key).collect(),
         usd_micros: None,
         lead: None,
+        also_in_channel: false,
     };
     append(&channel, &post)?;
     let calls = called
@@ -506,6 +591,7 @@ pub fn note(channel: &Channel, thread: &str, text: &str) -> Result<Post, String>
         mentions: Vec::new(),
         usd_micros: None,
         lead: None,
+        also_in_channel: false,
     };
     append(channel, &post)?;
     Ok(post)
@@ -837,6 +923,55 @@ mod tests {
         assert_eq!(list(&company.path).iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["general"]);
         assert!(get(&company.path, "notes").is_none());
         assert!(note_to_self(&company, "  ", &[]).is_err());
+    }
+
+    #[test]
+    fn a_channel_set_to_nobody_leaves_an_unnamed_post_alone() {
+        let (_dir, company) = company();
+        std::fs::write(company.path.join("foxes/reed/fox.toml"), "name = \"Reed\"\nrole = \"CEO\"\nreports_to = \"GOD\"\n").unwrap();
+        let quiet = create(&company.path, &NewChannel { unmentioned: Unmentioned::Nobody, ..new("quiet", &["fern"]) }).unwrap();
+        assert_eq!(get(&company.path, "quiet").unwrap().unmentioned, Unmentioned::Nobody);
+        let posted = post(&company, &quiet, &Sender::You, "We should sell gift cards.", None, &[]).unwrap();
+        assert!(posted.post.lead.is_none() && posted.calls.is_empty(), "{:?}", posted.calls);
+        // A mention still calls.
+        let named = post(&company, &quiet, &Sender::You, "@fern gift cards?", None, &[]).unwrap();
+        assert_eq!(named.calls.len(), 1);
+        // The default is the lead, and an old channel.toml without the field reads as that.
+        let loud = create(&company.path, &new("loud", &[])).unwrap();
+        assert_eq!(loud.unmentioned, Unmentioned::Lead);
+        assert!(!std::fs::read_to_string(loud.dir.join("channel.toml")).unwrap().contains("unmentioned"));
+    }
+
+    #[test]
+    fn a_reply_can_also_be_shown_in_the_channel() {
+        let (_dir, company) = company();
+        let channel = create(&company.path, &new("launch", &[])).unwrap();
+        let first = post(&company, &channel, &Sender::You, "Plan?", None, &[]).unwrap().post;
+        let quiet = post(&company, &channel, &Sender::You, "in the thread", Some(&first.id), &[]).unwrap().post;
+        let loud = post_with(&company, &channel, &Sender::You, "everyone sees", Some(&first.id), true, &[]).unwrap().post;
+        // Outside a thread the flag means nothing.
+        let top = post_with(&company, &channel, &Sender::You, "top", None, true, &[]).unwrap().post;
+        assert!(first.in_channel() && !quiet.in_channel() && loud.in_channel() && !top.also_in_channel);
+        let shown: Vec<String> = posts(&channel).into_iter().filter(Post::in_channel).map(|p| p.text).collect();
+        assert_eq!(shown, ["Plan?", "everyone sees", "top"]);
+    }
+
+    #[test]
+    fn inviting_a_bot_makes_it_a_member_once() {
+        let (_dir, company) = company();
+        let channel = create(&company.path, &new("launch", &["fern"])).unwrap();
+        let invited = invite(&company, &channel, "wren").unwrap();
+        assert_eq!(invited.members, ["fern", "wren"]);
+        assert_eq!(invite(&company, &invited, "wren").unwrap().members, ["fern", "wren"]);
+        assert_eq!(get(&company.path, "launch").unwrap().members, ["fern", "wren"]);
+        assert!(invite(&company, &invited, "nobody").is_err());
+    }
+
+    #[test]
+    fn task_ids_are_found_as_words() {
+        assert_eq!(task_ids("Made ALX-11 and ALX-12; ALX-11 again."), ["ALX-11", "ALX-12"]);
+        assert_eq!(task_ids("see (SHOP2-3), not shop-3, A-1, ALX-, x-ALX-4 or ALX-12a"), ["SHOP2-3"]);
+        assert!(task_ids("no tasks here").is_empty());
     }
 
     #[test]
