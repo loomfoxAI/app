@@ -521,8 +521,8 @@ bots, memories and sign-ins. The window shows one globe at a time.
 - **Switching** (a switcher row, View › Globes, ⌥⌘1–9) saves the globe, loads its companies,
   selects the first and opens its Home page. Sessions of the other globe keep running; their tabs
   are kept by folder and come back when you switch back.
-- **The switcher** is the GOD's light at the top of the rail. It opens "Globes on this Mac": one
-  row per globe with its light, name, "N companies · M bots" (or "Empty"), its shortcut and a
+- **The switcher** is the GOD's light at the top of the rail. It opens a menu of the globes on this
+  Mac (no caption over them): one row per globe with its light, name, "N companies · M bots" (or "Empty"), its shortcut and a
   check on the active one; then New globe… (⌥⌘N), Manage globes… (Settings › Globes), Show
   globes in Finder, and the globes folder.
   File has New Globe… and Show Globes in Finder too.

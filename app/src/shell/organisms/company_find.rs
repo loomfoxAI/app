@@ -473,19 +473,12 @@ impl Shell {
             let mut group = "";
             for (ix, row) in rows.iter().enumerate() {
                 let label = group_label(row);
+                // Kinds are grouped; a line between groups, not a caption over each.
                 if label != group {
+                    if !group.is_empty() {
+                        list.push(div().mx_3().my_1().h(px(1.0)).bg(theme.border).into_any_element());
+                    }
                     group = label;
-                    list.push(
-                        div()
-                            .px_3()
-                            .pt_3()
-                            .pb_1()
-                            .text_xs()
-                            .font_family(self.mono.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(label.to_uppercase())
-                            .into_any_element(),
-                    );
                 }
                 list.push(self.find_result_row(company, ix, row, ix == highlight, &text, theme, cx));
             }
@@ -681,14 +674,7 @@ impl Shell {
         let mut actions: Vec<AnyElement> = Vec::new();
         match row {
             FindRow::Hit(hit) => {
-                let kind = match hit.kind {
-                    Kind::Task => "Task",
-                    Kind::Bot => "Bot",
-                    Kind::Message => "Message",
-                    Kind::File => "File",
-                };
                 pane = pane
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(kind.to_uppercase()))
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(hit.title.clone()));
                 // The badge, then the line under it: the state's shape and words in its colour.
                 let state = match (&hit.target, hit.status) {
@@ -761,7 +747,6 @@ impl Shell {
             },
             FindRow::Page(page) => {
                 pane = pane
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(page.meta.to_uppercase()))
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(page.label.clone()));
                 let open = row.clone();
                 actions.push(probed(

@@ -519,14 +519,14 @@ impl Shell {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let dm = &self.direct;
         let note = match &dm.draft {
-            Some(draft) if !draft.id.is_empty() => "workflow draft · saved · updates as you talk; save again to keep them",
-            _ => "workflow draft · updates as you talk · not saved yet",
+            Some(draft) if !draft.id.is_empty() => "Saved. It updates as you talk; save again to keep the changes.",
+            _ => "Not saved yet. It updates as you talk.",
         };
         let head = div()
             .flex()
             .flex_col()
             .gap_0p5()
-            .child(probed("dm-draft-note", div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(note.to_uppercase())));
+            .child(probed("dm-draft-note", div().text_xs().text_color(theme.muted_foreground).child(note)));
         let Some(draft) = &dm.draft else {
             return panel(theme)
                 .w_full()
@@ -550,7 +550,6 @@ impl Shell {
             )
         };
         let when = boxed()
-            .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("WHEN"))
             .child(div().flex_1().min_w_0().text_sm().child(draft.when.label()))
             .child(probed(
                 "dm-when-change",
@@ -677,7 +676,6 @@ impl Shell {
         );
         let budget = (draft.budget_per_run > 0.0).then(|| {
             boxed()
-                .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("BUDGET"))
                 .child(div().flex_1().min_w_0().text_sm().child(format!(
                     "{} a run · pauses and asks you if it goes over",
                     crate::shell::templates::companies::dollars(draft.budget_per_run)

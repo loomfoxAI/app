@@ -1781,7 +1781,7 @@ impl Shell {
                 .py_3()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().pb_1().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(title.to_uppercase()))
+                .child(div().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
         };
         let prop = |label: &'static str, value: AnyElement| {
             div()
