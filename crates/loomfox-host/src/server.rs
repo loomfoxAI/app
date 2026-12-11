@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use loomfox_agents::session::{self, SessionEvent};
-use loomfox_term::{HostPty, PtyExit, PtyInput, SpawnSpec};
+use loomfox_term::lanes::{Lane, Priority};
+use loomfox_term::{HostPty, PtyExit, PtyInput, PtyOutput, SpawnSpec};
 use serde_json::{Value, json};
 
 pub use crate::transport::prepare_dir;
@@ -67,6 +68,8 @@ struct Session {
     /// Gone once the program has exited.
     pty: Option<HostPty>,
     input: Option<Typing>,
+    /// Its output's lane: someone typing into it puts it ahead of the others.
+    lane: Lane,
     /// Clients that see this session's output.
     watchers: Vec<(u64, Sender<Frame>)>,
     /// The one client whose input and resizes reach the program: the last to attach or to be
@@ -180,14 +183,25 @@ pub fn run(dir: &Path) -> io::Result<()> {
 
 /// One app: frames in on this thread, frames out on a writer thread.
 fn serve(stream: Stream, state: Shared) {
-    let Ok(mut out) = stream.try_clone() else { return };
+    let Ok(out) = stream.try_clone() else { return };
     let (sender, frames) = mpsc::channel::<Frame>();
     let writer = std::thread::spawn(move || {
-        for frame in frames {
-            if frame.write(&mut out).is_err() {
+        // Everything already queued goes out in one write.
+        let mut batch = io::BufWriter::with_capacity(256 << 10, &out);
+        'send: for frame in &frames {
+            if frame.write(&mut batch).is_err() {
+                break;
+            }
+            while let Ok(more) = frames.try_recv() {
+                if more.write(&mut batch).is_err() {
+                    break 'send;
+                }
+            }
+            if batch.flush().is_err() {
                 break;
             }
         }
+        drop(batch);
         let _ = out.shutdown(std::net::Shutdown::Both);
     });
     let client = {
@@ -259,6 +273,7 @@ fn handle(state: &Shared, client: u64, sender: &Sender<Frame>, frame: Frame) {
                     if session.taking == Some(client) {
                         session.taking = None;
                         session.last_typed = Instant::now();
+                        session.lane.typed();
                         session.typed_at = Some(std::time::SystemTime::now());
                     }
                     session.input.clone()
@@ -320,6 +335,8 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
         return reply(json!({ "error": "could not open the terminal" }));
     };
     let pid = pty.pid();
+    let lane = Lane::default();
+    lane.opened();
     let mut guard = lock(state);
     guard.next_id += 1;
     let id = guard.next_id;
@@ -333,6 +350,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
             ring: VecDeque::new(),
             pty: Some(pty),
             input: Some(Typing::start(input)),
+            lane: lane.clone(),
             watchers: vec![(client, sender.clone())],
             active: Some(client),
             killed: false,
@@ -348,7 +366,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
     drop(guard);
     let reader = {
         let state = state.clone();
-        std::thread::spawn(move || pump(&state, id, output))
+        std::thread::spawn(move || pump(&state, id, &lane, output))
     };
     let state = state.clone();
     std::thread::spawn(move || wait(&state, id, exit, reader));
@@ -373,16 +391,26 @@ fn spec_from(request: &Value) -> Option<SpawnSpec> {
 }
 
 /// Copies the program's output into the ring and to the watching apps.
-fn pump(state: &Shared, id: u64, mut output: Box<dyn Read + Send>) {
+fn pump(state: &Shared, id: u64, lane: &Lane, mut output: Box<dyn PtyOutput>) {
     let mut buffer = vec![0; 64 * 1024];
+    let mut priority = Priority::default();
     loop {
-        let n = match output.read(&mut buffer) {
+        let mut n = match output.read(&mut buffer) {
             Ok(0) => break,
             Ok(n) => n,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             // EIO once the program and everything it started have closed the terminal.
             Err(_) => break,
         };
+        // In a flood, wait for one of the lanes' cores, then take everything waiting by now in
+        // the same go: the lock and the wakeups below happen once per batch, not once per KB.
+        let _core = lane.work(&mut priority);
+        while buffer.len() - n >= 4096 && output.ready() {
+            match output.read(&mut buffer[n..]) {
+                Ok(0) | Err(_) => break,
+                Ok(more) => n += more,
+            }
+        }
         let bytes = &buffer[..n];
         let mut guard = lock(state);
         let Some(session) = guard.sessions.get_mut(&id) else { break };

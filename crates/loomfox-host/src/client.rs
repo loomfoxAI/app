@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use loomfox_term::lanes::{Lane, Priority};
 use loomfox_term::{Backend, Feed, GridSize, SpawnSpec, Terminal};
 use serde_json::{Value, json};
 
@@ -19,13 +20,43 @@ use crate::{Frame, Info, VERSION, kind, size_json};
 const REPLY: Duration = Duration::from_secs(5);
 
 type Reply = Sender<Result<Info, String>>;
+/// A spawn waiting for its reply: the new terminal's lane, its id once known, and the caller.
+type Spawning = (Sender<Fed>, Arc<OnceLock<u64>>, Reply);
+
+/// What a terminal's lane is given, in order.
+enum Fed {
+    Output(Vec<u8>),
+    Replay(Vec<u8>),
+    Exited(Option<i32>),
+}
+
+/// Starts a terminal's lane: its output is parsed on a thread of its own, so a busy session
+/// never holds up another's screen, or this connection's reader ([`loomfox_term::lanes`]).
+fn start_lane(mut feed: Feed, lane: Lane) -> Sender<Fed> {
+    let (queue, fed) = mpsc::channel::<Fed>();
+    std::thread::spawn(move || {
+        let mut priority = Priority::default();
+        for item in fed {
+            let _core = lane.work(&mut priority);
+            match item {
+                Fed::Output(bytes) => feed.output(&bytes),
+                Fed::Replay(bytes) => feed.replay(&bytes),
+                Fed::Exited(code) => {
+                    feed.exited(code);
+                    break;
+                },
+            }
+        }
+    });
+    queue
+}
 
 #[derive(Default)]
 struct Routes {
-    /// Where each session's output goes.
-    feeds: HashMap<u64, Feed>,
-    /// Spawns waiting for their `Spawned` reply, by token: the new terminal's feed and id.
-    spawning: HashMap<u64, (Feed, Arc<OnceLock<u64>>, Reply)>,
+    /// Each session's lane, where its output goes.
+    feeds: HashMap<u64, Sender<Fed>>,
+    /// Spawns waiting for their `Spawned` reply, by token: the new terminal's lane and id.
+    spawning: HashMap<u64, Spawning>,
     lists: VecDeque<Sender<Vec<Info>>>,
     next_token: u64,
     /// The host went away.
@@ -77,7 +108,7 @@ impl Host {
         }
         stream.set_read_timeout(None)?;
         let routes = Arc::new(Mutex::new(Routes::default()));
-        let mut input = stream.try_clone()?;
+        let mut input = io::BufReader::with_capacity(256 << 10, stream.try_clone()?);
         let reader_routes = routes.clone();
         std::thread::spawn(move || {
             while let Ok(Some(frame)) = Frame::read(&mut input) {
@@ -86,7 +117,7 @@ impl Host {
             let mut routes = lock(&reader_routes);
             routes.closed = true;
             for feed in routes.feeds.values() {
-                feed.exited(None);
+                let _ = feed.send(Fed::Exited(None));
             }
             routes.feeds.clear();
             for (_, _, reply) in routes.spawning.drain().map(|(_, value)| value) {
@@ -152,7 +183,9 @@ impl Host {
     /// terminal of `size`.
     pub fn spawn(self: &Arc<Self>, spec: &SpawnSpec, size: GridSize, meta: Value) -> io::Result<(Terminal, Info)> {
         let id = Arc::new(OnceLock::new());
-        let backend = Arc::new(Remote { host: self.clone(), id: id.clone() });
+        let lane = Lane::default();
+        lane.opened();
+        let backend = Arc::new(Remote { host: self.clone(), id: id.clone(), lane: lane.clone() });
         let (terminal_parts, answer, token) = {
             let mut routes = lock(&self.routes);
             if routes.closed {
@@ -164,7 +197,7 @@ impl Host {
             // missed, and given the pid below.
             let (terminal, feed) = Terminal::remote(backend, 0, &spec.program, size);
             let (sender, answer) = mpsc::channel();
-            routes.spawning.insert(token, (feed, id, sender));
+            routes.spawning.insert(token, (start_lane(feed, lane), id, sender));
             (terminal, answer, token)
         };
         let request = json!({
@@ -186,12 +219,14 @@ impl Host {
     /// Shows session `info` in a new terminal: its saved output, then what follows.
     pub fn attach(self: &Arc<Self>, info: &Info) -> io::Result<Terminal> {
         let id = Arc::new(OnceLock::from(info.id));
-        let backend = Arc::new(Remote { host: self.clone(), id });
+        let lane = Lane::default();
+        lane.opened();
+        let backend = Arc::new(Remote { host: self.clone(), id, lane: lane.clone() });
         let (mut terminal, feed) = Terminal::remote(backend, info.pid, &info.program, info.size);
         if let Some(code) = info.exited {
             terminal.apply(&loomfox_term::TermEvent::Exited(code));
         }
-        lock(&self.routes).feeds.insert(info.id, feed);
+        lock(&self.routes).feeds.insert(info.id, start_lane(feed, lane));
         self.send(Frame::new(kind::ATTACH, info.id, Vec::new()))?;
         Ok(terminal)
     }
@@ -222,18 +257,18 @@ fn route(routes: &Mutex<Routes>, frame: Frame) {
             }
         },
         kind::REPLAY => {
-            if let Some(feed) = routes.feeds.get_mut(&frame.id) {
-                feed.replay(&frame.body);
+            if let Some(feed) = routes.feeds.get(&frame.id) {
+                let _ = feed.send(Fed::Replay(frame.body));
             }
         },
         kind::OUTPUT => {
-            if let Some(feed) = routes.feeds.get_mut(&frame.id) {
-                feed.output(&frame.body);
+            if let Some(feed) = routes.feeds.get(&frame.id) {
+                let _ = feed.send(Fed::Output(frame.body));
             }
         },
         kind::EXITED => {
             if let Some(feed) = routes.feeds.remove(&frame.id) {
-                feed.exited(frame.value()["code"].as_i64().map(|code| code as i32));
+                let _ = feed.send(Fed::Exited(frame.value()["code"].as_i64().map(|code| code as i32)));
             }
         },
         _ => {},
@@ -245,6 +280,8 @@ struct Remote {
     host: Arc<Host>,
     /// Set once the host has answered the spawn.
     id: Arc<OnceLock<u64>>,
+    /// Its output's lane: typing into it puts it ahead of the others.
+    lane: Lane,
 }
 
 impl Backend for Remote {
@@ -255,6 +292,7 @@ impl Backend for Remote {
     }
 
     fn typed(&self, bytes: Vec<u8>) {
+        self.lane.typed();
         if let Some(id) = self.id.get() {
             let _ = self.host.send(Frame::new(kind::TAKE, *id, Vec::new()));
             let _ = self.host.send(Frame::new(kind::INPUT, *id, bytes));

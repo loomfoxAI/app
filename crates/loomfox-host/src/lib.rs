@@ -607,6 +607,64 @@ mod tests {
         }
 
         #[test]
+        fn typing_stays_quick_while_eight_agents_flood_output() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            let (spec, meta) = sh("stty -echo; cat", json!({}));
+            let (shell, _) = app.spawn(&spec, GridSize::default(), meta).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            // Eight agents dumping a build log as fast as they can, each in its own lane.
+            let flood = "yes 'compiling loomfox \x1b[32mok\x1b[0m \x1b[1mcrate\x1b[22m done' | head -c 8000000; sleep 3";
+            let floods: Vec<_> = (0..8)
+                .map(|_| {
+                    let (spec, meta) = sh(flood, json!({}));
+                    app.spawn(&spec, GridSize::default(), meta).unwrap().0
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(200));
+            let mut slowest = Duration::ZERO;
+            for probe in 0..10 {
+                let token = format!("probe{probe}z");
+                let typed = Instant::now();
+                shell.write(format!("{token}\r").into_bytes());
+                wait_for("the echo", || screen(&shell).contains(&token));
+                slowest = slowest.max(typed.elapsed());
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            // One thread parsing every tab in turn took about a second here.
+            assert!(slowest < Duration::from_millis(250), "typing waited {slowest:?} behind the flood");
+            drop(floods);
+        }
+
+        #[test]
+        fn opening_a_tab_during_a_flood_shows_its_screen_at_once() {
+            let (_tmp, dir) = host();
+            let app = connect(&dir);
+            let (spec, meta) = sh("printf 'Pick one?\\n> 1. Add to them\\n'; sleep 30", json!({}));
+            let (quiet, info) = app.spawn(&spec, GridSize::default(), meta).unwrap();
+            wait_for("the quiet tab's screen", || screen(&quiet).contains("Add to them"));
+            let flood = "yes 'compiling loomfox \x1b[32mok\x1b[0m \x1b[1mcrate\x1b[22m done'";
+            let floods: Vec<_> = (0..8)
+                .map(|_| {
+                    let (spec, meta) = sh(flood, json!({}));
+                    app.spawn(&spec, GridSize::default(), meta).unwrap().0
+                })
+                .collect();
+            std::thread::sleep(Duration::from_millis(300));
+            // A second app opens the quiet tab while every other lane floods.
+            let other = connect(&dir);
+            let opened = Instant::now();
+            let terminal = other.attach(&info).unwrap();
+            wait_for("the opened tab's screen", || screen(&terminal).contains("Add to them"));
+            let took = opened.elapsed();
+            for flood in &floods {
+                flood.kill();
+            }
+            quiet.kill();
+            assert!(took < Duration::from_millis(300), "the opened tab's screen took {took:?}");
+        }
+
+        #[test]
         fn a_trust_prompt_drawn_in_pieces_after_much_output_is_seen_soon() {
             let (tmp, dir) = host();
             let app = connect(&dir);

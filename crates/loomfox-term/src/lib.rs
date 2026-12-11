@@ -8,6 +8,7 @@
 mod color;
 mod host_pty;
 mod keys;
+pub mod lanes;
 mod mouse;
 pub mod program_status;
 
@@ -27,7 +28,7 @@ use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape as VteCursorShape, Processor};
 
 pub use color::{Palette, Rgb, TermColor, rgb};
-pub use host_pty::{HostPty, PtyExit, PtyInput, PtyProcess};
+pub use host_pty::{HostPty, PtyExit, PtyInput, PtyOutput, PtyProcess};
 pub use keys::{KeyInput, key_to_bytes};
 pub use mouse::{MouseButton, MouseMode, MouseModifiers, MouseReport, MouseTracking, encode_mouse};
 pub use program_status::{BlockedKind, ProgramState, ProgramStatus};

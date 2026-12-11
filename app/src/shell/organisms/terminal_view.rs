@@ -120,7 +120,13 @@ pub struct TerminalView {
     shown: SessionStatus,
     /// The program rang the bell since [`Self::take_bell`] last looked.
     bell: bool,
+    /// Notified when only the screen changed. Only this view's own render reads it, so new
+    /// output in a hidden tab redraws nothing, though panels read this view for its status.
+    screen: Entity<Screen>,
 }
+
+/// See [`TerminalView::screen`].
+struct Screen;
 
 /// What an OSC 7501 state means for a tab. `idle` after work reads as done for a front agent
 /// ([`FrontTracker`]).
@@ -313,8 +319,15 @@ impl TerminalView {
                             view.record_exit(code);
                             cx.emit(Exited);
                         }
+                        let shown = view.shown;
                         view.announce_status(cx);
-                        cx.notify();
+                        // Only new output: redraw where the screen shows, not every panel that
+                        // reads this view.
+                        if view.shown == shown && batch.iter().all(|event| matches!(event, TermEvent::Wakeup)) {
+                            view.screen.update(cx, |_, cx| cx.notify());
+                        } else {
+                            cx.notify();
+                        }
                     });
                     if applied.is_err() {
                         break;
@@ -343,6 +356,7 @@ impl TerminalView {
             session,
             name,
             focus: cx.focus_handle(),
+            screen: cx.new(|_| Screen),
             mono,
             palette: Palette::loomfox(),
             scroll_remainder: 0.0,
@@ -823,6 +837,7 @@ impl Focusable for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.screen.read(cx);
         let background = hsla(self.palette.background);
         let root = div()
             .id("terminal")

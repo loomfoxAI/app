@@ -16,6 +16,15 @@ mod windows;
 #[cfg(windows)]
 use windows as sys;
 
+/// A program's output as the session host reads it.
+pub trait PtyOutput: Read + Send {
+    /// Whether more output is waiting right now, so the host can take it in the same go:
+    /// macOS hands a terminal's output over about 1 KB at a time.
+    fn ready(&self) -> bool {
+        false
+    }
+}
+
 /// A program running in a PTY.
 pub struct HostPty {
     sys: sys::Pty,
@@ -36,7 +45,7 @@ impl HostPty {
 
     /// The program's output, read until it and everything it started have closed the terminal
     /// (or, on Windows, until the PTY is dropped).
-    pub fn output(&self) -> io::Result<Box<dyn Read + Send>> {
+    pub fn output(&self) -> io::Result<Box<dyn PtyOutput>> {
         self.sys.output()
     }
 
