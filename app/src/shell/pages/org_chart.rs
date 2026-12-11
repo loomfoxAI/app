@@ -1063,7 +1063,7 @@ impl Shell {
                 let id = id.clone();
                 move |this, _, _, cx| {
                     this.co.org_menu = None;
-                    this.co.worker_tab = 0;
+                    this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
                     this.go(Page::Worker(id.clone()), cx);
                 }
             })))

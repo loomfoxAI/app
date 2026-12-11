@@ -110,7 +110,7 @@ impl TaskPageUi {
 const SAME_GOAL_SHOWN: usize = 5;
 
 /// `held`: what holds it up (see `home_work::held`).
-fn status_flow(status: TaskStatus, fox: bool, held: Option<Flow>) -> Flow {
+pub(in crate::shell) fn status_flow(status: TaskStatus, fox: bool, held: Option<Flow>) -> Flow {
     match (status, held) {
         (TaskStatus::Done | TaskStatus::Discarded, _) => Flow::Done,
         (TaskStatus::Review, _) => Flow::Review,
@@ -121,7 +121,7 @@ fn status_flow(status: TaskStatus, fox: bool, held: Option<Flow>) -> Flow {
     }
 }
 
-fn pill(flow: Flow, mono: &SharedString, theme: &Theme) -> Div {
+pub(in crate::shell) fn pill(flow: Flow, mono: &SharedString, theme: &Theme) -> Div {
     pill_frame(mono, theme).text_color(pill_color(flow, theme)).child(flow.label())
 }
 
