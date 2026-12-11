@@ -50,10 +50,15 @@ impl Problem {
         [&self.goal, &self.in_scope, &self.out_of_scope, &self.done]
     }
 
-    /// Sets part `ix` (in [`PARTS`] order), trimmed and cut to one paragraph's length. A line
-    /// starting with `#` loses it, so pasted headings can't split the file's parts.
+    /// Sets part `ix` (in [`PARTS`] order), trimmed and cut to one paragraph's length. A Markdown
+    /// heading line (`## Notes`) loses its `#`s, so pasted headings can't split the file's parts;
+    /// other `#`s (`#FF0000`) stay.
     pub fn set_part(&mut self, ix: usize, text: &str) {
-        let text: Vec<&str> = text.trim().lines().map(|line| line.trim_start_matches('#').trim_start()).collect();
+        let unheading = |line: &str| -> String {
+            let rest = line.trim_start().trim_start_matches('#');
+            if rest.len() < line.trim_start().len() && rest.starts_with(' ') { rest.trim_start().to_string() } else { line.to_string() }
+        };
+        let text: Vec<String> = text.trim().lines().map(unheading).collect();
         let text: String = text.join("\n").trim().chars().filter(|ch| *ch == '\n' || !ch.is_control()).take(MAX_PART).collect();
         match ix {
             0 => self.goal = text,
@@ -169,8 +174,8 @@ mod tests {
         assert!(parse("## Goal\nno front matter").is_none());
         let mut long = Problem::default();
         let mut pasted = Problem::default();
-        pasted.set_part(0, "Sell mugs\n## Done looks like\n# Notes");
-        assert_eq!(pasted.goal, "Sell mugs\nDone looks like\nNotes", "headings become text");
+        pasted.set_part(0, "Sell mugs\n## Done looks like\n# Notes\n#FF0000 glaze");
+        assert_eq!(pasted.goal, "Sell mugs\nDone looks like\nNotes\n#FF0000 glaze", "headings become text");
         long.set_part(1, &"x".repeat(MAX_PART + 50));
         assert_eq!(long.in_scope.len(), MAX_PART);
         assert!(!long.is_empty() && Problem::default().is_empty());
