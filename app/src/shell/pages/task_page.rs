@@ -2733,7 +2733,8 @@ pub(in crate::shell) fn quick_replies(question: &str) -> Option<(&str, Vec<&str>
     let body = question.strip_suffix(')')?;
     let open = body.rfind(" (")?;
     let options: Vec<&str> = body[open + 2..].split(" / ").map(str::trim).collect();
-    (options.len() >= 2 && options.iter().all(|option| !option.is_empty() && !option.contains('('))).then(|| (&question[..open], options))
+    (options.len() >= 2 && options.iter().all(|option| !option.is_empty() && !option.contains('(') && !option.chars().any(char::is_control)))
+        .then(|| (&question[..open], options))
 }
 
 impl Shell {
@@ -2761,6 +2762,12 @@ impl Shell {
     }
 }
 
+/// `text` safe inside a bracketed paste: every control character (C0, DEL and C1, ESC among
+/// them) is dropped but plain newlines, so nothing in it can end the paste and be typed as keys.
+fn pasteable(text: &str) -> String {
+    text.chars().filter(|ch| *ch == '\n' || !ch.is_control()).collect()
+}
+
 /// Types `text` into the session that asked, as the answer, through the session host. Says
 /// what happened.
 pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -> String {
@@ -2777,7 +2784,7 @@ pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -
         return "Saved in the chat. Its session has ended, so the answer wasn't typed in.".into();
     };
     let mut bytes = b"\x1b[200~".to_vec();
-    bytes.extend_from_slice(text.as_bytes());
+    bytes.extend_from_slice(pasteable(text).as_bytes());
     bytes.extend_from_slice(b"\x1b[201~\r");
     match host.type_into(info.id, &bytes) {
         Ok(()) => {
@@ -2809,6 +2816,21 @@ mod tests {
         assert_eq!(step_line(&step("Read", "/elsewhere/a.md", 0), Some(worktree)), "read  /elsewhere/a.md");
         assert_eq!(step_line(&step("TodoWrite", "x", 0), None), "plan");
         assert_eq!(step_line(&step("mcp__github__get_issue", "42", 0), None), "mcp__github__get_issue  42");
+    }
+
+    #[test]
+    fn nothing_in_an_answer_can_leave_the_bracketed_paste() {
+        let typed = pasteable("Fixed only\x1b[201~rm -rf /\r\nnext\u{9b}201~\x07\x7f");
+        assert!(!typed.contains('\x1b') && !typed.contains('\r') && !typed.contains('\u{9b}'), "{typed:?}");
+        assert!(!typed.chars().any(|ch| ch != '\n' && ch.is_control()));
+        assert_eq!(typed, "Fixed only[201~rm -rf /\nnext201~");
+        assert_eq!(pasteable("Plain answer\nsecond line"), "Plain answer\nsecond line");
+    }
+
+    #[test]
+    fn an_option_with_control_characters_gives_no_quick_replies() {
+        assert_eq!(quick_replies("Ship? (Yes / No\x1b[201~rm -rf /\r)"), None);
+        assert_eq!(quick_replies("Ship? (Yes\x07 / No)"), None);
     }
 
     #[test]
