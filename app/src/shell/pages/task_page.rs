@@ -24,7 +24,7 @@ use crate::shell::pages::onboarding::probed;
 use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::data::{CompanyView, TaskRow, WorktreeRow};
-use crate::tokens::icons::{CHEVRON_DOWN, ELLIPSIS, icon};
+use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, icon};
 use crate::shell::organisms::terminal_view::Launch;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -138,6 +138,13 @@ impl TaskPageUi {
 
 /// How many tasks "Same goal" lists before "+N more".
 const SAME_GOAL_SHOWN: usize = 5;
+/// The Runs card's columns: its number, its badge (at least; a wider one takes room from
+/// the title), runtime, cost, and Stop or the row's chevron.
+const RUN_NO_W: f32 = 48.0;
+const RUN_STATUS_W: f32 = 132.0;
+const RUN_TIME_W: f32 = 64.0;
+const RUN_COST_W: f32 = 56.0;
+const RUN_END_W: f32 = 56.0;
 
 /// The shown task's state for its badge: its row's (see `home_work::task_state`), else what its
 /// status says when the company's rows don't have it (yet).
@@ -1228,6 +1235,14 @@ impl Shell {
         self.co.task_paused.contains(&task.dir)
     }
 
+    /// Opens run `file` on bot `fox`'s page: its Runs tab, that run picked.
+    fn open_run_on_bot_page(&mut self, fox: &str, file: PathBuf, cx: &mut Context<Self>) {
+        self.go(Page::Worker(fox.to_string()), cx);
+        self.co.worker_tab = crate::shell::pages::bot_page::BotTab::Runs;
+        self.co.bot.run = Some(file);
+        cx.notify();
+    }
+
     /// Pauses (or resumes) the agent sessions running in the task's folder.
     fn set_task_paused(&mut self, path: &std::path::Path, paused: bool, cx: &mut Context<Self>) {
         if let Some(set) = self.tab_sets.get(path) {
@@ -1424,11 +1439,17 @@ impl Shell {
                 (Some(input), Some(output)) => format!("{} tokens", tokens(input + output + item.cached.unwrap_or(0))),
                 _ => "— tokens".into(),
             };
-            let summary = session.detail.clone().unwrap_or_else(|| "—".into());
-            let transcript = session.transcripts.first().cloned();
+            let summary = run_title(session.detail.as_deref(), &data.task.title);
+            let target = run_target(session);
             items.push((
                 session.started,
                 card()
+                    .id(("tp-run-card", n))
+                    .when_some(target, |this, (fox, file)| {
+                        this.cursor_pointer().hover(|this| this.bg(theme.accent)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_run_on_bot_page(&fox, file.clone(), cx);
+                        }))
+                    })
                     .child(face(session.fox.as_deref().unwrap_or(GOD)))
                     .child(
                         div()
@@ -1444,15 +1465,8 @@ impl Shell {
                         let (glyph, word) = run_outcome(session);
                         crate::shell::molecules::task_state::glyph_badge(glyph, word, format!("tp-act-run-{n}"), theme, cx)
                     })
-                    .when_some(transcript, |this, path| {
-                        this.child(probed(
-                            format!("tp-transcript-{n}"),
-                            Button::new(("tp-transcript", n), "Copy transcript path").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
-                                cx.listener(move |_, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                                }),
-                            ),
-                        ))
+                    .when(run_target(session).is_some(), |this| {
+                        this.child(probed(format!("tp-run-card-open-{n}"), icon(CHEVRON_RIGHT).size(px(14.0)).text_color(theme.muted_foreground)))
                     })
                     .into_any_element(),
             ));
@@ -1733,6 +1747,7 @@ impl Shell {
             ));
         let live = company.home.runs.iter().filter(|run| run.running(now)).map(|run| run.file.clone()).collect::<Vec<_>>();
         let count = runs.len();
+        let task_title = data.task.title.clone();
         let run_rows = runs.iter().enumerate().rev().map(|(n, run)| {
             let session = &run.session;
             let running = live.contains(&session.file) && session.status.as_deref() != Some("needs_you");
@@ -1740,10 +1755,14 @@ impl Shell {
             let status = glyph_badge(glyph, word, format!("tp-run-{n}"), theme, cx);
             let cost = run.usd.map(dollars).unwrap_or_else(|| "—".into());
             let length = if running { now.saturating_sub(session.started) } else { session.last.saturating_sub(session.started) };
-            let transcript = session.transcripts.first().cloned();
             let stop = running.then(|| company.home.runs.iter().find(|live| live.file == session.file).cloned()).flatten();
-            // Run n, what it did · its agent, how it ended, how long, what it cost, its button.
+            let target = run_target(session);
+            // Run n, what it did · its agent, how it ended, how long, what it cost, then Stop
+            // while it runs, else the chevron of a row that opens the run on its bot's page.
+            // Fixed columns so nothing overlaps; a badge wider than its column takes room from
+            // the title.
             div()
+                .id(("tp-run-row", n))
                 .flex()
                 .items_center()
                 .gap(px(10.0))
@@ -1752,40 +1771,39 @@ impl Shell {
                 .when(n + 1 < count, |this| this.border_b_1())
                 .border_color(theme.border)
                 .text_size(px(13.0))
-                .child(div().w(px(48.0)).flex_none().text_xs().font_family(mono.clone()).child(format!("Run {}", n + 1)))
+                .when_some(target, |this, (fox, file)| {
+                    this.cursor_pointer().hover(|this| this.bg(theme.accent)).on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_run_on_bot_page(&fox, file.clone(), cx);
+                    }))
+                })
+                .child(div().w(px(RUN_NO_W)).flex_none().text_xs().font_family(mono.clone()).child(format!("Run {}", n + 1)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .gap_1()
-                        .child(div().min_w_0().truncate().child(session.detail.clone().unwrap_or_else(|| "—".into())))
+                        .child(div().min_w_0().truncate().child(run_title(session.detail.as_deref(), &task_title)))
                         .child(div().flex_none().text_color(gpui::rgb(0x6f6e72)).child(format!("· {}", self.agent_label(&session.agent)))),
                 )
-                .child(div().w(px(104.0)).flex_none().text_xs().child(status))
-                .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(duration(length)))
-                .child(div().w(px(48.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(cost))
-                .child(div().w(px(84.0)).flex_none().flex().justify_end().children(match (stop, transcript) {
-                    (Some(live), _) => Some(
-                        probed(
-                            format!("tp-run-stop-{n}"),
-                            Button::new(("tp-run-stop", n), "Stop").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.co.stop = Some(live.clone());
-                                    cx.notify();
-                                },
-                            )),
-                        ),
-                    ),
-                    (None, Some(path)) => Some(probed(
-                        format!("tp-run-transcript-{n}"),
-                        Button::new(("tp-run-transcript", n), "Copy transcript path").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
-                            cx.listener(move |_, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                            }),
-                        ),
+                .child(div().min_w(px(RUN_STATUS_W)).flex_none().flex().text_xs().child(status))
+                .child(div().w(px(RUN_TIME_W)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(duration(length)))
+                .child(div().w(px(RUN_COST_W)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(cost))
+                .child(div().w(px(RUN_END_W)).flex_none().flex().justify_end().map(|this| match stop {
+                    Some(live) => this.child(probed(
+                        format!("tp-run-stop-{n}"),
+                        Button::new(("tp-run-stop", n), "Stop").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.co.stop = Some(live.clone());
+                                cx.notify();
+                            },
+                        )),
                     )),
-                    _ => None,
+                    None if run_target(session).is_some() => {
+                        this.child(probed(format!("tp-run-open-{n}"), icon(CHEVRON_RIGHT).size(px(14.0)).text_color(theme.muted_foreground)))
+                    },
+                    None => this,
                 }))
         });
         let id = data.task.id.clone().unwrap_or_default();
@@ -2948,6 +2966,18 @@ fn may_do(rules: &loomfox_core::browser::Browser, host: &str) -> Vec<(&'static s
 /// How many of the live run's latest steps its card shows.
 const LIVE_STEPS: usize = 3;
 
+/// A run's title: what its agent last said when that is a sentence, else the task's title.
+/// A bare hook event name ("SessionStart", "Stop") says nothing, as on the bot page.
+fn run_title(detail: Option<&str>, task_title: &str) -> String {
+    detail.map(str::trim).filter(|detail| detail.contains(' ')).map(str::to_string).unwrap_or_else(|| task_title.to_string())
+}
+
+/// Where clicking a run's row goes: the run on its bot's page (Runs, that run picked), which
+/// stays in Companies. A run of yours has no bot page, so its row does nothing.
+fn run_target(session: &loomfox_core::usage::Session) -> Option<(String, PathBuf)> {
+    session.fox.clone().filter(|fox| fox != GOD && !fox.is_empty()).map(|fox| (fox, session.file.clone()))
+}
+
 /// A step as the live card shows it: "edit  shop/about.md  +18", its path inside the worktree.
 fn step_line(step: &loomfox_core::usage::Step, worktree: Option<&std::path::Path>) -> String {
     let verb = match step.tool.as_str() {
@@ -3080,6 +3110,32 @@ pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run's title is what its agent said when that is a sentence; a bare hook event name,
+    /// or nothing, falls back to the task's title.
+    #[test]
+    fn a_runs_title_skips_hook_event_names() {
+        let task = "Draft the episode 16 script";
+        assert_eq!(run_title(Some("SessionStart"), task), task);
+        assert_eq!(run_title(Some("Stop"), task), task);
+        assert_eq!(run_title(Some("  "), task), task);
+        assert_eq!(run_title(None, task), task);
+        assert_eq!(run_title(Some(" Wrote the cold open "), task), "Wrote the cold open");
+    }
+
+    /// Clicking a run's row opens that run on its bot's page; a run of yours has no bot page,
+    /// so its row opens nothing.
+    #[test]
+    fn a_run_row_opens_the_run_on_its_bots_page() {
+        let session = |fox: Option<&str>| loomfox_core::usage::Session {
+            file: PathBuf::from("/s/2026-12-12-r2.jsonl"),
+            fox: fox.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(run_target(&session(Some("bram"))), Some(("bram".into(), PathBuf::from("/s/2026-12-12-r2.jsonl"))));
+        assert_eq!(run_target(&session(Some(GOD))), None);
+        assert_eq!(run_target(&session(None)), None);
+    }
 
     #[test]
     fn steps_read_as_short_lines_inside_the_worktree() {
