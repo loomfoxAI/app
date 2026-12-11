@@ -1026,7 +1026,8 @@ impl Shell {
         let code = self.mode == CODE_MODE;
         // A task page's Browser tab shows its worker's page in Companies.
         let task_page = (self.mode == COMPANIES_MODE).then(|| self.task_browser(cx)).flatten().map(|view| view.entity_id());
-        let overlay = overlay
+        // Companies' own menus and dialogs hide only the task page's browser.
+        let task_overlay = overlay
             || self.tp.menu
             || self.tp.status_menu
             || self.tp.assignee_menu
@@ -1040,8 +1041,10 @@ impl Shell {
             || self.co.org_move.is_some();
         for view in self.tab_sets.values().flat_map(|set| set.tabs()).filter_map(OpenTab::browser) {
             let browser = view.read(cx);
-            if (code && showing.contains(&view.entity_id())) || task_page == Some(view.entity_id()) {
+            if code && showing.contains(&view.entity_id()) {
                 browser.set_suppressed(overlay);
+            } else if task_page == Some(view.entity_id()) {
+                browser.set_suppressed(task_overlay);
             } else {
                 browser.set_suppressed(true);
             }
