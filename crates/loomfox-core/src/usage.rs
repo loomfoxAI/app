@@ -8,12 +8,14 @@
 //! `message.id`. A subagent's transcript (`{transcript}/subagents/*.jsonl`) counts toward the
 //! session that started it.
 //!
-//! The month file has one line per session and model:
+//! The month file has one line per session, model and day (of the month, in UTC like the month):
 //!
 //! ```text
-//! {"fox":"wren","session":"1764…","agent":"claude","model":"claude-opus-5-5",
+//! {"fox":"wren","session":"1764…","agent":"claude","model":"claude-opus-5-5","day":4,
 //!  "input":1200,"output":5400,"cache_write":30000,"cache_read":410000,"usd":0.31}
 //! ```
+//!
+//! Lines written before lines named their day have no `day`.
 //!
 //! `usd` is null for a model `pricing.toml` doesn't list (unpriced). The file is rebuilt from the
 //! transcripts, so it is the same however often it is written; [`Scanner`] re-reads only
@@ -302,6 +304,9 @@ pub struct Line {
     #[serde(default)]
     pub agent: String,
     pub model: String,
+    /// The day of the month its messages were sent; None in lines written before lines named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<u32>,
     pub input: u64,
     pub output: u64,
     pub cache_write: u64,
@@ -376,6 +381,187 @@ pub fn spend_by_project(company: &Path, month: &str) -> HashMap<String, ProjectS
         let project = out.entry(line.project).or_default();
         project.usd += usd;
         *project.by_fox.entry(line.fox).or_insert(0.0) += usd;
+    }
+    out
+}
+
+/// The day of the month of seconds since the Unix epoch, in UTC like [`time::month_of`].
+pub fn day_of(secs: u64) -> u32 {
+    time::civil(secs).0.get(8..10).and_then(|day| day.parse().ok()).unwrap_or(1)
+}
+
+/// The months that have a month file, newest first.
+pub fn months(company: &Path) -> Vec<String> {
+    let mut out: Vec<String> = crate::list_dir(&dir(company))
+        .into_iter()
+        .filter(|entry| !entry.is_dir)
+        .filter_map(|entry| entry.name.strip_suffix(".jsonl").map(str::to_string))
+        .filter(|month| month.len() == 7 && month.as_bytes()[4] == b'-' && month.get(5..7).is_some_and(|m| m.parse::<u32>().is_ok()))
+        .collect();
+    out.sort_unstable_by(|a, b| b.cmp(a));
+    out
+}
+
+/// A bot's (or your own) dollars and runs in a month.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FoxMonth {
+    pub usd: f64,
+    pub runs: usize,
+    /// Model tokens, priced or not.
+    pub tokens: u64,
+}
+
+/// One agent session's dollars in a month.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunSpend {
+    pub session: String,
+    /// None for a session of your own.
+    pub fox: Option<String>,
+    pub project: String,
+    pub agent: String,
+    /// The task it ran (its key), and how it ended once it did ([`Session::outcome`]), from its
+    /// session file.
+    pub task: Option<String>,
+    pub outcome: Option<String>,
+    /// That task's short id (`KIT-9`) and title, from the project's task file.
+    pub task_id: Option<String>,
+    pub title: Option<String>,
+    pub usd: f64,
+}
+
+/// What a company's month cost, as the Spend page shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MonthReport {
+    /// `yyyy-mm`.
+    pub month: String,
+    pub usd: f64,
+    /// Every token, and those read from the cache.
+    pub tokens: u64,
+    pub cache_read: u64,
+    /// Agent sessions with usage in the month.
+    pub runs: usize,
+    /// Dollars by day: `by_day[0]` is the 1st. As long as the month.
+    pub by_day: Vec<f64>,
+    /// Dollars of lines that name no day (written before lines did).
+    pub undated: f64,
+    pub by_fox: HashMap<String, FoxMonth>,
+    /// Your own sessions.
+    pub yours: FoxMonth,
+    /// (project folder, dollars), most first. Lines that name no project count toward none.
+    pub by_project: Vec<(String, f64)>,
+    /// (the model's name in `pricing.toml`, else its id; dollars), most first.
+    pub by_model: Vec<(String, f64)>,
+    /// Tokens of models `pricing.toml` doesn't list: no dollars for them.
+    pub unpriced_tokens: u64,
+    /// Every run with its dollars, most first.
+    pub top_runs: Vec<RunSpend>,
+}
+
+fn most_first(map: HashMap<String, f64>) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = map.into_iter().collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+/// `month`'s spend from its month file, split by day, bot, project, model and run. `sessions`
+/// (from [`sessions`]) name each run's task and outcome.
+pub fn month_report(company: &Path, month: &str, sessions: &[Session]) -> MonthReport {
+    let mut report =
+        MonthReport { month: month.to_string(), by_day: vec![0.0; days_in_month(month)], ..MonthReport::default() };
+    let mut projects: HashMap<String, f64> = HashMap::new();
+    let mut models: HashMap<String, f64> = HashMap::new();
+    let mut runs: HashMap<String, RunSpend> = HashMap::new();
+    let mut run_tokens: HashMap<String, u64> = HashMap::new();
+    for line in read_month(company, month) {
+        report.tokens += line.tokens();
+        *run_tokens.entry(line.session.clone()).or_insert(0) += line.tokens();
+        report.cache_read += line.cache_read;
+        let run = runs.entry(line.session.clone()).or_insert_with(|| RunSpend {
+            session: line.session.clone(),
+            fox: line.fox.clone(),
+            project: line.project.clone(),
+            agent: line.agent.clone(),
+            ..RunSpend::default()
+        });
+        let Some(usd) = line.usd else {
+            report.unpriced_tokens += line.tokens();
+            continue;
+        };
+        run.usd += usd;
+        report.usd += usd;
+        match line.day.and_then(|day| report.by_day.get_mut(day.checked_sub(1)? as usize)) {
+            Some(slot) => *slot += usd,
+            None => report.undated += usd,
+        }
+        if !line.project.is_empty() {
+            *projects.entry(line.project.clone()).or_insert(0.0) += usd;
+        }
+        let model = price(&line.model).map(|price| price.name.clone()).unwrap_or(line.model);
+        *models.entry(model).or_insert(0.0) += usd;
+    }
+    report.runs = runs.len();
+    for run in runs.values() {
+        let slot = match &run.fox {
+            Some(fox) => report.by_fox.entry(fox.clone()).or_default(),
+            None => &mut report.yours,
+        };
+        slot.usd += run.usd;
+        slot.runs += 1;
+        slot.tokens += run_tokens.get(&run.session).copied().unwrap_or(0);
+    }
+    report.by_project = most_first(projects);
+    report.by_model = most_first(models);
+    let mut top: Vec<RunSpend> = runs.into_values().collect();
+    top.sort_by(|a, b| b.usd.total_cmp(&a.usd).then_with(|| a.session.cmp(&b.session)));
+    let mut tasks: HashMap<String, Vec<crate::task::Task>> = HashMap::new();
+    for run in &mut top {
+        let Some(session) = sessions.iter().find(|session| session.id == run.session && session.project == run.project)
+        else {
+            continue;
+        };
+        run.task = session.task.clone();
+        run.outcome = session.exited.then(|| session.outcome());
+        let Some(key) = &run.task else { continue };
+        let listed = tasks.entry(run.project.clone()).or_insert_with(|| {
+            let project = crate::Project::open(company.join("projects").join(&run.project));
+            crate::task::list(&project, &[], &|fox| fox.to_string())
+        });
+        if let Some(task) = listed.iter().find(|task| &task.key == key) {
+            run.task_id = task.id.clone();
+            run.title = Some(task.title.clone());
+        }
+    }
+    report.top_runs = top;
+    report
+}
+
+/// A CSV cell: quoted when it holds a comma, quote or line break, and with a leading `'` when
+/// a spreadsheet would read it as a formula.
+fn csv_cell(text: &str) -> String {
+    let text = if text.starts_with(['=', '+', '-', '@']) { format!("'{text}") } else { text.to_string() };
+    if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
+}
+
+/// `month`'s lines as CSV: a header, then one row per line of the month file.
+pub fn month_csv(company: &Path, month: &str) -> String {
+    let mut out = String::from("month,day,bot,project,session,agent,model,input,output,cache_write,cache_read,usd\n");
+    for line in read_month(company, month) {
+        let cells = [
+            month.to_string(),
+            line.day.map(|day| day.to_string()).unwrap_or_default(),
+            line.fox.unwrap_or_default(),
+            line.project,
+            line.session,
+            line.agent,
+            line.model,
+            line.input.to_string(),
+            line.output.to_string(),
+            line.cache_write.to_string(),
+            line.cache_read.to_string(),
+            line.usd.map(|usd| format!("{usd:.4}")).unwrap_or_default(),
+        ];
+        out.push_str(&cells.iter().map(|cell| csv_cell(cell)).collect::<Vec<_>>().join(","));
+        out.push('\n');
     }
     out
 }
@@ -627,23 +813,26 @@ impl Scanner {
 
     /// Every month's lines, from the company's sessions.
     pub fn scan(&mut self, company: &Path) -> BTreeMap<String, Vec<Line>> {
-        let mut months: BTreeMap<String, BTreeMap<(String, String), Line>> = BTreeMap::new();
+        let mut months: BTreeMap<String, BTreeMap<(String, String, u32), Line>> = BTreeMap::new();
         for session in sessions(company) {
             for message in self.session_messages(&session) {
                 let at = if message.at == 0 { session.started } else { message.at };
                 let month = time::month_of(at);
-                let line =
-                    months.entry(month).or_default().entry((session.id.clone(), message.model.clone())).or_insert(
-                        Line {
-                            fox: session.fox.clone(),
-                            session: session.id.clone(),
-                            project: session.project.clone(),
-                            agent: session.agent.clone(),
-                            model: message.model.clone(),
-                            usd: Some(0.0),
-                            ..Line::default()
-                        },
-                    );
+                let day = day_of(at);
+                let line = months
+                    .entry(month)
+                    .or_default()
+                    .entry((session.id.clone(), message.model.clone(), day))
+                    .or_insert(Line {
+                        fox: session.fox.clone(),
+                        session: session.id.clone(),
+                        project: session.project.clone(),
+                        agent: session.agent.clone(),
+                        model: message.model.clone(),
+                        day: Some(day),
+                        usd: Some(0.0),
+                        ..Line::default()
+                    });
                 let mut tokens = Tokens {
                     input: line.input,
                     output: line.output,
@@ -986,6 +1175,126 @@ mod tests {
         std::fs::write(&toml, "name = \"Sora\"\n\n[budget]\nmonthly_usd = 60\nhard_stop = false\n").unwrap();
         assert_eq!(launch_refusal(company, "sora"), None);
         assert_eq!(launch_refusal(company, "nobody"), None);
+    }
+
+    #[test]
+    fn a_session_over_two_days_files_a_line_for_each_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("kitsune");
+        let sessions = company.join("projects/booking/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let transcript = dir.path().join("t.jsonl");
+        let message = |id: &str, at: &str| {
+            format!(
+                r#"{{"type":"assistant","timestamp":"{at}","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":1000000,"output_tokens":0}}}}}}"#
+            )
+        };
+        let text = [message("m1", "2026-12-04T23:00:00Z"), message("m2", "2026-12-05T01:00:00Z"), message("m3", "2026-12-05T02:00:00Z")];
+        std::fs::write(&transcript, text.join("\n") + "\n").unwrap();
+        let session = format!(
+            "{}\n{}\n",
+            r#"{"ts":"2026-12-04T22:59:00Z","event":"start","session":"s1","agent":"claude","fox":"wren","worktree":"/x","cmd":"claude"}"#,
+            serde_json::json!({"ts":"2026-12-04T22:59:01Z","event":"transcript","path":transcript})
+        );
+        std::fs::write(sessions.join("s1.jsonl"), session).unwrap();
+        Scanner::default().update(&company);
+        let lines = read_month(&company, "2026-12");
+        let days: Vec<(Option<u32>, Option<f64>)> = lines.iter().map(|line| (line.day, line.usd)).collect();
+        assert_eq!(days, vec![(Some(4), Some(4.0)), (Some(5), Some(8.0))]);
+        assert_eq!(spend_by_fox(&company, "2026-12")["wren"], 12.0, "the days still add up to the session");
+    }
+
+    #[test]
+    fn months_are_as_long_as_the_calendar_says() {
+        assert_eq!(days_in_month("2026-12"), 31);
+        assert_eq!(days_in_month("2026-11"), 30);
+        assert_eq!(days_in_month("2026-02"), 28);
+        assert_eq!(days_in_month("2028-02"), 29);
+        assert_eq!(days_in_month("2100-02"), 28);
+        assert_eq!(days_in_month("2000-02"), 29);
+        assert_eq!(day_of(parse_rfc3339_secs("2026-12-11T23:59:59Z")), 11);
+    }
+
+    fn parse_rfc3339_secs(text: &str) -> u64 {
+        time::parse_rfc3339(text).unwrap()
+    }
+
+    #[test]
+    fn a_month_report_splits_spend_by_day_bot_project_model_and_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        std::fs::create_dir_all(super::dir(company)).unwrap();
+        let line = |fox: Option<&str>, session: &str, project: &str, model: &str, day: Option<u32>, cache_read: u64, usd: Option<f64>| {
+            serde_json::json!({"fox":fox,"session":session,"project":project,"agent":"claude","model":model,"day":day,
+                "input":100,"output":10,"cache_write":0,"cache_read":cache_read,"usd":usd})
+            .to_string()
+        };
+        let lines = [
+            line(Some("wren"), "s1", "shop", "claude-opus-5-5", Some(1), 0, Some(10.0)),
+            line(Some("wren"), "s1", "shop", "claude-opus-5-5", Some(2), 890, Some(4.5)),
+            line(Some("fern"), "s2", "shop", "claude-haiku-4-5-20251001", Some(2), 0, Some(2.0)),
+            line(Some("fern"), "s3", "blog", "claude-opus-5-5", Some(11), 0, Some(1.0)),
+            line(None, "s4", "blog", "claude-opus-5-5", Some(11), 0, Some(0.5)),
+            line(Some("fern"), "s5", "blog", "gpt-5-codex", Some(11), 0, None),
+            // Written before lines named their day or project.
+            line(Some("wren"), "s6", "", "claude-opus-5-5", None, 0, Some(3.0)),
+        ];
+        std::fs::write(month_file(company, "2026-12"), lines.join("\n") + "\n").unwrap();
+        let sessions_dir = company.join("projects/shop/sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let start = serde_json::json!({"ts":"2026-12-01T09:00:00Z","event":"start","agent":"claude","fox":"wren","task":"9"});
+        let exit = serde_json::json!({"ts":"2026-12-02T09:00:00Z","event":"exit","code":3});
+        std::fs::write(sessions_dir.join("s1.jsonl"), format!("{start}\n{exit}\n")).unwrap();
+        std::fs::create_dir_all(company.join("projects/shop/tasks")).unwrap();
+        std::fs::write(
+            company.join("projects/shop/tasks/9-thumbnails.md"),
+            "+++\nid = \"KIT-9\"\ntitle = \"Thumbnail set\"\nstatus = \"doing\"\n+++\n",
+        )
+        .unwrap();
+
+        let report = month_report(company, "2026-12", &sessions(company));
+        assert_eq!(report.by_day.len(), 31);
+        assert_eq!((report.by_day[0], report.by_day[1], report.by_day[10]), (10.0, 6.5, 1.5));
+        assert_eq!(report.undated, 3.0);
+        assert_eq!(report.usd, 21.0);
+        assert_eq!(report.runs, 6);
+        assert_eq!(report.tokens, 7 * 110 + 890);
+        assert_eq!(report.cache_read, 890);
+        assert_eq!(report.unpriced_tokens, 110);
+        assert_eq!(report.by_fox["wren"], FoxMonth { usd: 17.5, runs: 2, tokens: 1220 });
+        assert_eq!(report.by_fox["fern"], FoxMonth { usd: 3.0, runs: 3, tokens: 330 });
+        assert_eq!(report.yours, FoxMonth { usd: 0.5, runs: 1, tokens: 110 });
+        assert_eq!(report.by_project, vec![("shop".to_string(), 16.5), ("blog".to_string(), 1.5)]);
+        assert_eq!(report.by_model, vec![("Claude Opus 5.5".to_string(), 19.0), ("Claude Haiku 4.5".to_string(), 2.0)]);
+        let top = &report.top_runs[0];
+        assert_eq!((top.session.as_str(), top.usd, top.task.as_deref()), ("s1", 14.5, Some("9")));
+        assert_eq!(top.outcome.as_deref(), Some("failed (exit 3)"));
+        assert_eq!((top.task_id.as_deref(), top.title.as_deref()), (Some("KIT-9"), Some("Thumbnail set")));
+        assert_eq!(report.top_runs[1].session, "s6");
+        assert_eq!(report.top_runs[1].task, None);
+        assert_eq!(months(company), vec!["2026-12".to_string()]);
+        std::fs::write(month_file(company, "2026-11"), "").unwrap();
+        std::fs::write(super::dir(company).join("notes.jsonl"), "").unwrap();
+        assert_eq!(months(company), vec!["2026-12".to_string(), "2026-11".to_string()]);
+        assert_eq!(month_report(company, "2026-10", &[]), MonthReport { month: "2026-10".into(), by_day: vec![0.0; 31], ..MonthReport::default() });
+    }
+
+    #[test]
+    fn the_csv_has_a_row_per_line_and_quotes_what_it_must() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        std::fs::create_dir_all(super::dir(company)).unwrap();
+        let lines = [
+            r#"{"fox":"wren","session":"s1","project":"shop, site","agent":"claude","model":"claude-opus-5-5","day":4,"input":1,"output":2,"cache_write":3,"cache_read":4,"usd":1.25}"#,
+            r#"{"session":"s2","project":"=cmd","model":"gpt-5-codex","input":0,"output":0,"cache_write":0,"cache_read":0,"usd":null}"#,
+        ];
+        std::fs::write(month_file(company, "2026-12"), lines.join("\n") + "\n").unwrap();
+        assert_eq!(
+            month_csv(company, "2026-12"),
+            "month,day,bot,project,session,agent,model,input,output,cache_write,cache_read,usd\n\
+             2026-12,4,wren,\"shop, site\",s1,claude,claude-opus-5-5,1,2,3,4,1.2500\n\
+             2026-12,,,'=cmd,s2,,gpt-5-codex,0,0,0,0,\n"
+        );
     }
 
     #[test]

@@ -18,6 +18,8 @@ use crate::usage::Session;
 
 /// Working evidence older than this no longer says the agent works.
 pub const STALE_AFTER: u64 = 30 * 60;
+/// A task in progress with no agent session on it and no change for this long: no update.
+pub const QUIET_TASK_AFTER: u64 = 2 * 60 * 60;
 /// An agent that started but hasn't taken its first turn yet, for at most this long.
 const STARTING_FOR: u64 = 5 * 60;
 
@@ -112,6 +114,8 @@ pub enum Tone {
     Attention,
     /// It went wrong.
     Failed,
+    /// A report waits for review.
+    Review,
     /// Nothing happens and nothing is wrong.
     Quiet,
     /// Finished.
@@ -131,6 +135,10 @@ pub enum Action {
     MarkDone,
     /// Bring the session's terminal up (for an interrupted one: where to start it again).
     OpenTerminal,
+    /// End the agent's session (a row's one button while it works).
+    Stop,
+    /// Look in on a task that went quiet: its terminal, else its page.
+    CheckIn,
 }
 
 /// The word on a task's badge and in the Tasks counts, for a state that holds the task up.
@@ -199,6 +207,34 @@ impl TaskState {
         }
     }
 
+    /// The state's name, as its badge says it: one of the eleven every surface shows.
+    pub fn name(&self) -> &'static str {
+        match self {
+            TaskState::Queued => "Queued",
+            TaskState::NoSession => "No agent",
+            TaskState::Working { .. } => "Working",
+            TaskState::Monitoring { .. } => "Monitoring",
+            TaskState::Unverified { after_restart: false, .. } => "No update",
+            TaskState::Unverified { after_restart: true, .. } => "After restart",
+            TaskState::NeedsYou { .. } => "Needs you",
+            TaskState::StoppedNoReport { .. } => "Stopped without reporting",
+            TaskState::Interrupted { .. } => "Interrupted",
+            TaskState::Failed { .. } => "Failed",
+            TaskState::Review => "In review",
+            TaskState::Done => "Done",
+        }
+    }
+
+    /// The one button a task's row shows: Stop while its agent works, Check in once it went
+    /// quiet, else the first of [`Face::actions`]. None when there is nothing to do.
+    pub fn row_action(&self, now: u64) -> Option<Action> {
+        let face = self.face(now);
+        if face.running && !face.needs_you {
+            return Some(if face.tone == Tone::Live { Action::Stop } else { Action::CheckIn });
+        }
+        face.actions.first().copied()
+    }
+
     /// The one mapping from a state to what is shown and counted.
     pub fn face(&self, now: u64) -> Face {
         use Action::*;
@@ -245,7 +281,7 @@ impl TaskState {
                 true,
                 &[OpenTerminal],
             ),
-            TaskState::Review => face("In review".into(), Tone::Attention, false, false, &[Review]),
+            TaskState::Review => face("In review".into(), Tone::Review, false, false, &[Review]),
             TaskState::Done => face("Done".into(), Tone::Finished, false, false, &[]),
         };
         Face { badge, ..face }
@@ -270,6 +306,18 @@ pub fn derive(status: TaskStatus, sessions: &[SessionFacts], app_started: u64, n
         return TaskState::Queued;
     }
     state
+}
+
+/// [`derive`] for a task as listed: `updated` is when the task itself last changed (Unix
+/// seconds, 0 if unknown). One in progress with no session on it that hasn't changed for
+/// [`QUIET_TASK_AFTER`] says only when it was last heard of.
+pub fn for_task(status: TaskStatus, sessions: &[SessionFacts], updated: u64, app_started: u64, now: u64) -> TaskState {
+    match derive(status, sessions, app_started, now) {
+        TaskState::NoSession if updated > 0 && now.saturating_sub(updated) >= QUIET_TASK_AFTER => {
+            TaskState::Unverified { since: updated, after_restart: false }
+        },
+        state => state,
+    }
 }
 
 fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState {
@@ -417,6 +465,48 @@ mod tests {
         exited.exited = true;
         exited.exit_code = Some(0);
         assert_eq!(state(&exited, Liveness::Gone).kind(), Kind::StoppedNoReport);
+    }
+
+    #[test]
+    fn every_state_has_one_name_and_one_row_button() {
+        let names = [
+            (TaskState::Queued, "Queued", None),
+            (TaskState::Working { detail: None }, "Working", Some(Action::Stop)),
+            (TaskState::Monitoring { commands: vec!["npm run dev".into()] }, "Monitoring", Some(Action::Stop)),
+            (TaskState::Unverified { since: NOW - HOUR, after_restart: false }, "No update", Some(Action::CheckIn)),
+            (TaskState::Unverified { since: NOW - HOUR, after_restart: true }, "After restart", Some(Action::CheckIn)),
+            (TaskState::NeedsYou { question: "Which tone?".into(), since: NOW }, "Needs you", Some(Action::Answer)),
+            (TaskState::StoppedNoReport { since: NOW, last_message: None }, "Stopped without reporting", Some(Action::Reply)),
+            (TaskState::Interrupted { since: NOW }, "Interrupted", Some(Action::OpenTerminal)),
+            (TaskState::Failed { why: "exit 1".into(), since: NOW }, "Failed", Some(Action::Reply)),
+            (TaskState::Review, "In review", Some(Action::Review)),
+            (TaskState::Done, "Done", None),
+        ];
+        for (state, name, action) in &names {
+            assert_eq!(state.name(), *name);
+            assert_eq!(state.row_action(NOW), *action, "{state:?}");
+            // A state that needs you offers the same first button in its row as in Needs you.
+            let face = state.face(NOW);
+            if face.needs_you {
+                assert_eq!(state.row_action(NOW), face.actions.first().copied());
+            }
+        }
+        let distinct: std::collections::HashSet<&str> = names.iter().map(|(state, _, _)| state.name()).collect();
+        assert_eq!(distinct.len(), names.len());
+        assert_eq!(TaskState::Review.face(NOW).tone, Tone::Review);
+    }
+
+    #[test]
+    fn a_task_in_progress_with_no_session_and_no_change_has_no_update() {
+        let quiet = for_task(TaskStatus::Doing, &[], NOW - 3 * HOUR, 0, NOW);
+        assert_eq!(quiet, TaskState::Unverified { since: NOW - 3 * HOUR, after_restart: false });
+        assert_eq!(quiet.face(NOW).label, "No update in 3h");
+        assert_eq!(for_task(TaskStatus::Doing, &[], NOW - 10 * 60, 0, NOW), TaskState::NoSession);
+        assert_eq!(for_task(TaskStatus::Doing, &[], 0, 0, NOW), TaskState::NoSession);
+        assert_eq!(for_task(TaskStatus::Todo, &[], NOW - 3 * HOUR, 0, NOW), TaskState::Queued);
+        // A session speaks for the task, however old the task's own change.
+        let working = session(Some("working"), 60);
+        assert_eq!(for_task(TaskStatus::Doing, &[facts(&working, Liveness::Alive)], NOW - 5 * HOUR, 0, NOW).kind(), Kind::Working);
     }
 
     #[test]

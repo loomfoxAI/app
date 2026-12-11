@@ -30,6 +30,7 @@ pub mod notes_skill;
 pub mod cleanup;
 pub mod devin_cloud;
 pub mod dispatch;
+pub mod finance;
 pub mod mail;
 pub mod orchestrate;
 pub mod platform;

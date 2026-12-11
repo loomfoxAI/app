@@ -38,6 +38,17 @@
 //! args = ["-y", "my-postgres-mcp@1.2.0"]
 //! ```
 //!
+//! A globe can hold connectors too, in `globes/{g}/connectors.toml` (the same format). They
+//! reach a company only when it switches them on, listed in its own `connectors.toml` before
+//! its `[[connector]]` tables:
+//!
+//! ```toml
+//! shared_on = ["github"]    # the globe's connectors this company's bots may be given
+//! ```
+//!
+//! A bot gets a connector only when it is the company's or switched on there, and its
+//! `fox.toml` names it ([`usable_connectors`], [`worker_connectors`]).
+//!
 //! No secret is stored. A local server's secrets (`STRIPE_SECRET_KEY`) come from the user's
 //! shell environment, and OAuth servers sign in through the agent itself.
 //!
@@ -256,6 +267,9 @@ impl Connector {
 
 #[derive(Default, Serialize, Deserialize)]
 struct ConnectorsFile {
+    /// A company's: the ids of its globe's connectors switched on here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    shared_on: Vec<String>,
     #[serde(default, rename = "connector")]
     connectors: Vec<Connector>,
 }
@@ -446,16 +460,18 @@ pub fn set_ask_before(company: &Path, id: &str, what: &str, on: bool) -> Result<
     set_table_value(&fox_dir(company, id)?.join("fox.toml"), "approvals", "ask_before", value)
 }
 
-/// The company's connectors, in file order.
-pub fn connectors(company: &Path) -> Vec<Connector> {
-    crate::read_regular(&company.join("connectors.toml"))
-        .and_then(|text| toml::from_str::<ConnectorsFile>(&text).ok())
-        .map(|file| file.connectors)
-        .unwrap_or_default()
+/// `{dir}/connectors.toml`: a company's or a globe's.
+fn read_connectors_file(dir: &Path) -> ConnectorsFile {
+    crate::read_regular(&dir.join("connectors.toml")).and_then(|text| toml::from_str::<ConnectorsFile>(&text).ok()).unwrap_or_default()
 }
 
-/// Adds a connector to the company, or replaces the one with its id.
-pub fn add_connector(company: &Path, connector: Connector) -> Result<(), String> {
+/// The company's connectors, in file order.
+pub fn connectors(company: &Path) -> Vec<Connector> {
+    read_connectors_file(company).connectors
+}
+
+/// A connector checked before it is written: trimmed, with a name and one server, and an id.
+fn checked(connector: Connector) -> Result<Connector, String> {
     let mut connector = connector;
     connector.name = connector.name.trim().to_string();
     connector.command = connector.command.trim().to_string();
@@ -477,12 +493,23 @@ pub fn add_connector(company: &Path, connector: Connector) -> Result<(), String>
     if connector.id.is_empty() {
         connector.id = crate::fox::slug_or(&connector.name, "connector");
     }
-    let mut list = connectors(company);
+    Ok(connector)
+}
+
+/// Adds a connector to `dir`'s list, or replaces the one with its id.
+fn add_to(dir: &Path, connector: Connector) -> Result<(), String> {
+    let connector = checked(connector)?;
+    let mut list = read_connectors_file(dir).connectors;
     match list.iter_mut().find(|item| item.id == connector.id) {
         Some(item) => *item = connector,
         None => list.push(connector),
     }
-    write_connectors(company, list)
+    write_connectors(dir, list)
+}
+
+/// Adds a connector to the company, or replaces the one with its id.
+pub fn add_connector(company: &Path, connector: Connector) -> Result<(), String> {
+    add_to(company, connector)
 }
 
 /// Removes a connector from the company (workers that had it lose it at their next session).
@@ -492,10 +519,82 @@ pub fn remove_connector(company: &Path, id: &str) -> Result<(), String> {
     write_connectors(company, list)
 }
 
-fn write_connectors(company: &Path, connectors: Vec<Connector>) -> Result<(), String> {
-    let text = toml::to_string(&ConnectorsFile { connectors }).map_err(|error| error.to_string())?;
+/// Writes `dir`'s connectors, keeping what else its file says (`shared_on`).
+fn write_connectors(dir: &Path, connectors: Vec<Connector>) -> Result<(), String> {
+    let file = ConnectorsFile { connectors, ..read_connectors_file(dir) };
+    let text = toml::to_string(&file).map_err(|error| error.to_string())?;
+    let path = dir.join("connectors.toml");
+    crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The globe folder a company is in: `globes/{g}/` for `globes/{g}/companies/{c}/`.
+pub fn globe_of(company: &Path) -> Option<PathBuf> {
+    let parent = company.parent()?;
+    if parent.file_name()? != "companies" {
+        return None;
+    }
+    parent.parent().map(Path::to_path_buf)
+}
+
+/// The globe's connectors (`globes/{g}/connectors.toml`), in file order.
+pub fn globe_connectors(globe: &Path) -> Vec<Connector> {
+    read_connectors_file(globe).connectors
+}
+
+/// Adds a connector to the globe, or replaces the one with its id. No company gets it until it
+/// is switched on there ([`set_shared`]).
+pub fn add_globe_connector(globe: &Path, connector: Connector) -> Result<(), String> {
+    add_to(globe, connector)
+}
+
+/// The ids of the globe's connectors switched on in the company.
+pub fn shared_on(company: &Path) -> Vec<String> {
+    read_connectors_file(company).shared_on
+}
+
+/// Switches the globe's connector `id` on or off in the company. Off takes it from the
+/// company's bots at their next session; their `fox.toml` keeps naming it.
+pub fn set_shared(company: &Path, id: &str, on: bool) -> Result<(), String> {
+    let globe = globe_of(company).ok_or("This company isn't in a globe.")?;
+    if on && !globe_connectors(&globe).iter().any(|c| c.id == id) {
+        return Err(format!("Your globe has no connector {id}."));
+    }
+    let mut file = read_connectors_file(company);
+    file.shared_on.retain(|item| item != id);
+    if on {
+        file.shared_on.push(id.to_string());
+    }
+    let text = toml::to_string(&file).map_err(|error| error.to_string())?;
     let path = company.join("connectors.toml");
     crate::write_atomic(&path, text.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Moves the company's connector `id` to its globe and switches it on here, so other companies
+/// in the globe can switch it on too. The bots that had it keep it.
+pub fn share_with_globe(company: &Path, id: &str) -> Result<(), String> {
+    let globe = globe_of(company).ok_or("This company isn't in a globe.")?;
+    let connector = connectors(company).into_iter().find(|c| c.id == id).ok_or_else(|| format!("This company has no connector {id}."))?;
+    if globe_connectors(&globe).iter().any(|c| c.id == id) {
+        return Err(format!("Your globe already has a connector called {id}."));
+    }
+    add_globe_connector(&globe, connector)?;
+    remove_connector(company, id)?;
+    set_shared(company, id, true)
+}
+
+/// The connectors the company's bots may be given: its own, then its globe's switched on here
+/// (the company's own wins on a shared id).
+pub fn usable_connectors(company: &Path) -> Vec<Connector> {
+    let mut list = connectors(company);
+    let on = shared_on(company);
+    if let Some(globe) = globe_of(company) {
+        for connector in globe_connectors(&globe) {
+            if on.contains(&connector.id) && !list.iter().any(|c| c.id == connector.id) {
+                list.push(connector);
+            }
+        }
+    }
+    list
 }
 
 /// Gives worker `id` connector `connector`, or takes it away.
@@ -521,8 +620,8 @@ pub fn set_access(company: &Path, id: &str, connector: &str, read_only: bool) ->
     set_table_value(&fox_dir(company, id)?.join("fox.toml"), "connector_access", connector, value)
 }
 
-/// The worker's connectors that the company has (names it lists that the company doesn't are
-/// skipped: they have no server to start).
+/// The worker's connectors that the company can give (names it lists that the company doesn't
+/// have or hasn't switched on are skipped: they have no server to start).
 pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
     let Ok(dir) = fox_dir(company, id) else { return Vec::new() };
     let fox = table(&dir.join("fox.toml"));
@@ -532,7 +631,7 @@ pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
         .map(|list| list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
         .unwrap_or_default();
     let access = settings(company, id).map(|s| s.access).unwrap_or_default();
-    connectors(company)
+    usable_connectors(company)
         .into_iter()
         .filter(|connector| names.contains(&connector.id))
         .map(|connector| {
@@ -1038,6 +1137,88 @@ mod tests {
         assert!(set_soul(&co, "fern", "").is_err());
         assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "not yours");
         assert_eq!(settings(&co, "fern").unwrap().soul, "", "a link isn't read either");
+    }
+
+    /// A company inside a globe, as `Loomfox` lays them out, with the worker fern.
+    fn globe_company() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let globe = dir.path().join("globes").join("me");
+        let company = globe.join("companies").join("acme");
+        std::fs::create_dir_all(company.join("foxes")).unwrap();
+        create_fox(&company, &NewFox { name: "fern".into(), role: "backend".into(), ..NewFox::default() }).unwrap();
+        (dir, globe, company)
+    }
+
+    fn mcp_servers(co: &Path, out: &Path) -> serde_json::Value {
+        let args = session_args(co, "fern", "claude", out, None).unwrap();
+        let Some(at) = args.iter().position(|a| a == "--mcp-config") else { return json!({}) };
+        let mcp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&args[at + 1]).unwrap()).unwrap();
+        mcp["mcpServers"].clone()
+    }
+
+    #[test]
+    fn a_globe_connector_reaches_a_bot_only_when_switched_on_and_given() {
+        let (dir, globe, co) = globe_company();
+        let out = dir.path().join("s");
+        assert_eq!(globe_of(&co).as_deref(), Some(globe.as_path()));
+        assert_eq!(globe_of(dir.path()), None);
+        add_globe_connector(&globe, Connector { name: "Notion".into(), url: "https://mcp.notion.com/mcp".into(), ..Connector::default() })
+            .unwrap();
+        set_connector(&co, "fern", "notion", true).unwrap();
+        assert!(usable_connectors(&co).is_empty(), "off here until switched on");
+        assert!(worker_connectors(&co, "fern").is_empty());
+        assert!(mcp_servers(&co, &out).get("notion").is_none());
+
+        set_shared(&co, "notion", true).unwrap();
+        assert_eq!(shared_on(&co), ["notion"]);
+        assert_eq!(worker_connectors(&co, "fern").len(), 1);
+        assert_eq!(mcp_servers(&co, &out)["notion"]["url"], "https://mcp.notion.com/mcp");
+
+        // Switched on but not given: another bot doesn't get it.
+        create_fox(&co, &NewFox { name: "wren".into(), role: "design".into(), ..NewFox::default() }).unwrap();
+        assert!(worker_connectors(&co, "wren").is_empty());
+
+        // The company's own list is written around shared_on, and keeps it.
+        add_connector(&co, Connector { name: "Linear".into(), url: "https://mcp.linear.app/sse".into(), ..Connector::default() }).unwrap();
+        remove_connector(&co, "linear").unwrap();
+        assert_eq!(shared_on(&co), ["notion"]);
+
+        set_shared(&co, "notion", false).unwrap();
+        assert!(worker_connectors(&co, "fern").is_empty());
+        assert!(set_shared(&co, "nope", true).is_err(), "only the globe's connectors can be switched on");
+    }
+
+    #[test]
+    fn the_companys_own_connector_wins_over_the_globes_of_the_same_id() {
+        let (_dir, globe, co) = globe_company();
+        add_globe_connector(&globe, Connector { id: "gh".into(), name: "GitHub".into(), url: "https://globe.example/mcp".into(), ..Connector::default() })
+            .unwrap();
+        add_connector(&co, Connector { id: "gh".into(), name: "GitHub".into(), url: "https://company.example/mcp".into(), ..Connector::default() })
+            .unwrap();
+        set_shared(&co, "gh", true).unwrap();
+        let usable = usable_connectors(&co);
+        assert_eq!(usable.len(), 1);
+        assert_eq!(usable[0].url, "https://company.example/mcp");
+    }
+
+    #[test]
+    fn sharing_with_the_globe_moves_the_connector_and_keeps_its_bots() {
+        let (_dir, globe, co) = globe_company();
+        let mut github = devin_connector();
+        github.id = "devin".into();
+        add_connector(&co, github).unwrap();
+        set_connector(&co, "fern", "devin", true).unwrap();
+        share_with_globe(&co, "devin").unwrap();
+        assert!(connectors(&co).is_empty());
+        assert_eq!(globe_connectors(&globe)[0].bearer_env, crate::devin_cloud::KEY_ENV, "the variable's name, never a key");
+        assert_eq!(shared_on(&co), ["devin"]);
+        assert_eq!(worker_connectors(&co, "fern").len(), 1);
+        let text = std::fs::read_to_string(globe.join("connectors.toml")).unwrap();
+        assert!(!text.contains("token") && !text.contains("Bearer "), "{text}");
+
+        add_connector(&co, devin_connector()).unwrap();
+        assert!(share_with_globe(&co, "devin").is_err(), "the globe already has one by that id");
+        assert!(share_with_globe(&co, "nope").is_err());
     }
 
     #[test]
