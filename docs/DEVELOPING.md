@@ -178,6 +178,16 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   - `status` parses `git status --porcelain=v1 -b` into ahead, behind and a changed-file count.
   - `check_branch_name` runs `git check-ref-format --branch`.
   - `add_fox_worktree`, as above. (`add_worktree`, for a named branch, is kept for scripts.)
+- `task_state` says where a task stands, from facts Loomfox has (its status, its latest
+  session's record, whether the session host still runs it, its own last change). There are
+  eleven states, each with one name (`TaskState::name`): Queued, Working, Monitoring, No update,
+  After restart, Needs you, Stopped without reporting, Interrupted, Failed, In review and Done
+  (plus No agent, for a task in progress that no agent works on). `face` gives the words, the
+  colour (`Tone`), whether it needs you and its buttons; `row_action` is a task row's one
+  button: Stop while its agent works, Check in once it went quiet, else the first of its
+  buttons. `for_task` also turns a task in progress with no session and no change for two hours
+  (`QUIET_TASK_AFTER`) into No update. The app draws every state with
+  `molecules/task_state.rs` (`state_badge`, `state_line`, `action_label`).
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
@@ -993,6 +1003,18 @@ address and title).
     build.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+  - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
+    the task box, then Tasks on the left (the status bar and a row per open task with its state
+    badge and one button) and the four tiles, Needs you and Recent activity on the right. Live
+    runs show in their task's row; there is no separate Working now card. Left out: Reconnect
+    (Loomfox can't tell that a connector's sign-in ran out), the connectors count in Waiting on
+    you, and Recent activity's Full log link (there is no full log page). A hire waiting for
+    you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
+    design shows one Review button.
+  - Only Home's rows use the shared task-state badge so far; the task page, the bot page and
+    Code's activity list still draw their own status pills.
+  - Screenshot runs have no session host, so they never show Interrupted or After restart, and
+    Monitoring needs a transcript with a background job.
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
     {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
     may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
