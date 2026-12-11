@@ -1230,6 +1230,41 @@ mod tests {
         assert_eq!(rows[0].task.as_ref().and_then(|task| task.ahead), None);
     }
 
+    /// With a code project beside a folder project, Code mode's `rows` hold only the code
+    /// project's; the folder project's task is in `folder_rows`, and `task_rows` has both.
+    #[test]
+    fn folder_tasks_stay_out_of_code_rows_beside_a_code_project() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let repo = company.join("projects/booking/repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.parent().unwrap().join("project.toml"), "name = \"Booking\"\nkind = \"code\"\n").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        loomfox_core::git::use_trust_file_on_this_thread(dir.path().join("trusted-repos.toml"));
+        loomfox_core::git::trust(&repo).unwrap();
+        let folder = company.join("projects/weekly-video");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"weekly-video\"\nkind = \"folder\"\n").unwrap();
+        let project = loomfox_core::Project::open(folder);
+        task::create(&project, &NewTask { title: "Captions for Episode 15".into(), ..NewTask::default() }).unwrap();
+
+        let companies = super::load(Some(root));
+        let view = &companies[0];
+        let project_of = |row: &super::WorktreeRow| view.projects[row.project].id.clone();
+        assert!(!view.rows.is_empty(), "the code project keeps its You row");
+        assert!(view.rows.iter().all(|row| project_of(row) == "booking"), "Code mode sees only the code project");
+        assert!(view.rows.iter().all(|row| row.kind != loomfox_core::WorktreeKind::NotGit));
+        assert_eq!(view.folder_rows.len(), 1);
+        assert_eq!(project_of(&view.folder_rows[0]), "weekly-video");
+        let titles: Vec<_> = view.task_rows().filter_map(|row| row.task.as_ref()).map(|task| task.title.as_str()).collect();
+        assert_eq!(titles, ["Captions for Episode 15"], "Companies mode lists the folder task");
+    }
+
     /// A code project's rows: You first, then one per task (not started ones without a folder),
     /// and nothing for discarded tasks.
     #[test]

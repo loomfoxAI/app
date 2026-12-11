@@ -1581,7 +1581,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     // Few posts sit at the bottom, by the composer, as in a chat.
-                    .child(div().min_h_full().flex().flex_col().justify_end().gap_3().px_6().py_4().children(body)),
+                    .child(div().flex().flex_col().gap_3().px_6().py_4().children(body)),
             )
             .child(
                 div()
@@ -2204,7 +2204,7 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child(div().min_h_full().flex().flex_col().justify_end().px_6().py_4().child(crate::shell::atoms::list_motion::motion_list_from(&list, body, 12.0, cx))))
+            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child(div().px_6().py_4().child(crate::shell::atoms::list_motion::motion_list_from(&list, body, 12.0, cx))))
             .child(
                 div()
                     .flex_none()
