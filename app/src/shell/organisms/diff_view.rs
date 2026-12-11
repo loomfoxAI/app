@@ -18,7 +18,6 @@ use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent, ScrollHandle,
     SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
-use loomfox_core::git::FileDiff;
 use loomfox_core::review::{self, Comment, DiffLine, LineKind, Notes, ReviewFile};
 
 use crate::shell::atoms::glyphs::Glyph;
@@ -60,7 +59,6 @@ const FOLD_LINES: usize = 40;
 
 pub struct DiffView {
     mode: Mode,
-    title: String,
     /// The worktree, where notes are kept; none for a diff with nowhere to keep them.
     dir: Option<PathBuf>,
     base: String,
@@ -85,14 +83,6 @@ pub struct DiffView {
 impl EventEmitter<DiffEvent> for DiffView {}
 
 impl DiffView {
-    /// A tab with `files` (from `task::diff`) and nowhere to keep notes.
-    pub fn new(title: String, files: &[FileDiff], mono: SharedString, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::empty(Mode::Tab, mono, cx);
-        view.title = title;
-        view.files = files.iter().map(review::read_file).collect();
-        view
-    }
-
     /// A view of the worktree `dir`'s changes against `base`, already read; its notes are
     /// loaded from the worktree's git folder.
     pub fn for_worktree(mode: Mode, dir: PathBuf, base: String, files: Vec<ReviewFile>, mono: SharedString, cx: &mut Context<Self>) -> Self {
@@ -107,7 +97,6 @@ impl DiffView {
     fn empty(mode: Mode, mono: SharedString, cx: &mut Context<Self>) -> Self {
         Self {
             mode,
-            title: String::new(),
             dir: None,
             base: String::new(),
             files: Vec::new(),
@@ -126,11 +115,11 @@ impl DiffView {
         }
     }
 
-    /// "Form.tsx · diff" for a tab on a worktree, else the title it was made with.
+    /// "Form.tsx · diff": the current file's.
     pub fn title(&self) -> String {
-        match (&self.dir, self.files.get(self.file)) {
-            (Some(_), Some(file)) => format!("{} · diff", file_name(&file.path)),
-            _ => self.title.clone(),
+        match self.files.get(self.file) {
+            Some(file) => format!("{} · diff", file_name(&file.path)),
+            None => "Changes".into(),
         }
     }
 
@@ -223,19 +212,20 @@ impl DiffView {
         self.notes.set_viewed(file, viewed);
         self.save();
         // Marking the current file viewed moves on to the next one not viewed yet.
-        if viewed && ix == self.file {
-            if let Some(next) = (0..self.files.len()).map(|step| (ix + 1 + step) % self.files.len()).find(|next| !self.notes.is_viewed(&self.files[*next])) {
-                self.go_file(next, cx);
-            }
+        if viewed
+            && ix == self.file
+            && let Some(next) = (0..self.files.len()).map(|step| (ix + 1 + step) % self.files.len()).find(|next| !self.notes.is_viewed(&self.files[*next]))
+        {
+            self.go_file(next, cx);
         }
         cx.notify();
     }
 
     fn save(&self) {
-        if let Some(dir) = &self.dir {
-            if let Err(error) = review::save_notes(dir, &self.notes) {
-                eprintln!("loomfox: review notes: {error}");
-            }
+        if let Some(dir) = &self.dir
+            && let Err(error) = review::save_notes(dir, &self.notes)
+        {
+            eprintln!("loomfox: review notes: {error}");
         }
     }
 

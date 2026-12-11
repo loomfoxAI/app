@@ -385,11 +385,14 @@ impl Shell {
 
     /// Screenshots: the right panel at `tab`; with `file`, a diff tab at it; `full`, Review
     /// changes on for the selected worktree (its changes read first).
+    #[cfg(feature = "screenshot")]
     pub(crate) fn show_right_tab(&mut self, tab: usize, file: Option<String>, full: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.right_tab = tab.min(3);
         let Some(path) = self.selected.clone() else { return };
-        if full || file.is_some() {
-            if let Some((project_dir, repo, base, _)) = self.work_parts(&path) {
+        if (full || file.is_some())
+            && let Some((_, repo, base, _)) = self.work_parts(&path)
+        {
+            {
                 let base = base.or_else(|| loomfox_core::git::default_base(&repo)).unwrap_or_else(|| "main".into());
                 let work = Work {
                     files: loomfox_core::review::read(&path, &base).unwrap_or_default(),
@@ -398,7 +401,6 @@ impl Shell {
                     base,
                     ..Default::default()
                 };
-                let _ = project_dir;
                 self.right.work.insert(path.clone(), work);
             }
         }
