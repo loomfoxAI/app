@@ -228,6 +228,42 @@ pub fn changed_steps(before: Option<&Workflow>, after: &Workflow) -> Vec<usize> 
         .collect()
 }
 
+/// A change you make to the draft's steps by hand, beside the conversation.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StepEdit {
+    /// A new title for step `n` (from 0).
+    Rename(usize, String),
+    /// Who does step `n`.
+    Assign(usize, workflow::Who),
+    Remove(usize),
+    /// A new last step, done by you until someone else is picked.
+    Add(String),
+}
+
+/// Applies `edit` to your draft with `fox` and saves it; the lead reads the draft as it stands
+/// on your next message. A title can't be empty.
+pub fn edit_step(company: &Path, fox: &str, edit: StepEdit) -> Result<Workflow, String> {
+    let mut draft = draft(company, fox).ok_or_else(|| "There is no draft to change.".to_string())?;
+    let title = |text: &str| {
+        let text = text.trim();
+        if text.is_empty() { Err("A step needs a title.".to_string()) } else { Ok(text.chars().take(120).collect::<String>()) }
+    };
+    let missing = || "That step is gone.".to_string();
+    match edit {
+        StepEdit::Rename(n, text) => draft.steps.get_mut(n).ok_or_else(missing)?.title = title(&text)?,
+        StepEdit::Assign(n, who) => draft.steps.get_mut(n).ok_or_else(missing)?.who = who,
+        StepEdit::Remove(n) => {
+            if n >= draft.steps.len() {
+                return Err(missing());
+            }
+            draft.steps.remove(n);
+        },
+        StepEdit::Add(text) => draft.steps.push(workflow::Step { title: title(&text)?, rule: String::new(), who: workflow::Who::You }),
+    }
+    save_draft(company, fox, &draft)?;
+    Ok(draft)
+}
+
 /// Whether a channel post reads like asking for a workflow: generous, a word or two is enough.
 pub fn reads_like_a_workflow(text: &str) -> bool {
     const WORDS: [&str; 22] = [
@@ -308,6 +344,29 @@ mod tests {
             projects: vec!["booking".into()],
             channels: vec!["launch".into()],
         }
+    }
+
+    #[test]
+    fn steps_are_edited_by_hand_and_kept() {
+        use crate::workflow::{Step, Who};
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path();
+        assert!(edit_step(company, "reed", StepEdit::Add("Read".into())).is_err(), "no draft yet");
+        let step = |title: &str| Step { title: title.into(), rule: String::new(), who: Who::Worker { id: "reed".into() } };
+        let first = Workflow { name: "Weekly".into(), steps: vec![step("Read the orders"), step("Write a brief")], ..Default::default() };
+        save_draft(company, "reed", &first).unwrap();
+        edit_step(company, "reed", StepEdit::Rename(0, "  Read last week's orders ".into())).unwrap();
+        edit_step(company, "reed", StepEdit::Assign(1, Who::Worker { id: "ren".into() })).unwrap();
+        let added = edit_step(company, "reed", StepEdit::Add("Approve".into())).unwrap();
+        assert_eq!(added.steps[2].who, Who::You);
+        assert!(edit_step(company, "reed", StepEdit::Rename(1, " ".into())).is_err());
+        assert!(edit_step(company, "reed", StepEdit::Remove(9)).is_err());
+        edit_step(company, "reed", StepEdit::Remove(1)).unwrap();
+        let kept = draft(company, "reed").unwrap();
+        let titles: Vec<&str> = kept.steps.iter().map(|step| step.title.as_str()).collect();
+        assert_eq!(titles, ["Read last week's orders", "Approve"]);
+        // The lead's next prompt carries the edited draft.
+        assert!(prompt(&offer(), "Reed", &[], Some(&kept)).contains("Read last week's orders"));
     }
 
     #[test]

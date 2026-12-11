@@ -158,6 +158,20 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `globes/{account}/` into the Trash under a free name and never deletes. It refuses the active
   globe, the last globe, an account with a slash or dots, and a folder that is a link or lies
   outside `globes/`.
+- `channel` reads and writes `companies/{company}/channels/{name}/` (`channel.toml` and
+  `messages.jsonl`):
+  - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
+    `unmentioned`: `"lead"` (the default, left out of the file) sends a post that @-mentions no
+    one to the company's lead; `"nobody"` leaves it alone, so bots act only when called.
+  - A post in a thread has `thread`; `also_in_channel = true` (from "Also send to #channel")
+    shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
+  - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
+  - `invite(company, channel, bot)` adds a hired bot to `members` once.
+  - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
+    shows a card for each one the company has.
+- `workflow_chat::edit_step(company, fox, StepEdit)` edits the workflow draft a Direct chat with
+  the lead keeps (`direct/{fox}/draft.toml`): rename a step, give it to a bot or to you, remove
+  it, or add one (given to you). The next prompt to the lead carries the edited draft.
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
 - `usage` keeps `usage/{yyyy-mm}.jsonl`, one line per session, model and day of the month (UTC,
   like the month; lines written before lines named their day have no `day`).
@@ -791,8 +805,9 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
   `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, `project:<n>` (the nth shown
-  project's page), or `worker:<id>` (a bot's page; `worker:<id>:<tab>` opens a tab by its first
-  word: `profile`, `skills`, `connectors`, `tasks`, `runs`, `costs`, `budget`). `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  project's page), `channel:<name>`, `notes`, `direct:<worker id>` or `new-channel` (Home with
+  the New channel dialog open). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's or
+  your notes' box first, so `@` or `/` opens its picker. `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
   page from the template. `skills:check` runs Check for updates, `skill:<name>` opens a skill's
@@ -974,6 +989,14 @@ address and title).
     By model covers what usage records: Claude Code transcripts, so Codex and other agents'
     runs have no dollars there. A run is an agent session; a session that runs on another day
     shows in both days' bars.
+  - Channels: Files opens the channel's folder (or its project's) rather than a list of files
+    posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
+    posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
+    is not added to the channel by itself. A bot's status in the picker is its worker state,
+    not what it is doing.
+  - Direct: notes have no "skills in this note" pinning beyond Pin on a skill's answer. The
+    workflow draft's steps can be renamed, reassigned, removed and added by hand, but not
+    reordered, and a step's rule is edited only in the editor.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
     or the commits behind). skills.sh results show the name, repository and installs; `npx
     skills find` gives no description or version. Used by doesn't say how often a bot used a
