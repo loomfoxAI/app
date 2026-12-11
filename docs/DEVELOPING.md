@@ -1137,6 +1137,18 @@ address and title).
   no data; Plan reads only a checklist written in the description, and Files lists the branch's
   changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage
   show none. Activity and Related keep their earlier data (runs, history, mentions, overlaps).
+- **Task page, live run**: the card of the run working now counts its steps and shows its
+  latest three ("read  shop/notes/studio.md", "edit  shop/about.md  +18", paths inside the
+  worktree), then what the agent last said if it came after its last step. They come from the
+  Claude Code transcripts its session file names (`usage::session_steps`: each tool call once,
+  side chains left out), read off the UI thread when the page opens and on every refresh
+  (`Shell::load_task_steps`). Agents without such a transcript (Codex, Devin) keep the one line
+  their hooks report and no count. There is no Open terminal button: Code is reached from the
+  top bar.
+- **Task page, Activity › History**: All and Changes also list the files the task changed:
+  each file of the branch's diff ("Sam changed shop/home.md +42 −3", timed by the last edit to
+  it in a run's transcript, else the latest run's last report), then files an agent edited
+  that the diff doesn't show (no repository, or the edit was undone), without counts.
 - **Task Browser tab**: offscreen screenshots can't embed a web view, so the page area there is
   blank or names the last page. Always on this site can't be undone from the app yet; remove the
   line from `always` in the bot's `fox.toml`. Live cost per browser step isn't recorded, only the

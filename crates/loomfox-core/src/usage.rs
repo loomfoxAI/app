@@ -183,6 +183,110 @@ pub fn read_transcript(text: &str) -> Vec<Message> {
     order.into_iter().filter_map(|id| by_id.remove(&id)).collect()
 }
 
+/// One tool call an agent made, from its Claude Code transcript.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Step {
+    pub at: u64,
+    /// The tool's name as the agent calls it: `Read`, `Edit`, `Bash`, …
+    pub tool: String,
+    /// What it was about, in a line: its file, command, URL or pattern.
+    pub target: Option<String>,
+    /// The file it changed, for `Edit`, `MultiEdit`, `Write` and `NotebookEdit`.
+    pub file: Option<String>,
+    /// Lines it wrote: an edit's new lines less its old ones, a write's lines.
+    pub added: usize,
+}
+
+/// What a session's agent did, from its transcripts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Steps {
+    /// Its tool calls, oldest first, each once.
+    pub calls: Vec<Step>,
+    /// Its latest words, first line, when they came after its last tool call.
+    pub said: Option<String>,
+}
+
+/// The tool calls in a Claude Code transcript, each once (by its id), and what the agent said
+/// after the last. Side chains (a sub-agent's work) are left out.
+pub fn read_steps(text: &str) -> Steps {
+    let mut steps = Steps::default();
+    let mut seen: HashSet<String> = HashSet::new();
+    for line in text.lines() {
+        // Most lines are tool results and user turns: skip them before parsing.
+        if !line.contains("\"assistant\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        if value.get("type").and_then(Value::as_str) != Some("assistant") || value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(content) = value.pointer("/message/content").and_then(Value::as_array) else { continue };
+        let at = value.get("timestamp").and_then(Value::as_str).and_then(time::parse_rfc3339).unwrap_or(0);
+        for item in content {
+            match item.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if !id.is_empty() && !seen.insert(id.to_string()) {
+                        continue;
+                    }
+                    let tool = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let input = item.get("input").unwrap_or(&Value::Null);
+                    let text_of = |key: &str| input.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+                    let lines = |key: &str| text_of(key).map(|text| text.lines().count()).unwrap_or(0);
+                    let target = ["file_path", "notebook_path", "path", "command", "url", "pattern", "query", "description"]
+                        .iter()
+                        .find_map(|key| text_of(key))
+                        .map(|text| one_line(text, 80));
+                    let (file, added) = match tool.as_str() {
+                        "Edit" => (text_of("file_path"), lines("new_string").saturating_sub(lines("old_string"))),
+                        "MultiEdit" => {
+                            let edits = input.get("edits").and_then(Value::as_array).cloned().unwrap_or_default();
+                            let count = |edit: &Value, key: &str| edit.get(key).and_then(Value::as_str).map(|text| text.lines().count()).unwrap_or(0);
+                            (text_of("file_path"), edits.iter().map(|edit| count(edit, "new_string").saturating_sub(count(edit, "old_string"))).sum())
+                        },
+                        "Write" => (text_of("file_path"), lines("content")),
+                        "NotebookEdit" => (text_of("notebook_path"), lines("new_source")),
+                        _ => (None, 0),
+                    };
+                    steps.calls.push(Step { at, tool, target, file: file.map(str::to_string), added });
+                    steps.said = None;
+                },
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
+                        steps.said = Some(one_line(text, 120));
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    steps
+}
+
+/// The first non-empty line of `text`, at most `max` characters (then "…").
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_string(),
+    }
+}
+
+/// What `session`'s agent did, from every transcript it names, in order. Empty for agents that
+/// keep none Loomfox can read (Codex, Devin).
+pub fn session_steps(session: &Session) -> Steps {
+    let mut steps = Steps::default();
+    for path in &session.transcripts {
+        let Some(text) = crate::read_regular(path) else { continue };
+        let more = read_steps(&text);
+        if !more.calls.is_empty() || more.said.is_some() {
+            steps.said = more.said.or(if more.calls.is_empty() { steps.said } else { None });
+        }
+        steps.calls.extend(more.calls);
+    }
+    steps
+}
+
 /// A Loomfox session, from its session file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
@@ -1005,6 +1109,37 @@ mod tests {
         let long = Tokens { input: 100_001, ..Tokens::default() };
         assert!((cost("claude-haiku-5-5", &short).unwrap() - 0.01).abs() < 1e-9);
         assert!((cost("claude-haiku-5-5", &long).unwrap() - 0.0500005).abs() < 1e-9);
+    }
+
+    #[test]
+    fn steps_are_each_tool_call_once_with_what_it_changed() {
+        let line = |ts: &str, content: serde_json::Value| {
+            serde_json::json!({"type": "assistant", "timestamp": ts, "message": {"id": "m", "content": content}}).to_string()
+        };
+        let text = [
+            line("2026-12-07T04:00:00Z", serde_json::json!([{"type": "text", "text": "Reading the notes first."}])),
+            line("2026-12-07T04:00:01Z", serde_json::json!([{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/w/shop/notes/studio.md"}}])),
+            // The same call streamed again.
+            line("2026-12-07T04:00:01Z", serde_json::json!([{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/w/shop/notes/studio.md"}}])),
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "assistant"}]}}).to_string(),
+            line("2026-12-07T04:01:00Z", serde_json::json!([{"type": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": "/w/shop/about.md", "old_string": "a", "new_string": "a\nb\nc"}}])),
+            line("2026-12-07T04:01:30Z", serde_json::json!([{"type": "tool_use", "id": "t3", "name": "Bash", "input": {"command": "ls\nmore"}}])),
+            serde_json::json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "tool_use", "id": "s1", "name": "Read", "input": {}}]}}).to_string(),
+            line("2026-12-07T04:02:00Z", serde_json::json!([{"type": "text", "text": "\nWriting the About section\nand more"}])),
+            "not json".to_string(),
+        ]
+        .join("\n");
+        let steps = read_steps(&text);
+        let tools: Vec<&str> = steps.calls.iter().map(|step| step.tool.as_str()).collect();
+        assert_eq!(tools, ["Read", "Edit", "Bash"]);
+        assert_eq!(steps.calls[0].target.as_deref(), Some("/w/shop/notes/studio.md"));
+        assert_eq!(steps.calls[0].file, None, "reading changes nothing");
+        assert_eq!((steps.calls[1].file.as_deref(), steps.calls[1].added), (Some("/w/shop/about.md"), 2));
+        assert_eq!(steps.calls[1].at, time::parse_rfc3339("2026-12-07T04:01:00Z").unwrap());
+        assert_eq!(steps.calls[2].target.as_deref(), Some("ls"));
+        assert_eq!(steps.said.as_deref(), Some("Writing the About section"));
+        let after_call = read_steps(&[line("2026-12-07T04:00:00Z", serde_json::json!([{"type": "text", "text": "Hi"}, {"type": "tool_use", "id": "x", "name": "Grep", "input": {"pattern": "fn main"}}]))].join("\n"));
+        assert_eq!((after_call.said, after_call.calls[0].target.as_deref()), (None, Some("fn main")), "words before the last call are old");
     }
 
     #[test]

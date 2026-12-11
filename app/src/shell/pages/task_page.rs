@@ -62,6 +62,9 @@ pub(in crate::shell) struct TaskPageData {
     pub child_runs: Vec<Run>,
     /// Files its branch changed against its base; None when that can't be known.
     pub files: Option<Vec<(String, usize, usize)>>,
+    /// Files its runs' agents changed, from their transcripts: (path in the worktree, when last,
+    /// the bot), newest first.
+    pub edits: Vec<(String, u64, Option<String>)>,
     /// Other open tasks whose branches change the same files: (id, branch, shared paths).
     pub overlaps: Vec<(String, String, Vec<String>)>,
     /// Other tasks' messages that name this one: (task id, who, text, ts).
@@ -91,6 +94,9 @@ pub(in crate::shell) struct TaskPageUi {
     /// Who a reply goes to; None: the task's worker.
     pub reply_to: Option<String>,
     pub history: usize,
+    /// The live run's steps, from its transcript: (its session file, what it did), read on every
+    /// refresh while the page is shown.
+    pub live: Option<(PathBuf, loomfox_core::usage::Steps)>,
     pub reply: Entity<TextInput>,
     pub subtask: Option<Entity<TextInput>>,
     /// Mark blocked…: what it waits on, being typed.
@@ -115,6 +121,7 @@ impl TaskPageUi {
             reply_to_menu: false,
             reply_to: None,
             history: 0,
+            live: None,
             reply: cx.new(|cx| Textarea::new(cx).placeholder("Reply, or @mention someone")),
             subtask: None,
             block: None,
@@ -243,6 +250,7 @@ impl Shell {
         self.tp.target = Some((project.to_string(), key.to_string()));
         if !same {
             self.tp.data = None;
+            self.tp.live = None;
             self.tp.tab = TaskTab::Chat;
             self.tp.subtask = None;
             self.tp.reply_to = None;
@@ -252,6 +260,7 @@ impl Shell {
         self.co.error = None;
         window.focus(&self.tp.focus, cx);
         self.load_task_page(cx);
+        self.load_task_steps(cx);
         cx.notify();
     }
 
@@ -318,6 +327,7 @@ impl Shell {
                 (item.started() && item.base.is_some() && project.repo().is_some()).then(|| task::diff(&project, item).ok()).flatten()
             };
             let files = changed(&task);
+            let edits = edited(&runs);
             let mine: Vec<String> = files.iter().flatten().map(|file| file.path.clone()).collect();
             let overlaps: Vec<(String, String, Vec<String>)> = if mine.is_empty() {
                 Vec::new()
@@ -361,6 +371,7 @@ impl Shell {
                     let (added, removed) = line_counts(&file.text);
                     (file.path, added, removed)
                 }).collect()),
+                edits,
                 task,
                 chat,
                 runs,
@@ -385,6 +396,31 @@ impl Shell {
                     Err(error) => this.co.error = Some(error),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads what the shown task's live run did from its transcript, off the UI thread. Kept
+    /// only while the page still shows that task.
+    pub(in crate::shell) fn load_task_steps(&mut self, cx: &mut Context<Self>) {
+        let Some((project, key)) = self.tp.target.clone() else { return };
+        let Some(company) = self.current_company() else { return };
+        let Some(run) = company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(key.as_str())) else {
+            return;
+        };
+        let file = run.file.clone();
+        let read = cx.background_spawn({
+            let (file, project) = (file.clone(), project.clone());
+            async move { loomfox_core::usage::read_session(&file, &project).map(|session| loomfox_core::usage::session_steps(&session)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(steps) = read.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.tp.target.as_ref().is_some_and(|(p, k)| *p == project && *k == key) {
+                    this.tp.live = Some((file, steps));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -1175,6 +1211,9 @@ impl Shell {
             let agent = self.agent_label(&session.agent);
             if live_file.as_ref() == Some(&session.file) && !session.exited && session.status.as_deref() != Some("needs_you") {
                 let stop_run = run.cloned().expect("live run");
+                // What its transcript says it did; agents without one (Codex, Devin) keep the
+                // one line their hooks report.
+                let steps = self.tp.live.as_ref().filter(|(file, steps)| *file == session.file && !steps.calls.is_empty()).map(|(_, steps)| steps);
                 let mut live_line: Vec<String> = Vec::new();
                 if let Some(usd) = item.usd {
                     live_line.push(format!("{} so far", dollars(usd)));
@@ -1193,9 +1232,27 @@ impl Shell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().text_sm().child(format!("Working for {} · {agent}", duration(now.saturating_sub(session.started)))))
-                                .when_some(session.detail.clone(), |this, detail| {
-                                    this.child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(format!("{detail}…")))
+                                .child(div().text_sm().child(match &steps {
+                                    Some(steps) => format!(
+                                        "Working for {} · {} · {agent}",
+                                        duration(now.saturating_sub(session.started)),
+                                        crate::shell::templates::companies::plural(steps.calls.len(), "step", "steps")
+                                    ),
+                                    None => format!("Working for {} · {agent}", duration(now.saturating_sub(session.started))),
+                                }))
+                                .children(steps.iter().flat_map(|steps| {
+                                    let shown = steps.calls.len().saturating_sub(LIVE_STEPS);
+                                    steps.calls[shown..].iter().map(|step| step_line(step, session.worktree.as_deref()))
+                                }).map(|line| {
+                                    div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line)
+                                }))
+                                .children(steps.and_then(|steps| steps.said.clone()).map(|said| {
+                                    div().text_xs().text_color(theme.muted_foreground).italic().truncate().child(format!("{}…", said.trim_end_matches('…')))
+                                }))
+                                .when(steps.is_none(), |this| {
+                                    this.when_some(session.detail.clone(), |this, detail| {
+                                        this.child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(format!("{detail}…")))
+                                    })
                                 })
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(live_line.join(" · "))),
                         )
@@ -1584,6 +1641,20 @@ impl Shell {
                 Some((when, line))
             })
             .collect();
+        if filter != 2 {
+            let who = |fox: Option<&str>| fox.or(data.task.fox.as_deref()).map(name_of).unwrap_or_else(|| "An agent".into());
+            let fallback = runs.iter().map(|run| run.session.last).max().or_else(|| loomfox_core::time::parse_rfc3339(&data.task.updated)).unwrap_or(now);
+            for (path, added, removed) in data.files.iter().flatten() {
+                let edit = data.edits.iter().find(|(edited, ..)| edited == path);
+                let when = edit.map(|(_, at, _)| *at).unwrap_or(fallback);
+                history.push((when, format!("{} changed {path} +{added} −{removed}", who(edit.and_then(|(_, _, fox)| fox.as_deref())))));
+            }
+            for (path, at, fox) in &data.edits {
+                if !data.files.iter().flatten().any(|(changed, ..)| changed == path) {
+                    history.push((*at, format!("{} changed {path}", who(fox.as_deref()))));
+                }
+            }
+        }
         if filter != 1 {
             for (n, run) in runs.iter().enumerate() {
                 let who = run.session.fox.as_deref().map(name_of).unwrap_or_else(|| run.session.agent.clone());
@@ -1637,9 +1708,13 @@ impl Shell {
                             .child(div().w(px(36.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(age(when, now)))
                             .child(div().flex_1().min_w_0().child(line))
                     }))
-                    .when(company.home.activity.iter().all(|event| event.task.as_deref() != Some(id.as_str())) && runs.is_empty(), |this| {
-                        this.child(quiet("Nothing has happened to it yet.", theme))
-                    }),
+                    .when(
+                        company.home.activity.iter().all(|event| event.task.as_deref() != Some(id.as_str()))
+                            && runs.is_empty()
+                            && data.edits.is_empty()
+                            && data.files.as_ref().is_none_or(|files| files.is_empty()),
+                        |this| this.child(quiet("Nothing has happened to it yet.", theme)),
+                    ),
             )
             .into_any_element()
     }
@@ -2596,6 +2671,60 @@ fn may_do(rules: &loomfox_core::browser::Browser, host: &str) -> Vec<(&'static s
         .collect()
 }
 
+/// How many of the live run's latest steps its card shows.
+const LIVE_STEPS: usize = 3;
+
+/// A step as the live card shows it: "edit  shop/about.md  +18", its path inside the worktree.
+fn step_line(step: &loomfox_core::usage::Step, worktree: Option<&std::path::Path>) -> String {
+    let verb = match step.tool.as_str() {
+        "Read" => "read".to_string(),
+        "Edit" | "MultiEdit" | "NotebookEdit" => "edit".to_string(),
+        "Write" => "write".to_string(),
+        "Bash" => "run".to_string(),
+        "Grep" | "Glob" | "WebSearch" => "search".to_string(),
+        "WebFetch" => "fetch".to_string(),
+        "TodoWrite" => "plan".to_string(),
+        "Task" | "Agent" => "hand off".to_string(),
+        other => other.to_lowercase(),
+    };
+    let mut line = verb;
+    if let Some(target) = step.target.as_deref().filter(|_| step.tool != "TodoWrite") {
+        line.push_str("  ");
+        line.push_str(&in_worktree(target, worktree));
+    }
+    if step.added > 0 {
+        line.push_str(&format!("  +{}", step.added));
+    }
+    line
+}
+
+/// `path` inside `worktree` when it is there, else as it is.
+fn in_worktree(path: &str, worktree: Option<&std::path::Path>) -> String {
+    worktree
+        .and_then(|dir| std::path::Path::new(path).strip_prefix(dir).ok())
+        .map(|inside| inside.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// The files the runs' agents changed, from their transcripts: each path (inside its run's
+/// worktree) once, with its latest change and the bot, newest first.
+fn edited(runs: &[Run]) -> Vec<(String, u64, Option<String>)> {
+    let mut out: Vec<(String, u64, Option<String>)> = Vec::new();
+    for run in runs {
+        for step in loomfox_core::usage::session_steps(&run.session).calls {
+            let Some(file) = step.file else { continue };
+            let path = in_worktree(&file, run.session.worktree.as_deref());
+            match out.iter_mut().find(|(seen, ..)| *seen == path) {
+                Some(entry) if entry.1 <= step.at => *entry = (path, step.at, run.session.fox.clone()),
+                Some(_) => {},
+                None => out.push((path, step.at, run.session.fox.clone())),
+            }
+        }
+    }
+    out.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at));
+    out
+}
+
 /// A question's quick replies: the question without them, and the options its agent offered.
 /// Only a question that ends in its whole option list, "Which one? (A / B)", has them; one cut
 /// short or asking more ("+1 more") doesn't.
@@ -2668,6 +2797,19 @@ pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_read_as_short_lines_inside_the_worktree() {
+        use loomfox_core::usage::Step;
+        let worktree = std::path::Path::new("/w/sam");
+        let step = |tool: &str, target: &str, added: usize| Step { tool: tool.into(), target: Some(target.into()), added, ..Step::default() };
+        assert_eq!(step_line(&step("Read", "/w/sam/shop/notes/studio.md", 0), Some(worktree)), "read  shop/notes/studio.md");
+        assert_eq!(step_line(&step("Edit", "/w/sam/shop/about.md", 18), Some(worktree)), "edit  shop/about.md  +18");
+        assert_eq!(step_line(&step("Bash", "cargo test", 0), Some(worktree)), "run  cargo test");
+        assert_eq!(step_line(&step("Read", "/elsewhere/a.md", 0), Some(worktree)), "read  /elsewhere/a.md");
+        assert_eq!(step_line(&step("TodoWrite", "x", 0), None), "plan");
+        assert_eq!(step_line(&step("mcp__github__get_issue", "42", 0), None), "mcp__github__get_issue  42");
+    }
 
     #[test]
     fn only_a_whole_option_list_gives_quick_replies() {
