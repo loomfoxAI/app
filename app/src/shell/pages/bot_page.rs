@@ -114,7 +114,7 @@ struct BotData {
     month: String,
     costs: FoxCosts,
     past: Vec<(String, f64)>,
-    /// The company's connectors.
+    /// The connectors its bots can be given: the company's own and its globe's switched on here.
     connectors: Vec<Connector>,
     /// This month's budget alert, if one was written.
     alert: Option<u64>,
@@ -184,7 +184,7 @@ impl BotData {
             costs: usage::fox_costs(path, &fox.id, &month),
             past: usage::fox_past_months(path, &fox.id, &month),
             month,
-            connectors: worker::connectors(path),
+            connectors: worker::usable_connectors(path),
             alert,
             memories: vec![
                 memory(Level::Fox, &fox.path),

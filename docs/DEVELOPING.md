@@ -88,7 +88,10 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   (`read`, `click`, `fill`, `send`, `pay`, `download`, each `own`, `ask` or `never`). Missing keys default to reading, clicking and filling
   on its own, asking before sending, paying and downloading, and asking before opening any
   unlisted site. Paying and unlisted sites can't be set to `own`; the setters refuse it and the
-  reader treats a hand-written `own` as `ask`. `add_site` takes a host or a URL and keeps only the
+  reader treats a hand-written `own` as `ask`. `always` (`[{ host, action }]`) lists the actions
+  the user allowed on one exact host with "Always on this site" (`browser::always_on_site`, only
+  from that button); the worker then takes them there without asking, unless the site or the
+  action is set to `never`. Paying is never added. `add_site` takes a host or a URL and keeps only the
   host (lowercased, without `www.`). Settings › a bot › **Browser** edits these; in its Add a
   site field, Return adds the site, and a site that can't be added shows its error under the field.
   A listed site covers its subdomains (`example.com` covers `shop.example.com`), the most
@@ -173,11 +176,29 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   the lead keeps (`direct/{fox}/draft.toml`): rename a step, give it to a bot or to you, remove
   it, or add one (given to you). The next prompt to the lead carries the edited draft.
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
+- `usage` keeps `usage/{yyyy-mm}.jsonl`, one line per session, model and day of the month (UTC,
+  like the month; lines written before lines named their day have no `day`).
+  `month_report(company, month, sessions)` splits a month into dollars by day, bot (with runs),
+  your own sessions, project, model (its `pricing.toml` name) and run (most first, with the
+  run's task id, title and outcome from its session and task files), plus tokens, cached tokens
+  and the tokens of models `pricing.toml` doesn't price. `months(company)` lists the months with
+  a file, newest first; `month_csv(company, month)` writes a month's lines as CSV (quoted, and
+  with a leading `'` on a cell a spreadsheet would read as a formula).
 - `git` runs the `git` command (no libgit2):
   - `list_worktrees` parses `git worktree list --porcelain`.
   - `status` parses `git status --porcelain=v1 -b` into ahead, behind and a changed-file count.
   - `check_branch_name` runs `git check-ref-format --branch`.
   - `add_fox_worktree`, as above. (`add_worktree`, for a named branch, is kept for scripts.)
+- `task_state` says where a task stands, from facts Loomfox has (its status, its latest
+  session's record, whether the session host still runs it, its own last change). There are
+  eleven states, each with one name (`TaskState::name`): Queued, Working, Monitoring, No update,
+  After restart, Needs you, Stopped without reporting, Interrupted, Failed, In review and Done
+  (plus No agent, for a task in progress that no agent works on). `face` gives the words, the
+  colour (`Tone`), whether it needs you and its buttons; `row_action` is a task row's one
+  button: Stop while its agent works, Check in once it went quiet, else the first of its
+  buttons. `for_task` also turns a task in progress with no session and no change for two hours
+  (`QUIET_TASK_AFTER`) into No update. The app draws every state with
+  `molecules/task_state.rs` (`state_badge`, `state_line`, `action_label`).
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
@@ -734,6 +755,37 @@ Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key 
 organization from its own environment and the key never lands in a file. A key in more than one
 organization needs `DEVIN_ORG_ID` set.
 
+**Connectors & finance** (`pages/connectors.rs`, the company's Connectors page) has three cards
+and an Add MCP server button (the month's tokens are on Spend):
+
+- **Connectors**: the company's own servers (`companies/{c}/connectors.toml`), each with the
+  bots that have it, Share and Remove, then the globe's (`globes/{account}/connectors.toml`, the
+  same `[[connector]]` tables). A globe connector is off in every company until switched on
+  there: its pill (Switched on / Off here) adds or removes its id in the company's
+  `shared_on = ["id", ...]`, at the top of the company's `connectors.toml`. Share moves a company
+  connector to the globe and switches it on here; it refuses an id the globe already has.
+  `worker::usable_connectors(company)` is the company's own plus the globe's switched on (the
+  company's winning on the same id); a bot still gets only those listed in its `fox.toml`
+  `connectors`, with its `[connector_access]`, and gives them out in Settings › a bot ›
+  Connectors as before. Switching one off here takes it from the bots' next sessions. No key is
+  written: a server reads its keys from the shell (`bearer_env`, `header_env`, `env` name
+  variables) or signs in through the agent.
+- **Add MCP server** opens a card with the custom server form (a name, and a command or an
+  https:// URL) and the built-in list. Probes: `connectors-add-mcp`, `connectors-share-N`,
+  `connectors-remove-N`, `connectors-shared-N`, `pricing-edit`, `pricing-input`,
+  `pricing-output`.
+- **Pricing for buyers** reads `finance/pricing.toml` (`loomfox_core::finance`):
+  `input_per_m` and `output_per_m` in credits per 1M tokens and `[[package]]` tables (`name`,
+  `credits`, `what`) for one-time packages. Edit sets or clears the two prices
+  (`finance::set_prices`, which keeps the packages and the rest of the file); a price that isn't
+  a number 0 or more is refused, and reads as not set when hand-written (the other price and
+  the packages still read). A file that doesn't parse is left alone: Edit says to fix it first and doesn't
+  open, and a save that finds it broken closes the editor.
+  The editor is tied to the company it was opened in.
+- **Hosting** reads `finance/subscription/plan.toml`: `runs_on` (`"this-mac"`, the default, or
+  `"loomfox"` for Loomfox servers), `plan` and `billing`. A missing or broken file reads as this
+  Mac and no plan.
+
 ### Keyboard
 
 - ⌘T: a new terminal for the selected row (you or a fox).
@@ -951,9 +1003,13 @@ address and title).
 - **Companies pages**:
   - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
     from your own sessions count only in the total; they have no row. Connectors shows no usage.
-  - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
-    and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not
-    "connected". Pricing for buyers and hosting are not shown: the app has no data for them.
+  - Connectors & finance: Loomfox can't tell whether a server's sign-in is done (the agent holds
+    it), so a row says which bots have it (Given / No bot), not "connected". Nothing charges a
+    buyer: the prices, packages and plan are what the company says, Market isn't open, and
+    there is no count of buyers' copies running, so Hosting leaves Buyers out. Packages and the
+    plan are edited in their files; the page edits only the two prices. Globe connectors are
+    added by sharing a company's (or in the globe's `connectors.toml`); the globe has no page of
+    its own for them. Hire a bot still offers only the company's own connectors.
   - Storefront is only the Pro paywall (design board 25) with the Market waitlist in place of
     Upgrade to Pro: Market isn't open, so there are no packages, orders, releases, payments or
     accounts, and the cards behind the paywall are empty. Publish and New package are disabled.
@@ -965,6 +1021,18 @@ address and title).
   - Spend per project comes from each usage line's `project`; lines written before lines named
     their project count toward the company only. A task's spend in the tasks table is over every
     month, as on its page.
+  - Spend (board 40) shows one month from `usage::month_report`: a month picker (the months with
+    a usage file), Export CSV (asks where, then writes `month_csv`), Budgets (the company budget
+    dialog), Home's pause banners, the tiles, the daily chart with the even-pace line (the
+    company budget, else the bots' budgets added up, over the month's days), a row per bot with
+    its budget bar, runs and state (a removed bot's spend keeps a row, marked removed), and By
+    project, By model and Most expensive runs. A past
+    month swaps At this pace and Today for Daily average and Busiest day, and has no State
+    column (state is now, not then); its budget bars use today's budgets. Days are UTC days.
+    Lines written before lines named their day are left out of the chart and counted under it.
+    By model covers what usage records: Claude Code transcripts, so Codex and other agents'
+    runs have no dollars there. A run is an agent session; a session that runs on another day
+    shows in both days' bars.
   - Workflows: the On switch writes `paused = true` to `workflow.toml` (left out when on), and a
     paused workflow's schedule starts no runs; Run now still works. "Next" is worked out from the
     schedule only while Loomfox is open, so a day it was closed is not caught up. A step's cost
@@ -1001,6 +1069,41 @@ address and title).
     workflow run still going (else the newest); a running step shows its bot's live session on
     the run's project. The design's per-node current-task line, monitoring detail ("Dev server
     for KTS-12") and credits are not shown: nodes keep role and state, and spend is dollars.
+  - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
+    the task box, then Tasks on the left (the status bar and a row per open task with its state
+    badge and one button) and the four tiles, Needs you and Recent activity on the right. Live
+    runs show in their task's row; there is no separate Working now card. Left out: Reconnect
+    (Loomfox can't tell that a connector's sign-in ran out), the connectors count in Waiting on
+    you, and Recent activity's Full log link (there is no full log page). A hire waiting for
+    you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
+    design shows one Review button.
+  - Only Home's rows use the shared task-state badge so far; the task page, the bot page and
+    Code's activity list still draw their own status pills.
+  - Screenshot runs have no session host, so they never show Interrupted or After restart, and
+    Monitoring needs a transcript with a background job.
+  - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
+    {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
+    may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
+    without an "Ask before"); a switch there only turns a rule off. Turning one on is in Settings.
+  - The bot page has no soul history and no line numbers in the soul editor. Joined is its
+    `hired` event, so bots made before the activity log have none. "This month" counts its
+    `done` events; the share approved first time isn't recorded.
+  - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+  - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
+    runs. A workflow's step strip isn't shown.
+  - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
+    recorded. A session that started last month counts its spend on the 1st. Export CSV writes
+    the tool and task lines to a file you pick.
+  - Budget has no per-tool caps and no "Ask me first" when it runs out: `fox.toml` has neither.
+    Past months show the spend only, not that month's limit.
+- **Task page**: the design's plan steps, file attachments and per-step sub-agent progress have
+  no data; Plan reads only a checklist written in the description, and Files lists the branch's
+  changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage
+  show none. Activity and Related keep their earlier data (runs, history, mentions, overlaps).
+- **Task Browser tab**: offscreen screenshots can't embed a web view, so the page area there is
+  blank or names the last page. Always on this site can't be undone from the app yet; remove the
+  line from `always` in the bot's `fox.toml`. Live cost per browser step isn't recorded, only the
+  task's total.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
   rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
   finds none saved, so the user signs in. Page reading covers the main frame only
@@ -1110,12 +1213,27 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
 - **Browser approvals in the app.** A waiting browser approval shows in Needs you (Home and
   Inbox) as a card with Deny, Take over and Allow once; its Approval page shows the step and the
   page with the same three buttons. The bot's Browser tab has a strip above the page: whose
-  browser it is, or its first waiting step with the same buttons. Allow once approves, and Deny
-  declines. Take over declines with a note and opens the bot's tab in Code on that page, so the
+  browser it is, or its first waiting step with the same buttons plus Always on this site (not
+  for paying or signing in). Allow once approves, and Deny declines. Always on this site approves
+  with a note and adds the action and host to the bot's `always` list, so the next such step
+  there goes on its own. Nothing approves a step without the user's click. Take over declines with a note and opens the bot's tab in Code on that page, so the
   user can take the step themselves. A bot with a waiting browser approval shows as "needs you",
   and one that took a step in the last two minutes as "browsing" (`HomeView::browsing`, from
-  `browser::last_steps`). A task page's Steps tab lists every bot's steps for that task, newest
-  first, from `browser::task_steps`.
+  `browser::last_steps`).
+- **Task page.** Tabs Chat, Activity, Related and Browser. Chat starts with run cards (worker,
+  duration, tokens, cost, outcome, transcript); a live run shows its detail, its cost so far and
+  how many sub-tasks are done, with Stop. The Waiting on you banner says what the bot needs:
+  the task's blocked reason when it is blocked on you, else the session's last detail. The
+  Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
+  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about),
+  Plan (the description's `- [ ]` / `- [x]` checklist, `task::checklist`), Files (what its
+  branch changed) and Tasks (parent, sub-tasks, what it waits for, what it blocks).
+- **Task Browser tab.** Shows the assigned bot's Browser tab (the same native page, over the
+  task page) with Back to task and Message (opens Chat with the reply addressed to the bot).
+  When the bot has no tab open, it names the last page and offers Open its browser. Beside the
+  page: its first waiting browser approval for this task with Allow once (I signed in),
+  Always on this site and Deny, every bot's steps for the task oldest first
+  (`browser::task_steps`), what its rules let it do on the page's site, and the task's cost.
 - **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
   needed.
 - **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through

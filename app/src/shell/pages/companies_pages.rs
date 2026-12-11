@@ -1,24 +1,23 @@
 //! Companies mode's pages besides Home: the Needs you inbox, an approval's card (a hire's
 //! card for a proposed worker, and either once decided), the Workers list, a worker's page
 //! (Overview and Budget), the org chart with each worker's live task and a reporting-line
-//! picker, Spend, Skills, and Workflows.
+//! picker, Skills, and Workflows. Spend is in `spend.rs`.
 
 use gpui::{AnyElement, Context, Div, FontWeight, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::GOD;
 
 use crate::shell::templates::companies::{
-    InboxFilter, Page, card, dollars, error_line, limit_usd, list_row, manager_name, month_name,
-    page_scroll, probed_wide, quiet, spend_line, status_label, token_count, worker_state,
+    InboxFilter, Page, card, dollars, error_line, limit_usd, list_row, manager_name, page_scroll, probed_wide, quiet,
+    status_label, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::Shell;
 use crate::tokens::brand;
-use crate::data::{CompanyView, FoxView};
+use crate::data::CompanyView;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::progress::Progress;
 use crate::ui::tabs::Tabs;
 
 fn title(text: impl Into<String>) -> Div {
@@ -471,75 +470,6 @@ impl Shell {
                 // A worker just hired comes in; the rest stay.
                 crate::shell::templates::companies::motion_card(&format!("workers-{}", company.path.display()), rows, theme, cx)
             }),
-        )
-    }
-
-    pub(in crate::shell) fn spend_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let home = &company.home;
-        let mut rows: Vec<(&FoxView, f64)> =
-            company.profiles.iter().map(|fox| (fox, home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0))).collect();
-        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let rows: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (fox, spent))| {
-                let limit = limit_usd(fox);
-                let tokens = home.tokens_by_fox.get(&Some(fox.id.clone())).copied().unwrap_or(0);
-                let line = spend_line(spent, limit, tokens);
-                let value = limit.map_or(0.0, |limit| (spent / limit * 100.0) as f32);
-                let id = fox.id.clone();
-                probed_wide(
-                    format!("spend-row-{ix}"),
-                    div()
-                        .id(("spend-row", ix))
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme.accent))
-                        .child(
-                            list_row(fox_badge(&fox.name, fox.portrait.as_ref(), 28.0), &fox.name, &line, theme)
-                                .child(div().w(px(160.0)).child(Progress::new(value.min(100.0)))),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
-                            this.go(Page::Worker(id.clone()), cx)
-                        })),
-                )
-            })
-            .collect();
-        let total = match home.budget {
-            Some(budget) => format!(
-                "{} of the company's {} budget · {}%",
-                dollars(home.spend),
-                dollars(budget.monthly_usd),
-                (home.spend / budget.monthly_usd * 100.0).round() as u64
-            ),
-            None => format!("{} · no company budget set", dollars(home.spend)),
-        };
-        let all_tokens: u64 = home.tokens_by_fox.values().sum();
-        let total = format!("{total} · {} tokens", token_count(all_tokens));
-        page_scroll(
-            "spend-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .max_w(px(960.0))
-                .child(title(format!("{} spend", month_name(&home.month))))
-                .child(div().text_color(theme.muted_foreground).child(total))
-                .child(if rows.is_empty() {
-                    self.hire_line(
-                        "spend",
-                        "No spend yet",
-                        "A bot's spend and budget show here once it runs.",
-                        theme,
-                        cx,
-                    )
-                } else {
-                    card(rows, theme)
-                })
-                .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "API-equivalent dollars and model tokens, from the session transcripts; the total includes your \
-                     own sessions. Plan usage (your Claude or Codex subscription) is separate.",
-                )),
         )
     }
 }

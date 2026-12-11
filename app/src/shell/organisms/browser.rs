@@ -139,6 +139,8 @@ pub struct Asking {
     pub detail: String,
     /// The bot waits for the user to sign in on the page.
     pub signs_in: bool,
+    /// "Always on this site" can answer it (not paying, not a sign-in).
+    pub always: bool,
 }
 
 /// What the user chose on the tab's approval strip.
@@ -147,6 +149,8 @@ pub enum BrowserEvent {
     Deny(u32),
     /// The user does the step themselves: declined for the bot.
     TakeOver(u32),
+    /// Approved, and the bot takes this action on this site from now on without asking.
+    Always(u32),
 }
 
 impl EventEmitter<BrowserEvent> for BrowserView {}
@@ -436,7 +440,7 @@ impl BrowserView {
 
 impl BrowserView {
     /// Above a bot's page: whose tab it is, and its first step waiting for you with Allow once,
-    /// Take over and Deny.
+    /// Always on this site, Take over and Deny.
     fn strip(&self, driver: &Driver, theme: &crate::tokens::theme::Theme, cx: &mut Context<Self>) -> gpui::AnyElement {
         let bar = div().flex_none().px_3().py_1p5().flex().items_center().gap_2().border_b_1().border_color(theme.border).text_xs();
         let Some(first) = self.asking.first() else {
@@ -482,6 +486,12 @@ impl BrowserView {
                 this.child(
                     small("web-ask-take", "Take over", ButtonVariant::Outline)
                         .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::TakeOver(n)))),
+                )
+            })
+            .when(first.always, |this| {
+                this.child(
+                    small("web-ask-always", "Always on this site", ButtonVariant::Outline)
+                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Always(n)))),
                 )
             })
             .child(
