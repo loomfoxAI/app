@@ -809,6 +809,27 @@ impl Shell {
                 )
             }))
             .child(probed(
+                "org-new-workflow",
+                div()
+                    .id("org-new-workflow")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px(px(14.0))
+                    .py(px(7.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(line_color())
+                    .bg(node_bg())
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .cursor_pointer()
+                    .hover(|this| this.border_color(theme.ring))
+                    .child(icon(PLUS).size(px(14.0)).text_color(theme.muted_foreground))
+                    .child("New workflow")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_workflow(window, cx))),
+            ))
+            .child(probed(
                 "org-new-worker",
                 crate::shell::pages::onboarding::pill_button(
                     "org-new-worker",
@@ -1018,6 +1039,28 @@ impl Shell {
             .cursor_pointer()
             .hover(|this| this.bg(hex(0x2c2c30)))
             .child(icon(ELLIPSIS).size(k(14.0)).text_color(brand::apricot()));
+        let id = fox.id.clone();
+        let menu = DropdownMenu::new(("org-menu", ix), open)
+            .side(Side::Bottom)
+            .align(Align::Start)
+            .width(px(250.0))
+            .trigger(probed(format!("org-more-{ix}"), trigger))
+            .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
+                this.co.org_menu = open.then(|| id.clone());
+                cx.notify();
+            }));
+        let menu = self.org_menu_items(menu, company, fox, cx);
+        // The card opens the worker's page on a click; the menu keeps its clicks.
+        div()
+            .ml_auto()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(menu)
+            .into_any_element()
+    }
+
+    /// A bot's actions, on its card's ⋯ and the side panel's: open its page, edit its role, who
+    /// it reports to, hire under it, pause or resume, remove.
+    pub(in crate::shell) fn org_menu_items(&self, menu: DropdownMenu, company: &CompanyView, fox: &FoxView, cx: &mut Context<Self>) -> DropdownMenu {
         let name = fox.name.clone();
         let id = fox.id.clone();
         // You, then every worker that isn't this one or under it.
@@ -1047,19 +1090,7 @@ impl Shell {
             })));
         }
         let paused = fox.paused_reason.is_some();
-        let menu = DropdownMenu::new(("org-menu", ix), open)
-            .side(Side::Bottom)
-            .align(Align::Start)
-            .width(px(250.0))
-            .trigger(probed(format!("org-more-{ix}"), trigger))
-            .on_open_change(cx.listener({
-                let id = id.clone();
-                move |this, open: &bool, _, cx| {
-                    this.co.org_menu = open.then(|| id.clone());
-                    cx.notify();
-                }
-            }))
-            .item(MenuItem::new(format!("Open {name}’s page")).on_select(cx.listener({
+        menu.item(MenuItem::new(format!("Open {name}’s page")).on_select(cx.listener({
                 let id = id.clone();
                 move |this, _, _, cx| {
                     this.co.org_menu = None;
@@ -1098,13 +1129,7 @@ impl Shell {
                     this.co.org_remove = Some((id.clone(), true));
                     cx.notify();
                 },
-            )));
-        // The card opens the worker's page on a click; the menu keeps its clicks.
-        div()
-            .ml_auto()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(menu)
-            .into_any_element()
+            )))
     }
 
     /// Hire worker, reporting to `id`.

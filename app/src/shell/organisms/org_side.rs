@@ -352,8 +352,9 @@ fn weekday_hm(at: &str) -> Option<String> {
     Some(format!("{} {}", DAYS.get(at.weekday).copied().unwrap_or_default(), at.hm))
 }
 
+/// A group's heading in the panel: "Live tasks 3", "Today".
 fn section(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(text.into())
+    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(text.into())
 }
 
 impl Shell {
@@ -423,6 +424,28 @@ impl Shell {
                 )),
             )
         });
+        // ⋯: the same actions as the bot's card on the chart.
+        let more = (!fox.pending).then(|| {
+            let key = format!("panel:{}", fox.id);
+            let open = self.co.org_menu.as_deref() == Some(key.as_str());
+            let menu = crate::ui::dropdown_menu::DropdownMenu::new("org-panel-menu", open)
+                .side(crate::ui::popover::Side::Bottom)
+                .align(crate::ui::popover::Align::End)
+                .width(px(250.0))
+                .trigger(probed(
+                    "org-panel-more",
+                    Button::new("org-panel-more", "")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .icon_only()
+                        .leading(crate::tokens::icons::icon(crate::tokens::icons::ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
+                ))
+                .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
+                    this.co.org_menu = open.then(|| key.clone());
+                    cx.notify();
+                }));
+            div().ml_auto().child(self.org_menu_items(menu, company, fox, cx))
+        });
         let head = div()
             .flex()
             .flex_col()
@@ -470,7 +493,8 @@ impl Shell {
                                 this.go(Page::Worker(profile.clone()), cx)
                             }),
                         ),
-                    )),
+                    ))
+                    .children(more),
             );
 
         let live = live_tasks(fox, company);
