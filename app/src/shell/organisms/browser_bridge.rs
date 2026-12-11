@@ -636,14 +636,14 @@ async fn run(request: &Value, window: WindowHandle<Shell>, cx: &mut AsyncApp) ->
         view.update(cx, |view, cx| {
             // An open or back may land on the site it was allowed, and so may the pages an approved
             // step leads to (an approval opens a site that asks first for that step only).
-            // "Always on this site" lets the step's pages stay on that site, as its approval would.
+            // "Always on this site" lets the step's pages stay on that site, as its approval would,
+            // and no further.
             let always = host.as_deref().is_some_and(|host| {
                 browser::browser(&driver.company, &driver.fox).is_ok_and(|rules| rules.always_allows(host, action))
             });
             let passes = step == "open"
                 || step == "back"
-                || always
-                || approval.is_some() && browser::approval_opens(&driver.company, &driver.fox, &url);
+                || (approval.is_some() || always) && browser::approval_opens(&driver.company, &driver.fox, &url);
             view.pass_host(if passes { host.clone() } else { None });
             view.take_blocked();
             if step == "open" {
