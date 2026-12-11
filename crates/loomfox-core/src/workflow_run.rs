@@ -635,6 +635,32 @@ pub fn fail(run: &mut Run, why: &str) -> Result<(), String> {
     save(run)
 }
 
+/// You stop a run that isn't finished: it reads as stopped at the step it was on, that step
+/// ends, and an approval it waited on is declined (so it leaves Needs you). Returns the
+/// dispatches the step had running, for the caller to end their sessions (loomfox-host's
+/// `summon::stop`). Nothing here ends a session.
+pub fn stop(company: &Path, run: &mut Run) -> Result<Vec<u32>, String> {
+    if run.status.finished() {
+        return Err(format!("This run is already {}.", run.status.label().to_lowercase()));
+    }
+    let live: Vec<u32> = run.steps.iter().filter(|step| step.ended.is_none()).filter_map(|step| step.dispatch).collect();
+    let now = time::now();
+    for step in run.steps.iter_mut().filter(|step| step.ended.is_none()) {
+        step.ended = Some(now.clone());
+    }
+    if let Some(n) = run.approval.take()
+        && let Ok(waiting) = approval::get(company, &n.to_string())
+        && !waiting.status.decided()
+    {
+        approval::decide(company, &waiting, approval::Status::Declined, Some("You stopped the run."), None)?;
+    }
+    run.status = Status::Stopped;
+    run.reason = format!("You stopped it at step {}.", run.step + 1);
+    run.ended = Some(now);
+    save(run)?;
+    Ok(live)
+}
+
 /// Every run of every workflow in `company` that isn't finished, with its workflow.
 pub fn open(company: &Company) -> Vec<(Workflow, Run)> {
     workflow::list(&company.path)
@@ -1181,5 +1207,28 @@ mod tests {
         let (mut other, _) = start_now(&company, &workflow).unwrap();
         fail(&mut other, "ren's agent isn't set up.").unwrap();
         assert_eq!(get(&company.path, &workflow.id, &other.id).unwrap().reason, "Step 1: ren's agent isn't set up");
+    }
+
+    #[test]
+    fn you_stop_a_run_at_its_step_and_its_approval_leaves_needs_you() {
+        let (_dir, company) = company();
+        let workflow = crate::workflow::create(&company, &weekly()).unwrap();
+        let (mut run, _) = start_now(&company, &workflow).unwrap();
+        record_dispatch(&mut run, 4).unwrap();
+        assert_eq!(stop(&company.path, &mut run).unwrap(), vec![4], "the step's dispatch, for its session to end");
+        let read = get(&company.path, &workflow.id, &run.id).unwrap();
+        assert_eq!((read.status, read.reason.as_str()), (Status::Stopped, "You stopped it at step 1."));
+        assert!(read.ended.is_some() && read.steps[0].ended.is_some());
+        assert!(stop(&company.path, &mut run).is_err(), "a finished run can't be stopped again");
+        // `loomfox done` from the ended session no longer moves it on.
+        assert!(step_done(&company, 4, "late").is_none());
+        // One waiting on you: its approval is declined, so Needs you drops it.
+        let mine = Workflow { steps: vec![weekly().steps[2].clone()], ..weekly() };
+        let mine = crate::workflow::create(&company, &mine).unwrap();
+        let (mut waiting, next) = start_now(&company, &mine).unwrap();
+        let Next::Asked(n) = next else { panic!("{next:?}") };
+        assert!(stop(&company.path, &mut waiting).unwrap().is_empty());
+        assert_eq!(approval::get(&company.path, &n.to_string()).unwrap().status, approval::Status::Declined);
+        assert!(on_decisions(&company).is_empty(), "a stopped run isn't moved on by its declined approval");
     }
 }
