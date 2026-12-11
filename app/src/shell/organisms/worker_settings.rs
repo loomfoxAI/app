@@ -85,6 +85,12 @@ pub(in crate::shell) struct WorkerSettingsUi {
     pub mcp_name: Entity<TextInput>,
     pub mcp_target: Entity<TextInput>,
     pub adding: bool,
+    /// Companies' Connectors page: the Add MCP server card is open.
+    pub mcp_open: bool,
+    /// Companies' Connectors page: Pricing for buyers is being edited, with these two prices.
+    pub pricing_open: bool,
+    pub price_in: Entity<TextInput>,
+    pub price_out: Entity<TextInput>,
     pub picker: Picker,
     pub reports_open: bool,
     pub model_open: bool,
@@ -136,6 +142,10 @@ impl WorkerSettingsUi {
             mcp_name: cx.new(|cx| TextInput::new(cx).placeholder("Name, e.g. Postgres")),
             mcp_target: cx.new(|cx| TextInput::new(cx).placeholder("A command (npx -y my-server) or a URL")),
             adding: false,
+            mcp_open: false,
+            pricing_open: false,
+            price_in: cx.new(|cx| TextInput::new(cx).placeholder("Not set")),
+            price_out: cx.new(|cx| TextInput::new(cx).placeholder("Not set")),
             picker: Picker::new(None, None),
             reports_open: false,
             model_open: false,
@@ -203,7 +213,7 @@ impl Shell {
     }
 
     /// Runs one change to the worker's files, then shows the result and reloads.
-    fn ws_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&std::path::Path, &str) -> Result<(), String>) {
+    pub(in crate::shell) fn ws_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&std::path::Path, &str) -> Result<(), String>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
         let id = self.ws.worker.clone();
         match change(&company, &id) {
@@ -501,7 +511,7 @@ impl Shell {
                     ),
                 ))
             });
-        let counts = [None, None, Some(self.ws_skill_rows(fox).len()), Some(worker::connectors(&company.path).len()), None, None, None, None];
+        let counts = [None, None, Some(self.ws_skill_rows(fox).len()), Some(worker::usable_connectors(&company.path).len()), None, None, None, None];
         let tabs = div()
             .flex()
             .gap_1()
@@ -926,7 +936,7 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let all = worker::connectors(&company.path);
+        let all = worker::usable_connectors(&company.path);
         let on = all.iter().filter(|c| fox.connectors.contains(&c.id)).count();
         let list = all.into_iter().enumerate().map(|(ix, connector)| {
             let enabled = fox.connectors.contains(&connector.id);
