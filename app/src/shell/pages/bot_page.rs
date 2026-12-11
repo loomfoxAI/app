@@ -1152,7 +1152,7 @@ impl Shell {
                     .runs
                     .iter()
                     .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
-                let state = run.map(|run| run.state.clone()).unwrap_or_else(|| loomfox_core::task_state::derive(task.status, &[], 0, now));
+                let state = crate::shell::organisms::home_work::task_state(company, &project_id, task, now);
                 let face = state.face(now);
                 let glyph = Glyph::of(&state);
                 let line = match &state {

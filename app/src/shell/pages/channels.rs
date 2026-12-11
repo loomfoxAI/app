@@ -188,29 +188,10 @@ fn named_tasks<'a>(company: &'a CompanyView, posts: &[Post]) -> Vec<&'a Worktree
     ids.iter().filter_map(|id| task_row(company, id)).collect()
 }
 
-fn task_color(status: loomfox_core::task::TaskStatus, theme: &Theme) -> gpui::Hsla {
-    use loomfox_core::task::TaskStatus;
-    match status {
-        TaskStatus::Doing => brand::working(),
-        TaskStatus::Review => brand::apricot(),
-        TaskStatus::Done => brand::success(),
-        TaskStatus::Todo | TaskStatus::Discarded => theme.muted_foreground,
-    }
-}
-
-/// A task's status as a small outlined pill in its color.
-fn task_pill(status: loomfox_core::task::TaskStatus, theme: &Theme) -> gpui::Div {
-    let color = task_color(status, theme);
-    div()
-        .flex_none()
-        .px_2()
-        .py_0p5()
-        .rounded_full()
-        .border_1()
-        .border_color(color.opacity(0.5))
-        .text_xs()
-        .text_color(color)
-        .child(status.label())
+/// Where a task stands, as its badge on every Companies screen.
+fn task_badge(company: &CompanyView, task: &crate::data::TaskRow, id: String, theme: &Theme, cx: &App) -> AnyElement {
+    let state = crate::shell::organisms::home_work::row_state(company, task, loomfox_core::time::now_secs());
+    crate::shell::molecules::task_state::state_badge(&state, id, theme, cx)
 }
 
 /// "─── Today ───" between days.
@@ -1462,7 +1443,7 @@ impl Shell {
                         .hover(|this| this.bg(theme.accent))
                         .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
                         .child(div().flex_1().min_w_0().text_sm().truncate().child(task.title.clone()))
-                        .child(task_pill(task.status, theme))
+                        .child(task_badge(company, task, format!("ch-panel-task-{ix}"), theme, cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&id, window, cx))),
                 )
             })
@@ -2101,7 +2082,7 @@ impl Shell {
                         .child(div().text_sm().truncate().child(task.title.clone()))
                         .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).truncate().child(line.join(" · "))),
                 )
-                .child(task_pill(task.status, theme))
+                .child(task_badge(company, task, format!("ch-task-{key}"), theme, cx))
                 .child(
                     Button::new(SharedString::from(format!("ch-task-open-{key}")), "Open task")
                         .variant(ButtonVariant::Outline)

@@ -204,7 +204,10 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   button: Stop while its agent works, Check in once it went quiet, else the first of its
   buttons. `for_task` also turns a task in progress with no session and no change for two hours
   (`QUIET_TASK_AFTER`) into No update. The app draws every state with
-  `molecules/task_state.rs` (`state_badge`, `state_line`, `action_label`).
+  `molecules/task_state.rs` (`state_badge`, `state_line`, `action_label`); in Companies mode a
+  task's state comes from `home_work::task_state` (its live session's, else its status's and
+  dates'), so Home, the task page (header, status picker, sub-tasks, Related), the project
+  page, a bot's Tasks tab, channels and ⌘K search all show the same badge.
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
@@ -373,8 +376,8 @@ Integration tests run `/bin/sh` and check:
   its visible projects) match by name at once; an empty query lists them. Filters: All, Tasks,
   Bots, Messages, Files, Pages, with counts (Tab / ⇧Tab cycle them). Rows are grouped, the
   query is marked in orange. States follow the Task states design, as on every other screen: a
-  task shows its row badge (todo, in progress, needs you, interrupted, failed, in review, done,
-  in the task page's pill), a bot its session's shape and word. The selected row's preview on
+  task shows its state badge (as on Home and the task page), a bot its session's shape and
+  word. The selected row's preview on
   the right has the badge, then the line under it (the state's shape and `TaskState::face`
   words in its colour, "Interrupted 5m ago"), its details and Open task / Open bot / Open channel, Reply (the task's reply box,
   the channel, or a bot's conversation as Message) and Open in Code (a task's folder, or a
@@ -1101,8 +1104,8 @@ address and title).
     you, and Recent activity's Full log link (there is no full log page). A hire waiting for
     you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
     design shows one Review button.
-  - Only Home's rows use the shared task-state badge so far; the task page, the bot page and
-    Code's activity list still draw their own status pills.
+  - Code's activity list still draws its own status pills; Companies mode uses the shared
+    task-state badge everywhere.
   - Screenshot runs have no session host, so they never show Interrupted or After restart, and
     Monitoring needs a transcript with a background job.
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
