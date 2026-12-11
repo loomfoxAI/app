@@ -1256,34 +1256,54 @@ impl Shell {
 
     /// The Add project menu: Clone from GitHub, Open a folder, New empty project, New group.
     pub(in crate::shell) fn add_project_menu(&self, trigger: AnyElement, cx: &mut Context<Self>) -> AnyElement {
-        DropdownMenu::new("add-project", self.projects.add_open)
+        self.add_project_menu_in("add-project", self.projects.add_open, |this, open| this.projects.add_open = open, false, trigger, cx)
+    }
+
+    /// The Add project menu under any trigger: `open` and `set_open` are its own; `closes_new_worktree`
+    /// closes Create worktree first when it was opened from there.
+    pub(in crate::shell) fn add_project_menu_in(
+        &self,
+        id: &'static str,
+        open: bool,
+        set_open: fn(&mut Shell, bool),
+        closes_new_worktree: bool,
+        trigger: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let close = move |this: &mut Shell| {
+            set_open(this, false);
+            if closes_new_worktree {
+                this.tasks.new_task.open = false;
+            }
+        };
+        DropdownMenu::new(id, open)
             .side(Side::Bottom)
             .align(Align::End)
             .width(px(220.0))
             .trigger(trigger)
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.projects.add_open = *open;
+            .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
+                set_open(this, *open);
                 cx.notify();
             }))
-            .item(MenuItem::new("Clone from GitHub").icon_svg(GITHUB).on_select(cx.listener(|this, _, window, cx| {
-                this.projects.add_open = false;
+            .item(MenuItem::new("Clone from GitHub").icon_svg(GITHUB).on_select(cx.listener(move |this, _, window, cx| {
+                close(this);
                 this.open_clone_github(None, window, cx);
             })))
             .item(MenuItem::new("Open a folder").icon_svg(FOLDER_OPEN).shortcut("⇧⌘O").on_select(cx.listener(
-                |this, _, window, cx| {
-                    this.projects.add_open = false;
+                move |this, _, window, cx| {
+                    close(this);
                     this.browse_for_project(window, cx);
                 },
             )))
             .item(MenuItem::new("New empty project").icon_svg(FOLDER_PLUS).shortcut("⇧⌘N").on_select(cx.listener(
-                |this, _, window, cx| {
-                    this.projects.add_open = false;
+                move |this, _, window, cx| {
+                    close(this);
                     this.open_empty_project(None, window, cx);
                 },
             )))
             .separator()
-            .item(MenuItem::new("New group").icon_svg(LAYERS).on_select(cx.listener(|this, _, window, cx| {
-                this.projects.add_open = false;
+            .item(MenuItem::new("New group").icon_svg(LAYERS).on_select(cx.listener(move |this, _, window, cx| {
+                close(this);
                 this.open_new_group(window, cx);
             })))
             .into_any_element()

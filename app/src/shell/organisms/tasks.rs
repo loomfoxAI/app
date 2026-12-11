@@ -54,6 +54,19 @@ pub(in crate::shell) struct NewTaskForm {
     pub folders: Entity<TextInput>,
     /// Create more: stays open for the next one.
     pub more: bool,
+    /// What it is made from (the icon tabs), and the menus open in it.
+    pub from: crate::shell::organisms::new_worktree::CreateFrom,
+    pub bot_open: bool,
+    pub agent_open: bool,
+    pub run_open: bool,
+    pub add_open: bool,
+    /// Advanced's branch field, once edited it names the branch as typed.
+    pub branch: Entity<TextInput>,
+    pub branch_edit: bool,
+    /// The name used when the field is left empty.
+    pub fallback: String,
+    /// gh is signed in and the globe uses it: the GitHub tab works.
+    pub gh_ready: bool,
     /// The composer's body, focused when a chip in it is clicked, so ⌘↵ still reaches it.
     pub focus: gpui::FocusHandle,
     pub busy: bool,
@@ -148,11 +161,14 @@ pub(in crate::shell) struct TaskUi {
 
 impl TaskUi {
     pub fn new(cx: &mut Context<Shell>) -> Self {
+        // New worktree's branch and preview follow the name as it is typed.
+        let title = cx.new(|cx| TextInput::new(cx).bare().placeholder("Type a name, #1234, branch or GitHub URL"));
+        cx.observe(&title, |_, _, cx| cx.notify()).detach();
         Self {
             new_task: NewTaskForm {
                 open: false,
                 project: 0,
-                title: cx.new(|cx| TextInput::new(cx).placeholder("quiet-otter")),
+                title,
                 body: cx.new(|cx| {
                     Textarea::new(cx)
                         .placeholder("What this worktree is for. The agent gets it as its first message.")
@@ -169,6 +185,15 @@ impl TaskUi {
                 sparse: false,
                 folders: cx.new(|cx| TextInput::new(cx).placeholder("Folders, like docs, app/web")),
                 more: false,
+                from: Default::default(),
+                bot_open: false,
+                agent_open: false,
+                run_open: false,
+                add_open: false,
+                branch: cx.new(|cx| TextInput::new(cx).placeholder("bot/task")),
+                branch_edit: false,
+                fallback: String::new(),
+                gh_ready: false,
                 focus: cx.focus_handle(),
                 busy: false,
                 error: None,
@@ -397,7 +422,14 @@ impl Shell {
         form.sparse = false;
         form.busy = false;
         form.error = None;
+        form.bot_open = false;
+        form.agent_open = false;
+        form.run_open = false;
+        form.add_open = false;
+        form.branch_edit = false;
         self.reset_new_worktree_fields(window, cx);
+        self.set_create_from(crate::shell::organisms::new_worktree::CreateFrom::Name, cx);
+        self.check_new_worktree_github(cx);
         self.pick_new_worktree_project(project, window, cx);
         self.assign_new_worktree(None, cx);
         let handle = self.tasks.new_task.title.read(cx).focus_handle(cx);
@@ -411,29 +443,71 @@ impl Shell {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|time| time.as_nanos() as u64)
             .unwrap_or_default();
+        self.tasks.new_task.fallback = crate::shell::organisms::new_worktree::random_name(seed);
+        self.tasks.new_task.branch_edit = false;
         let form = &self.tasks.new_task;
-        form.title.update(cx, |input, cx| {
-            input.set_text(crate::shell::organisms::new_worktree::random_name(seed), window, cx);
-            input.select_all(window, cx);
-        });
+        form.title.update(cx, |input, cx| input.set_text("", window, cx));
         for input in [&form.body, &form.folders] {
             input.update(cx, |input, cx| input.set_text("", window, cx));
         }
     }
 
+    /// Create: what the tab and the field name (a pull request or issue read with gh first),
+    /// then the worktree, its branch and its agent.
     pub(in crate::shell) fn create_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::shell::organisms::new_worktree::Ask;
+        if self.tasks.new_task.busy {
+            return;
+        }
+        match self.new_worktree_ask(cx) {
+            Some(Ask::Ready(plan)) => self.create_planned(plan, window, cx),
+            Some(Ask::Wrong(error)) => {
+                self.tasks.new_task.error = Some(error);
+                cx.notify();
+            },
+            Some(Ask::GitHub(reference)) => {
+                let Some(repo) = self.company_view().and_then(|company| company.projects.get(self.tasks.new_task.project)).and_then(|p| p.repo.clone())
+                else {
+                    return;
+                };
+                self.tasks.new_task.busy = true;
+                self.tasks.new_task.error = None;
+                cx.notify();
+                let job = cx.background_executor().spawn(async move { loomfox_core::github::lookup(&repo, reference) });
+                cx.spawn_in(window, async move |this, cx| {
+                    let result = job.await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.tasks.new_task.busy = false;
+                        match result {
+                            Ok(item) => {
+                                let plan = this.new_worktree_plan_from(&item, cx);
+                                this.create_planned(plan, window, cx);
+                            },
+                            Err(error) => this.tasks.new_task.error = Some(error),
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+            },
+            None => {},
+        }
+    }
+
+    fn create_planned(&mut self, plan: crate::shell::organisms::new_worktree::Plan, window: &mut Window, cx: &mut Context<Self>) {
         let Some(company) = self.company_view() else { return };
         let form = &self.tasks.new_task;
         let Some(project) = company.projects.get(form.project) else { return };
         let project = loomfox_core::Project::open(project.path.clone());
         let code = project.repo().is_some();
+        let typed = form.body.read(cx).text().trim().to_string();
         let new = NewTask {
-            title: form.title.read(cx).text().trim().to_string(),
-            body: form.body.read(cx).text().trim().to_string(),
+            title: plan.title,
+            body: if typed.is_empty() { plan.body } else { typed },
             fox: form.fox.clone(),
             agent: form.agent.clone(),
-            base: form.base.clone().filter(|_| code),
-            branch: code.then(|| self.new_worktree_branch(cx)),
+            base: plan.base.filter(|_| code),
+            branch: code.then_some(plan.branch),
             goal: None,
             parent: None,
             deps: Vec::new(),
@@ -480,7 +554,8 @@ impl Shell {
                 this.tasks.new_task.busy = false;
                 match result {
                     Ok((made, note, companies, git)) => {
-                        this.tasks.new_task.open = more;
+                        let after = crate::shell::organisms::new_worktree::after_created(more);
+                        this.tasks.new_task.open = after.open;
                         this.apply(companies, git, cx);
                         let path = this.row_path(&made.dir).unwrap_or(made.dir.clone());
                         let launch = match spec {
@@ -490,10 +565,13 @@ impl Shell {
                         // Started from an older copy of origin: one line saying so.
                         this.tasks.error = this.run_worktree_setup(&setup_project, &made, cx).or(note);
                         this.open_tab(&path, launch, made.fox.clone(), cx);
-                        if more {
-                            // Create more: the same project, worker and agent, a new name.
+                        if after.clear_name {
+                            // Create more: the same project, bot and agent, an empty name.
                             this.reset_new_worktree_fields(window, cx);
-                        } else {
+                            let handle = this.tasks.new_task.title.read(cx).focus_handle(cx);
+                            window.focus(&handle, cx);
+                        }
+                        if after.select {
                             this.select_worktree(Some(path), window, cx);
                         }
                     },

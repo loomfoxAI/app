@@ -250,6 +250,87 @@ pub fn brew() -> Option<std::path::PathBuf> {
         .find(|path| crate::platform::is_executable(path))
 }
 
+/// A pull request or an issue, as New worktree's GitHub tab names one: `#1234`, `1234`, or its
+/// github.com URL (`…/pull/1234`, `…/issues/1234`). `pull` is None when only the number is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ref {
+    pub number: u32,
+    pub pull: Option<bool>,
+}
+
+/// The pull request or issue `text` names, if it names one.
+pub fn parse_ref(text: &str) -> Option<Ref> {
+    let text = text.trim();
+    let digits = |part: &str| part.parse::<u32>().ok().filter(|number| *number > 0);
+    if let Some(number) = text.strip_prefix('#').and_then(digits).or_else(|| digits(text)) {
+        return Some(Ref { number, pull: None });
+    }
+    let rest = text.strip_prefix("https://github.com/").or_else(|| text.strip_prefix("http://github.com/"))?;
+    let parts: Vec<&str> = rest.split(['/', '#', '?']).collect();
+    let pull = match parts.get(2) {
+        Some(&"pull") => true,
+        Some(&"issues") => false,
+        _ => return None,
+    };
+    Some(Ref { number: digits(parts.get(3)?)?, pull: Some(pull) })
+}
+
+/// A pull request or issue, read with gh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Item {
+    pub pull: bool,
+    pub number: u32,
+    pub title: String,
+    pub url: String,
+    /// A pull request's branch.
+    pub head: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Viewed {
+    number: u32,
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    head_ref_name: Option<String>,
+}
+
+/// Reads `gh pr view` / `gh issue view --json` output.
+pub fn parse_item(json: &str, pull: bool) -> Result<Item, String> {
+    let viewed: Viewed = serde_json::from_str(json).map_err(|error| format!("GitHub's answer didn't read: {error}"))?;
+    Ok(Item { pull, number: viewed.number, title: viewed.title, url: viewed.url, head: viewed.head_ref_name.filter(|head| !head.is_empty()) })
+}
+
+/// The pull request (else the issue) `reference` names, in the repository at `repo`.
+pub fn lookup(repo: &std::path::Path, reference: Ref) -> Result<Item, String> {
+    let number = reference.number.to_string();
+    let view = |kind: &str, fields: &str| -> Result<String, String> {
+        let gh = crate::pr::gh().ok_or("GitHub's command line (gh) isn't installed.")?;
+        let output = Command::new(gh)
+            .current_dir(repo)
+            .args([kind, "view", number.as_str(), "--json", fields])
+            .output()
+            .map_err(|error| format!("Couldn't run gh: {error}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        }
+    };
+    if reference.pull != Some(false)
+        && let Ok(json) = view("pr", "number,title,url,headRefName")
+    {
+        return parse_item(&json, true);
+    }
+    if reference.pull == Some(true) {
+        return Err(format!("No pull request #{} here.", reference.number));
+    }
+    let json = view("issue", "number,title,url").map_err(|_| format!("No pull request or issue #{} here.", reference.number))?;
+    parse_item(&json, false)
+}
+
 /// Who `gh` is signed in as.
 pub fn signed_in() -> Result<String, String> {
     let login = gh(&["api", "user", "--jq", ".login"])?;
@@ -322,6 +403,19 @@ mod tests {
         let origins = ["den-clinic/a", "kitsune-studio/b", "Kitsune-Studio/c"].map(String::from);
         assert_eq!(linked_org(&origins).as_deref(), Some("kitsune-studio"));
         assert_eq!(linked_org(&[]), None);
+    }
+
+    #[test]
+    fn a_pull_request_or_issue_is_named_by_number_or_url() {
+        assert_eq!(parse_ref("#1234"), Some(Ref { number: 1234, pull: None }));
+        assert_eq!(parse_ref(" 42 "), Some(Ref { number: 42, pull: None }));
+        assert_eq!(parse_ref("https://github.com/kitsune-studio/booking/pull/7"), Some(Ref { number: 7, pull: Some(true) }));
+        assert_eq!(parse_ref("https://github.com/kitsune-studio/booking/issues/9#issuecomment-1"), Some(Ref { number: 9, pull: Some(false) }));
+        assert_eq!(parse_ref("booking-form"), None);
+        assert_eq!(parse_ref("#0"), None);
+        assert_eq!(parse_ref("https://gitlab.com/a/b/-/issues/3"), None);
+        let item = parse_item(r#"{"number":7,"title":"Paginate slots","url":"https://github.com/o/r/pull/7","headRefName":"bram/slots"}"#, true).unwrap();
+        assert_eq!((item.title.as_str(), item.head.as_deref()), ("Paginate slots", Some("bram/slots")));
     }
 
     #[test]
