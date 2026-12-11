@@ -588,7 +588,7 @@ pub fn add_found(
 pub fn add_git(level: &Path, url: &str) -> Result<PathBuf, String> {
     let url = url.trim();
     let name = short_url(url)
-        .rsplit(['/', ':'])
+        .rsplit(['/', '\\', ':'])
         .next()
         .unwrap_or_default()
         .to_lowercase();

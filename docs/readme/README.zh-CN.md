@@ -90,7 +90,7 @@ Loomfox 负责启动它们的会话、在它们之间交接工作，只把需要
 ## 支持的智能体
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
-Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Devin CLI · Claude Agent Teams
 
 其他任何命令行智能体都可以在 Settings › Agents 里添加。Loomfox 运行的是你已安装并登录的智能体，
 使用它们各自的登录凭证。

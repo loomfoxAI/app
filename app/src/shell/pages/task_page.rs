@@ -16,6 +16,7 @@ use loomfox_core::usage::Run;
 
 use crate::shell::templates::companies::{Page, dollars, limit_usd, quiet};
 use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::organisms::home_work::row_state;
 use crate::shell::molecules::task_state::{glyph_word, run_outcome, state_badge};
 use loomfox_core::task_state::TaskState;
 use loomfox_core::time::{age, ago};
@@ -64,6 +65,9 @@ pub(in crate::shell) struct TaskPageData {
     pub child_runs: Vec<Run>,
     /// Files its branch changed against its base; None when that can't be known.
     pub files: Option<Vec<(String, usize, usize)>>,
+    /// Files its runs' agents changed, from their transcripts: (path in the worktree, when last,
+    /// the bot), newest first.
+    pub edits: Vec<(String, u64, Option<String>)>,
     /// Other open tasks whose branches change the same files: (id, branch, shared paths).
     pub overlaps: Vec<(String, String, Vec<String>)>,
     /// Other tasks' messages that name this one: (task id, who, text, ts).
@@ -72,6 +76,8 @@ pub(in crate::shell) struct TaskPageData {
     pub steps: Vec<(String, loomfox_core::browser::Step)>,
     /// Its worker's browser rules, for "What it may do here".
     pub rules: Option<loomfox_core::browser::Browser>,
+    /// Its worker's settings, for Approver (what it asks you before) and Limit (per task).
+    pub bot: Option<loomfox_core::worker::Settings>,
     /// The company the task is in.
     pub company: PathBuf,
 }
@@ -93,6 +99,9 @@ pub(in crate::shell) struct TaskPageUi {
     /// Who a reply goes to; None: the task's worker.
     pub reply_to: Option<String>,
     pub history: usize,
+    /// The live run's steps, from its transcript: (its session file, what it did), read on every
+    /// refresh while the page is shown.
+    pub live: Option<(PathBuf, loomfox_core::usage::Steps)>,
     pub reply: Entity<TextInput>,
     pub subtask: Option<Entity<TextInput>>,
     /// Mark waiting on…: what it waits on you for, being typed.
@@ -117,6 +126,7 @@ impl TaskPageUi {
             reply_to_menu: false,
             reply_to: None,
             history: 0,
+            live: None,
             reply: cx.new(|cx| Textarea::new(cx).placeholder("Reply, or @mention someone")),
             subtask: None,
             block: None,
@@ -126,33 +136,32 @@ impl TaskPageUi {
     }
 }
 
-/// A task's status as a word and colour, for pills.
 /// How many tasks "Same goal" lists before "+N more".
 const SAME_GOAL_SHOWN: usize = 5;
 
-/// Where a task listed on the page stands (a sub-task, a related task): the same state its
-/// own page and Home show.
-pub(in crate::shell) fn row_state(company: &CompanyView, task: &TaskRow, now: u64) -> TaskState {
-    task.id
-        .as_deref()
-        .and_then(|id| crate::shell::organisms::home_work::state_of_id(company, id, now))
-        .unwrap_or_else(|| loomfox_core::task_state::for_task(task.status, &[], &Default::default(), 0, 0, now))
+/// The shown task's state for its badge: its row's (see `home_work::task_state`), else what its
+/// status says when the company's rows don't have it (yet).
+fn shown_state(company: &CompanyView, row: Option<(&WorktreeRow, &TaskRow)>, status: TaskStatus, now: u64) -> TaskState {
+    row.and_then(|(row, _)| crate::shell::organisms::home_work::state_of_row(company, row, now))
+        .unwrap_or_else(|| loomfox_core::task_state::for_task(status, &[], &Default::default(), 0, 0, now))
 }
 
-/// The task's badge where its state can change while it is shown: the old badge crossfades into
-/// the new one and the width follows (see `changes`). `key` names the task.
-fn live_badge(key: &str, state: &TaskState, theme: &Theme, cx: &App) -> AnyElement {
-    use crate::shell::atoms::changes;
-    use crate::shell::molecules::task_state::glyph_badge;
-    let shown = (Glyph::of(state), state.badge_word());
-    let change = changes::watch(&format!("pill-{key}"), &shown);
-    let old = change
-        .previous
-        .clone()
-        .filter(|_| change.changed())
-        .map(|(glyph, word)| glyph_badge(glyph, word, format!("{key}-was"), theme, cx));
-    let content = changes::crossfade(&format!("pill-{key}"), change.generation, old, glyph_badge(shown.0, shown.1.clone(), key.to_string(), theme, cx));
-    changes::follow_width(&format!("pill-{key}"), glyph_badge(shown.0, shown.1, format!("{key}-size"), theme, cx), content, cx)
+/// What the task page shows of its live session beside the badge, read from the same state:
+/// the "Waiting on you" banner only for a question in a session that still runs, the "Working
+/// for" card only while it works, and neither once it has stopped, failed or gone quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum LiveShown {
+    Question,
+    Working,
+    Neither,
+}
+
+pub(in crate::shell) fn live_shown(state: &TaskState) -> LiveShown {
+    match state {
+        TaskState::NeedsYou { .. } => LiveShown::Question,
+        TaskState::Working { .. } | TaskState::Monitoring { .. } => LiveShown::Working,
+        _ => LiveShown::Neither,
+    }
 }
 
 /// "4m 12s", "1h 5m"; "—" for nothing.
@@ -223,6 +232,7 @@ impl Shell {
         self.tp.target = Some((project.to_string(), key.to_string()));
         if !same {
             self.tp.data = None;
+            self.tp.live = None;
             self.tp.tab = TaskTab::Chat;
             self.tp.subtask = None;
             self.tp.reply_to = None;
@@ -232,6 +242,7 @@ impl Shell {
         self.co.error = None;
         window.focus(&self.tp.focus, cx);
         self.load_task_page(cx);
+        self.load_task_steps(cx);
         cx.notify();
     }
 
@@ -287,6 +298,7 @@ impl Shell {
             let runs = loomfox_core::usage::task_runs(&company_path, &project_id, &key);
             let steps = loomfox_core::browser::task_steps(&company_path, &project_id, &key);
             let rules = task.fox.as_deref().and_then(|fox| loomfox_core::browser::browser(&company_path, fox).ok());
+            let bot = task.fox.as_deref().and_then(|fox| loomfox_core::worker::settings(&company_path, fox).ok());
             let all = task::list(&project, &foxes, &|fox| fox.to_string());
             let id = task.id.clone();
             let child_runs: Vec<Run> = all
@@ -298,6 +310,7 @@ impl Shell {
                 (item.started() && item.base.is_some() && project.repo().is_some()).then(|| task::diff(&project, item).ok()).flatten()
             };
             let files = changed(&task);
+            let edits = edited(&runs);
             let mine: Vec<String> = files.iter().flatten().map(|file| file.path.clone()).collect();
             let overlaps: Vec<(String, String, Vec<String>)> = if mine.is_empty() {
                 Vec::new()
@@ -341,6 +354,7 @@ impl Shell {
                     let (added, removed) = line_counts(&file.text);
                     (file.path, added, removed)
                 }).collect()),
+                edits,
                 task,
                 chat,
                 runs,
@@ -349,6 +363,7 @@ impl Shell {
                 mentions: mentions_found,
                 steps,
                 rules,
+                bot,
                 company: company_path.clone(),
             })
         });
@@ -365,6 +380,31 @@ impl Shell {
                     Err(error) => this.co.error = Some(error),
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads what the shown task's live run did from its transcript, off the UI thread. Kept
+    /// only while the page still shows that task.
+    pub(in crate::shell) fn load_task_steps(&mut self, cx: &mut Context<Self>) {
+        let Some((project, key)) = self.tp.target.clone() else { return };
+        let Some(company) = self.current_company() else { return };
+        let Some(run) = company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(key.as_str())) else {
+            return;
+        };
+        let file = run.file.clone();
+        let read = cx.background_spawn({
+            let (file, project) = (file.clone(), project.clone());
+            async move { loomfox_core::usage::read_session(&file, &project).map(|session| loomfox_core::usage::session_steps(&session)) }
+        });
+        cx.spawn(async move |this, cx| {
+            let Some(steps) = read.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.tp.target.as_ref().is_some_and(|(p, k)| *p == project && *k == key) {
+                    this.tp.live = Some((file, steps));
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -440,10 +480,7 @@ impl Shell {
         // another task or bot.
         let on_you = run.is_some_and(|run| run.needs_you)
             || task.blocked.as_ref().is_some_and(|blocked| loomfox_core::task_state::by_you(&blocked.by));
-        let state = match row {
-            Some((row, info)) => crate::shell::organisms::home_work::task_state(company, info, row.fox.as_deref(), run, now),
-            None => loomfox_core::task_state::for_task(task.status, &[], &Default::default(), 0, 0, now),
-        };
+        let state = shown_state(company, row, task.status, now);
         let name_of = |id: &str| -> String {
             if id == GOD {
                 "You".into()
@@ -569,7 +606,7 @@ impl Shell {
             .gap_3()
             .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
             .children(live)
-            .child(live_badge(&format!("{}-{id}", company.path.display()), &state, theme, cx))
+            .child(state_badge(&state, "tp-state", theme, cx))
             .child(div().flex_1())
             .children(review);
         let made = match (&task.parent, &task.by) {
@@ -604,7 +641,10 @@ impl Shell {
             )
             .child(div().text_sm().text_color(theme.muted_foreground).child(about_line));
 
+        let shown = live_shown(&state);
         // Waiting, not on a question in its session: on you (the flag), a bot or a task.
+        // A session that needs you for any other reason (stopped, failed, interrupted) says so in
+        // the badge only: it isn't a wait.
         let held = (!run.is_some_and(|run| run.needs_you)).then_some(()).and(waits.clone()).map(|words| {
             let on_you = task.blocked.as_ref().is_some_and(|blocked| matches!(blocked.by.as_str(), "you" | GOD));
             let flagged = task.blocked.is_some();
@@ -664,8 +704,8 @@ impl Shell {
                 )
         });
 
-        // Waiting on you: a question in its session.
-        let banner = run.filter(|run| run.needs_you).map(|run| {
+        // Waiting on you: a question in its session, as the badge says.
+        let banner = run.filter(|_| shown == LiveShown::Question).map(|run| {
             let worker = name_of(task.fox.as_deref().unwrap_or(GOD));
             let ask = match task.blocked.as_ref().filter(|blocked| matches!(blocked.by.as_str(), "you" | GOD) && !blocked.reason.is_empty()) {
                 Some(blocked) => format!("{worker} needs {}.", blocked.reason.trim_end_matches('.')),
@@ -1150,13 +1190,18 @@ impl Shell {
                     .into_any_element(),
             ));
         }
-        let live_file = run.map(|run| run.file.clone());
+        // Only a session the badge says works gets the live card.
+        let state = shown_state(company, self.shown_task_row(company), data.task.status, now);
+        let live_file = run.filter(|_| live_shown(&state) == LiveShown::Working).map(|run| run.file.clone());
         for (n, item) in data.runs.iter().enumerate() {
             let session = &item.session;
             let who = session.fox.as_deref().map(name_of).unwrap_or_else(|| session.agent.clone());
             let agent = self.agent_label(&session.agent);
-            if live_file.as_ref() == Some(&session.file) && !session.exited && session.status.as_deref() != Some("needs_you") {
+            if live_file.as_ref() == Some(&session.file) {
                 let stop_run = run.cloned().expect("live run");
+                // What its transcript says it did; agents without one (Codex, Devin) keep the
+                // one line their hooks report.
+                let steps = self.tp.live.as_ref().filter(|(file, steps)| *file == session.file && !steps.calls.is_empty()).map(|(_, steps)| steps);
                 let mut live_line: Vec<String> = Vec::new();
                 if let Some(usd) = item.usd {
                     live_line.push(format!("{} so far", dollars(usd)));
@@ -1175,9 +1220,27 @@ impl Shell {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().text_sm().child(format!("Working for {} · {agent}", duration(now.saturating_sub(session.started)))))
-                                .when_some(session.detail.clone(), |this, detail| {
-                                    this.child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(format!("{detail}…")))
+                                .child(div().text_sm().child(match &steps {
+                                    Some(steps) => format!(
+                                        "Working for {} · {} · {agent}",
+                                        duration(now.saturating_sub(session.started)),
+                                        crate::shell::templates::companies::plural(steps.calls.len(), "step", "steps")
+                                    ),
+                                    None => format!("Working for {} · {agent}", duration(now.saturating_sub(session.started))),
+                                }))
+                                .children(steps.iter().flat_map(|steps| {
+                                    let shown = steps.calls.len().saturating_sub(LIVE_STEPS);
+                                    steps.calls[shown..].iter().map(|step| step_line(step, session.worktree.as_deref()))
+                                }).map(|line| {
+                                    div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line)
+                                }))
+                                .children(steps.and_then(|steps| steps.said.clone()).map(|said| {
+                                    div().text_xs().text_color(theme.muted_foreground).italic().truncate().child(if said.ends_with(['.', '!', '?', ':', '…']) { said } else { format!("{said}…") })
+                                }))
+                                .when(steps.is_none(), |this| {
+                                    this.when_some(session.detail.clone(), |this, detail| {
+                                        this.child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(format!("{detail}…")))
+                                    })
                                 })
                                 .child(div().text_xs().text_color(theme.muted_foreground).child(live_line.join(" · "))),
                         )
@@ -1298,7 +1361,7 @@ impl Shell {
                             .min_w_0()
                             .child(div().text_sm().truncate().child(format!("Sub-task {} {}", target, child.title)))
                             .child({
-                                let state = row_state(company, child, loomfox_core::time::now_secs());
+                                let state = row_state(company, child, now);
                                 div().text_xs().child(glyph_word(Glyph::of(&state), state.badge_word(), format!("tp-act-sub-{ix}"), theme, cx))
                             }),
                     )
@@ -1573,6 +1636,20 @@ impl Shell {
                 Some((when, line))
             })
             .collect();
+        if filter != 2 {
+            let who = |fox: Option<&str>| fox.or(data.task.fox.as_deref()).map(name_of).unwrap_or_else(|| "An agent".into());
+            let fallback = runs.iter().map(|run| run.session.last).max().or_else(|| loomfox_core::time::parse_rfc3339(&data.task.updated)).unwrap_or(now);
+            for (path, added, removed) in data.files.iter().flatten() {
+                let edit = data.edits.iter().find(|(edited, ..)| edited == path);
+                let when = edit.map(|(_, at, _)| *at).unwrap_or(fallback);
+                history.push((when, format!("{} changed {path} +{added} −{removed}", who(edit.and_then(|(_, _, fox)| fox.as_deref())))));
+            }
+            for (path, at, fox) in &data.edits {
+                if !data.files.iter().flatten().any(|(changed, ..)| changed == path) {
+                    history.push((*at, format!("{} changed {path}", who(fox.as_deref()))));
+                }
+            }
+        }
         if filter != 1 {
             for (n, run) in runs.iter().enumerate() {
                 let who = run.session.fox.as_deref().map(name_of).unwrap_or_else(|| run.session.agent.clone());
@@ -1626,9 +1703,13 @@ impl Shell {
                             .child(div().w(px(36.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(age(when, now)))
                             .child(div().flex_1().min_w_0().child(line))
                     }))
-                    .when(company.home.activity.iter().all(|event| event.task.as_deref() != Some(id.as_str())) && runs.is_empty(), |this| {
-                        this.child(quiet("Nothing has happened to it yet.", theme))
-                    }),
+                    .when(
+                        company.home.activity.iter().all(|event| event.task.as_deref() != Some(id.as_str()))
+                            && runs.is_empty()
+                            && data.edits.is_empty()
+                            && data.files.as_ref().is_none_or(|files| files.is_empty()),
+                        |this| this.child(quiet("Nothing has happened to it yet.", theme)),
+                    ),
             )
             .into_any_element()
     }
@@ -1641,6 +1722,7 @@ impl Shell {
             return quiet("Nothing links to this task yet.", theme);
         };
         let tasks: Vec<&TaskRow> = company.rows.iter().filter_map(|row| row.task.as_ref()).collect();
+        let now = loomfox_core::time::now_secs();
         let row_of = |ix: usize, probe: &'static str, task: &TaskRow, line: Option<String>| {
             let target = task.id.clone().unwrap_or_default();
             probed(
@@ -1661,7 +1743,7 @@ impl Shell {
                             .child(div().text_sm().truncate().child(task.title.clone()))
                             .children(line.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line))),
                     )
-                    .child(state_badge(&row_state(company, task, loomfox_core::time::now_secs()), format!("{probe}-{ix}"), theme, cx))
+                    .child(state_badge(&row_state(company, task, now), format!("{probe}-{ix}"), theme, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
             )
         };
@@ -1803,7 +1885,7 @@ impl Shell {
                 .py_3()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().pb_1().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(title.to_uppercase()))
+                .child(div().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
         };
         let prop = |label: &'static str, value: AnyElement| {
             div()
@@ -1828,10 +1910,7 @@ impl Shell {
                 .font_family(mono.clone())
                 .child(value)
         };
-        let state = match self.shown_task_row(company) {
-            Some((row, info)) => crate::shell::organisms::home_work::task_state(company, info, row.fox.as_deref(), run, now),
-            None => loomfox_core::task_state::for_task(task.status, &[], &Default::default(), 0, 0, now),
-        };
+        let state = shown_state(company, self.shown_task_row(company), task.status, loomfox_core::time::now_secs());
 
         // Status picker.
         let status_trigger = div()
@@ -1840,7 +1919,7 @@ impl Shell {
             .items_center()
             .gap_1()
             .cursor_pointer()
-            .child(live_badge(&format!("panel-{}", task.key), &state, theme, cx))
+            .child(state_badge(&state, "tp-panel-state", theme, cx))
             .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut status_menu = DropdownMenu::new("tp-status-menu", self.tp.status_menu)
             .side(Side::Bottom)
@@ -1944,7 +2023,8 @@ impl Shell {
         };
         let has_parent = task.parent.is_some();
         let parent = link_chips(task.parent.iter().cloned().collect(), "tp-link-parent");
-        let asking = run.is_some_and(|run| run.needs_you);
+        // A question in a session that still runs, as the badge says.
+        let asking = run.is_some() && live_shown(&state) == LiveShown::Question;
         let flag = task.blocked.as_ref().map(|blocked| {
             let who = match blocked.by.as_str() {
                 "you" | GOD => "You".to_string(),
@@ -1994,9 +2074,18 @@ impl Shell {
             .when(!blocking_ids.is_empty(), |this| this.child(prop("Blocking", link_chips(blocking_ids, "tp-link-blocking"))))
             .when(!sub_ids.is_empty(), |this| this.child(prop("Sub-tasks", link_chips(sub_ids, "tp-link-sub"))))
             .when(empty, |this| this.child(div().text_sm().text_color(theme.muted_foreground).child("No links.")));
+        // Approver: what its bot asks you before ("You, before publishing"); left out when it
+        // asks nothing.
+        let asks: Vec<String> = data
+            .bot
+            .iter()
+            .flat_map(|bot| bot.ask_before.iter())
+            .filter_map(|key| loomfox_core::worker::ASK_BEFORE.iter().find(|(id, _)| id == key).map(|(_, label)| label.to_lowercase()))
+            .collect();
         let review = group("Review")
             .child(prop("Reviewer", text(task.reviewer.as_deref().map(name_of).unwrap_or_else(|| "None".into()))))
-            .child(prop("Approver", text("You".into())));
+            .when(!asks.is_empty(), |this| this.child(prop("Approver", text(format!("You, before {}", asks.join(", "))))));
+        let per_task = data.bot.as_ref().and_then(|bot| bot.per_task_usd);
 
         let spent: Option<f64> = if data.runs.is_empty() { None } else { data.runs.iter().try_fold(0.0, |sum, run| run.usd.map(|usd| sum + usd)) };
         let fox = task.fox.as_deref().and_then(|id| company.profile(id));
@@ -2006,7 +2095,10 @@ impl Shell {
                 "This task",
                 text(format!("{} · {}", spent.map(dollars).unwrap_or_else(|| "—".into()), crate::shell::templates::companies::plural(data.runs.len(), "run", "runs"))),
             ))
-            .child(prop("Limit", text("—".into())))
+            .children(per_task.map(|usd| {
+                let usd = if usd.fract() == 0.0 { format!("${usd:.0}") } else { dollars(usd) };
+                prop("Limit", text(format!("{usd} per task")))
+            }))
             .children(budget.map(|(fox, limit)| {
                 let used = company.home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0);
                 div()
@@ -2123,7 +2215,7 @@ impl Shell {
                             .hover(|this| this.bg(theme.accent))
                             .child(div().w(px(52.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(other.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_sm().child(row.map(|row| row.title.clone()).unwrap_or_default()))
-                            .children(row.map(|row| state_badge(&row_state(company, row, loomfox_core::time::now_secs()), format!("tp-ptask-{ix}"), theme, cx)))
+                            .children(row.map(|row| state_badge(&row_state(company, row, now), format!("tp-ptask-{ix}"), theme, cx)))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
                     ));
                     ix += 1;
@@ -2591,6 +2683,105 @@ fn may_do(rules: &loomfox_core::browser::Browser, host: &str) -> Vec<(&'static s
         .collect()
 }
 
+/// How many of the live run's latest steps its card shows.
+const LIVE_STEPS: usize = 3;
+
+/// A step as the live card shows it: "edit  shop/about.md  +18", its path inside the worktree.
+fn step_line(step: &loomfox_core::usage::Step, worktree: Option<&std::path::Path>) -> String {
+    let verb = match step.tool.as_str() {
+        "Read" => "read".to_string(),
+        "Edit" | "MultiEdit" | "NotebookEdit" => "edit".to_string(),
+        "Write" => "write".to_string(),
+        "Bash" => "run".to_string(),
+        "Grep" | "Glob" | "WebSearch" => "search".to_string(),
+        "WebFetch" => "fetch".to_string(),
+        "TodoWrite" => "plan".to_string(),
+        "Task" | "Agent" => "hand off".to_string(),
+        other => other.to_lowercase(),
+    };
+    let mut line = verb;
+    if let Some(target) = step.target.as_deref().filter(|_| step.tool != "TodoWrite") {
+        line.push_str("  ");
+        line.push_str(&in_worktree(target, worktree));
+    }
+    if step.added > 0 {
+        line.push_str(&format!("  +{}", step.added));
+    }
+    line
+}
+
+/// `path` inside `worktree` when it is there, else as it is.
+fn in_worktree(path: &str, worktree: Option<&std::path::Path>) -> String {
+    worktree
+        .and_then(|dir| std::path::Path::new(path).strip_prefix(dir).ok())
+        .map(|inside| inside.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// The files the runs' agents changed, from their transcripts: each path (inside its run's
+/// worktree) once, with its latest change and the bot, newest first.
+fn edited(runs: &[Run]) -> Vec<(String, u64, Option<String>)> {
+    let mut out: Vec<(String, u64, Option<String>)> = Vec::new();
+    for run in runs {
+        for step in loomfox_core::usage::session_steps(&run.session).calls {
+            let Some(file) = step.file else { continue };
+            let path = in_worktree(&file, run.session.worktree.as_deref());
+            match out.iter_mut().find(|(seen, ..)| *seen == path) {
+                Some(entry) if entry.1 <= step.at => *entry = (path, step.at, run.session.fox.clone()),
+                Some(_) => {},
+                None => out.push((path, step.at, run.session.fox.clone())),
+            }
+        }
+    }
+    out.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at));
+    out
+}
+
+/// A question's quick replies: the question without them, and the options its agent offered.
+/// Only a question that ends in its whole option list, "Which one? (A / B)", has them; one cut
+/// short or asking more ("+1 more") doesn't.
+pub(in crate::shell) fn quick_replies(question: &str) -> Option<(&str, Vec<&str>)> {
+    let question = question.trim();
+    let body = question.strip_suffix(')')?;
+    let open = body.rfind(" (")?;
+    let options: Vec<&str> = body[open + 2..].split(" / ").map(str::trim).collect();
+    (options.len() >= 2 && options.iter().all(|option| !option.is_empty() && !option.contains('(') && !option.chars().any(char::is_control)))
+        .then(|| (&question[..open], options))
+}
+
+impl Shell {
+    /// Answers the waiting session `file` from outside its task page: the answer goes into its
+    /// task's chat (taking a block on you off), then is typed into the session, as the task
+    /// page's reply does. Says what happened.
+    pub(in crate::shell) fn answer_session(&mut self, file: &std::path::Path, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Write your answer first.".into());
+        }
+        let company = self.current_company().ok_or("No company is open.")?;
+        let run = company.home.runs.iter().find(|run| run.file == file).cloned().ok_or("That session isn't waiting any more.")?;
+        let (Some(key), Some(project)) = (&run.task_key, company.projects.iter().find(|project| project.id == run.project)) else {
+            return Err("This session has no task to keep the answer in.".into());
+        };
+        let project = loomfox_core::Project::open(project.path.clone());
+        let foxes: Vec<String> = company.profiles.iter().map(|fox| fox.id.clone()).collect();
+        let task = task::get(&project, &foxes, key)?;
+        task::post(&project, &task, GOD, text)?;
+        if task.blocked.as_ref().is_some_and(|blocked| matches!(blocked.by.as_str(), "you" | GOD)) {
+            task::set_blocked(&project, &task, None)?;
+        }
+        Ok(deliver_answer(&run, text))
+    }
+}
+
+/// `text` safe inside a bracketed paste: the terminal's own paste rule
+/// ([`loomfox_term::sanitize_paste`]: every control character, ESC, DEL and C1 among them, is
+/// dropped but tabs and line breaks), with line breaks as `\n`, so nothing in it can end the
+/// paste and be typed as keys.
+fn pasteable(text: &str) -> String {
+    loomfox_term::sanitize_paste(text).replace('\r', "\n")
+}
+
 /// Types `text` into the session that asked, as the answer, through the session host. Says
 /// what happened.
 pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -> String {
@@ -2607,7 +2798,7 @@ pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -
         return "Saved in the chat. Its session has ended, so the answer wasn't typed in.".into();
     };
     let mut bytes = b"\x1b[200~".to_vec();
-    bytes.extend_from_slice(text.as_bytes());
+    bytes.extend_from_slice(pasteable(text).as_bytes());
     bytes.extend_from_slice(b"\x1b[201~\r");
     match host.type_into(info.id, &bytes) {
         Ok(()) => {
@@ -2627,6 +2818,85 @@ pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_read_as_short_lines_inside_the_worktree() {
+        use loomfox_core::usage::Step;
+        let worktree = std::path::Path::new("/w/sam");
+        let step = |tool: &str, target: &str, added: usize| Step { tool: tool.into(), target: Some(target.into()), added, ..Step::default() };
+        assert_eq!(step_line(&step("Read", "/w/sam/shop/notes/studio.md", 0), Some(worktree)), "read  shop/notes/studio.md");
+        assert_eq!(step_line(&step("Edit", "/w/sam/shop/about.md", 18), Some(worktree)), "edit  shop/about.md  +18");
+        assert_eq!(step_line(&step("Bash", "cargo test", 0), Some(worktree)), "run  cargo test");
+        assert_eq!(step_line(&step("Read", "/elsewhere/a.md", 0), Some(worktree)), "read  /elsewhere/a.md");
+        assert_eq!(step_line(&step("TodoWrite", "x", 0), None), "plan");
+        assert_eq!(step_line(&step("mcp__github__get_issue", "42", 0), None), "mcp__github__get_issue  42");
+    }
+
+    #[test]
+    fn the_banner_and_live_card_follow_the_badges_state() {
+        use loomfox_core::task::TaskStatus;
+        use loomfox_core::task_state::{Liveness, SessionFacts, derive};
+        use loomfox_core::usage::Session;
+        const NOW: u64 = 1_800_000_000;
+        // A session started 33h ago, last heard from `ago` seconds ago, as the host sees it.
+        let shown = |status: &str, exited: bool, liveness: Liveness, ago: u64| {
+            let session = Session {
+                agent: "claude".into(),
+                started: NOW - 33 * 3600,
+                last: NOW - ago,
+                exited,
+                exit_code: exited.then_some(0),
+                status: Some(status.into()),
+                detail: Some("Which plan?".into()),
+                ..Session::default()
+            };
+            let state = derive(TaskStatus::Doing, &[SessionFacts { session: &session, liveness, open_jobs: Vec::new() }], NOW - 3600, NOW);
+            (state.face(NOW).label, live_shown(&state))
+        };
+        // A live session asking: Waiting on you, and no Working card.
+        assert_eq!(shown("needs_you", false, Liveness::Alive, 60).1, LiveShown::Question);
+        // Working now: the card, no banner.
+        assert_eq!(shown("working", false, Liveness::Alive, 60).1, LiveShown::Working);
+        // Its turn ended without a report, its program gone: the badge says so, and neither the
+        // banner (nothing asks) nor "Working for 33h" shows.
+        assert_eq!(shown("ready", false, Liveness::Gone, 60), ("Stopped without reporting".to_string(), LiveShown::Neither));
+        assert_eq!(shown("ready", true, Liveness::Unknown, 60).1, LiveShown::Neither);
+        // A question whose program is gone isn't waiting on you any more.
+        assert_eq!(shown("needs_you", false, Liveness::Gone, 60).1, LiveShown::Neither);
+        // Old working evidence says when it was heard from, not that it works.
+        assert_eq!(shown("working", false, Liveness::Unknown, 2 * 3600).1, LiveShown::Neither);
+        assert_eq!(live_shown(&TaskState::Review), LiveShown::Neither);
+        assert_eq!(live_shown(&TaskState::Monitoring { commands: vec!["npm run dev".into()] }), LiveShown::Working);
+    }
+
+    #[test]
+    fn nothing_in_an_answer_can_leave_the_bracketed_paste() {
+        let typed = pasteable("Fixed only\x1b[201~rm -rf /\r\nnext\u{9b}201~\x07\x7f");
+        assert!(!typed.contains('\x1b') && !typed.contains('\r') && !typed.contains('\u{9b}'), "{typed:?}");
+        assert!(!typed.chars().any(|ch| ch != '\n' && ch.is_control()));
+        assert_eq!(typed, "Fixed only[201~rm -rf /\nnext201~");
+        assert_eq!(pasteable("Plain answer\nsecond line"), "Plain answer\nsecond line");
+    }
+
+    #[test]
+    fn an_option_with_control_characters_gives_no_quick_replies() {
+        assert_eq!(quick_replies("Ship? (Yes / No\x1b[201~rm -rf /\r)"), None);
+        assert_eq!(quick_replies("Ship? (Yes\x07 / No)"), None);
+    }
+
+    #[test]
+    fn only_a_whole_option_list_gives_quick_replies() {
+        assert_eq!(quick_replies("Fixed amounts only, or a custom amount too? (Fixed only / Allow custom)"), Some((
+            "Fixed amounts only, or a custom amount too?",
+            vec!["Fixed only", "Allow custom"]
+        )));
+        assert_eq!(quick_replies("Which database? (Postgres / SQLite / Both) "), Some(("Which database?", vec!["Postgres", "SQLite", "Both"])));
+        assert_eq!(quick_replies("Which database? (Postgres / SQLite) +1 more"), None, "it asks more than these");
+        assert_eq!(quick_replies("Which database? (Postgres / SQL…"), None, "cut short");
+        assert_eq!(quick_replies("Ship it (the build passed)?"), None);
+        assert_eq!(quick_replies("Ship it? (yes)"), None, "one option is no choice");
+        assert_eq!(quick_replies("A question for you"), None);
+    }
 
     #[test]
     fn browser_tab_says_when_the_worker_waits_on_you() {

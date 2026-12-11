@@ -274,21 +274,6 @@ pub(in crate::shell) fn strip_run(company: &CompanyView) -> Option<(&Workflow, O
     }
 }
 
-/// The live session of `run`'s step `ix`, done by bot `fox`: that bot's own session on the run's
-/// project, started for this step (the most pressing, if several). It says how the step goes,
-/// and is what Stop ends.
-pub(in crate::shell) fn step_session<'a>(company: &'a CompanyView, run: &Run, ix: usize, fox: Option<&str>) -> Option<&'a RunView> {
-    let taken = run.steps.iter().rev().find(|taken| taken.step == ix)?;
-    let since = loomfox_core::time::parse_rfc3339(&taken.started)?;
-    let fox = fox.or(taken.worker.as_deref())?;
-    company
-        .home
-        .runs
-        .iter()
-        .filter(|live| live.fox.as_deref() == Some(fox) && Some(&live.project) == run.project.as_ref() && live.started >= since)
-        .min_by_key(|live| urgency(live))
-}
-
 /// One step of the strip: what it is, who does it, and how far the run got with it.
 #[derive(Debug, PartialEq)]
 pub(in crate::shell) struct StepCell {
@@ -331,8 +316,16 @@ pub(in crate::shell) fn step_cells(workflow: &Workflow, run: Option<&Run>, compa
                     Some(ended) => (Glyph::Done, hm(ended).map(|hm| format!("Done {hm}")).unwrap_or_else(|| "Done".into())),
                     None if ix == run.step => match run.status {
                         Status::Running => {
+                            // The worker's own session on the run's project, started for this step, says how it goes.
                             let since = taken.and_then(|taken| loomfox_core::time::parse_rfc3339(&taken.started));
-                            let live = step_session(company, run, ix, fox.as_deref());
+                            let live = fox.as_ref().zip(since).and_then(|(id, since)| {
+                                company
+                                    .home
+                                    .runs
+                                    .iter()
+                                    .filter(|live| live.fox.as_deref() == Some(id.as_str()) && Some(&live.project) == run.project.as_ref() && live.started >= since)
+                                    .min_by_key(|live| urgency(live))
+                            });
                             match live.map(|live| (Glyph::of(&live.state), live)) {
                                 Some((glyph @ (Glyph::NeedsYou | Glyph::Stopped | Glyph::Failed | Glyph::Interrupted), live)) => {
                                     (glyph, format!("{} {}", glyph.word(), loomfox_core::time::ago(state_since(&live.state).unwrap_or(live.last), now)))
@@ -431,28 +424,6 @@ impl Shell {
                 )),
             )
         });
-        // ⋯: the same actions as the bot's card on the chart.
-        let more = (!fox.pending).then(|| {
-            let key = format!("panel:{}", fox.id);
-            let open = self.co.org_menu.as_deref() == Some(key.as_str());
-            let menu = crate::ui::dropdown_menu::DropdownMenu::new("org-panel-menu", open)
-                .side(crate::ui::popover::Side::Bottom)
-                .align(crate::ui::popover::Align::End)
-                .width(px(250.0))
-                .trigger(probed(
-                    "org-panel-more",
-                    Button::new("org-panel-more", "")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .icon_only()
-                        .leading(crate::tokens::icons::icon(crate::tokens::icons::ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
-                ))
-                .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
-                    this.co.org_menu = open.then(|| key.clone());
-                    cx.notify();
-                }));
-            div().ml_auto().child(self.org_menu_items(menu, company, fox, cx))
-        });
         let head = div()
             .flex()
             .flex_col()
@@ -501,7 +472,7 @@ impl Shell {
                             }),
                         ),
                     ))
-                    .children(more),
+                    .when(!fox.pending, |this| this.child(self.org_menu(None, company, fox, 1.0, cx))),
             );
 
         let live = live_tasks(fox, company);
@@ -797,7 +768,7 @@ impl Shell {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let draft = workflow.clone();
+        let (draft, shown) = (workflow.clone(), workflow.clone());
         let steps = cells.into_iter().enumerate().map(|(ix, cell)| {
             let face = match &cell.fox {
                 Some(id) => {
@@ -866,10 +837,23 @@ impl Shell {
                                 .cursor_pointer()
                                 .hover(|this| this.text_color(brand::fox_orange()))
                                 .child(workflow.name.clone())
-                                .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(draft.clone(), window, cx))),
+                                .on_click(cx.listener(move |this, _, window, cx| this.wf_open(shown.clone(), window, cx))),
                         )
                         .child(div().flex_none().px(px(8.0)).py(px(1.0)).rounded_full().border_1().border_color(color.opacity(0.5)).text_xs().text_color(color).child(status))
-                        .child(div().flex_1().min_w_0().flex().justify_end().child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(meta))),
+                        .child(div().flex_1().min_w_0().flex().justify_end().child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(meta)))
+                        .child(probed(
+                            "org-wf-edit",
+                            div()
+                                .id("org-wf-edit")
+                                .flex_none()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(brand::fox_orange())
+                                .cursor_pointer()
+                                .hover(|this| this.text_color(brand::apricot()))
+                                .child("Edit")
+                                .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(draft.clone(), window, cx))),
+                        )),
                 )
                 .child(div().flex().gap_2().children(steps)),
         ))
@@ -1044,7 +1028,13 @@ mod tests {
         company.home.runs_today.insert("fern".into(), DayRuns { runs: 5, secs: 72 * 60, usd: 0.75 });
         company.home.spend_by_fox.insert("fern".into(), 2.4);
         let mut fern = company.profile("fern").unwrap().clone();
-        fern.budget = Some(loomfox_core::Budget { limit: 1000, used: 240, soft_pct: 80, hard_stop: false });
+        fern.budget = Some(loomfox_core::Budget {
+            limit: 1000,
+            used: 240,
+            soft_pct: 80,
+            on_limit: loomfox_core::usage::OnLimit::KeepGoing,
+            extra: 0,
+        });
         let day = today(&fern, &company, now);
         assert_eq!((day.done, day.runs, day.secs, day.spend, day.month), (1, 5, 72 * 60, 0.75, 2.4));
         assert_eq!(day.limit, Some(10.0));

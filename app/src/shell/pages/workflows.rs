@@ -39,6 +39,8 @@ pub(in crate::shell) struct WorkflowUi {
     pub pick_rule: Entity<TextInput>,
     pub budget: Entity<TextInput>,
     pub time: Entity<TextInput>,
+    /// A monthly workflow's day of the month.
+    pub date: Entity<TextInput>,
     pub describe: PromptInput,
     pub selected: Option<usize>,
     /// The left side shows the steps as a list instead of on the org chart.
@@ -74,6 +76,8 @@ pub(in crate::shell) struct WorkflowUi {
     pub filter: crate::shell::organisms::workflow_status::WfFilter,
     /// The workflow whose latest run the run status panel shows.
     pub status: Option<String>,
+    /// Past runs lists every run, not only the latest few.
+    pub all_runs: bool,
 }
 
 impl WorkflowUi {
@@ -86,6 +90,7 @@ impl WorkflowUi {
             pick_rule: cx.new(|cx| TextInput::new(cx).placeholder("How to choose, e.g. where the fix is")),
             budget: cx.new(|cx| TextInput::new(cx).placeholder("10")),
             time: cx.new(|cx| TextInput::new(cx).placeholder("09:00")),
+            date: cx.new(|cx| TextInput::new(cx).placeholder("1")),
             describe: PromptInput::new(
                 "e.g. Every Monday, look at last week's orders and emails, pick the top complaint, fix it if it's small, and tell me before anything goes live.",
                 cx,
@@ -109,6 +114,7 @@ impl WorkflowUi {
             editing: true,
             filter: Default::default(),
             status: None,
+            all_runs: false,
         }
     }
 }
@@ -125,6 +131,25 @@ pub(in crate::shell) fn budget_text(usd: f64) -> String {
         format!("{usd:.0}")
     } else {
         format!("{usd:.2}")
+    }
+}
+
+/// Reorders `steps` so step `next` comes right after step `ix`, or (None) step `ix` comes last.
+/// Where step `ix` is then, or None when nothing moved.
+fn set_then<T>(steps: &mut Vec<T>, ix: usize, next: Option<usize>) -> Option<usize> {
+    let len = steps.len();
+    match next {
+        Some(next) if ix < next && next < len => {
+            let step = steps.remove(next);
+            steps.insert(ix + 1, step);
+            Some(ix)
+        },
+        None if ix + 1 < len => {
+            let step = steps.remove(ix);
+            steps.push(step);
+            Some(len - 1)
+        },
+        _ => None,
     }
 }
 
@@ -150,7 +175,7 @@ impl Shell {
     pub(in crate::shell) fn wire_workflows(&mut self, cx: &mut Context<Self>) {
         let wf = &self.wf;
         type Set = fn(&mut Shell, &str);
-        let fields: [(Entity<TextInput>, Set); 6] = [
+        let fields: [(Entity<TextInput>, Set); 7] = [
             (wf.name.clone(), |this, text| this.wf.draft.name = text.to_string()),
             (wf.title.clone(), |this, text| {
                 if let Some(step) = this.wf.selected.and_then(|ix| this.wf.draft.steps.get_mut(ix)) {
@@ -169,8 +194,14 @@ impl Shell {
             }),
             (wf.budget.clone(), |this, text| this.wf.draft.budget_per_run = dollars(text)),
             (wf.time.clone(), |this, text| match &mut this.wf.draft.when {
-                When::Weekly { time, .. } | When::Daily { time } => *time = text.trim().to_string(),
+                When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => *time = text.trim().to_string(),
                 When::Manual => {},
+            }),
+            (wf.date.clone(), |this, text| {
+                // Anything but 1 to 31 is kept as 0, which Create refuses with the reason.
+                if let When::Monthly { day, .. } = &mut this.wf.draft.when {
+                    *day = text.trim().parse::<u8>().unwrap_or(0);
+                }
             }),
         ];
         for (input, set) in fields {
@@ -211,6 +242,7 @@ impl Shell {
         self.wf.dry = None;
         self.wf.run_note = None;
         self.wf.editing = true;
+        self.wf.all_runs = false;
         self.wf.selected = (!draft.steps.is_empty()).then_some(0);
         self.wf.draft = draft;
         self.wf.fit.set(true);
@@ -222,13 +254,18 @@ impl Shell {
     fn wf_fill_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = &self.wf.draft;
         let time = match &draft.when {
-            When::Weekly { time, .. } | When::Daily { time } => time.clone(),
+            When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => time.clone(),
             When::Manual => String::new(),
+        };
+        let date = match &draft.when {
+            When::Monthly { day, .. } => day.to_string(),
+            _ => "1".to_string(),
         };
         let values = [
             (self.wf.name.clone(), draft.name.clone()),
             (self.wf.budget.clone(), budget_text(draft.budget_per_run)),
             (self.wf.time.clone(), time),
+            (self.wf.date.clone(), date),
         ];
         for (input, text) in values {
             input.update(cx, |input, cx| input.set_text(text, window, cx));
@@ -325,16 +362,16 @@ impl Shell {
         cx.notify();
     }
 
-    /// Then: step `next` follows step `ix`, moved to just after it; `ix` stays selected.
-    pub(in crate::shell) fn wf_then(&mut self, ix: usize, next: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Then for step `ix`: step `next` comes right after it (moved up), or (None) it ends the
+    /// run (moved last). The selection follows step `ix`.
+    pub(in crate::shell) fn wf_set_then(&mut self, ix: usize, next: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         self.wf.menu = None;
-        let Some((from, to, keep)) = then_move(ix, next, self.wf.draft.steps.len()) else {
-            cx.notify();
-            return;
-        };
-        let step = self.wf.draft.steps.remove(from);
-        self.wf.draft.steps.insert(to, step);
-        self.wf.selected = Some(keep);
+        if let Some(selected) = set_then(&mut self.wf.draft.steps, ix, next) {
+            self.wf.selected = Some(selected);
+            // A dry run of the old order no longer says what this one would do.
+            self.wf.dry_seq += 1;
+            self.wf.dry = None;
+        }
         self.wf_fill_step(window, cx);
         cx.notify();
     }
@@ -381,7 +418,7 @@ impl Shell {
 
     pub(in crate::shell) fn wf_set_when(&mut self, kind: &str, cx: &mut Context<Self>) {
         let time = match &self.wf.draft.when {
-            When::Weekly { time, .. } | When::Daily { time } => time.clone(),
+            When::Weekly { time, .. } | When::Daily { time } | When::Monthly { time, .. } => time.clone(),
             When::Manual => self.wf.time.read(cx).text().trim().to_string(),
         };
         let time = if time.is_empty() { "09:00".to_string() } else { time };
@@ -389,9 +426,14 @@ impl Shell {
             When::Weekly { day, .. } => day.clone(),
             _ => workflow::DAYS[0].to_string(),
         };
+        let date = match &self.wf.draft.when {
+            When::Monthly { day, .. } => *day,
+            _ => self.wf.date.read(cx).text().trim().parse::<u8>().unwrap_or(1),
+        };
         self.wf.draft.when = match kind {
             "weekly" => When::Weekly { day, time },
             "daily" => When::Daily { time },
+            "monthly" => When::Monthly { day: date, time },
             _ => When::Manual,
         };
         self.wf.menu = None;
@@ -583,7 +625,7 @@ impl Shell {
             {
                 let when = draft.when.runs_when();
                 let when = match draft.when {
-                    When::Weekly { .. } => when,
+                    When::Weekly { .. } | When::Monthly { .. } => when,
                     _ => when.to_lowercase(),
                 };
                 format!("Runs {when} · {}", draft.summary())
@@ -786,16 +828,6 @@ fn dropped_on(who: &Who, id: &str) -> Who {
     }
 }
 
-/// Then on step `ix` picking step `next` of `len`: the move that puts `next` right after `ix`
-/// (from, to) and where `ix` ends up. None when `next` already follows it, or isn't a step.
-/// Steps run in order, so what follows a step is whichever step comes after it.
-fn then_move(ix: usize, next: usize, len: usize) -> Option<(usize, usize, usize)> {
-    if ix >= len || next >= len || next == ix || next == ix + 1 {
-        return None;
-    }
-    Some(if next > ix { (next, ix + 1, ix) } else { (next, ix, ix - 1) })
-}
-
 /// A right-hand card.
 pub(in crate::shell) fn panel(theme: &Theme) -> gpui::Div {
     div().flex().flex_col().gap_3().p_4().rounded_lg().border_1().border_color(theme.border).bg(brand::panel_raised())
@@ -816,20 +848,17 @@ mod tests {
     }
 
     #[test]
-    fn then_moves_the_picked_step_right_after() {
-        // Steps a b c d e; then on b (1) picks d (3): a b d c e, b stays at 1.
-        assert_eq!(then_move(1, 3, 5), Some((3, 2, 1)));
-        // Then on d (3) picks a (0): b c d a e, d is now at 2.
-        assert_eq!(then_move(3, 0, 5), Some((0, 3, 2)));
-        assert_eq!(then_move(1, 2, 5), None, "already next");
-        assert_eq!(then_move(1, 1, 5), None);
-        assert_eq!(then_move(1, 9, 5), None);
-        let mut steps = vec!['a', 'b', 'c', 'd', 'e'];
-        let (from, to, keep) = then_move(3, 0, 5).unwrap();
-        let step = steps.remove(from);
-        steps.insert(to, step);
-        assert_eq!(steps, vec!['b', 'c', 'd', 'a', 'e']);
-        assert_eq!(steps[keep], 'd');
+    fn then_moves_the_chosen_step_up_or_this_one_last() {
+        let mut steps = vec!['a', 'b', 'c', 'd'];
+        assert_eq!(set_then(&mut steps, 0, Some(2)), Some(0));
+        assert_eq!(steps, ['a', 'c', 'b', 'd']);
+        assert_eq!(set_then(&mut steps, 1, None), Some(3));
+        assert_eq!(steps, ['a', 'b', 'd', 'c']);
+        // Already so, or out of range: nothing moves.
+        assert_eq!(set_then(&mut steps, 3, None), None);
+        assert_eq!(set_then(&mut steps, 2, Some(1)), None);
+        assert_eq!(set_then(&mut steps, 0, Some(9)), None);
+        assert_eq!(steps, ['a', 'b', 'd', 'c']);
     }
 
     #[test]

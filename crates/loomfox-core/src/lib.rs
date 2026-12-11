@@ -178,7 +178,8 @@ impl Company {
                     limit: (settings.monthly_usd * 100.0).round() as u64,
                     used: (spend.get(&id).copied().unwrap_or(0.0) * 100.0).round() as u64,
                     soft_pct: settings.soft_alert_pct,
-                    hard_stop: settings.hard_stop,
+                    on_limit: settings.on_limit,
+                    extra: (settings.extra_usd * 100.0).round() as u64,
                 });
                 Fox {
                     reports_to: text("reports_to").unwrap_or_default(),
@@ -186,6 +187,7 @@ impl Company {
                     agent: text("agent").unwrap_or_default(),
                     pending: text("status").as_deref() == Some("pending"),
                     paused_reason: text("paused_reason").filter(|reason| !reason.is_empty()),
+                    kept_paused: table.get("kept_paused").and_then(|v| v.as_bool()).unwrap_or(false),
                     connectors: table
                         .get("connectors")
                         .and_then(|v| v.as_array())
@@ -258,6 +260,9 @@ pub struct Fox {
     pub pending: bool,
     /// Why its sessions are paused (`"budget"`), when Loomfox paused them.
     pub paused_reason: Option<String>,
+    /// You chose Keep paused on its pause banner (`kept_paused = true`), so the banner stays
+    /// hidden until it is resumed.
+    pub kept_paused: bool,
     pub connectors: Vec<String>,
     /// `[permissions]`: may ask you to hire foxes (default true).
     pub may_propose_foxes: bool,
@@ -272,8 +277,10 @@ pub struct Budget {
     pub used: u64,
     /// The soft alert, as a percentage of the limit.
     pub soft_pct: u64,
-    /// Pause the fox's sessions at the limit.
-    pub hard_stop: bool,
+    /// What happens at the limit.
+    pub on_limit: usage::OnLimit,
+    /// More you allowed this month past the limit (Allow once), in cents.
+    pub extra: u64,
 }
 
 impl Budget {
@@ -290,6 +297,11 @@ impl Budget {
     /// At the limit or past it.
     pub fn over(&self) -> bool {
         self.used >= self.limit
+    }
+
+    /// The budget stops the fox: Pause or Ask me first, at the limit and this month's extra.
+    pub fn stops(&self) -> bool {
+        usage::stops(self.on_limit, self.limit, self.extra, self.used)
     }
 }
 

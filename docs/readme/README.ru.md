@@ -90,7 +90,7 @@ Loomfox запускает их сессии, передаёт работу от
 ## Поддерживаемые агенты
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
-Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Devin CLI · Claude Agent Teams
 
 Любого другого агента с интерфейсом командной строки можно добавить в Settings › Agents. Loomfox запускает агентов, которые
 у вас установлены и в которые вы вошли, с их собственной авторизацией.

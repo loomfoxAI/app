@@ -1747,7 +1747,7 @@ impl Shell {
                             )
                     })),
             )
-            .child(mono_label(&label, &self.mono, theme))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(label))
     }
 
     /// Back, then "Skip for now" where a step can wait, then the step's button (⌘↵).
@@ -3520,7 +3520,7 @@ fn title_line(title: &str) -> Div {
     div().text_size(px(28.0)).line_height(px(32.0)).font_weight(FontWeight::SEMIBOLD).child(title.to_string())
 }
 
-/// A small label in capitals, in the mono face: "YOUR NAME", "STEP 2 OF 6 · YOUR COMPANY".
+/// A form field's label in capitals, in the mono face: "YOUR NAME".
 pub(in crate::shell) fn mono_label(text: &str, mono: &SharedString, theme: &Theme) -> Div {
     div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text.to_uppercase())
 }
