@@ -208,6 +208,12 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
+- `cleanup` is Settings › Storage's automatic cleanup (`cleanup.toml` in the Loomfox folder).
+  The inactive rule's "Then:" menu stores `inactive_then`: `"archive"` (the default, also for
+  files written before it) clears a matching worktree like any other rule, the folder going and
+  the task and its branch staying; `"list"` only lists it under the rule's matches, so `run`
+  (the hourly check and Run now) leaves it and only Clear on the match (`clear_one`) removes it.
+  A project's own rules follow the Loomfox-wide choice.
 - `waitlist` is the Market waitlist behind Storefront's paywall. `joined(globe)` reads
   `globes/{account}/waitlist.toml` and `remember(globe, sent)` writes it:
 

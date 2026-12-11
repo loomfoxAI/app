@@ -7,14 +7,17 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use loomfox_core::Loomfox;
-use loomfox_core::cleanup::{self, Candidate, Folder, LastRun, Places, ProjectMode, ProjectRules, Rule, Rules, Usage, human_bytes};
+use loomfox_core::cleanup::{self, Candidate, Folder, InactiveThen, LastRun, Places, ProjectMode, ProjectRules, Rule, Rules, Usage, human_bytes};
 
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::settings_page::SettingsSection;
 use crate::tokens::brand;
+use crate::tokens::icons::{CHEVRON_DOWN, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::popover::Side;
 use crate::ui::switch::Switch;
 
 /// How often the rules that are on run while the app is open.
@@ -53,6 +56,8 @@ pub(in crate::shell) struct StorageUi {
     pub show_biggest: bool,
     pub biggest: Option<Vec<Folder>>,
     pub sizing_biggest: bool,
+    /// The inactive rule's "Then:" menu is open.
+    pub then_open: bool,
 }
 
 /// The folders live sessions work in; None when the session host can't be asked.
@@ -677,7 +682,39 @@ impl Shell {
             )
         });
         let days = (rule == Rule::Inactive).then(|| {
-            // Clearing always archives: the folder goes, the task and its branch stay.
+            let then = rules.inactive_then;
+            let trigger = div()
+                .id("storage-then")
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py(px(2.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .cursor_pointer()
+                .child(format!("Then: {}", then.label()))
+                .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
+            let mut menu = DropdownMenu::new("storage-then-menu", self.storage.then_open)
+                .side(Side::Bottom)
+                .width(px(160.0))
+                .trigger(probed("storage-then", trigger))
+                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                    this.storage.then_open = *open;
+                    cx.notify();
+                }));
+            for option in InactiveThen::ALL {
+                menu = menu.item(MenuItem::new(option.label()).checked(then == option).on_select(cx.listener(move |this, _, _, cx| {
+                    this.storage.then_open = false;
+                    this.change_rules(cx, |rules| rules.inactive_then = option);
+                })));
+            }
+            let what = match then {
+                InactiveThen::Archive => "The folder goes; the task and its branch stay.",
+                InactiveThen::List => "Listed under its matches; cleanup leaves it until you press Clear.",
+            };
             div().flex().flex_wrap().items_center().gap_1().children(DAYS.iter().map(|days| {
                 let days = *days;
                 let picked = rules.inactive_days == days;
@@ -696,13 +733,8 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| this.change_rules(cx, |rules| rules.inactive_days = days))),
                 )
             }))
-            .child(
-                div()
-                    .pl_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Then: Archive. The folder goes; the task and its branch stay."),
-            )
+            .child(div().pl_2().child(menu))
+            .child(div().pl_2().text_xs().text_color(theme.muted_foreground).child(what))
         });
         div()
             .flex()
