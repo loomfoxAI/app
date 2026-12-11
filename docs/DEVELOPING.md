@@ -112,10 +112,32 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `approval`, `note`) to `foxes/{id}/browser.jsonl`, and `steps(company, fox, task)` reads them.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
+    A company or globe skill named in the fox's `fox.toml` `skills_off = [...]` is left out; the
+    fox's own skill of that name never is.
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
     shadow each other.
 
   Both list files only. Reading them is the agent's job.
+- `skill_library` is a company's skill library, for Companies › Skills:
+  - `library(company, globe, home)`: every company and globe skill (the company's wins a name),
+    with its description and version (`version:` in `SKILL.md`'s front matter, at the top or
+    under `metadata:`), and its `Source`. **skills.sh**: the entry links into the skills.sh
+    library (`~/.agents/skills/{name}`) and `~/.agents/.skill-lock.json` names it (`skills::LockEntry`
+    now also reads `sourceType`, `sourceUrl`, `skillPath`, `commit` and `installedAt`).
+    **Git**: the skill's folder is the top of a git checkout (shown as GitHub for github.com).
+    **Local**: anything else.
+  - `check(skill)`: skills.sh clones the repository's tip (shallow, no checkout, hooks off) and
+    compares the skill's folder there with the installed files by git blob id; git fetches
+    `origin` and counts the commits the branch is behind. Either reports the new `version:` when
+    it has one. Local has nothing to check. `update` runs `npx skills add {source} --skill {name}`
+    again, or fast-forwards the checkout.
+  - `find(home, query, path)` runs `npx skills find` and parses its lines (`owner/repo@skill N
+    installs`). `add_found` installs one skill with the skills CLI and links it into the company,
+    `add_git` clones a URL into `skills/{name}` (it must have `SKILL.md` at its top), and
+    `add_folder` copies a folder.
+  - `give(company, fox, name, on)` edits `skills_off`; `remove(company, name)` removes the
+    company's skill (a link, or the company's own folder) and forgets it in every `skills_off`.
+  - `files(skill)` lists a skill's files (hidden ones and `.git` skipped, at most 500).
 - `globe_new::create(root, &NewGlobe)` makes `globes/{slug}/` for a new globe: `globe.toml`
   (`name`, `account`, `[avatar] hue`) and `companies/`. `slug(name, taken)` lowercases the name,
   turns anything else into `-`, and adds `-2`, `-3` when taken. What goes inside is `Contents`:
@@ -426,6 +448,18 @@ Integration tests run `/bin/sh` and check:
   real company folder tree; folders open and close on click, and clicking a file opens it in a
   tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
   are placeholders.
+- **Skills** (Companies sidebar, `pages/skills_library.rs`): a table of the company's and the
+  globe's skills (Loomfox's own are left out, with a note): Skill and description, Source with
+  its key or folder, Version (else the commit, else when it was last edited) and any update,
+  Used by (the bots that get it from that level) and Level. Search matches the name and
+  description; chips filter by source (All, skills.sh, GitHub, Local) and level. **Check for
+  updates** checks every skills.sh and git skill at once; a banner then says which have updates
+  with an **Update** button for all of them. A row opens the skill's page: its files, the
+  chosen file (`SKILL.md` first, front matter apart, Preview or Source), Source (from, key,
+  version and commit, installed, folder and what it links to, update state), a switch per
+  bot (off writes `skills_off`; a bot with its own copy can't be switched), and Remove,
+  Open folder and Update. **Add skill** opens a dialog: search skills.sh, a git URL, or a
+  folder; the bots that get it (unticked ones get it in `skills_off`); and where it is saved.
 
 ## Globes
 
@@ -752,7 +786,11 @@ The screenshot run also understands these variables:
   project's page). `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
-  page from the template.
+  page from the template. `skills:check` runs Check for updates, `skill:<name>` opens a skill's
+  page, and `skill-add:<query>` opens Add skill searching skills.sh for the query (`skill-add`
+  without one). The skills.sh search runs `npx` from the login shell's PATH, so point `SHELL` at
+  a stub that runs its command with a PATH holding a stub `npx`, and `LOOMFOX_SKILLS_HOME` at a
+  scratch home with a made-up `.agents/skills` and `.skill-lock.json`.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
@@ -915,6 +953,13 @@ address and title).
   - Spend per project comes from each usage line's `project`; lines written before lines named
     their project count toward the company only. A task's spend in the tasks table is over every
     month, as on its page.
+  - Skills: Review changes and See the diff are not built (an update shows only the new version
+    or the commits behind). skills.sh results show the name, repository and installs; `npx
+    skills find` gives no description or version. Used by doesn't say how often a bot used a
+    skill: nothing records skill use. Check for updates runs when you click it, not on a
+    schedule. A git skill nested inside a bigger checkout counts as Local, and a skill copied
+    from a folder doesn't remember where it came from. Open folder was not run in the screenshot
+    build.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their

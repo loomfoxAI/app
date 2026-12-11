@@ -241,6 +241,8 @@ pub(in crate::shell) enum Page {
     Workflow,
     Spend,
     Skills,
+    /// A skill's page, by name.
+    Skill(String),
     Connectors,
     /// What the company would sell on Loomfox Market.
     Storefront,
@@ -496,7 +498,8 @@ impl Shell {
             Page::Workflows => self.workflows_page(company, theme, cx),
             Page::Workflow => self.workflow_page(company, theme, window, cx),
             Page::Spend => self.spend_page(company, theme, cx),
-            Page::Skills => self.skills_page(company, theme),
+            Page::Skills => self.skills_page(company, theme, cx),
+            Page::Skill(name) => self.skill_page(company, name, theme, cx),
             Page::Connectors => self.company_connectors_page(company, theme, cx),
             Page::Storefront => self.storefront_page(company, theme, cx),
             Page::Task => self.task_page(company, theme, window, cx),
@@ -519,6 +522,8 @@ impl Shell {
             .child(self.new_worktree_dialog(theme, cx))
             .child(self.new_channel_dialog(theme, cx))
             .child(self.new_project_dialog(theme, cx))
+            .child(self.skill_add_dialog(theme, cx))
+            .child(self.skill_remove_dialog(theme, cx))
             .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
             .into_any_element()
     }
@@ -546,6 +551,7 @@ impl Shell {
             let selected = page == target
                 || (target == Page::Inbox && matches!(page, Page::Approval(_)))
                 || (target == Page::Workers && matches!(page, Page::Worker(_)))
+                || (target == Page::Skills && matches!(page, Page::Skill(_)))
                 || (target == Page::Workflows && page == Page::Workflow);
             probed(
                 format!("co-nav-{id}"),

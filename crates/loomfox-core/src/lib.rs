@@ -48,6 +48,7 @@ pub mod project;
 mod resolve;
 pub mod session_skills;
 pub mod setup;
+pub mod skill_library;
 pub mod skills;
 pub mod task;
 pub mod task_state;

@@ -163,6 +163,8 @@ pub struct Shell {
     new_fox: NewFoxForm,
     profile: molecules::portraits::ProfileForm,
     skills_sheet: organisms::skills_sheet::SkillsSheet,
+    /// Companies › Skills.
+    skl: pages::skills_library::SkillsUi,
     updates: organisms::update_card::UpdateState,
     tasks: organisms::tasks::TaskUi,
     projects: organisms::projects::ProjectsUi,
@@ -325,6 +327,7 @@ impl Shell {
             updates: organisms::update_card::UpdateState::new(),
             profile: molecules::portraits::ProfileForm::new(cx),
             skills_sheet: organisms::skills_sheet::SkillsSheet::new(cx),
+            skl: pages::skills_library::SkillsUi::new(cx),
             tasks: organisms::tasks::TaskUi::new(cx),
             projects: organisms::projects::ProjectsUi::new(cx),
             workers: organisms::workers::WorkersUi::default(),
@@ -445,6 +448,9 @@ impl Shell {
         // The Library list narrows as its search is typed in.
         let filter = cx.subscribe(&shell.skills_sheet.filter, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(filter);
+        // So does Companies › Skills' table.
+        let skills_search = cx.subscribe(&shell.skl.search, |_, _, _: &InputEvent, cx| cx.notify());
+        shell._subscriptions.push(skills_search);
         // The setup flow's worker preview follows the name and role as they are typed.
         for input in [shell.new_fox.name.clone(), shell.new_fox.role.clone()] {
             let typed = cx.subscribe(&input, |this, _, _: &InputEvent, cx| {
@@ -1313,6 +1319,21 @@ impl Shell {
                     if let Some(tint) = std::env::var("LOOMFOX_SCREENSHOT_TINT").ok().and_then(|t| t.parse().ok()) {
                         self.hire.onboard.tint = tint;
                     }
+                }
+            },
+            // `skills:check` runs Check for updates; `skill:<name>` opens a skill's page;
+            // `skill-add` opens Add skill, `skill-add:<query>` searching skills.sh for the query.
+            "skills" if arg == "check" => {
+                self.go(Page::Skills, cx);
+                self.check_skill_updates(cx);
+            },
+            "skill" => self.open_skill(arg.to_string(), cx),
+            "skill-add" => {
+                self.go(Page::Skills, cx);
+                self.open_add_skill(window, cx);
+                if let Some(form) = self.skl.add.as_ref().filter(|_| !arg.is_empty()) {
+                    form.query.clone().update(cx, |input, cx| input.set_text(arg.to_string(), window, cx));
+                    self.search_skills(cx);
                 }
             },
             "project" => {
