@@ -821,6 +821,10 @@ pub enum ChannelCommand {
         /// The post this answers (its id).
         #[arg(long)]
         thread: Option<String>,
+        /// Ask the user a question: an answer they can pick with one click (repeat for each,
+        /// at most 4). The post then calls them, whether or not it @-mentions them.
+        #[arg(long = "choice", value_name = "ANSWER")]
+        choices: Vec<String>,
     },
 }
 

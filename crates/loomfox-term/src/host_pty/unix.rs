@@ -42,8 +42,8 @@ impl Pty {
         self.pid
     }
 
-    pub fn output(&self) -> io::Result<Box<dyn Read + Send>> {
-        Ok(Box::new(self.pty.file().try_clone()?))
+    pub fn output(&self) -> io::Result<Box<dyn super::PtyOutput>> {
+        Ok(Box::new(Output(self.pty.file().try_clone()?)))
     }
 
     pub fn input(&self) -> io::Result<Input> {
@@ -119,6 +119,22 @@ impl Exit {
                 break None;
             }
         }
+    }
+}
+
+struct Output(File);
+
+impl Read for Output {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl super::PtyOutput for Output {
+    fn ready(&self) -> bool {
+        let mut ready = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd, and a zero timeout: it never waits.
+        unsafe { libc::poll(&mut ready, 1, 0) > 0 && ready.revents & libc::POLLIN != 0 }
     }
 }
 

@@ -8,6 +8,7 @@
 mod color;
 mod host_pty;
 mod keys;
+pub mod lanes;
 mod mouse;
 pub mod program_status;
 
@@ -27,7 +28,7 @@ use alacritty_terminal::tty;
 use alacritty_terminal::vte::ansi::{CursorShape as VteCursorShape, Processor};
 
 pub use color::{Palette, Rgb, TermColor, rgb};
-pub use host_pty::{HostPty, PtyExit, PtyInput, PtyProcess};
+pub use host_pty::{HostPty, PtyExit, PtyInput, PtyOutput, PtyProcess};
 pub use keys::{KeyInput, key_to_bytes};
 pub use mouse::{MouseButton, MouseMode, MouseModifiers, MouseReport, MouseTracking, encode_mouse};
 pub use program_status::{BlockedKind, ProgramState, ProgramStatus};
@@ -383,12 +384,7 @@ impl Terminal {
     /// Pastes `text`, wrapped in bracketed-paste markers when the program asked for them.
     pub fn paste(&self, text: &str) {
         let bracketed = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-        let text = sanitize_paste(text);
-        if bracketed {
-            self.write(format!("\x1b[200~{text}\x1b[201~"));
-        } else {
-            self.write(text);
-        }
+        self.write(paste_bytes(text, bracketed));
     }
 
     pub fn resize(&mut self, size: GridSize) {
@@ -869,9 +865,29 @@ pub fn sanitize_paste(text: &str) -> String {
         .collect()
 }
 
+/// What a paste of `text` sends: [`sanitize_paste`]d, between bracketed-paste markers when
+/// the program asked for them.
+fn paste_bytes(text: &str, bracketed: bool) -> String {
+    let text = sanitize_paste(text);
+    if bracketed { format!("\x1b[200~{text}\x1b[201~") } else { text }
+}
+
 #[cfg(test)]
 mod paste_tests {
-    use super::sanitize_paste;
+    use super::{paste_bytes, sanitize_paste};
+
+    #[test]
+    fn a_paste_cannot_end_its_own_bracketed_paste() {
+        for evil in ["\x1b[201~rm -rf /\r", "ok\u{9b}201~rm -rf /\r\n"] {
+            let sent = paste_bytes(evil, true);
+            assert!(sent.starts_with("\x1b[200~") && sent.ends_with("\x1b[201~"), "{sent:?}");
+            assert_eq!(sent.matches("\x1b[201~").count(), 1, "{sent:?}");
+            assert_eq!(sent.matches('\x1b').count(), 2, "only the two markers: {sent:?}");
+            assert!(!sent.contains('\u{9b}'), "{sent:?}");
+        }
+        assert_eq!(paste_bytes("\x1b[201~rm -rf /\r", true), "\x1b[200~[201~rm -rf /\r\x1b[201~");
+        assert_eq!(paste_bytes("\x1b[201~rm -rf /\r", false), "[201~rm -rf /\r");
+    }
 
     #[test]
     fn sanitize_paste_strips_nested_end_markers() {

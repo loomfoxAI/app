@@ -3,6 +3,12 @@
 //! (`finance/pricing.toml`) and where it runs (`finance/subscription/plan.toml`). Tokens are on
 //! Spend. Add MCP server opens the custom server form and the built-in list
 //! ([`Shell::connector_parts`]).
+//!
+//! The files are read off the UI thread ([`Shell::load_connectors`]) when the page opens and on
+//! every refresh while it is shown (which also follows each change made here); the page draws
+//! what was read last.
+
+use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
 use loomfox_core::finance::{self, RunsOn};
@@ -126,7 +132,60 @@ fn tile(name: &str, mono: &SharedString, theme: &Theme) -> Div {
         .when(name.is_empty(), |this| this.text_color(theme.muted_foreground))
 }
 
+/// What the page shows of one company, read off the UI thread.
+pub(in crate::shell) struct ConnectorsData {
+    pub company: PathBuf,
+    /// The company's own connectors.
+    pub own: Vec<Connector>,
+    /// Its globe's, less the ones the company has of its own.
+    pub globe: Vec<Connector>,
+    /// The globe's connectors switched on for this company, by id.
+    pub shared: Vec<String>,
+    pub pricing: finance::Pricing,
+    pub hosting: finance::Hosting,
+}
+
+impl ConnectorsData {
+    fn read(company: PathBuf) -> Self {
+        let own = worker::connectors(&company);
+        let globe = worker::globe_of(&company)
+            .map(|globe| worker::globe_connectors(&globe))
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|c| !own.iter().any(|o| o.id == c.id))
+            .collect();
+        ConnectorsData {
+            shared: worker::shared_on(&company),
+            pricing: finance::pricing(&company),
+            hosting: finance::hosting(&company),
+            own,
+            globe,
+            company,
+        }
+    }
+}
+
 impl Shell {
+    /// Reads the current company's connectors, pricing and plan files off the UI thread; kept
+    /// only if that company is still the one shown.
+    pub(in crate::shell) fn load_connectors(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current_company().map(|company| company.path.clone()) else { return };
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { ConnectorsData::read(path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let data = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.current_company().is_some_and(|company| company.path == path) {
+                    this.co.connectors = Some(data);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(in crate::shell) fn company_connectors_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let header = div()
@@ -152,20 +211,27 @@ impl Shell {
             self.connector_parts(theme, cx).map(|parts| {
                 card("Add MCP server", Some("A name, and a command to run or an https:// URL. Then give it to bots in their settings.".into()), None, theme)
                     .child(parts.custom)
-                    // From the list: the known connectors, under a rule instead of a caption.
-                    .child(div().pt_1().flex().flex_col().border_t_1().border_color(theme.border).children(parts.listed))
+                    // The catalog's servers, under the custom one.
+                    .child(div().mt_2().pt_2().border_t_1().border_color(theme.border).flex().flex_col().children(parts.listed))
             })
         } else {
             None
         };
 
-        let top = self.connectors_card(company, &mono, theme, cx);
-        let bottom = div()
-            .flex()
-            .items_start()
-            .gap_4()
-            .child(self.pricing_card(company, &mono, theme, cx).flex_1().min_w_0())
-            .child(hosting_card(company, &mono, theme).w(px(380.0)).flex_none());
+        let data = self.co.connectors.as_ref().filter(|data| data.company == company.path);
+        let (top, bottom) = match data {
+            Some(data) => (
+                self.connectors_card(company, data, &mono, theme, cx).into_any_element(),
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_4()
+                    .child(self.pricing_card(&data.pricing, &mono, theme, cx).flex_1().min_w_0())
+                    .child(hosting_card(&data.hosting, &mono, theme).w(px(380.0)).flex_none())
+                    .into_any_element(),
+            ),
+            None => (quiet("Loading…", theme), div().into_any_element()),
+        };
 
         page_scroll(
             "connectors-scroll",
@@ -185,15 +251,8 @@ impl Shell {
 
     /// The company's own connectors, then its globe's: who has each, and for the globe's a switch
     /// for this company. Whether a server is signed in isn't something Loomfox can tell.
-    fn connectors_card(&self, company: &CompanyView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let own = worker::connectors(&company.path);
-        let globe: Vec<Connector> = worker::globe_of(&company.path)
-            .map(|globe| worker::globe_connectors(&globe))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|c| !own.iter().any(|o| o.id == c.id))
-            .collect();
-        let shared = worker::shared_on(&company.path);
+    fn connectors_card(&self, company: &CompanyView, data: &ConnectorsData, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (own, globe, shared) = (&data.own, &data.globe, &data.shared);
         let users = |id: &str| -> Vec<String> {
             company.profiles.iter().filter(|p| p.connectors.iter().any(|c| c == id)).map(|p| p.name.clone()).collect()
         };
@@ -270,9 +329,8 @@ impl Shell {
     }
 
     /// What buyers would pay: the two token prices (editable here) and the one-time packages.
-    fn pricing_card(&self, company: &CompanyView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let pricing = finance::pricing(&company.path);
-        let editing = self.ws.pricing_for.as_ref() == Some(&company.path);
+    fn pricing_card(&self, pricing: &finance::Pricing, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let editing = self.current_company().is_some_and(|company| self.ws.pricing_for.as_ref() == Some(&company.path));
         let control = probed(
             "pricing-edit",
             Button::new("pricing-edit", if editing { "Save" } else { "Edit" })
@@ -359,8 +417,7 @@ impl Shell {
 }
 
 /// Where the company runs, from its plan file.
-fn hosting_card(company: &CompanyView, mono: &SharedString, theme: &Theme) -> Div {
-    let hosting = finance::hosting(&company.path);
+fn hosting_card(hosting: &finance::Hosting, mono: &SharedString, theme: &Theme) -> Div {
     let plan = match (hosting.plan.as_str(), hosting.billing.as_str()) {
         ("", _) => "None".to_string(),
         (plan, "") => plan.to_string(),

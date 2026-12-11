@@ -324,16 +324,7 @@ impl Shell {
             .shadow_lg()
             .child(
                 div()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child("Globes on this Mac"),
-            )
-            .child(
-                div()
+                    .pt_1()
                     .flex()
                     .flex_col()
                     .on_children_prepainted(|bounds, _, _| crate::probe::record_all("globe-row-", &bounds))

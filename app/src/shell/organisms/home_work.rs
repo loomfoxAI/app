@@ -215,7 +215,7 @@ pub(in crate::shell) fn task_state(
     match run {
         Some(run) if task.status != TaskStatus::Done => run.state.clone().held_by(&holds),
         _ => {
-            let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0);
+            let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0).max(run.map_or(0, |run| run.last));
             loomfox_core::task_state::for_task(task.status, &[], &holds, updated, 0, now)
         },
     }
@@ -232,6 +232,18 @@ pub(in crate::shell) fn state_of_row(company: &CompanyView, row: &WorktreeRow, n
     let task = row.task.as_ref()?;
     let project = company.projects.get(row.project).map(|project| project.id.as_str()).unwrap_or_default();
     Some(task_state(company, task, row.fox.as_deref(), task_run(company, project, &task.key), now))
+}
+
+/// [`task_state`] for a task listed anywhere (a sub-task, a related task, a channel's card):
+/// its row (project and bot) found from the row it is in, else by its short id.
+pub(in crate::shell) fn row_state(company: &CompanyView, task: &TaskRow, now: u64) -> loomfox_core::task_state::TaskState {
+    company
+        .rows
+        .iter()
+        .find(|row| row.task.as_ref().is_some_and(|other| std::ptr::eq(other, task)))
+        .and_then(|row| state_of_row(company, row, now))
+        .or_else(|| task.id.as_deref().and_then(|id| state_of_id(company, id, now)))
+        .unwrap_or_else(|| task_state(company, task, None, None, now))
 }
 
 /// What an open task waits on, in words, or None when nothing holds it: its session asking
@@ -402,10 +414,10 @@ impl Shell {
             .map(|(ix, (fox, budget, pct))| {
                 let limit = budget.limit as f64 / 100.0;
                 let raise = loomfox_core::usage::suggested_raise(limit);
-                let then = if budget.hard_stop {
-                    format!("{} pauses at 100% until you raise it.", fox.name)
-                } else {
-                    format!("{} keeps working past it; you’ll see the spend.", fox.name)
+                let then = match budget.on_limit {
+                    loomfox_core::usage::OnLimit::Pause => format!("{} pauses at 100% until you raise it.", fox.name),
+                    loomfox_core::usage::OnLimit::Ask => format!("{} waits at 100% and asks you for more.", fox.name),
+                    loomfox_core::usage::OnLimit::KeepGoing => format!("{} keeps working past it; you’ll see the spend.", fox.name),
                 };
                 let id = fox.id.clone();
                 let see = Button::new(("alert-spend", ix), "See spend")
@@ -1106,8 +1118,47 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Recent activity: the latest events, newest first.
+    /// Recent activity: the latest events, newest first, and Full log → to all of them.
     pub(in crate::shell) fn activity_card(&self, company: &CompanyView, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let events: Vec<&Event> = company.home.activity.iter().take(6).collect();
+        let rows = self.activity_rows(company, &events, "home-event", now, theme, cx);
+        let full_log = probed(
+            "home-full-log",
+            div()
+                .id("home-full-log")
+                .text_size(px(12.5))
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|this| this.text_color(theme.foreground))
+                .child("Full log →")
+                .on_click(cx.listener(|this, _, _, cx| this.go(Page::Activity, cx))),
+        );
+        div()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_4()
+                    .py_3()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Recent activity"))
+                    .child(full_log),
+            )
+            .when(rows.is_empty(), |this| {
+                this.child(
+                    div().px_4().py_3().border_t_1().border_color(theme.border).child(quiet("What your team does shows here.", theme)),
+                )
+            })
+            .children(rows)
+            .into_any_element()
+    }
+
+    /// One row per event: when, then who did what to which task.
+    fn activity_rows(&self, company: &CompanyView, events: &[&Event], probe: &str, now: u64, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let you = self.user_label();
         let name_of = |id: &str| {
@@ -1117,17 +1168,14 @@ impl Shell {
                 company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string())
             }
         };
-        let rows: Vec<AnyElement> = company
-            .home
-            .activity
+        events
             .iter()
-            .take(6)
             .enumerate()
             .map(|(ix, event)| {
                 let (head, task, tail) = event_words(event, &name_of);
                 let when = loomfox_core::time::parse_rfc3339(&event.ts).map(|then| loomfox_core::time::age(then, now)).unwrap_or_default();
                 probed_wide(
-                    format!("home-event-{ix}"),
+                    format!("{probe}-{ix}"),
                     div()
                         .flex()
                         .items_center()
@@ -1154,20 +1202,57 @@ impl Shell {
                         ),
                 )
             })
-            .collect();
-        div()
-            .rounded(px(12.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(brand::panel_raised())
-            .child(div().px_4().py_3().font_weight(FontWeight::SEMIBOLD).child("Recent activity"))
-            .when(rows.is_empty(), |this| {
-                this.child(
-                    div().px_4().py_3().border_t_1().border_color(theme.border).child(quiet("What your team does shows here.", theme)),
-                )
-            })
-            .children(rows)
-            .into_any_element()
+            .collect()
+    }
+
+    /// Full log: every event in the company's `activity.jsonl`, newest first, as last read.
+    pub(in crate::shell) fn activity_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let now = loomfox_core::time::now_secs();
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let log = self.co.activity_log.as_ref().filter(|(path, _)| *path == company.path).map(|(_, events)| events);
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Activity"))
+            .child(div().flex_1().min_w_0().truncate().text_xs().font_family(mono).text_color(theme.muted_foreground).child(company.name.clone()));
+        let body = match log {
+            None => div().px_4().py_3().child(quiet("Reading the log…", theme)).into_any_element(),
+            Some(events) if events.is_empty() => div().px_4().py_3().child(quiet("What your team does shows here.", theme)).into_any_element(),
+            Some(events) => {
+                let events: Vec<&Event> = events.iter().collect();
+                div().children(self.activity_rows(company, &events, "activity-event", now, theme, cx)).into_any_element()
+            },
+        };
+        crate::shell::templates::companies::page_scroll(
+            "activity-scroll",
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(header)
+                .child(div().rounded(px(12.0)).border_1().border_color(theme.border).bg(brand::panel_raised()).overflow_hidden().child(body)),
+        )
+    }
+
+    /// Reads the current company's whole activity log off the UI thread; kept only if that
+    /// company is still the one shown.
+    pub(in crate::shell) fn load_activity_log(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current_company().map(|company| company.path.clone()) else { return };
+        let read = cx.background_spawn({
+            let path = path.clone();
+            async move { loomfox_core::activity::recent(&path, usize::MAX) }
+        });
+        cx.spawn(async move |this, cx| {
+            let events = read.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.current_company().is_some_and(|company| company.path == path) {
+                    this.co.activity_log = Some((path, events));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 }
 

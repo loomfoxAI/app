@@ -12,6 +12,7 @@ use loomfox_core::task_state::{self, TaskState};
 
 use crate::data::CompanyView;
 use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::molecules::task_state::state_badge;
 use crate::shell::organisms::home_work::{Flow, state_of_row};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::task_page::TaskTab;
@@ -470,20 +471,12 @@ impl Shell {
             let mut group = "";
             for (ix, row) in rows.iter().enumerate() {
                 let label = group_label(row);
+                // Kinds are grouped; a line between groups, not a caption over each.
                 if label != group {
+                    if !group.is_empty() {
+                        list.push(div().mx_3().my_1().h(px(1.0)).bg(theme.border).into_any_element());
+                    }
                     group = label;
-                    // Each kind's group heading, in sentence case like the board's.
-                    list.push(
-                        div()
-                            .px_3()
-                            .pt_3()
-                            .pb_1()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.muted_foreground)
-                            .child(label)
-                            .into_any_element(),
-                    );
                 }
                 list.push(self.find_result_row(company, ix, row, ix == highlight, &text, theme, cx));
             }
@@ -599,7 +592,7 @@ impl Shell {
                 let mark = match (&hit.kind, &hit.target, hit.status) {
                     (Kind::Task, Target::Task { project, key }, Some(status)) => {
                         let (_, state) = task_marks(company, project, key, status, hit.fox.is_some());
-                        Some(crate::shell::molecules::task_state::state_badge(&state, format!("co-search-{ix}"), theme, cx))
+                        Some(state_badge(&state, format!("co-search-{ix}"), theme, cx))
                     },
                     (Kind::Bot, Target::Bot(id), _) => bot_state(company, id).map(|state| {
                         let glyph = Glyph::of(&state);
@@ -685,7 +678,7 @@ impl Shell {
                 let state = match (&hit.target, hit.status) {
                     (Target::Task { project, key }, Some(status)) => {
                         let (_, state) = task_marks(company, project, key, status, hit.fox.is_some());
-                        pane = pane.child(div().flex().child(crate::shell::molecules::task_state::state_badge(&state, "co-search-preview", theme, cx)));
+                        pane = pane.child(div().flex().child(state_badge(&state, "co-search-preview", theme, cx)));
                         Some(state)
                     },
                     (Target::Bot(id), _) => bot_state(company, id),

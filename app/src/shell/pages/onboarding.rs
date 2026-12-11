@@ -1747,7 +1747,7 @@ impl Shell {
                             )
                     })),
             )
-            .child(small_label(&label, theme))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(label))
     }
 
     /// Back, then "Skip for now" where a step can wait, then the step's button (⌘↵).

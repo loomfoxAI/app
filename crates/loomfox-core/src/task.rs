@@ -563,7 +563,11 @@ fn company_of(project: &Project) -> Option<PathBuf> {
 fn log(project: &Project, task: &Task, verb: &str) {
     if let Some(company) = company_of(project) {
         let id = task.id.clone().or_else(|| task.n.map(|n| n.to_string()));
-        activity::append(&company, &activity::Event::new(verb).task(id, &task.title).fox(task.fox.as_deref()));
+        activity::append(&company, &activity::Event::new(verb).task(id.clone(), &task.title).fox(task.fox.as_deref()));
+        // Channels that take task updates hear of it starting, going to review and being done.
+        if let Some(folder) = project.path.file_name().and_then(|name| name.to_str()) {
+            crate::channel::task_update(&company, folder, task.id.as_deref(), &task.title, verb);
+        }
     }
 }
 

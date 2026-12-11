@@ -86,7 +86,7 @@ pub const TARGETS: [Target; 6] = [
         "codex",
         "Codex and other agents",
         ".agents/skills",
-        &["codex", "opencode", "amp", "qwen", "goose", "copilot", "crush"],
+        &["codex", "opencode", "amp", "qwen", "goose", "copilot", "crush", "devin"],
         None,
     ),
     target("cursor", "Cursor Agent", ".cursor/skills", &["cursor-agent"], Some(".cursor")),
@@ -503,6 +503,8 @@ mod tests {
         let ids = |targets: Vec<Target>| targets.iter().map(|target| target.id).collect::<Vec<_>>();
         assert_eq!(ids(applicable(home, |_| false)), ["claude"]);
         assert_eq!(ids(applicable(home, |agent| agent == "goose")), ["codex"]);
+        // Devin CLI reads .agents/skills too.
+        assert_eq!(ids(applicable(home, |agent| agent == "devin")), ["codex"]);
         // Cursor's folder only once Cursor has a config folder of its own.
         let both = |agent: &str| agent == "claude" || agent == "cursor-agent";
         assert_eq!(ids(applicable(home, both)), ["claude"]);

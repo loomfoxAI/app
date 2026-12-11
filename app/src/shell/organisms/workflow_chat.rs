@@ -29,6 +29,8 @@ pub(in crate::shell) struct DirectUi {
     pub draft: Option<Workflow>,
     /// The steps the last reply changed.
     pub changed: Vec<usize>,
+    /// The last reply changed the budget per run.
+    pub budget_changed: bool,
     /// "Reed is drafting…" while a reply is on its way.
     pub busy: Option<String>,
     /// Why the last reply couldn't be read; Try again asks again.
@@ -82,6 +84,7 @@ impl DirectUi {
             turns: Vec::new(),
             draft: None,
             changed: Vec::new(),
+            budget_changed: false,
             busy: None,
             error: None,
             run: 0,
@@ -129,6 +132,7 @@ impl Shell {
             self.direct.busy = None;
             self.direct.error = None;
             self.direct.changed.clear();
+            self.direct.budget_changed = false;
             self.direct.created = None;
             self.direct.dry = false;
         }
@@ -156,6 +160,8 @@ impl Shell {
         };
         self.direct.input.text.update(cx, |input, cx| input.set_placeholder(hint, cx));
         self.direct.side = None;
+        self.ch.notice = None;
+        self.load_skills();
         self.go(crate::shell::templates::companies::Page::Direct(fox), cx);
     }
 
@@ -174,6 +180,12 @@ impl Shell {
     pub(in crate::shell) fn direct_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.direct.input.text.read(cx).text().to_string();
         if text.trim().is_empty() {
+            return;
+        }
+        // `/name …` runs a skill of yours in your notes, as from a channel; it never reaches the bot.
+        self.ch.notice = None;
+        let input = self.direct.input.text.clone();
+        if self.send_slash_from(&text, input, cx) {
             return;
         }
         if self.direct_say(text, window, cx) {
@@ -255,6 +267,7 @@ impl Shell {
                             && before.as_ref() != Some(after)
                         {
                             this.direct.changed = workflow_chat::changed_steps(before.as_ref(), after);
+                            this.direct.budget_changed = before.as_ref().map(|before| before.budget_per_run) != Some(after.budget_per_run);
                             this.direct.dry = false;
                         }
                     },
@@ -366,11 +379,12 @@ impl Shell {
     pub(in crate::shell) fn dm_state(&self) -> String {
         let dm = &self.direct;
         format!(
-            "{}|turns:{}|draft:{}|changed:{}|busy:{}|err:{}|created:{}|side:{}",
+            "{}|turns:{}|draft:{}|changed:{}{}|busy:{}|err:{}|created:{}|side:{}",
             dm.fox,
             dm.turns.len(),
             dm.draft.as_ref().map(|draft| draft.steps.len().to_string()).unwrap_or_else(|| "none".into()),
             dm.changed.iter().map(usize::to_string).collect::<Vec<_>>().join("+"),
+            if dm.budget_changed { "+budget" } else { "" },
             dm.busy.is_some(),
             dm.error.is_some(),
             match &dm.created {
@@ -474,8 +488,13 @@ impl Shell {
                             .on_click(cx.listener(|this, _, window, cx| this.direct_ask(window, cx))),
                     )),
             )),
+            // Why a `/name` wasn't run (beside a channel, its page shows this).
+            _ if !narrow => self.ch.notice.clone().map(|notice| probed("dm-notice", div().text_sm().text_color(brand::fox_orange()).child(notice))),
             _ => None,
         };
+        let typed = dm.input.text.read(cx).text().to_string();
+        let company = self.current_company();
+        let skills = company.and_then(|company| self.skills_picker(company, &dm.input.text, &typed, if narrow { "dm-side" } else { "dm" }, theme, cx));
         let send = cx.entity().downgrade();
         let actions = PromptActions {
             attach: None,
@@ -507,6 +526,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(status)
+                    .children(skills)
                     // No "who answers" chip: the conversation is already with the lead.
                     .child(prompt_input("dm", &dm.input, None, dm.busy.is_some(), actions, theme, cx)),
             )
@@ -519,14 +539,14 @@ impl Shell {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let dm = &self.direct;
         let note = match &dm.draft {
-            Some(draft) if !draft.id.is_empty() => "workflow draft · saved · updates as you talk; save again to keep them",
-            _ => "workflow draft · updates as you talk · not saved yet",
+            Some(draft) if !draft.id.is_empty() => "Saved. It updates as you talk; save again to keep the changes.",
+            _ => "Not saved yet. It updates as you talk.",
         };
         let head = div()
             .flex()
             .flex_col()
             .gap_0p5()
-            .child(probed("dm-draft-note", div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(note.to_uppercase())));
+            .child(probed("dm-draft-note", div().text_xs().text_color(theme.muted_foreground).child(note)));
         let Some(draft) = &dm.draft else {
             return panel(theme)
                 .w_full()
@@ -550,7 +570,6 @@ impl Shell {
             )
         };
         let when = boxed()
-            .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("WHEN"))
             .child(div().flex_1().min_w_0().text_sm().child(draft.when.label()))
             .child(probed(
                 "dm-when-change",
@@ -677,11 +696,11 @@ impl Shell {
         );
         let budget = (draft.budget_per_run > 0.0).then(|| {
             boxed()
-                .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("BUDGET"))
                 .child(div().flex_1().min_w_0().text_sm().child(format!(
                     "{} a run · pauses and asks you if it goes over",
                     crate::shell::templates::companies::dollars(draft.budget_per_run)
                 )))
+                .when(dm.budget_changed, |this| this.child(changed_pill("dm-budget-changed".into())))
         });
         let created = dm.created.clone().map(|created| match created {
             Ok(id) => probed(
@@ -789,6 +808,7 @@ impl Shell {
             Ok(draft) => {
                 self.direct.draft = Some(draft);
                 self.direct.changed.clear();
+                self.direct.budget_changed = false;
                 self.direct.dry = false;
                 self.direct.editing = None;
                 self.direct.step_error = None;
