@@ -23,7 +23,7 @@ use crate::shell::Shell;
 use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::organisms::worker_settings::pill_chip;
-use crate::shell::pages::onboarding::probed;
+use crate::shell::pages::onboarding::{chalk_button, probed};
 use crate::shell::templates::companies::{
     Page, WorkerState, dollars, error_line, manager_name, mark_label, month_name, page_scroll, quiet,
     run_need_actions, worker_state,
@@ -810,6 +810,7 @@ impl Shell {
         let sep = || div().text_color(theme.muted_foreground).child("·");
         let message_id = fox.id.clone();
         let assign_id = fox.id.clone();
+        let pending = fox.pending;
         div()
             .flex()
             .items_center()
@@ -856,9 +857,18 @@ impl Shell {
             ))
             .child(probed(
                 "worker-assign",
-                Button::new("worker-assign", "Assign task").size(ButtonSize::Sm).disabled(fox.pending).on_click(cx.listener(
-                    move |this, _, window, cx| this.new_task_for(Some(assign_id.clone()), window, cx),
-                )),
+                // The board's primary white pill, as Home's Send, at the Message button's height.
+                chalk_button(
+                    "worker-assign",
+                    "Assign task",
+                    cx.listener(move |this, _, window, cx| {
+                        if !pending {
+                            this.new_task_for(Some(assign_id.clone()), window, cx);
+                        }
+                    }),
+                )
+                .h(px(28.0))
+                .when(pending, |this| this.opacity(0.5).cursor_default()),
             ))
             .into_any_element()
     }
