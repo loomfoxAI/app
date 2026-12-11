@@ -1077,8 +1077,13 @@ address and title).
     schedule. A git skill nested inside a bigger checkout counts as Local, and a skill copied
     from a folder doesn't remember where it came from. Open folder was not run in the screenshot
     build.
-  - Needs you shows one Answer per question: an agent's question records only its text, not its
-    choices, so there are no per-choice buttons.
+  - Needs you shows one Answer per question, except on a project's page: there a question on a
+    task shows its quick replies, a button per choice its agent offered, and Reply…, which opens
+    a box. Either answer goes into the task's chat (taking a block on you off) and is typed into
+    the session, as the org chart's Answer does (`Shell::answer_session`). The choices are read
+    back from the question's text, `Question? (A / B)` as the hook writes it
+    (`task_page::quick_replies`); a question cut short or asking more (`+N more`) gets only
+    Reply….
   - A project's bots are the bots with an unfinished task or a run there; there is no project
     membership list, so a bot with nothing open on the project isn't listed. The Bots tab's
     Agent column shows a bot's agent only when its profile names one. "+ Add" on Bots on

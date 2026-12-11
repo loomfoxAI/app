@@ -2596,6 +2596,42 @@ fn may_do(rules: &loomfox_core::browser::Browser, host: &str) -> Vec<(&'static s
         .collect()
 }
 
+/// A question's quick replies: the question without them, and the options its agent offered.
+/// Only a question that ends in its whole option list, "Which one? (A / B)", has them; one cut
+/// short or asking more ("+1 more") doesn't.
+pub(in crate::shell) fn quick_replies(question: &str) -> Option<(&str, Vec<&str>)> {
+    let question = question.trim();
+    let body = question.strip_suffix(')')?;
+    let open = body.rfind(" (")?;
+    let options: Vec<&str> = body[open + 2..].split(" / ").map(str::trim).collect();
+    (options.len() >= 2 && options.iter().all(|option| !option.is_empty() && !option.contains('('))).then(|| (&question[..open], options))
+}
+
+impl Shell {
+    /// Answers the waiting session `file` from outside its task page: the answer goes into its
+    /// task's chat (taking a block on you off), then is typed into the session, as the task
+    /// page's reply does. Says what happened.
+    pub(in crate::shell) fn answer_session(&mut self, file: &std::path::Path, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Write your answer first.".into());
+        }
+        let company = self.current_company().ok_or("No company is open.")?;
+        let run = company.home.runs.iter().find(|run| run.file == file).cloned().ok_or("That session isn't waiting any more.")?;
+        let (Some(key), Some(project)) = (&run.task_key, company.projects.iter().find(|project| project.id == run.project)) else {
+            return Err("This session has no task to keep the answer in.".into());
+        };
+        let project = loomfox_core::Project::open(project.path.clone());
+        let foxes: Vec<String> = company.profiles.iter().map(|fox| fox.id.clone()).collect();
+        let task = task::get(&project, &foxes, key)?;
+        task::post(&project, &task, GOD, text)?;
+        if task.blocked.as_ref().is_some_and(|blocked| matches!(blocked.by.as_str(), "you" | GOD)) {
+            task::set_blocked(&project, &task, None)?;
+        }
+        Ok(deliver_answer(&run, text))
+    }
+}
+
 /// Types `text` into the session that asked, as the answer, through the session host. Says
 /// what happened.
 pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -> String {
@@ -2632,6 +2668,20 @@ pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_whole_option_list_gives_quick_replies() {
+        assert_eq!(quick_replies("Fixed amounts only, or a custom amount too? (Fixed only / Allow custom)"), Some((
+            "Fixed amounts only, or a custom amount too?",
+            vec!["Fixed only", "Allow custom"]
+        )));
+        assert_eq!(quick_replies("Which database? (Postgres / SQLite / Both) "), Some(("Which database?", vec!["Postgres", "SQLite", "Both"])));
+        assert_eq!(quick_replies("Which database? (Postgres / SQLite) +1 more"), None, "it asks more than these");
+        assert_eq!(quick_replies("Which database? (Postgres / SQL…"), None, "cut short");
+        assert_eq!(quick_replies("Ship it (the build passed)?"), None);
+        assert_eq!(quick_replies("Ship it? (yes)"), None, "one option is no choice");
+        assert_eq!(quick_replies("A question for you"), None);
+    }
 
     #[test]
     fn browser_tab_says_when_the_worker_waits_on_you() {

@@ -345,6 +345,10 @@ pub(in crate::shell) struct CompaniesUi {
     pub spend_saved: Option<String>,
     /// Connectors & finance's files, as last read.
     pub connectors: Option<crate::shell::pages::connectors::ConnectorsData>,
+    /// Reply… on the Project page's Needs you: the waiting session's file and the answer.
+    pub project_answer: Option<(PathBuf, Entity<TextInput>)>,
+    /// What happened to the last answer sent from the Project page.
+    pub project_notice: Option<String>,
 }
 
 /// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
