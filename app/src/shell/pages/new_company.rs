@@ -1,7 +1,8 @@
-//! New company: a full page in four short steps (name, what you're building, first team, bring
-//! in your work) with a live preview of the company on the right that follows what is typed,
-//! the part that just changed outlined. Nothing is made until the last button; × and Esc leave
-//! with nothing made, and Back keeps what was typed.
+//! New company: a full page in five short steps (name, what you're building, first team, bring
+//! in your work, then a review of it all with Edit back to each step) with a live preview of the
+//! company on the right that follows what is typed, the part that just changed outlined. Nothing
+//! is made until Create on the review; × and Esc leave with nothing made, and Back keeps what was
+//! typed.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -20,9 +21,11 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::popover::Side;
 
-const STEPS: [&str; 4] = ["Name", "What you’re building", "First team", "Connect"];
+const STEPS: [&str; 5] = ["Name", "What you’re building", "First team", "Connect", "Review"];
 const PREVIEW_W: f32 = 520.0;
+/// The CEO's name and sample portrait until you pick others on First team.
 const CEO_NAME: &str = "Reed";
+const CEO_PORTRAIT: usize = 0;
 const STARTERS: [&str; 5] =
     ["Ship a new app", "Grow a newsletter", "Run support for a product", "Research a market", "Maintain an open-source repo"];
 /// Connectors shown as rows before More.
@@ -79,6 +82,9 @@ pub(in crate::shell) struct NewCo {
     /// The channel was typed in, so it no longer follows the goal.
     pub channel_typed: bool,
     pub team: TeamChoice,
+    /// The CEO's name and sample portrait (an index into the samples).
+    pub ceo: Entity<TextInput>,
+    pub portrait: usize,
     pub agent: String,
     pub agent_open: bool,
     pub budget: Entity<TextInput>,
@@ -106,8 +112,9 @@ impl Shell {
         let goal = input("One sentence about what you’re working on", cx);
         let channel = input("channel-name", cx);
         let budget = cx.new(|cx| TextInput::new(cx).placeholder("No limit").default_value("100"));
+        let ceo = cx.new(|cx| TextInput::new(cx).placeholder("CEO name").default_value(CEO_NAME));
         let mut subscriptions = Vec::new();
-        for (field, spot) in [(&name, Spot::Name), (&goal, Spot::Goal), (&channel, Spot::Channel), (&budget, Spot::Team)] {
+        for (field, spot) in [(&name, Spot::Name), (&goal, Spot::Goal), (&channel, Spot::Channel), (&budget, Spot::Team), (&ceo, Spot::Team)] {
             subscriptions.push(cx.subscribe_in(field, window, move |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Submit(_) => this.new_company_continue(window, cx),
                 InputEvent::Change(_) => this.new_company_typed(spot, cx),
@@ -126,6 +133,8 @@ impl Shell {
             channel,
             channel_typed: false,
             team: TeamChoice::Ceo,
+            ceo,
+            portrait: CEO_PORTRAIT,
             agent,
             agent_open: false,
             budget,
@@ -224,6 +233,18 @@ impl Shell {
             cx.notify();
             return;
         }
+        let ceo_error = self
+            .new_co
+            .as_ref()
+            .filter(|new| step == 2 && new.team == TeamChoice::Ceo)
+            .and_then(|new| loomfox_core::fox::validate_display_name(&new.ceo.read(cx).text(), &[]).err());
+        if let Some(error) = ceo_error {
+            if let Some(new) = self.new_co.as_mut() {
+                new.error = Some(if error == "Enter a name." { "Give your CEO a name.".into() } else { error });
+            }
+            cx.notify();
+            return;
+        }
         if step + 1 >= STEPS.len() {
             self.new_company_create(window, cx);
             return;
@@ -252,7 +273,7 @@ impl Shell {
             },
             3 => {
                 new.work_skipped = true;
-                self.new_company_create(window, cx);
+                self.new_company_step(4, window, cx);
             },
             _ => {},
         }
@@ -287,9 +308,9 @@ impl Shell {
         };
         let team = match new.team {
             TeamChoice::Ceo => Team::Ceo {
-                name: CEO_NAME.into(),
+                name: new.ceo.read(cx).text().trim().to_string(),
                 agent: new.agent.clone(),
-                portrait: loomfox_core::fox::Portrait::from_bytes(crate::shell::molecules::portraits::SAMPLES[0].to_vec()).ok(),
+                portrait: loomfox_core::fox::Portrait::from_bytes(crate::shell::molecules::portraits::SAMPLES[new.portrait].to_vec()).ok(),
             },
             TeamChoice::Pick => Team::Pick,
             TeamChoice::JustMe => Team::JustMe,
@@ -474,19 +495,28 @@ impl Shell {
     pub(in crate::shell) fn new_company_page(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(new) = self.new_co.as_ref() else { return div().into_any_element() };
         let step = new.step;
-        let (title, line) = match step {
-            0 => ("Name your company", "A company is a team of bots with its own goals, channels and budget."),
-            1 => ("What are you building?", "One sentence is enough. Bots see this as the reason they’re here."),
-            2 => ("Who should work on it?", "Start with a CEO who builds the team with you, or set it up yourself."),
-            _ => ("Bring in your work", "Pick the code and tools this company can use. Everything here is optional."),
+        let name = new.name.read(cx).text().trim().to_string();
+        let ceo = new.ceo.read(cx).text().trim().to_string();
+        let (title, line): (String, String) = match step {
+            0 => ("Name your company".into(), "A company is a team of bots with its own goals, channels and budget.".into()),
+            1 => ("What are you building?".into(), "One sentence is enough. Bots see this as the reason they’re here.".into()),
+            2 => ("Who should work on it?".into(), "Start with a CEO who builds the team with you, or set it up yourself.".into()),
+            3 => ("Bring in your work".into(), "Pick the code and tools this company can use. Everything here is optional.".into()),
+            _ => (
+                format!("{} is ready.", if name.is_empty() { "Your company" } else { name.as_str() }),
+                match new.team {
+                    TeamChoice::Ceo => format!("After you create it, {ceo} drafts the first tasks and the people you need. Nothing runs until you approve."),
+                    _ => "Check it over. Nothing is made until you create it.".into(),
+                },
+            ),
         };
         let body = match step {
             0 => self.new_company_name_step(new, theme, cx),
             1 => self.new_company_goal_step(new, theme, cx),
             2 => self.new_company_team_step(new, theme, window, cx),
-            _ => self.new_company_work_step(new, theme, cx),
+            3 => self.new_company_work_step(new, theme, cx),
+            _ => self.new_company_review_step(new, theme, cx),
         };
-        let name = new.name.read(cx).text().trim().to_string();
         let primary = if step + 1 == STEPS.len() {
             format!("Create {}", if name.is_empty() { "company".into() } else { name })
         } else {
@@ -767,14 +797,8 @@ impl Shell {
                 Some("This becomes the company’s first goal and its first channel. Your CEO plans from it."),
                 theme,
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("OR PICK ONE"))
-                    .child(div().flex().flex_wrap().gap_2().children(starters)),
-            )
+            // Starters: a goal to pick instead of typing one.
+            .child(div().flex().flex_wrap().gap_2().children(starters))
             .child(field(
                 "First channel",
                 div()
@@ -791,7 +815,7 @@ impl Shell {
     }
 
     fn new_company_team_step(&self, new: &NewCo, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let option = |choice: TeamChoice, ix: usize, title: &'static str, line: &'static str, extra: Option<AnyElement>| {
+        let option = |choice: TeamChoice, ix: usize, title: &'static str, line: String, extra: Option<AnyElement>| {
             let on = new.team == choice;
             probed(
                 format!("nc-team-{ix}"),
@@ -884,28 +908,56 @@ impl Shell {
                 cx.notify();
             })));
         }
+        let ceo_name = new.ceo.read(cx).text().trim().to_string();
+        let ceo_shown = if ceo_name.is_empty() { "Your CEO".to_string() } else { ceo_name.clone() };
+        // The sample portraits, as a bot's settings show them: the picked one ringed.
+        let portraits = (0..crate::shell::molecules::portraits::SAMPLES.len()).map(|ix| {
+            let on = new.portrait == ix;
+            probed(
+                format!("nc-portrait-{ix}"),
+                div()
+                    .id(("nc-portrait", ix))
+                    .flex_none()
+                    .size(px(28.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .border_2()
+                    .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                    .child(img(crate::shell::molecules::portraits::sample_image(ix)).size_full().rounded_full())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(new) = this.new_co.as_mut() {
+                            new.portrait = ix;
+                            new.team = TeamChoice::Ceo;
+                            new.spot = Spot::Team;
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
         let ceo = div()
             .mt_2()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .text_sm()
-                    .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(24.0)).rounded(px(6.0)))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(CEO_NAME))
+                    .child(img(crate::shell::molecules::portraits::sample_image(new.portrait)).size(px(40.0)).rounded(px(8.0)))
+                    .child(probed("nc-ceo-name", div().w(px(180.0)).child(new.ceo.clone())))
                     .child(div().text_color(theme.muted_foreground).child("CEO · plans and hands out work"))
                     .child(div().flex_1())
                     .child(menu),
             )
+            .child(div().flex().flex_wrap().gap(px(6.0)).children(portraits))
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{CEO_NAME} suggests the rest from your goal. You approve each hire.")),
+                    .child(format!("{ceo_shown} suggests the rest from your goal. You approve each hire.")),
             )
             .into_any_element();
         div()
@@ -916,11 +968,11 @@ impl Shell {
                 TeamChoice::Ceo,
                 0,
                 "Hire a CEO to start",
-                "Recommended. Reed reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve.",
+                format!("Recommended. {ceo_shown} reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve."),
                 Some(ceo),
             ))
-            .child(option(TeamChoice::Pick, 1, "Pick bots myself", "Opens Hire a bot, with your goal filled in.", None))
-            .child(option(TeamChoice::JustMe, 2, "Just me for now", "An empty company. Hire anyone later from the org chart.", None))
+            .child(option(TeamChoice::Pick, 1, "Pick bots myself", "Opens Hire a bot, with your goal filled in.".into(), None))
+            .child(option(TeamChoice::JustMe, 2, "Just me for now", "An empty company. Hire anyone later from the org chart.".into(), None))
             .child(
                 div()
                     .mt_1()
@@ -1102,6 +1154,98 @@ impl Shell {
             .into_any_element()
     }
 
+    /// Step 5: what will be made, a row each with Edit back to its step; Create is the footer's.
+    fn new_company_review_step(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let none = || "None".to_string();
+        let mut name = new.name.read(cx).text().trim().to_string();
+        if let Some(from) = new.copy_from.as_ref().and_then(|path| self.companies.iter().find(|company| company.path == *path)) {
+            name.push_str(&format!(" · settings copied from {}", from.name));
+        }
+        let goal = new.goal.read(cx).text().trim().to_string();
+        let (goal, channel) = if new.goal_skipped || goal.is_empty() {
+            ("Skipped".to_string(), none())
+        } else {
+            (goal, format!("#{}", company_new::clean_channel(&new.channel.read(cx).text())))
+        };
+        let ceo = new.ceo.read(cx).text().trim().to_string();
+        let team = match new.team {
+            TeamChoice::Ceo => match self.new_company_budget(cx).ok().flatten() {
+                Some(usd) => format!("CEO {ceo}, ${} a month", usd.round() as i64),
+                None => format!("CEO {ceo}, no monthly limit"),
+            },
+            TeamChoice::Pick => "You pick bots after creating".to_string(),
+            TeamChoice::JustMe => "Just you for now".to_string(),
+        };
+        let (projects, connectors) = if new.work_skipped {
+            (none(), none())
+        } else {
+            let projects: Vec<String> = self
+                .companies
+                .iter()
+                .flat_map(|company| company.projects.iter())
+                .filter(|project| new.projects.contains(&project.path))
+                .map(|project| project.name.clone())
+                .chain(new.folders.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().to_string())))
+                .chain(new.clone.as_ref().map(|url| url.read(cx).text().trim().to_string()).filter(|url| !url.is_empty()))
+                .collect();
+            let connectors: Vec<String> =
+                loomfox_core::worker::catalog().iter().filter(|entry| new.connectors.contains(&entry.id)).map(|entry| entry.name.clone()).collect();
+            (
+                if projects.is_empty() { none() } else { projects.join(", ") },
+                if connectors.is_empty() { none() } else { connectors.join(", ") },
+            )
+        };
+        let rows = [("Name", name, 0), ("Goal", goal, 1), ("Channel", channel, 1), ("Team", team, 2), ("Projects", projects, 3), ("Connectors", connectors, 3)];
+        let rows = rows.into_iter().enumerate().map(|(ix, (label, value, step))| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .px_4()
+                .py(px(11.0))
+                .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
+                .child(div().w(px(96.0)).flex_none().text_xs().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().truncate().child(value))
+                .child(probed(
+                    format!("nc-edit-{ix}"),
+                    div()
+                        .id(("nc-edit", ix))
+                        .text_sm()
+                        .text_color(brand::fox_orange())
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(brand::apricot()))
+                        .child("Edit")
+                        .on_click(cx.listener(move |this, _, window, cx| this.new_company_step(step, window, cx))),
+                ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .when(new.team == TeamChoice::Ceo, |this| {
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(14.0))
+                        .child(img(crate::shell::molecules::portraits::sample_image(new.portrait)).size(px(56.0)).rounded(px(8.0)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().font_family(crate::tokens::fonts::headline()).text_size(px(22.0)).text_color(brand::cream()).child(ceo.clone()))
+                                .child(div().text_sm().text_color(theme.muted_foreground).child(format!("CEO · runs on {}", self.agent_label(&new.agent)))),
+                        ),
+                )
+            })
+            .child(probed(
+                "nc-review",
+                div().w_full().max_w(px(620.0)).flex().flex_col().rounded(px(10.0)).border_1().border_color(theme.border).bg(theme.card).children(rows),
+            ))
+            .into_any_element()
+    }
+
     /// The company as it will look: a mini rail, sidebar and Home, the part just changed outlined.
     fn new_company_preview(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let name = new.name.read(cx).text().trim().to_string();
@@ -1109,6 +1253,8 @@ impl Shell {
         let goal = if new.goal_skipped { String::new() } else { new.goal.read(cx).text().trim().to_string() };
         let channel = if new.goal_skipped { String::new() } else { company_new::clean_channel(&new.channel.read(cx).text()) };
         let spot = new.spot;
+        let ceo_name = new.ceo.read(cx).text().trim().to_string();
+        let ceo_name = if ceo_name.is_empty() { "Your CEO".to_string() } else { ceo_name };
         let outline = |this: Div, at: Spot| {
             if spot == at {
                 this.border_1().border_dashed().border_color(brand::fox_orange()).rounded(px(6.0))
@@ -1146,8 +1292,8 @@ impl Shell {
                 .px_2()
                 .py_1()
                 .text_size(px(12.5))
-                .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(16.0)).rounded(px(4.0)))
-                .child(CEO_NAME)
+                .child(img(crate::shell::molecules::portraits::sample_image(new.portrait)).size(px(16.0)).rounded(px(4.0)))
+                .child(ceo_name.clone())
                 .child(div().flex_1())
                 .child(div().text_size(px(11.0)).text_color(theme.muted_foreground).child("CEO")),
             TeamChoice::Pick => item("You pick the team".into(), theme.muted_foreground),
@@ -1212,7 +1358,7 @@ impl Shell {
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(theme.border)
-                .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(20.0)).rounded(px(5.0)))
+                .child(img(crate::shell::molecules::portraits::sample_image(new.portrait)).size(px(20.0)).rounded(px(5.0)))
                 .child(
                     div()
                         .flex_1()
@@ -1221,7 +1367,7 @@ impl Shell {
                         .line_height(px(17.0))
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "{CEO_NAME} will draft the first tasks for “{goal}”{}.",
+                            "{ceo_name} will draft the first tasks for “{goal}”{}.",
                             if channel.is_empty() { String::new() } else { format!(" and post them in #{channel}") }
                         )),
                 ),
@@ -1275,13 +1421,6 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_family(self.mono.clone())
-                    .text_color(theme.muted_foreground)
-                    .child("PREVIEW · updates as you type"),
-            )
             .child(
                 div()
                     .flex_1()

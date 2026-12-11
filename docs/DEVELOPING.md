@@ -204,7 +204,10 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   button: Stop while its agent works, Check in once it went quiet, else the first of its
   buttons. `for_task` also turns a task in progress with no session and no change for two hours
   (`QUIET_TASK_AFTER`) into No update. The app draws every state with
-  `molecules/task_state.rs` (`state_badge`, `state_line`, `action_label`).
+  `molecules/task_state.rs` (`state_badge`, `state_line`, `action_label`); in Companies mode a
+  task's state comes from `home_work::task_state` (its live session's, else its status's and
+  dates'), so Home, the task page (header, status picker, sub-tasks, Related), the project
+  page, a bot's Tasks tab, channels and ⌘K search all show the same badge.
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
@@ -373,8 +376,8 @@ Integration tests run `/bin/sh` and check:
   its visible projects) match by name at once; an empty query lists them. Filters: All, Tasks,
   Bots, Messages, Files, Pages, with counts (Tab / ⇧Tab cycle them). Rows are grouped, the
   query is marked in orange. States follow the Task states design, as on every other screen: a
-  task shows its row badge (todo, in progress, needs you, interrupted, failed, in review, done,
-  in the task page's pill), a bot its session's shape and word. The selected row's preview on
+  task shows its state badge (as on Home and the task page), a bot its session's shape and
+  word. The selected row's preview on
   the right has the badge, then the line under it (the state's shape and `TaskState::face`
   words in its colour, "Interrupted 5m ago"), its details and Open task / Open bot / Open channel, Reply (the task's reply box,
   the channel, or a bot's conversation as Message) and Open in Code (a task's folder, or a
@@ -518,8 +521,8 @@ bots, memories and sign-ins. The window shows one globe at a time.
 - **Switching** (a switcher row, View › Globes, ⌥⌘1–9) saves the globe, loads its companies,
   selects the first and opens its Home page. Sessions of the other globe keep running; their tabs
   are kept by folder and come back when you switch back.
-- **The switcher** is the GOD's light at the top of the rail. It opens "Globes on this Mac": one
-  row per globe with its light, name, "N companies · M bots" (or "Empty"), its shortcut and a
+- **The switcher** is the GOD's light at the top of the rail. It opens a menu of the globes on this
+  Mac (no caption over them): one row per globe with its light, name, "N companies · M bots" (or "Empty"), its shortcut and a
   check on the active one; then New globe… (⌥⌘N), Manage globes… (Settings › Globes), Show
   globes in Finder, and the globes folder.
   File has New Globe… and Show Globes in Finder too.
@@ -856,8 +859,9 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
   `skills`, `connectors`, `spend`, `storefront`, `discovery`, `task:<id>`, or `project:<n>` (the
   nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
-  `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>` or `new-channel` (Home
-  with the New channel dialog open). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's
+  `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>`, `new-channel` (Home
+  with the New channel dialog open) or `new-company[:<name>]` (New company, the name typed in;
+  its steps' names are `nc-…`, Create is `nc-next` on the Review step). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's
   or your notes' box first, so `@` or `/` opens its picker. `skills:check` opens Skills and runs
   Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill
   (`skill-add:<query>` searches skills.sh for the query). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
@@ -1034,7 +1038,8 @@ address and title).
     month, as on its page.
   - Spend (board 40) shows one month from `usage::month_report`: a month picker (the months with
     a usage file), Export CSV (asks where, then writes `month_csv`), Budgets (the company budget
-    dialog), Home's pause banners, the tiles, the daily chart with the even-pace line (the
+    dialog), Home's pause banners (Keep paused hides a bot's banner across restarts by writing
+    `kept_paused = true` to its `fox.toml`; Raise and resume and Resume remove it), the tiles, the daily chart with the even-pace line (the
     company budget, else the bots' budgets added up, over the month's days), a row per bot with
     its budget bar, runs and state (a removed bot's spend keeps a row, marked removed), and By
     project, By model and Most expensive runs. A past
@@ -1051,7 +1056,10 @@ address and title).
     earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
     (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
     the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
-    until you save it. The run panel shows the latest run only.
+    until you save it. The run panel shows the latest run only. Stop on a working step stops
+    the run (`workflow_run::stop`: stopped at that step, an approval it waited on declined) and
+    ends that step's live session through the session host (`summon::stop`); only a working
+    step has Stop, so a run waiting on you is stopped by declining its approval.
   - Channels: Files opens the channel's folder (or its project's) rather than a list of files
     posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
     posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
@@ -1097,8 +1105,8 @@ address and title).
     you, and Recent activity's Full log link (there is no full log page). A hire waiting for
     you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
     design shows one Review button.
-  - Only Home's rows use the shared task-state badge so far; the task page, the bot page and
-    Code's activity list still draw their own status pills.
+  - Code's activity list still draws its own status pills; Companies mode uses the shared
+    task-state badge everywhere.
   - Screenshot runs have no session host, so they never show Interrupted or After restart, and
     Monitoring needs a transcript with a background job.
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
@@ -1110,7 +1118,8 @@ address and title).
     `done` events; the share approved first time isn't recorded.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
-    runs. A workflow's step strip isn't shown.
+    runs. A workflow's step strip isn't shown. Clicking a run opens its task's page, or its
+    project's page for a session on no task (rows are `worker-run-row-N`).
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
     the tool and task lines to a file you pick.
@@ -1245,7 +1254,9 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   how many sub-tasks are done, with Stop. The Waiting on you banner says what the bot needs:
   the task's blocked reason when it is blocked on you, else the session's last detail. The
   Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
-  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about),
+  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about;
+  Approver and Limit come from the bot's `[approvals] ask_before` and `[budget] per_task_usd`
+  and are left out when it has none; Limit is shown, not enforced),
   Plan (the description's `- [ ]` / `- [x]` checklist, `task::checklist`), Files (what its
   branch changed) and Tasks (parent, sub-tasks, what it waits for, what it blocks).
 - **Task Browser tab.** Shows the assigned bot's Browser tab (the same native page, over the

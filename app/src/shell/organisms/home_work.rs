@@ -125,11 +125,7 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
                 return None;
             }
             let project = company.projects.get(row.project).map(|project| project.id.as_str()).unwrap_or_default();
-            let run = company
-                .home
-                .runs
-                .iter()
-                .find(|run| run.project == project && run.task_key.as_deref() == Some(task.key.as_str()));
+            let run = task_run(company, project, task);
             let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0).max(run.map_or(0, |run| run.last));
             let flow = match (task.status, held(company, task, run, now)) {
                 (TaskStatus::Done | TaskStatus::Discarded, _) => Flow::Done,
@@ -139,16 +135,46 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
                 (TaskStatus::Todo, None) if row.fox.is_none() => Flow::Backlog,
                 (TaskStatus::Todo, None) => Flow::Todo,
             };
-            let state = match run {
-                Some(run) if task.status != TaskStatus::Done => run.state.clone(),
-                _ => loomfox_core::task_state::for_task(task.status, &[], updated, 0, now),
-            };
+            let state = state_with(task, run, now);
             Some(HomeTask { row, task, flow, run, updated, state })
         })
         .collect();
     let quiet = |item: &HomeTask| matches!(item.state, loomfox_core::task_state::TaskState::Unverified { .. });
     out.sort_by_key(|item| (item.flow, !quiet(item), std::cmp::Reverse(item.updated)));
     out
+}
+
+/// The live session on `task` (in project `project`, by id), if it has one.
+pub(in crate::shell) fn task_run<'a>(company: &'a CompanyView, project: &str, task: &TaskRow) -> Option<&'a RunView> {
+    company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(task.key.as_str()))
+}
+
+/// Where `task` stands, the one answer every Companies screen shows in its badge: its live
+/// session's state (unless the task is done), else what its status and dates say ("No update"
+/// once an open task has gone quiet).
+fn state_with(task: &TaskRow, run: Option<&RunView>, now: u64) -> loomfox_core::task_state::TaskState {
+    let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0).max(run.map_or(0, |run| run.last));
+    match run {
+        Some(run) if task.status != TaskStatus::Done => run.state.clone(),
+        _ => loomfox_core::task_state::for_task(task.status, &[], updated, 0, now),
+    }
+}
+
+/// [`state_with`] for a task of project `project` (by id).
+pub(in crate::shell) fn task_state(company: &CompanyView, project: &str, task: &TaskRow, now: u64) -> loomfox_core::task_state::TaskState {
+    state_with(task, task_run(company, project, task), now)
+}
+
+/// [`task_state`] for one of `company`'s task rows, its project found from the row it is in.
+pub(in crate::shell) fn row_state(company: &CompanyView, task: &TaskRow, now: u64) -> loomfox_core::task_state::TaskState {
+    let project = company
+        .rows
+        .iter()
+        .find(|row| row.task.as_ref().is_some_and(|other| std::ptr::eq(other, task)))
+        .and_then(|row| company.projects.get(row.project))
+        .map(|project| project.id.as_str())
+        .unwrap_or_default();
+    task_state(company, project, task, now)
 }
 
 /// What holds an open task up, if anything: its session's badge (needs you, interrupted,

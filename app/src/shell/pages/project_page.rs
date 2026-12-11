@@ -10,6 +10,7 @@ use loomfox_core::fox::GOD;
 use crate::data::{CompanyView, ProjectView};
 use crate::shell::atoms::logos::agent_mark;
 use crate::shell::molecules::foxes::fox_badge;
+use crate::shell::molecules::task_state::state_badge;
 use crate::shell::organisms::home_work::{Flow, HomeTask, home_tasks};
 use crate::shell::pages::onboarding::{chalk_button, probed};
 use crate::shell::pages::settings_page::SettingsSection;
@@ -62,7 +63,8 @@ const RECENT: u64 = 7 * 24 * 60 * 60;
 const ID_W: f32 = 52.0;
 const AGENT_W: f32 = 100.0;
 const RUNTIME_W: f32 = 112.0;
-const STATUS_W: f32 = 92.0;
+/// Wide enough for the longest state badge, "Stopped without reporting".
+const STATUS_W: f32 = 176.0;
 const SPEND_W: f32 = 56.0;
 /// The Bots tab's count columns and its status column.
 const COUNT_W: f32 = 56.0;
@@ -79,19 +81,6 @@ fn flow_color(flow: Flow, theme: &Theme) -> Hsla {
         Flow::Done => theme.foreground,
         other => other.color(),
     }
-}
-
-fn chip(label: impl Into<SharedString>, flow: Flow, theme: &Theme) -> Div {
-    div()
-        .flex_none()
-        .px_2()
-        .py(px(2.0))
-        .rounded_full()
-        .border_1()
-        .border_color(theme.border)
-        .text_xs()
-        .text_color(flow_color(flow, theme))
-        .child(label.into())
 }
 
 fn heading(text: impl Into<SharedString>) -> Div {
@@ -150,7 +139,7 @@ struct TaskLine {
     title: String,
     fox: Option<String>,
     runtime: Option<String>,
-    flow: Flow,
+    state: loomfox_core::task_state::TaskState,
     spend: Option<f64>,
 }
 
@@ -219,7 +208,7 @@ impl Shell {
                 title: item.task.title.clone(),
                 fox: item.row.fox.clone(),
                 runtime: item.task.agent.clone().or_else(|| item.run.map(|run| run.agent.clone())),
-                flow: item.flow,
+                state: item.state.clone(),
                 spend: company.home.spend_by_task.get(&(project.id.clone(), item.task.key.clone())).copied().flatten(),
             })
             .collect();
@@ -443,7 +432,7 @@ impl Shell {
                         .child(div().flex_1().min_w_0().child(line.title))
                         .child(agent.w(px(AGENT_W)).flex_none())
                         .child(runtime.w(px(RUNTIME_W)).flex_none())
-                        .child(div().w(px(STATUS_W)).flex_none().flex().child(chip(line.flow.label(), line.flow, theme)))
+                        .child(div().w(px(STATUS_W)).flex_none().flex().child(state_badge(&line.state, format!("project-task-{ix}"), theme, cx)))
                         .child(
                             div()
                                 .w(px(SPEND_W))

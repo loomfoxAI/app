@@ -188,29 +188,10 @@ fn named_tasks<'a>(company: &'a CompanyView, posts: &[Post]) -> Vec<&'a Worktree
     ids.iter().filter_map(|id| task_row(company, id)).collect()
 }
 
-fn task_color(status: loomfox_core::task::TaskStatus, theme: &Theme) -> gpui::Hsla {
-    use loomfox_core::task::TaskStatus;
-    match status {
-        TaskStatus::Doing => brand::working(),
-        TaskStatus::Review => brand::apricot(),
-        TaskStatus::Done => brand::success(),
-        TaskStatus::Todo | TaskStatus::Discarded => theme.muted_foreground,
-    }
-}
-
-/// A task's status as a small outlined pill in its color.
-fn task_pill(status: loomfox_core::task::TaskStatus, theme: &Theme) -> gpui::Div {
-    let color = task_color(status, theme);
-    div()
-        .flex_none()
-        .px_2()
-        .py_0p5()
-        .rounded_full()
-        .border_1()
-        .border_color(color.opacity(0.5))
-        .text_xs()
-        .text_color(color)
-        .child(status.label())
+/// Where a task stands, as its badge on every Companies screen.
+fn task_badge(company: &CompanyView, task: &crate::data::TaskRow, id: String, theme: &Theme, cx: &App) -> AnyElement {
+    let state = crate::shell::organisms::home_work::row_state(company, task, loomfox_core::time::now_secs());
+    crate::shell::molecules::task_state::state_badge(&state, id, theme, cx)
 }
 
 /// "─── Today ───" between days.
@@ -227,9 +208,9 @@ fn day_divider(day: &str, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A small upper-case heading in the channel's panel.
-fn panel_heading(text: String, theme: &Theme, mono: &SharedString) -> gpui::Div {
-    div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text.to_uppercase())
+/// A group's heading in the channel's panel: a plain small heading, not a caption.
+fn panel_heading(text: String, theme: &Theme) -> gpui::Div {
+    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(text)
 }
 
 /// The `@word` being typed at the end of `text`: its byte offset (at the `@`) and the word.
@@ -1462,7 +1443,7 @@ impl Shell {
                         .hover(|this| this.bg(theme.accent))
                         .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
                         .child(div().flex_1().min_w_0().text_sm().truncate().child(task.title.clone()))
-                        .child(task_pill(task.status, theme))
+                        .child(task_badge(company, task, format!("ch-panel-task-{ix}"), theme, cx))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&id, window, cx))),
                 )
             })
@@ -1477,7 +1458,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(panel_heading(format!("Workflow · {}", flow.name), theme, &mono))
+                    .child(panel_heading(format!("Workflow · {}", flow.name), theme))
                     .children(flow.steps.iter().enumerate().map(|(n, step)| {
                         div()
                             .w_full()
@@ -1514,7 +1495,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_1()
-            .child(panel_heading("Files".into(), theme, &mono))
+            .child(panel_heading("Files".into(), theme))
             .children(project.map(|project| folder_line("ch-files-project", format!("projects/{}/", project.id), project.path.clone(), cx)))
             .child(folder_line("ch-files-channel", format!("channels/{}/", item.name), item.dir.clone(), cx));
         probed(
@@ -1547,7 +1528,7 @@ impl Shell {
                                             .flex()
                                             .items_center()
                                             .justify_between()
-                                            .child(panel_heading("In this channel".into(), theme, &mono))
+                                            .child(panel_heading("In this channel".into(), theme))
                                             .child(probed(
                                                 "ch-panel-close",
                                                 div()
@@ -1575,7 +1556,7 @@ impl Shell {
                                     .flex()
                                     .flex_col()
                                     .gap_2()
-                                    .child(panel_heading(format!("Tasks · {}", task_rows.len()), theme, &mono))
+                                    .child(panel_heading(format!("Tasks · {}", task_rows.len()), theme))
                                     .when(task_rows.is_empty(), |this| {
                                         this.child(div().text_xs().text_color(theme.muted_foreground).child("No task is named here yet."))
                                     })
@@ -2101,7 +2082,7 @@ impl Shell {
                         .child(div().text_sm().truncate().child(task.title.clone()))
                         .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).truncate().child(line.join(" · "))),
                 )
-                .child(task_pill(task.status, theme))
+                .child(task_badge(company, task, format!("ch-task-{key}"), theme, cx))
                 .child(
                     Button::new(SharedString::from(format!("ch-task-open-{key}")), "Open task")
                         .variant(ButtonVariant::Outline)
@@ -2209,9 +2190,6 @@ impl Shell {
             let current = self.ch.pick.min(choices.len().saturating_sub(1));
             let channel_name = self.shown_key().unwrap_or_default();
             let mut rows: Vec<AnyElement> = Vec::new();
-            if choices.iter().any(|pick| matches!(pick, Pick::Bot { .. })) {
-                rows.push(div().px_2().pt_1().pb_0p5().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("BOTS").into_any_element());
-            }
             for (ix, pick) in choices.iter().enumerate() {
                 if !matches!(pick, Pick::Bot { .. }) && ix > 0 && matches!(choices[ix - 1], Pick::Bot { .. }) {
                     rows.push(div().my_1().h(px(1.0)).bg(theme.border).into_any_element());
@@ -2341,7 +2319,6 @@ impl Shell {
                         .bg(brand::panel_raised())
                         .w(px(420.0))
                         .max_w_full()
-                        .child(div().px_2().pt_1().pb_0p5().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("YOUR SKILLS"))
                         .when(rows.is_empty(), |this| {
                             this.child(div().px_2().py_1().text_sm().text_color(theme.muted_foreground).child("No skill by that name"))
                         })

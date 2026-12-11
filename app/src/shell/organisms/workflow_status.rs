@@ -745,6 +745,16 @@ impl Shell {
                 StepState::Failed | StepState::Stopped => theme.destructive,
                 _ => theme.muted_foreground,
             };
+            let stop = (state == StepState::Working).then(|| {
+                let (workflow, run) = (workflow.id.clone(), run.id.clone());
+                probed(
+                    format!("wf-stop-{ix}"),
+                    Button::new(("wf-stop", ix), "Stop")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .on_click(cx.listener(move |this, _, _, cx| this.wf_stop_run(workflow.clone(), run.clone(), cx))),
+                )
+            });
             probed_wide(
                 format!("wf-rstep-{ix}"),
                 div()
@@ -763,7 +773,8 @@ impl Shell {
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(step.title.clone()))
                             .child(div().text_xs().text_color(color).child(meta))
                             .children(ask),
-                    ),
+                    )
+                    .children(stop),
             )
         });
         div().flex().flex_col().children(rows).into_any_element()
@@ -1018,6 +1029,16 @@ impl Shell {
                 StepState::Queued => theme.muted_foreground,
             };
             let on = matches!(state, StepState::Working | StepState::WaitingYou | StepState::Paused);
+            let stop = run.filter(|_| state == StepState::Working).map(|run| {
+                let (workflow, run) = (draft.id.clone(), run.id.clone());
+                probed(
+                    format!("wf-vstop-{ix}"),
+                    Button::new(("wf-vstop", ix), "Stop")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .on_click(cx.listener(move |this, _, _, cx| this.wf_stop_run(workflow.clone(), run.clone(), cx))),
+                )
+            });
             probed_wide(
                 format!("wf-vstep-{ix}"),
                 div()
@@ -1066,7 +1087,8 @@ impl Shell {
                                     .gap_1()
                                     .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(cost))
                                     .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(next)),
-                            ),
+                            )
+                            .children(stop),
                     ),
             )
         });

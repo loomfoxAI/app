@@ -27,6 +27,7 @@
 //! ```toml
 //! status = "pending"          # a hire waiting for your approval: can't take tasks or start
 //! paused_reason = "budget"    # paused at its monthly budget's hard stop
+//! kept_paused = true          # you chose Keep paused on its pause banner (cleared on resume)
 //!
 //! [budget]
 //! monthly_usd = 60            # API-equivalent dollars a month
@@ -434,6 +435,13 @@ pub fn set_paused_reason(company: &Path, id: &str, reason: Option<&str>) -> Resu
     }
 }
 
+/// Sets or clears `kept_paused`: you chose Keep paused on its pause banner. A file without the
+/// key (or from before it) reads as not kept.
+pub fn set_kept_paused(company: &Path, id: &str, kept: bool) -> Result<(), String> {
+    let path = fox_dir(company, id)?.join("fox.toml");
+    if kept { set_top_level_value(&path, "kept_paused", toml::Value::Boolean(true)) } else { remove_top_level(&path, "kept_paused") }
+}
+
 /// Sets `[budget] monthly_usd`.
 pub fn set_monthly_budget(company: &Path, id: &str, usd: f64) -> Result<(), String> {
     if !(usd.is_finite() && usd > 0.0) {
@@ -690,6 +698,25 @@ mod profile_tests {
         assert_eq!(crate::read_toml_str(&piper, "paused_reason").as_deref(), Some("budget"));
         set_paused_reason(&company, "piper", None).unwrap();
         assert_eq!(crate::read_toml_str(&piper, "paused_reason"), None);
+    }
+
+    #[test]
+    fn keep_paused_is_kept_in_the_fox_file_and_missing_reads_as_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("co");
+        std::fs::create_dir_all(company.join("foxes/piper")).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
+        // Written before the key existed.
+        std::fs::write(company.join("foxes/piper/fox.toml"), "name = \"Piper\"\npaused_reason = \"budget\"\n\n[budget]\nmonthly_usd = 60\n").unwrap();
+        let kept = || crate::Company::open(&company).unwrap().foxes().into_iter().find(|fox| fox.id == "piper").unwrap().kept_paused;
+        assert!(!kept());
+        set_kept_paused(&company, "piper", true).unwrap();
+        assert!(kept());
+        let text = std::fs::read_to_string(company.join("foxes/piper/fox.toml")).unwrap();
+        assert!(text.contains("kept_paused = true") && text.contains("monthly_usd = 60"), "{text}");
+        set_kept_paused(&company, "piper", false).unwrap();
+        assert!(!kept());
+        assert!(!std::fs::read_to_string(company.join("foxes/piper/fox.toml")).unwrap().contains("kept_paused"));
     }
 }
 

@@ -277,7 +277,7 @@ impl Shell {
                 };
                 div().h(px(4.0)).w(px(if ix == new.step { 28.0 } else { 12.0 })).rounded_full().bg(color)
             })))
-            .child(mono_label(&format!("Step {} of {} · {}", new.step + 1, STEPS.len(), STEPS[new.step]), &self.mono, theme));
+            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Step {} of {} · {}", new.step + 1, STEPS.len(), STEPS[new.step])));
         let error = new.error.clone().map(|text| div().text_sm().text_color(theme.destructive).child(text));
         let left = div()
             .w(px(LEFT_W))
@@ -609,8 +609,8 @@ impl Shell {
             .bg(brand::panel())
             .border_1()
             .border_color(theme.border)
-            .child(div().flex().flex_col().gap_3().child(mono_label("In your switcher", &self.mono, theme)).child(row))
-            .child(div().flex().flex_col().gap_3().child(mono_label("On disk", &self.mono, theme)).child(tree))
+            .child(div().flex().flex_col().gap_3().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("In your switcher")).child(row))
+            .child(div().flex().flex_col().gap_3().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("On disk")).child(tree))
             .into_any_element()
     }
 }

@@ -152,8 +152,8 @@ impl Shell {
             self.connector_parts(theme, cx).map(|parts| {
                 card("Add MCP server", Some("A name, and a command to run or an https:// URL. Then give it to bots in their settings.".into()), None, theme)
                     .child(parts.custom)
-                    .child(div().pt_1().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("FROM THE LIST"))
-                    .child(div().flex().flex_col().children(parts.listed))
+                    // The catalog's servers, under the custom one.
+                    .child(div().mt_2().pt_2().border_t_1().border_color(theme.border).flex().flex_col().children(parts.listed))
             })
         } else {
             None
