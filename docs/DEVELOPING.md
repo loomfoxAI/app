@@ -158,7 +158,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `{"email", "modes": ["market"], "source": "app-storefront", "website": ""}` to
   `{base}/api/waitlist` (the `loomfoxAI/waitlist` service) with `curl`, the body on its stdin.
   `base_url()` is `LOOMFOX_WAITLIST_URL`, used only when it is `https://` (or `http://` to
-  `localhost`, `127.0.0.1` or `[::1]`); there is no built-in address. The email box takes
+  `localhost`, `127.0.0.1` or `[::1]`; any other address makes Join show an error and save
+  nothing); there is no built-in address. The email box takes
   Return as Join.
 
 ### Session records (loomfox-agents)

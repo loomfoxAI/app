@@ -282,11 +282,20 @@ impl Shell {
             cx.notify();
             return;
         };
-        self.sf.error = None;
-        let Some(base) = waitlist::base_url() else {
-            self.waitlist_joined(globe, false, cx);
-            return;
+        let base = match waitlist::base_url() {
+            Ok(Some(base)) => base,
+            Ok(None) => {
+                self.sf.error = None;
+                self.waitlist_joined(globe, false, cx);
+                return;
+            }
+            Err(error) => {
+                self.sf.error = Some(error);
+                cx.notify();
+                return;
+            }
         };
+        self.sf.error = None;
         self.sf.joining = true;
         cx.notify();
         let task = cx.background_executor().spawn(async move { waitlist::send(&base, &email) });

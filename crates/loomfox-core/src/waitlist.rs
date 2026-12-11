@@ -56,25 +56,35 @@ pub fn remember(globe: &Path, sent: bool) -> Result<Joined, String> {
     Ok(joined)
 }
 
-/// [`URL_VAR`]'s address, if set. Only `https://`, or `http://` to this Mac (for a local
-/// service), so the email never goes out unencrypted.
-pub fn base_url() -> Option<String> {
-    usable(&std::env::var(URL_VAR).ok()?)
+/// [`URL_VAR`]'s address: `Ok(None)` when unset or empty. Only `https://`, or `http://` to
+/// this Mac (for a local service), so the email never goes out unencrypted; any other address
+/// is an error, so a mistyped one isn't taken for "no service".
+pub fn base_url() -> Result<Option<String>, String> {
+    address(std::env::var(URL_VAR).ok().as_deref())
 }
 
-fn usable(url: &str) -> Option<String> {
-    let url = url.trim().trim_end_matches('/');
-    let host = |rest: &str| rest.split(['/', '?', '#']).next().unwrap_or("").rsplit_once('@').map_or(rest, |(_, h)| h).to_string();
+fn address(raw: Option<&str>) -> Result<Option<String>, String> {
+    let url = raw.unwrap_or("").trim().trim_end_matches('/');
+    if url.is_empty() {
+        return Ok(None);
+    }
+    let host = |rest: &str| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        authority.rsplit_once('@').map_or(authority, |(_, host)| host).to_string()
+    };
     let ok = match url.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => !host(rest).is_empty(),
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => {
             let host = host(rest);
-            let name = host.strip_prefix('[').map_or_else(|| host.rsplit_once(':').map_or(host.as_str(), |(h, _)| h), |v6| v6.split(']').next().unwrap_or(""));
+            let name = match host.strip_prefix('[') {
+                Some(v6) => v6.split(']').next().unwrap_or(""),
+                None => host.rsplit_once(':').map_or(host.as_str(), |(name, _)| name),
+            };
             matches!(name, "localhost" | "127.0.0.1" | "::1")
         }
         _ => false,
     };
-    ok.then(|| url.to_string())
+    if ok { Ok(Some(url.to_string())) } else { Err(format!("{URL_VAR} must be an https:// address.")) }
 }
 
 /// The email, trimmed and lowercased, if it looks like one the service takes.
@@ -165,12 +175,16 @@ mod tests {
 
     #[test]
     fn the_address_must_be_https_unless_it_is_this_mac() {
-        assert_eq!(usable(" https://waitlist.example.com/ ").as_deref(), Some("https://waitlist.example.com"));
-        assert_eq!(usable("http://127.0.0.1:8937").as_deref(), Some("http://127.0.0.1:8937"));
-        assert_eq!(usable("http://localhost:8080/").as_deref(), Some("http://localhost:8080"));
-        assert_eq!(usable("http://[::1]:8080").as_deref(), Some("http://[::1]:8080"));
-        for bad in ["", "http://waitlist.example.com", "http://localhost.example.com", "ftp://example.com", "waitlist.example.com", "https://"] {
-            assert_eq!(usable(bad), None, "{bad}");
+        let ok = |raw: &str| address(Some(raw)).unwrap();
+        assert_eq!(address(None), Ok(None));
+        assert_eq!(ok("  "), None);
+        assert_eq!(ok(" https://waitlist.example.com/ ").as_deref(), Some("https://waitlist.example.com"));
+        assert_eq!(ok("http://127.0.0.1:8937").as_deref(), Some("http://127.0.0.1:8937"));
+        assert_eq!(ok("http://localhost:8080/").as_deref(), Some("http://localhost:8080"));
+        assert_eq!(ok("http://localhost/market").as_deref(), Some("http://localhost/market"));
+        assert_eq!(ok("http://[::1]:8080").as_deref(), Some("http://[::1]:8080"));
+        for bad in ["http://waitlist.example.com", "http://localhost.example.com", "http://localhost@evil.example.com", "ftp://example.com", "waitlist.example.com", "https://"] {
+            assert!(address(Some(bad)).is_err(), "{bad}");
         }
     }
 
