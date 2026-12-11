@@ -125,6 +125,31 @@ fn excerpt(text: &str) -> String {
     }
 }
 
+/// Every bot of `company`, in its order: what the Bots filter lists before anything is typed
+/// (Message a bot… opens it so).
+pub fn bots(company: &Company) -> Vec<Hit> {
+    company
+        .foxes()
+        .into_iter()
+        .map(|fox| {
+            let role = fox.role.clone().unwrap_or_default();
+            Hit {
+                kind: Kind::Bot,
+                title: fox.name.clone(),
+                meta: [role].into_iter().filter(|role| !role.is_empty()).collect(),
+                snippet: None,
+                body: String::new(),
+                at: String::new(),
+                status: None,
+                fox: Some(fox.id.clone()),
+                branch: None,
+                target: Target::Bot(fox.id.clone()),
+                rank: 0,
+            }
+        })
+        .collect()
+}
+
 /// Everything in `company` that matches `query`, ignoring case: tasks, then bots, messages and
 /// files; best first in each kind, then newest, at most [`LIMIT`] of each. An empty query finds
 /// nothing.
@@ -293,6 +318,17 @@ mod tests {
         fixture::write(root, &format!("{KS}/foxes/tim/fox.toml"), "name = \"Timo\"\nrole = \"time keeper\"\n");
         let company = Company::open(&root.join(KS)).unwrap();
         (dir, company)
+    }
+
+    #[test]
+    fn bots_lists_every_bot_with_its_role_for_message_a_bot() {
+        let (_dir, company) = company();
+        let hits = bots(&company);
+        assert!(!hits.is_empty() && hits.iter().all(|hit| hit.kind == Kind::Bot));
+        let timo = hits.iter().find(|hit| hit.title == "Timo").expect("Timo is listed");
+        assert_eq!(timo.meta, ["time keeper"]);
+        assert_eq!(timo.target, Target::Bot("tim".into()));
+        assert!(find(&company, "").is_empty(), "find itself still waits for a query");
     }
 
     #[test]

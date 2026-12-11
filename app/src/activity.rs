@@ -355,8 +355,8 @@ impl Notice {
     }
 }
 
-/// Whether `notice` reaches the system's notifications: its setting is on, the worktree isn't
-/// muted, and (with Suppress while focused) it isn't the tab you are looking at.
+/// Whether `notice` reaches the system's notifications: its setting is on, Do Not Disturb is
+/// off, the worktree isn't muted, and (with Suppress while focused) it isn't the tab you are looking at.
 pub fn should_notify(settings: &NotificationSettings, notice: Notice, muted: bool, looked_at: bool) -> bool {
     if notice == Notice::Test {
         return true;
@@ -367,7 +367,7 @@ pub fn should_notify(settings: &NotificationSettings, notice: Notice, muted: boo
         Notice::Bell => settings.terminal_bell,
         Notice::Test => true,
     };
-    settings.enabled && wanted && !muted && !(settings.suppress_focused && looked_at)
+    settings.enabled && !settings.do_not_disturb && wanted && !muted && !(settings.suppress_focused && looked_at)
 }
 
 /// The Dock's count, as Orca's: worktrees with unread activity, when the setting is on.
@@ -594,8 +594,11 @@ mod tests {
         let off = NotificationSettings { enabled: false, ..on.clone() };
         assert!(!should_notify(&off, Notice::NeedsInput, false, false));
         assert!(should_notify(&off, Notice::Test, true, true), "the test always goes");
-        let quiet = NotificationSettings { task_complete: false, ..on };
+        let quiet = NotificationSettings { task_complete: false, ..on.clone() };
         assert!(!should_notify(&quiet, Notice::Complete, false, false) && !should_notify(&quiet, Notice::Failed, false, false));
+        let dnd = NotificationSettings { do_not_disturb: true, ..on };
+        assert!(!should_notify(&dnd, Notice::NeedsInput, false, false), "Do Not Disturb holds everything");
+        assert!(should_notify(&dnd, Notice::Test, false, false), "but the test still goes");
     }
 
     #[test]
