@@ -611,20 +611,11 @@ impl Shell {
                 let key = run.task_key.as_deref()?;
                 company.rows.iter().filter_map(|row| row.task.as_ref()).find(|task| task.key == key).and_then(|task| task.id.clone())
             });
-        let word = {
-            let label = state.label();
-            let mut chars = label.chars();
-            let capital: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-            match on {
-                Some(task) if state == WorkerState::Working => format!("{capital} on {task}"),
-                _ => capital,
-            }
+        let word = match on {
+            Some(task) if state == WorkerState::Working => format!("{} on {task}", state.label()),
+            _ => state.label().to_string(),
         };
-        let glyph = match state {
-            WorkerState::Working => Some(Glyph::Working),
-            WorkerState::NeedsYou => Some(Glyph::NeedsYou),
-            _ => None,
-        };
+        let glyph = state.glyph();
         let agent = if fox.agent.is_empty() { "Default agent".to_string() } else { self.agent_label(&fox.agent) };
         let tools = std::iter::once(agent).chain(connectors.iter().map(|c| c.name.clone())).collect::<Vec<_>>().join(" + ");
         let role = fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "No role".into());
@@ -651,7 +642,7 @@ impl Shell {
                             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
                             .child(probed(
                                 "worker-status",
-                                mark_label(glyph, state.color(theme), &word, format!("profile-{}", fox.id), theme, cx),
+                                mark_label(glyph, state.text_color(theme), &word, format!("profile-{}", fox.id), theme, cx),
                             )),
                     )
                     .child(
@@ -1205,7 +1196,7 @@ impl Shell {
                     .runs
                     .iter()
                     .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
-                let state = crate::shell::organisms::home_work::task_state(company, &project_id, task, now);
+                let state = crate::shell::organisms::home_work::task_state(company, task, row.fox.as_deref(), run, now);
                 let glyph = Glyph::of(&state);
                 // The badge says where it stands; the line under the title only adds its question.
                 let question = match &state {
@@ -1311,18 +1302,7 @@ impl Shell {
                 let live = company.home.runs.iter().find(|live| live.file == session.file);
                 let (glyph, word): (Glyph, String) = match live {
                     Some(live) => (Glyph::of(&live.state), live.state.face(now).label),
-                    None => {
-                        let outcome = session.outcome();
-                        let glyph = match outcome.as_str() {
-                            "completed" => Glyph::Done,
-                            "stopped" => Glyph::Stopped,
-                            "blocked" => Glyph::NeedsYou,
-                            "ended" => Glyph::NoUpdate,
-                            _ => Glyph::Failed,
-                        };
-                        let mut chars = outcome.chars();
-                        (glyph, chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default())
-                    },
+                    None => crate::shell::molecules::task_state::run_outcome(session),
                 };
                 let task = session.task.as_ref().map(|key| {
                     match titles.get(&(session.project.clone(), key.clone())) {
@@ -1362,7 +1342,7 @@ impl Shell {
                             .items_center()
                             .gap_1p5()
                             .text_xs()
-                            .text_color(glyph.color(theme))
+                            .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
                             .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-run-{ix}"), theme, cx))
                             .child(div().truncate().child(word)),
                     )

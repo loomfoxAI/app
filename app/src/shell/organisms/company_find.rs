@@ -8,15 +8,15 @@ use gpui::{
 };
 use loomfox_core::find::{self, Hit, Kind, Target};
 use loomfox_core::task::TaskStatus;
-use loomfox_core::task_state::{self as states, TaskState};
+use loomfox_core::task_state::{self, TaskState};
 
 use crate::data::CompanyView;
 use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::molecules::task_state::state_badge;
-use crate::shell::organisms::home_work::task_state;
+use crate::shell::organisms::home_work::{Flow, state_of_row};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::task_page::TaskTab;
-use crate::shell::templates::companies::{Page, mark_label};
+use crate::shell::templates::companies::Page;
 use crate::shell::{CODE_MODE, COMPANIES_MODE, Shell};
 use crate::tokens::brand;
 use crate::tokens::icons::{SEARCH, icon};
@@ -146,19 +146,17 @@ pub(in crate::shell) fn counts(hits: &[Hit], pages: &[PageHit], query: &str) -> 
     Filter::ALL.iter().map(|&filter| (filter, rows(hits, pages, query, filter).len())).collect()
 }
 
-/// Where a task stands, for its badge and the line under it: its row's state (see
-/// `home_work::task_state`), the same on every screen; its status's when no row has it.
-fn task_marks(company: &CompanyView, project: &str, key: &str, status: TaskStatus) -> TaskState {
+/// A task as its row shows it: where it stands (its live session's state, else its status's
+/// and what holds it up) and its group, the same on every screen.
+fn task_marks(company: &CompanyView, project: &str, key: &str, status: TaskStatus, fox: bool) -> (Flow, TaskState) {
     let now = loomfox_core::time::now_secs();
-    let info = company
+    let row = company
         .rows
         .iter()
         .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == project))
-        .find_map(|row| row.task.as_ref().filter(|task| task.key == key));
-    match info {
-        Some(info) => task_state(company, project, info, now),
-        None => states::derive(status, &[], 0, now),
-    }
+        .find(|row| row.task.as_ref().is_some_and(|task| task.key == key));
+    let state = row.and_then(|row| state_of_row(company, row, now)).unwrap_or_else(|| task_state::derive(status, &[], 0, now));
+    (Flow::of(&state, status, fox, now), state)
 }
 
 /// A bot's live state: a session asking you something first, else one running.
@@ -593,12 +591,12 @@ impl Shell {
                 // A task says its row's badge; a bot, its session's shape and word.
                 let mark = match (&hit.kind, &hit.target, hit.status) {
                     (Kind::Task, Target::Task { project, key }, Some(status)) => {
-                        let state = task_marks(company, project, key, status);
+                        let (_, state) = task_marks(company, project, key, status, hit.fox.is_some());
                         Some(state_badge(&state, format!("co-search-{ix}"), theme, cx))
                     },
                     (Kind::Bot, Target::Bot(id), _) => bot_state(company, id).map(|state| {
                         let glyph = Glyph::of(&state);
-                        mark_label(Some(glyph), glyph.color(theme), glyph.word(), format!("co-search-{ix}"), theme, cx)
+                        crate::shell::molecules::task_state::glyph_badge(glyph, state.badge_word(), format!("co-search-{ix}"), theme, cx)
                     }),
                     _ => None,
                 };
@@ -679,7 +677,7 @@ impl Shell {
                 // The badge, then the line under it: the state's shape and words in its colour.
                 let state = match (&hit.target, hit.status) {
                     (Target::Task { project, key }, Some(status)) => {
-                        let state = task_marks(company, project, key, status);
+                        let (_, state) = task_marks(company, project, key, status, hit.fox.is_some());
                         pane = pane.child(div().flex().child(state_badge(&state, "co-search-preview", theme, cx)));
                         Some(state)
                     },
@@ -688,7 +686,7 @@ impl Shell {
                 };
                 if let Some(state) = state {
                     let glyph = Glyph::of(&state);
-                    let line = mark_label(Some(glyph), glyph.color(theme), &state.face(now).label, "co-search-preview", theme, cx);
+                    let line = crate::shell::molecules::task_state::state_line(&state, None, "co-search-preview", now, theme, cx);
                     pane = pane.child(probed(format!("co-search-preview-state-{}", glyph.name()), line));
                 }
                 if !hit.meta.is_empty() {
@@ -848,6 +846,7 @@ mod tests {
     #[test]
     fn a_task_result_shows_its_row_badge_and_state_as_every_screen_does() {
         use crate::data::{ProjectView, RunView, TaskRow, WorktreeRow};
+        use loomfox_core::task_state::Badge;
         let mut company = CompanyView::default();
         company.projects.push(ProjectView {
             id: "site".into(),
@@ -913,13 +912,49 @@ mod tests {
             session: Default::default(),
             open_jobs: Vec::new(),
         });
-        // Held: the badge says why ("Interrupted", not "in progress").
-        let shown = task_marks(&company, "site", "1", TaskStatus::Doing);
-        assert_eq!((Glyph::of(&shown), shown.name()), (Glyph::Interrupted, "Interrupted"));
-        assert_eq!(shown, state);
-        // In review, with the half circle.
-        let shown = task_marks(&company, "site", "2", TaskStatus::Review);
-        assert_eq!((Glyph::of(&shown), shown.name()), (Glyph::Review, "In review"));
+        // Held: the badge says why ("interrupted", not "in progress"), the line its own words.
+        let (flow, shown) = task_marks(&company, "site", "1", TaskStatus::Doing, true);
+        assert_eq!((flow, flow.label()), (Flow::Held(Badge::Interrupted), "Interrupted"));
+        assert_eq!((Glyph::of(&shown), shown), (Glyph::Interrupted, state));
+        // In review is blue "in review", with the half circle.
+        let (flow, shown) = task_marks(&company, "site", "2", TaskStatus::Review, true);
+        assert_eq!((flow, flow.label(), Glyph::of(&shown)), (Flow::Review, "In review", Glyph::Review));
+        assert_eq!(shown.badge_word(), "In review");
+        let blue: gpui::Hsla = gpui::rgb(0x8AB4FF).into();
+        assert_eq!(flow.color(), blue);
+        // Marked waiting on you: orange Needs you, never "blocked". Waiting on an open task:
+        // grey "Waiting on KTS-9"; once that task is done, nothing holds it.
+        let mut row = |key: &str, id: &str, status, edit: &dyn Fn(&mut TaskRow)| {
+            let mut task = task(key, status);
+            task.id = Some(id.into());
+            edit(&mut task);
+            company.rows.push(WorktreeRow {
+                project: 0,
+                kind: loomfox_core::WorktreeKind::Linked,
+                fox: Some("ren".into()),
+                label: String::new(),
+                path: Default::default(),
+                exists: true,
+                task: Some(task),
+            });
+        };
+        row("3", "KTS-3", TaskStatus::Todo, &|task| {
+            task.blocked = Some(loomfox_core::task::Blocked { by: "you".into(), reason: "the final logo".into() })
+        });
+        row("4", "KTS-4", TaskStatus::Todo, &|task| task.deps = vec!["KTS-9".into()]);
+        row("9", "KTS-9", TaskStatus::Doing, &|_| {});
+        let (flow, shown) = task_marks(&company, "site", "3", TaskStatus::Todo, true);
+        assert_eq!((flow, shown.badge_word()), (Flow::Held(Badge::NeedsYou), "Needs you".to_string()));
+        assert_eq!(shown.face(0).label, "Needs you: the final logo");
+        assert_eq!(Glyph::of(&shown), Glyph::NeedsYou);
+        let (flow, shown) = task_marks(&company, "site", "4", TaskStatus::Todo, true);
+        assert_eq!((flow, shown.badge_word()), (Flow::Waiting, "Waiting on KTS-9".to_string()));
+        assert_eq!((flow.label(), Glyph::of(&shown)), ("Waiting on", Glyph::WaitingOn));
+        if let Some(task) = company.rows.iter_mut().filter_map(|row| row.task.as_mut()).find(|task| task.key == "9") {
+            task.status = TaskStatus::Done;
+        }
+        let (flow, shown) = task_marks(&company, "site", "4", TaskStatus::Todo, true);
+        assert_eq!((flow, shown), (Flow::Todo, TaskState::Queued));
     }
 
     #[test]

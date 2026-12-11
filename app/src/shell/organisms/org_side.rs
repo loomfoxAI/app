@@ -56,23 +56,17 @@ impl Standing {
         Standing::Idle,
     ];
 
+    /// Its word, the task-state token's where it has one ("Needs you", "Paused", "Idle").
     pub(in crate::shell) fn label(self) -> &'static str {
         match self {
-            Standing::Working => "working",
-            Standing::Monitoring => "monitoring",
-            Standing::NeedsYou => "needs you",
-            Standing::Interrupted => "interrupted",
-            Standing::Failed => "failed",
-            Standing::Review => "in review",
-            Standing::NoUpdate => "no update",
-            Standing::Paused => "paused",
-            Standing::OverBudget => "over budget",
-            Standing::Pending => "waiting for approval",
-            Standing::NoManager => "no manager",
-            Standing::Idle => "idle",
+            Standing::OverBudget => "Over budget",
+            Standing::Pending => "Waiting for approval",
+            Standing::NoManager => "No manager",
+            other => other.glyph().map_or("", Glyph::word),
         }
     }
 
+    /// Its shape: the task-state token's; a hire waiting and a broken reporting line have none.
     pub(in crate::shell) fn glyph(self) -> Option<Glyph> {
         Some(match self {
             Standing::Working => Glyph::Working,
@@ -82,13 +76,26 @@ impl Standing {
             Standing::Failed => Glyph::Failed,
             Standing::Review => Glyph::Review,
             Standing::NoUpdate => Glyph::NoUpdate,
-            Standing::Idle => Glyph::Queued,
-            Standing::Paused | Standing::OverBudget | Standing::Pending | Standing::NoManager => return None,
+            Standing::Paused | Standing::OverBudget => Glyph::Paused,
+            Standing::Idle => Glyph::Idle,
+            Standing::Pending | Standing::NoManager => return None,
         })
     }
 
+    /// Its shape's colour; a budget stop is orange (it needs you), a hire waiting apricot.
     pub(in crate::shell) fn color(self, theme: &Theme) -> Hsla {
-        self.glyph().map(|glyph| glyph.color(theme)).unwrap_or_else(brand::apricot)
+        match self {
+            Standing::OverBudget | Standing::NoManager => brand::fox_orange(),
+            other => other.glyph().map(|glyph| glyph.color(theme)).unwrap_or_else(brand::apricot),
+        }
+    }
+
+    /// The colour its words take: muted for the quiet ones, as on a badge.
+    pub(in crate::shell) fn text_color(self, theme: &Theme) -> Hsla {
+        match self.glyph() {
+            Some(glyph) if glyph.quiet() && self != Standing::OverBudget => theme.muted_foreground,
+            _ => self.color(theme),
+        }
     }
 
     fn of_glyph(glyph: Glyph) -> Standing {
@@ -100,7 +107,8 @@ impl Standing {
             Glyph::Failed => Standing::Failed,
             Glyph::Review => Standing::Review,
             Glyph::NoUpdate | Glyph::AfterRestart => Standing::NoUpdate,
-            Glyph::Queued | Glyph::Done => Standing::Idle,
+            Glyph::Paused => Standing::Paused,
+            Glyph::Queued | Glyph::Done | Glyph::WaitingOn | Glyph::Idle => Standing::Idle,
         }
     }
 }
@@ -320,21 +328,12 @@ pub(in crate::shell) fn step_cells(workflow: &Workflow, run: Option<&Run>, compa
                             });
                             match live.map(|live| (Glyph::of(&live.state), live)) {
                                 Some((glyph @ (Glyph::NeedsYou | Glyph::Stopped | Glyph::Failed | Glyph::Interrupted), live)) => {
-                                    let label = Standing::of_glyph(glyph).label();
-                                    let mut label = label.to_string();
-                                    if let Some(first) = label.get_mut(..1) {
-                                        first.make_ascii_uppercase();
-                                    }
-                                    (glyph, format!("{label} {}", loomfox_core::time::ago(state_since(&live.state).unwrap_or(live.last), now)))
+                                    (glyph, format!("{} {}", glyph.word(), loomfox_core::time::ago(state_since(&live.state).unwrap_or(live.last), now)))
                                 },
                                 _ => (Glyph::Working, since.map(|since| format!("Working · {}", duration(now.saturating_sub(since)))).unwrap_or_else(|| "Working".into())),
                             }
                         },
-                        Status::WaitingYou => (Glyph::NeedsYou, "Waiting for you".into()),
-                        Status::Paused => (Glyph::Stopped, "Paused".into()),
-                        Status::Failed => (Glyph::Failed, "Failed".into()),
-                        Status::Stopped => (Glyph::Stopped, "Stopped".into()),
-                        Status::Done => (Glyph::Done, "Done".into()),
+                        status => (Glyph::of_run(status), Glyph::of_run(status).word().into()),
                     },
                     None if ix < run.step => (Glyph::Done, "Done".into()),
                     None if matches!(run.status, Status::Running | Status::WaitingYou | Status::Paused) => (Glyph::Queued, "Queued".into()),
@@ -363,11 +362,11 @@ impl Shell {
         let counts = standing_counts(company);
         let chips = counts.into_iter().map(|(kind, n)| {
             let mark = match kind.glyph() {
-                Some(glyph) => glyph_mark(glyph, 13.0, format!("org-strip-{}", kind.label()), theme, cx),
+                Some(glyph) => glyph_mark(glyph, 13.0, format!("org-strip-{}", kind.label().to_lowercase()), theme, cx),
                 None => div().flex_none().size(px(8.0)).rounded_full().bg(kind.color(theme)).into_any_element(),
             };
             probed(
-                format!("org-strip-{}", kind.label().replace(' ', "-")),
+                format!("org-strip-{}", kind.label().to_lowercase().replace(' ', "-")),
                 div()
                     .flex()
                     .flex_none()
@@ -381,7 +380,8 @@ impl Shell {
                     .bg(node_bg())
                     .text_size(px(12.5))
                     .child(mark)
-                    .child(div().text_color(kind.color(theme)).child(format!("{n} {}", kind.label()))),
+                    // A count runs on as a line: "2 working", "1 needs you".
+                    .child(div().text_color(kind.text_color(theme)).child(format!("{n} {}", kind.label().to_lowercase()))),
             )
         });
         crate::shell::templates::companies::probed_wide(
@@ -446,7 +446,10 @@ impl Shell {
                                     .items_center()
                                     .gap_2()
                                     .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(fox.name.clone()))
-                                    .child(div().flex_none().text_xs().text_color(standing.color(theme)).child(standing.label())),
+                                    .child(match standing.glyph() {
+                                        Some(glyph) => crate::shell::molecules::task_state::glyph_badge(glyph, standing.label(), format!("org-panel-{}", fox.id), theme, cx),
+                                        None => div().flex_none().text_xs().text_color(standing.color(theme)).child(standing.label()).into_any_element(),
+                                    }),
                             )
                             .child(div().text_sm().text_color(theme.muted_foreground).child(who))
                             .children(agent.map(|agent| {
@@ -747,16 +750,11 @@ impl Shell {
         let now = loomfox_core::time::now_secs();
         let cells = step_cells(workflow, run.map(|(_, run)| run), company, now);
         let (status, color) = match run.map(|(_, run)| run.status) {
-            Some(status) => (
-                status.label().to_lowercase(),
-                match status {
-                    Status::Running => brand::working(),
-                    Status::WaitingYou | Status::Paused => brand::fox_orange(),
-                    Status::Failed | Status::Stopped => brand::failed(),
-                    Status::Done => theme.muted_foreground,
-                },
-            ),
-            None => ("not run yet".to_string(), theme.muted_foreground),
+            Some(status) => {
+                let glyph = Glyph::of_run(status);
+                (glyph.word().to_string(), if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
+            },
+            None => ("Not run yet".to_string(), theme.muted_foreground),
         };
         let meta = [
             run.map(|(n, run)| match weekday_hm(&run.started) {

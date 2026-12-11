@@ -65,8 +65,8 @@ const RECENT: u64 = 7 * 24 * 60 * 60;
 const ID_W: f32 = 52.0;
 const AGENT_W: f32 = 100.0;
 const RUNTIME_W: f32 = 112.0;
-/// Wide enough for the longest state badge, "Stopped without reporting".
-const STATUS_W: f32 = 176.0;
+/// Wide enough for "Stopped without reporting".
+const STATUS_W: f32 = 196.0;
 const SPEND_W: f32 = 56.0;
 /// The Bots tab's count columns and its status column.
 const COUNT_W: f32 = 56.0;
@@ -76,14 +76,6 @@ const SIDE_W: f32 = 340.0;
 /// The left column's width before the right one drops below it.
 const MAIN_MIN_W: f32 = 600.0;
 
-/// The status chip's text colour: the quiet states stay muted.
-fn flow_color(flow: Flow, theme: &Theme) -> Hsla {
-    match flow {
-        Flow::Backlog | Flow::Todo => theme.muted_foreground,
-        Flow::Done => theme.foreground,
-        other => other.color(),
-    }
-}
 
 fn heading(text: impl Into<SharedString>) -> Div {
     div().font_weight(FontWeight::SEMIBOLD).child(text.into())
@@ -125,13 +117,15 @@ fn stat(ix: usize, value: String, label: &'static str, color: Option<Hsla>, them
     )
 }
 
-/// What a bot on the project says beside its name: asking you, else how many of its runs there
-/// are going. None when neither (its own state then shows: idle, paused…).
+/// What a bot on the project says beside its name, in the task-state tokens' words: Needs you,
+/// else Working (and on how many runs). None when neither (its own state then shows: Idle,
+/// Paused…).
 pub(in crate::shell) fn bot_activity(running: usize, asking: usize) -> Option<String> {
     match (asking, running) {
         (0, 0) => None,
-        (0, n) => Some(format!("{n} running")),
-        _ => Some("needs you".into()),
+        (0, 1) => Some("Working".into()),
+        (0, n) => Some(format!("Working · {n} runs")),
+        _ => Some("Needs you".into()),
     }
 }
 
@@ -192,8 +186,8 @@ impl Shell {
             .flex_wrap()
             .gap_3()
             .child(stat(0, open.to_string(), "Open tasks", None, theme))
-            .child(stat(1, running.to_string(), "Running now", (running > 0).then(brand::fox_orange), theme))
-            .child(stat(2, needs.len().to_string(), "Needs you", (!needs.is_empty()).then(brand::apricot), theme))
+            .child(stat(1, running.to_string(), "Working now", (running > 0).then(brand::working), theme))
+            .child(stat(2, needs.len().to_string(), "Needs you", (!needs.is_empty()).then(brand::fox_orange), theme))
             .child(stat(3, dollars(spent), "Spent this month", None, theme));
 
         let shown: Vec<&HomeTask> = match tab {
@@ -434,7 +428,14 @@ impl Shell {
                         .child(div().flex_1().min_w_0().child(line.title))
                         .child(agent.w(px(AGENT_W)).flex_none())
                         .child(runtime.w(px(RUNTIME_W)).flex_none())
-                        .child(div().w(px(STATUS_W)).flex_none().flex().child(state_badge(&line.state, format!("project-task-{ix}"), theme, cx)))
+                        .child(
+                            div()
+                                .w(px(STATUS_W))
+                                .flex_none()
+                                .flex()
+                                .overflow_hidden()
+                                .child(state_badge(&line.state, format!("project-task-{ix}"), theme, cx)),
+                        )
                         .child(
                             div()
                                 .w(px(SPEND_W))
@@ -526,8 +527,8 @@ impl Shell {
         for run in company.home.runs.iter().filter(|run| run.project == project.id) {
             let (name, portrait) = run.fox.as_deref().map(&who).unwrap_or_else(|| (run.agent.clone(), None));
             let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| "working".into());
-            let state = if run.needs_you { "asking you".to_string() } else { format!("working for {}", elapsed(run.started, now)) };
-            let dot = if run.needs_you { brand::apricot() } else { brand::fox_orange() };
+            let state = if run.needs_you { "needs you".to_string() } else { format!("working for {}", elapsed(run.started, now)) };
+            let dot = crate::shell::atoms::glyphs::Glyph::of(&run.state).tint();
             rows.push(line(dot, name, portrait, format!("{what} · {state} · {}", dollars(run.usd)), "now".into()));
         }
         for event in company.home.activity.iter().filter(|event| event.task.as_ref().is_some_and(|id| task_ids.contains(id))).take(events) {
@@ -541,10 +542,7 @@ impl Shell {
             };
             let when = loomfox_core::time::parse_rfc3339(&event.ts).map(|at| loomfox_core::time::ago(at, now)).unwrap_or_default();
             let (name, portrait) = who(&event.by);
-            let dot = match flow {
-                Flow::Done => gpui::rgb(0x7AD9A0).into(),
-                other => flow_color(other, theme),
-            };
+            let dot = flow.glyph().tint();
             rows.push(line(dot, name, portrait, format!("{} · {label}", event.title.clone().unwrap_or_default()), when));
         }
         if rows.is_empty() {
@@ -605,8 +603,8 @@ impl Shell {
         use crate::shell::atoms::glyphs::Glyph;
         let (running, asking) = Self::project_bot_runs(company, project, &fox.id, now);
         match bot_activity(running, asking) {
-            Some(word) if asking > 0 => mark_label(Some(Glyph::NeedsYou), brand::apricot(), &word, id, theme, cx),
-            Some(word) => mark_label(Some(Glyph::Working), brand::fox_orange(), &word, id, theme, cx),
+            Some(word) if asking > 0 => mark_label(Some(Glyph::NeedsYou), brand::fox_orange(), &word, id, theme, cx),
+            Some(word) => mark_label(Some(Glyph::Working), brand::working(), &word, id, theme, cx),
             None => status_label(worker_state(fox, &company.home), id, theme, cx),
         }
     }
@@ -981,8 +979,9 @@ mod tests {
     #[test]
     fn a_bot_on_the_project_says_what_it_is_doing_there() {
         assert_eq!(bot_activity(0, 0), None);
-        assert_eq!(bot_activity(2, 0).as_deref(), Some("2 running"));
-        assert_eq!(bot_activity(1, 1).as_deref(), Some("needs you"));
+        assert_eq!(bot_activity(1, 0).as_deref(), Some("Working"));
+        assert_eq!(bot_activity(2, 0).as_deref(), Some("Working · 2 runs"));
+        assert_eq!(bot_activity(1, 1).as_deref(), Some("Needs you"));
     }
 
     #[test]

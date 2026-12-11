@@ -550,7 +550,7 @@ impl Shell {
                 WorkerState::Idle if !company.rows.iter().any(|row| row.fox.as_deref() == Some(fox.id.as_str()) && row.task.is_some()) => {
                     "waiting for your direction".to_string()
                 },
-                state => state.label().to_lowercase(),
+                state => state.label().to_string(),
             };
             let id = fox.id.clone();
             let message = (!fox.pending && fox.blocked.is_none()).then(|| {
@@ -589,14 +589,9 @@ impl Shell {
                                 .gap(px(6.0))
                                 .font_family(self.mono.clone())
                                 .text_size(px(12.0))
-                                .text_color(if matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou | WorkerState::Idle) {
-                                    brand::apricot()
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .when(matches!(state, WorkerState::Working | WorkerState::NeedsYou), |this| {
-                                    use crate::shell::atoms::glyphs::Glyph;
-                                    let glyph = if state == WorkerState::Working { Glyph::Working } else { Glyph::NeedsYou };
+                                .text_color(if drafting { brand::apricot() } else { state.text_color(theme) })
+                                // The task-state token's shape and word.
+                                .when_some(state.glyph().filter(|_| !drafting), |this, glyph| {
                                     this.child(probed(
                                         format!("home-team-glyph-{ix}-{}", glyph.name()),
                                         crate::shell::glyph_mark(glyph, 14.0, format!("home-team-{ix}"), theme, cx),

@@ -11,13 +11,14 @@ use loomfox_core::workflow_run::{self, Run, Status, StepRun, StepState};
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
+use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::organisms::workflow_chart::step_number;
 use crate::shell::organisms::workflow_chat::{lead_of, role_label};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::workflows::{panel, who_label};
 use crate::shell::templates::companies::{Page, card, page_scroll, probed_wide};
 use crate::tokens::brand;
-use crate::tokens::icons::{CHECK, CIRCLE, CIRCLE_ALERT, CIRCLE_DOT, CIRCLE_HELP, CIRCLE_X, PLUS, icon};
+use crate::tokens::icons::{CHECK, CIRCLE_HELP, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::switch::Switch;
@@ -81,22 +82,36 @@ fn usd(amount: f64) -> String {
     format!("${amount:.2}")
 }
 
-/// A run's word for how it stands: "Working", "Needs you", "Paused", "Done", "Stopped", "Failed".
+/// A run's word for how it stands, the task-state token's: "Working", "Needs you", "Paused",
+/// "Done", "Stopped", "Failed".
 pub(in crate::shell) fn status_word(status: Status) -> &'static str {
-    match status {
-        Status::Running => "Working",
-        Status::WaitingYou => "Needs you",
-        other => other.label(),
+    Glyph::of_run(status).word()
+}
+
+/// A run's colour: its task-state shape's (a quiet one's words stay muted).
+fn status_color(status: Status, theme: &Theme) -> Hsla {
+    let glyph = Glyph::of_run(status);
+    if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) }
+}
+
+/// A step's state as a task-state shape: Working, Needs you (a step for you), Paused (asking
+/// about its budget or who takes it), Failed, Stopped, Done, Queued.
+pub(in crate::shell) fn step_glyph(state: StepState) -> Glyph {
+    match state {
+        StepState::Done => Glyph::Done,
+        StepState::Working => Glyph::Working,
+        StepState::WaitingYou => Glyph::NeedsYou,
+        StepState::Paused => Glyph::Paused,
+        StepState::Failed => Glyph::Failed,
+        StepState::Stopped => Glyph::Stopped,
+        StepState::Queued => Glyph::Queued,
     }
 }
 
-fn status_color(status: Status, theme: &Theme) -> Hsla {
-    match status {
-        Status::Running => brand::working(),
-        Status::WaitingYou | Status::Paused => brand::apricot(),
-        Status::Done => brand::success(),
-        Status::Failed | Status::Stopped => theme.destructive,
-    }
+/// A step's colour: its shape's, muted when quiet.
+fn step_color(state: StepState, theme: &Theme) -> Hsla {
+    let glyph = step_glyph(state);
+    if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) }
 }
 
 /// The list's Last run: "Working · step 2 of 5" while it runs, "Done 31m ago · $0.40" or
@@ -163,25 +178,21 @@ fn step_cost(step: Option<&StepRun>, company: &CompanyView) -> Option<f64> {
 /// A run step's marker: a check when done, the step's number while on it or before.
 fn step_dot(n: usize, state: StepState, theme: &Theme, mono: SharedString) -> Div {
     let base = div().size(px(20.0)).flex_none().rounded_full().flex().items_center().justify_center().text_size(px(10.0)).font_family(mono);
+    // The task-state token's colour: amber working, orange needs you or stopped, red failed,
+    // warm white done, grey paused and queued.
+    let color = step_glyph(state).tint();
     match state {
-        StepState::Done => base.bg(brand::success().opacity(0.18)).child(icon(CHECK).size(px(11.0)).text_color(brand::success())),
-        StepState::Queued => base.border_1().border_color(theme.border).text_color(theme.muted_foreground).child(n.to_string()),
-        StepState::Failed | StepState::Stopped => base.bg(theme.destructive.opacity(0.2)).text_color(theme.destructive).child(n.to_string()),
-        StepState::Working => base.bg(brand::fox_orange()).text_color(brand::ink()).child(n.to_string()),
-        StepState::WaitingYou | StepState::Paused => base.bg(brand::apricot()).text_color(brand::ink()).child(n.to_string()),
+        StepState::Done => base.bg(color.opacity(0.18)).child(icon(CHECK).size(px(11.0)).text_color(color)),
+        StepState::Queued | StepState::Paused => base.border_1().border_color(theme.border).text_color(theme.muted_foreground).child(n.to_string()),
+        StepState::Failed | StepState::Stopped => base.bg(color.opacity(0.2)).text_color(color).child(n.to_string()),
+        StepState::Working | StepState::WaitingYou => base.bg(color).text_color(brand::ink()).child(n.to_string()),
     }
 }
 
-/// A step's state as a small glyph: a check when done, a dot while working, a ring before.
-fn state_glyph(state: StepState, theme: &Theme) -> AnyElement {
-    let (glyph, color) = match state {
-        StepState::Done => (CHECK, brand::success()),
-        StepState::Working => (CIRCLE_DOT, brand::fox_orange()),
-        StepState::WaitingYou | StepState::Paused => (CIRCLE_ALERT, brand::apricot()),
-        StepState::Failed | StepState::Stopped => (CIRCLE_X, theme.destructive),
-        StepState::Queued => (CIRCLE, theme.muted_foreground.opacity(0.6)),
-    };
-    icon(glyph).size(px(12.0)).text_color(color).into_any_element()
+/// A step's state as its task-state glyph (still: the run list redraws, it doesn't spin).
+fn state_glyph(state: StepState, _theme: &Theme) -> AnyElement {
+    let glyph = step_glyph(state);
+    gpui::svg().data(glyph.svg()).size(px(12.0)).flex_none().text_color(glyph.tint()).into_any_element()
 }
 
 /// Who a step's face shows: the worker who took it, its worker, or you; None for a worker
@@ -547,9 +558,11 @@ impl Shell {
                 Some(at) => format!("{} · last run {}", item.when.runs_when(), at.hm),
                 None => item.when.runs_when(),
             };
-            let (word, color) = match run {
-                Some(run) => (status_word(run.status), status_color(run.status, theme)),
-                None => ("Never run", theme.muted_foreground),
+            let status = match run {
+                Some(run) => {
+                    crate::shell::molecules::task_state::glyph_badge(Glyph::of_run(run.status), status_word(run.status), format!("wf-list-{ix}"), theme, cx)
+                },
+                None => div().text_sm().text_color(theme.muted_foreground).child("Never run").into_any_element(),
             };
             let progress = match run {
                 None => "—".to_string(),
@@ -585,7 +598,7 @@ impl Shell {
                             .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(line)),
                     )
                     .child(div().w(px(150.0)).flex_none().child(step_dots(item, run, company, theme, mono.clone())))
-                    .child(div().w(px(96.0)).flex_none().text_sm().text_color(color).child(word))
+                    .child(div().w(px(96.0)).flex_none().flex().child(status))
                     .child(div().w(px(110.0)).flex_none().text_sm().text_color(theme.muted_foreground).truncate().child(progress))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.wf.status = Some(id.clone());
@@ -745,10 +758,8 @@ impl Shell {
                     )
             });
             let color = match state {
-                StepState::Working => brand::working(),
-                StepState::WaitingYou | StepState::Paused => brand::apricot(),
-                StepState::Failed | StepState::Stopped => theme.destructive,
-                _ => theme.muted_foreground,
+                StepState::Done => theme.muted_foreground,
+                state => step_color(state, theme),
             };
             let stop = (state == StepState::Working).then(|| {
                 let (workflow, run) = (workflow.id.clone(), run.id.clone());
@@ -1044,13 +1055,7 @@ impl Shell {
                 None => "ends the run".to_string(),
             };
             let cost = step_cost(taken, company).filter(|cost| *cost > 0.0).map(usd).unwrap_or_else(|| "—".into());
-            let color = match state {
-                StepState::Working => brand::working(),
-                StepState::WaitingYou | StepState::Paused => brand::apricot(),
-                StepState::Failed | StepState::Stopped => theme.destructive,
-                StepState::Done => brand::success(),
-                StepState::Queued => theme.muted_foreground,
-            };
+            let color = step_color(state, theme);
             let on = matches!(state, StepState::Working | StepState::WaitingYou | StepState::Paused);
             let stop = run.filter(|_| state == StepState::Working).map(|run| {
                 let (workflow, run) = (draft.id.clone(), run.id.clone());

@@ -269,21 +269,6 @@ fn task_badge(company: &CompanyView, task: &crate::data::TaskRow, id: String, th
     crate::shell::molecules::task_state::state_badge(&state, id, theme, cx)
 }
 
-/// What a workflow step's state says beside it in a channel's panel, in its colour; nothing
-/// for a step not reached yet.
-fn step_label(state: loomfox_core::workflow_run::StepState, theme: &Theme) -> Option<(&'static str, gpui::Hsla)> {
-    use loomfox_core::workflow_run::StepState;
-    Some(match state {
-        StepState::Done => ("Done", brand::success()),
-        StepState::Working => ("Working", brand::working()),
-        StepState::WaitingYou => ("waiting", brand::fox_orange()),
-        StepState::Paused => ("Paused", brand::apricot()),
-        StepState::Failed => ("Failed", brand::fox_orange()),
-        StepState::Stopped => ("Stopped", theme.muted_foreground),
-        StepState::Queued => return None,
-    })
-}
-
 /// Which post shows each task's card in a view, by task id: the first post (in the order
 /// shown) that names it. A later post naming it again ("depends on ALX-11") shows no second card.
 pub(in crate::shell) fn card_owners<'a>(posts: impl IntoIterator<Item = &'a Post>) -> std::collections::HashMap<String, String> {
@@ -1712,7 +1697,11 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(flow.steps.iter().enumerate().map(|(n, step)| {
-                        let state = states.get(n).and_then(|state| step_label(*state, theme));
+                        // A step's state is its task-state shape and word; nothing for one not reached.
+                        let state = states
+                            .get(n)
+                            .filter(|state| **state != loomfox_core::workflow_run::StepState::Queued)
+                            .map(|state| crate::shell::organisms::workflow_status::step_glyph(*state));
                         div()
                             .w_full()
                             .flex()
@@ -1725,8 +1714,17 @@ impl Shell {
                             .border_color(theme.border)
                             .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child((n + 1).to_string()))
                             .child(div().flex_1().min_w_0().text_sm().truncate().child(step.title.clone()))
-                            .children(state.map(|(label, color)| {
-                                probed(format!("ch-step-{}-{n}", flow.id), div().flex_none().text_xs().text_color(color).child(label))
+                            .children(state.map(|glyph| {
+                                probed(
+                                    format!("ch-step-{}-{n}", flow.id),
+                                    div().flex_none().text_xs().child(crate::shell::molecules::task_state::glyph_word(
+                                        glyph,
+                                        glyph.word(),
+                                        format!("ch-step-{}-{n}", flow.id),
+                                        theme,
+                                        cx,
+                                    )),
+                                )
                             }))
                     }))
                     .into_any_element()
@@ -2778,7 +2776,11 @@ impl Shell {
                             name.clone(),
                             fox.and_then(|fox| fox.role.clone()).unwrap_or_default(),
                             state.map(|state| {
-                                div().flex_none().text_xs().font_family(self.mono.clone()).text_color(state.color(theme)).child(state.label()).into_any_element()
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .child(crate::shell::templates::companies::status_label(state, format!("ch-pick-{id}"), theme, cx))
+                                    .into_any_element()
                             }),
                         )
                     },

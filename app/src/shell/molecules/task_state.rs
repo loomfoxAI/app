@@ -10,17 +10,29 @@ use crate::shell::pages::onboarding::probed;
 use crate::tokens::theme::Theme;
 
 /// The state's colour: its shape's (amber working, orange waits on you, red failed, blue in
-/// review, cream done, grey quiet).
+/// review, warm white done, grey quiet).
 pub(in crate::shell) fn state_color(state: &TaskState, theme: &Theme) -> Hsla {
     Glyph::of(state).color(theme)
 }
 
 /// The badge: the state's shape and name in a pill of its colour (`badge-{id}-{shape}`).
 pub(in crate::shell) fn state_badge(state: &TaskState, id: impl Into<SharedString>, theme: &Theme, cx: &App) -> AnyElement {
+    glyph_badge(Glyph::of(state), state.badge_word(), id, theme, cx)
+}
+
+/// [`state_badge`] from a shape and its words, where there is no task state to hand (a bot's
+/// status, a run's outcome, a workflow step). `word` is the shape's [`Glyph::word`] unless it
+/// says more ("Waiting on KTS-4").
+pub(in crate::shell) fn glyph_badge(
+    glyph: Glyph,
+    word: impl Into<SharedString>,
+    id: impl Into<SharedString>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
     let id: SharedString = id.into();
-    let glyph = Glyph::of(state);
-    let color = state_color(state, theme);
-    let quiet = matches!(glyph, Glyph::Queued | Glyph::NoUpdate | Glyph::AfterRestart);
+    let color = glyph.color(theme);
+    let quiet = glyph.quiet();
     probed(
         format!("badge-{id}-{}", glyph.name()),
         div()
@@ -32,13 +44,35 @@ pub(in crate::shell) fn state_badge(state: &TaskState, id: impl Into<SharedStrin
             .h(px(22.0))
             .rounded_full()
             .border_1()
-            .border_color(if quiet { theme.border } else { color.opacity(0.7) })
+            .border_color(if quiet { theme.border } else { color.opacity(0.5) })
             .text_xs()
             .whitespace_nowrap()
             .text_color(if quiet { theme.muted_foreground } else { color })
             .child(crate::shell::glyph_mark(glyph, 12.0, format!("badge-{id}"), theme, cx))
-            .child(state.name()),
+            .child(word.into()),
     )
+}
+
+/// A shape and its word with no pill, for a table cell or a picker row.
+pub(in crate::shell) fn glyph_word(
+    glyph: Glyph,
+    word: impl Into<SharedString>,
+    id: impl Into<SharedString>,
+    theme: &Theme,
+    cx: &App,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let color = glyph.color(theme);
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .whitespace_nowrap()
+        .text_color(if glyph.quiet() { theme.muted_foreground } else { color })
+        .child(probed(format!("mark-{id}-{}", glyph.name()), crate::shell::glyph_mark(glyph, 12.0, format!("mark-{id}"), theme, cx)))
+        .child(word.into())
+        .into_any_element()
 }
 
 /// The line under a task: its shape, then `text` (else the state's own words). The words take
@@ -72,6 +106,20 @@ pub(in crate::shell) fn state_line(
         .into_any_element()
 }
 
+/// A past run's outcome as a task-state shape and word: Done (its program ended cleanly),
+/// Needs you (it stopped on a question), Interrupted (cut off mid-work), Stopped (its turn
+/// ended and it is gone), Failed (with its exit code).
+pub(in crate::shell) fn run_outcome(session: &loomfox_core::usage::Session) -> (Glyph, String) {
+    let outcome = session.outcome();
+    match outcome.as_str() {
+        "completed" => (Glyph::Done, Glyph::Done.word().into()),
+        "blocked" => (Glyph::NeedsYou, Glyph::NeedsYou.word().into()),
+        "stopped" => (Glyph::Interrupted, Glyph::Interrupted.word().into()),
+        "ended" => (Glyph::Stopped, Glyph::Stopped.word().into()),
+        failed => (Glyph::Failed, failed.replacen("failed", Glyph::Failed.word(), 1)),
+    }
+}
+
 /// A state's action as its button says it.
 pub(in crate::shell) fn action_label(action: Action) -> &'static str {
     match action {
@@ -82,6 +130,7 @@ pub(in crate::shell) fn action_label(action: Action) -> &'static str {
         Action::OpenTerminal => "Open terminal",
         Action::Stop => "Stop",
         Action::CheckIn => "Check in",
+        Action::Resume => "Resume",
     }
 }
 
@@ -99,10 +148,33 @@ mod tests {
             (TaskState::Review, Some("Review")),
             (TaskState::NeedsYou { question: String::new(), since: now }, Some("Answer")),
             (TaskState::Done, None),
+            (TaskState::Paused { reason: Some("manual".into()) }, Some("Resume")),
+            (TaskState::WaitingOnYou { reason: String::new() }, Some("Answer")),
+            (TaskState::WaitingOn { on: "KTS-4".into() }, None),
+            (TaskState::Idle, None),
         ];
         for (state, word) in states {
             assert_eq!(state.row_action(now).map(action_label), word, "{state:?}");
         }
         assert_eq!(action_label(Action::MarkDone), "Mark done");
+    }
+
+    /// A run's outcome says the token's word: never completed, blocked or ended.
+    #[test]
+    fn run_outcomes_say_the_token_words() {
+        use super::run_outcome;
+        use crate::shell::atoms::glyphs::Glyph;
+        let session = |exited: bool, exit_code: Option<i32>, status: &str| loomfox_core::usage::Session {
+            exited,
+            exit_code,
+            status: Some(status.into()),
+            ..Default::default()
+        };
+        assert_eq!(run_outcome(&session(true, Some(0), "ready")), (Glyph::Done, "Done".into()));
+        assert_eq!(run_outcome(&session(false, None, "needs_you")), (Glyph::NeedsYou, "Needs you".into()));
+        assert_eq!(run_outcome(&session(true, None, "working")), (Glyph::Interrupted, "Interrupted".into()));
+        assert_eq!(run_outcome(&session(false, None, "ready")), (Glyph::Stopped, "Stopped".into()));
+        assert_eq!(run_outcome(&session(true, Some(2), "working")), (Glyph::Failed, "Failed (exit 2)".into()));
+        assert_eq!(run_outcome(&session(false, None, "failed")), (Glyph::Failed, "Failed".into()));
     }
 }

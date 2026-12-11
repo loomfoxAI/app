@@ -668,11 +668,11 @@ impl Shell {
             .filter(|run| run.file.to_string_lossy() == thread.key)
             .filter(|_| !matches!(thread.status, SessionStatus::Working | SessionStatus::NeedsYou));
         let glyph = match run {
-            Some(run) => Some(crate::shell::atoms::glyphs::Glyph::of(&run.state)),
+            Some(run) => crate::shell::atoms::glyphs::Glyph::of(&run.state),
             None => crate::shell::atoms::glyphs::Glyph::of_status(thread.status),
         };
         let mut pill = Some(crate::shell::pages::onboarding::probed(
-            format!("activity-pill-{n}-{}", glyph.map_or("idle", |glyph| glyph.name())),
+            format!("activity-pill-{n}-{}", glyph.name()),
             div()
                 .flex_none()
                 .flex()
@@ -684,9 +684,9 @@ impl Shell {
                 .border_1()
                 .border_color(theme.border)
                 .text_size(px(11.0))
-                .text_color(glyph.map_or(theme.muted_foreground, |glyph| glyph.color(theme)))
-                .children(glyph.map(|glyph| crate::shell::glyph_mark(glyph, 12.0, format!("activity-{n}"), theme, cx)))
-                .child(glyph.map_or("idle", |glyph| glyph.word())),
+                .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
+                .child(crate::shell::glyph_mark(glyph, 12.0, format!("activity-{n}"), theme, cx))
+                .child(glyph.word()),
         ));
         let logo = crate::shell::atoms::logos::agent_mark(&thread.agent_id, &thread.agent, 13.0);
         let title_color = if unread { theme.foreground } else { theme.foreground.opacity(0.85) };
