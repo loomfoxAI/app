@@ -196,15 +196,18 @@ impl Shell {
             .child(div().flex_1().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(company.name.clone()))
             .child(probed(
                 "connectors-add-mcp",
-                Button::new("connectors-add-mcp", if self.ws.mcp_open { "Close" } else { "Add MCP server" })
-                    .variant(if self.ws.mcp_open { ButtonVariant::Ghost } else { ButtonVariant::Default })
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                // The board's white pill; Close while the form is open.
+                crate::shell::pages::onboarding::pill_button(
+                    "connectors-add-mcp",
+                    if self.ws.mcp_open { "Close".into() } else { "Add MCP server".into() },
+                    false,
+                    cx.listener(|this, _, _, cx| {
                         this.ws.mcp_open = !this.ws.mcp_open;
                         this.ws.error = None;
                         this.ws.notice = None;
                         cx.notify();
-                    })),
+                    }),
+                ),
             ));
 
         let add_card = if self.ws.mcp_open {
@@ -222,12 +225,13 @@ impl Shell {
         let (top, bottom) = match data {
             Some(data) => (
                 self.connectors_card(company, data, &mono, theme, cx).into_any_element(),
+                // One column, as on the board: pricing, then hosting.
                 div()
                     .flex()
-                    .items_start()
+                    .flex_col()
                     .gap_4()
-                    .child(self.pricing_card(&data.pricing, &mono, theme, cx).flex_1().min_w_0())
-                    .child(hosting_card(&data.hosting, &mono, theme).w(px(380.0)).flex_none())
+                    .child(self.pricing_card(&data.pricing, &mono, theme, cx))
+                    .child(hosting_card(&data.hosting, &mono, theme))
                     .into_any_element(),
             ),
             None => (quiet("Loading…", theme), div().into_any_element()),
@@ -271,16 +275,18 @@ impl Shell {
                 .border_color(theme.border)
                 .bg(brand::panel())
                 .child(tile(name, mono, theme))
+                // Name, where it comes from and who has it, then its state, on one line.
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name.to_string()))
-                        .child(div().text_xs().truncate().text_color(theme.muted_foreground).child(line)),
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(name.to_string()))
+                        .child(div().min_w_0().truncate().text_sm().text_color(theme.muted_foreground).child(line))
+                        .child(div().flex().flex_none().items_center().gap_1().children(controls)),
                 )
-                .child(div().flex().flex_none().items_center().gap_1().children(controls))
                 .into_any_element()
         };
         // A Share or Remove button: runs `change` on this connector's id.

@@ -816,7 +816,8 @@ organization from its own environment and the key never lands in a file. A key i
 organization needs `DEVIN_ORG_ID` set.
 
 **Connectors & finance** (`pages/connectors.rs`, the company's Connectors page) has three cards
-and an Add MCP server button (the month's tokens are on Spend):
+in one column and an Add MCP server button (the month's tokens are on Spend; the board's Usage
+this month card has no source, as there is no `finance/usage.jsonl`):
 
 - **Connectors**: the company's own servers (`companies/{c}/connectors.toml`), each with the
   bots that have it, Share and Remove, then the globe's (`globes/{account}/connectors.toml`, the
@@ -1151,7 +1152,17 @@ address and title).
     mail to you, which Needs you and the inbox show; the bot's DM shows only the DM's own
     turns.
   - Project page: a task waiting on open dependencies says "Queued · waits on ALX-11" under its
-    title (its badge says "Waiting on ALX-11").
+    title (its badge says "Waiting on ALX-11"). The ID column shows a task's id (`KTS-4`) and
+    the Agent column its agent, its run's, else its bot's. Needs you also lists the project's
+    tasks that wait on you: one in review ("Piper wants a review of KTS-4", Review opens its
+    page; approving is done there, not from the card) and one held for you ("No longer
+    waiting" clears its block). The header line has no repo for a folder project.
+  - A folder project's tasks are rows of the company (`data.rs`) like a code project's, with
+    no You row and kind NotGit, so Home, the project page and channels' task cards show them.
+  - Channels and notes: the composer's box is bare inside its card, with `@` and `/` (start a
+    command) under it; a note's actions and a skill's answer are drawn as on the board (chips,
+    and the answer in a card that carries Pin and Make a task). Task ids in a post are plain
+    text, not mono: a post is one `StyledText`, and highlights can't change the font.
   - Direct: every note and every skill's answer in your notes has Pin and Make a task. Make a
     task makes a To do task for you (no bot) in the first listed project at once, titled by the
     note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
@@ -1186,7 +1197,8 @@ address and title).
     no other bots yet) shows your brief and the CEO's one-line answer; earlier chat with the CEO
     isn't kept. First project names the first project, its channels and the workflow that works
     in it; the design's per-project budget isn't shown (no such data). Approve team approves
-    each proposed hire, then the statement, and stops at the first that fails.
+    each proposed hire, then the statement, and stops at the first that fails. The statement and
+    the team are one column, the team's rows one line each, as on the board.
   - Org chart: the header has New workflow, and the side panel's ⋯ has the same actions as a
     bot's card. The strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a

@@ -596,6 +596,10 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 exists: true,
                 task: None,
             });
+        }
+        // A folder project (no repo) has tasks too: they run in folders, not worktrees, so
+        // Companies mode lists them like any other.
+        {
             let names =
                 |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or(id.to_string());
             task::backfill_ids(&project);
@@ -604,11 +608,14 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                     continue;
                 }
                 let exists = item.dir.is_dir();
-                let kind =
-                    if !exists || item.dir.join(".git").exists() { WorktreeKind::Linked } else { WorktreeKind::NotGit };
+                let kind = if repo.is_some() && (!exists || item.dir.join(".git").exists()) {
+                    WorktreeKind::Linked
+                } else {
+                    WorktreeKind::NotGit
+                };
                 let label = item.branch.clone().unwrap_or_else(|| "not started".into());
                 let ahead = match (&item.base, &item.branch) {
-                    (Some(base), Some(branch)) if exists => git::ahead_of(repo, base, branch),
+                    (Some(base), Some(branch)) if exists => repo.as_deref().and_then(|repo| git::ahead_of(repo, base, branch)),
                     _ => None,
                 };
                 rows.push(WorktreeRow {
@@ -1186,6 +1193,28 @@ mod tests {
         // The next fox called Bram gets its own id; "bram stoker" is taken, ignoring case.
         assert_eq!(view.new_fox_id("Bram"), "bram");
         assert!(fox::create_fox(&company, &new("", "bram stoker", fox::GOD)).is_err());
+    }
+
+    /// A folder project (no repo) has no You row, but its tasks are rows too, so Companies
+    /// mode lists them; none is a git worktree.
+    #[test]
+    fn a_folder_projects_tasks_are_rows() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let folder = company.join("projects/weekly-video");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"weekly-video\"\nkind = \"folder\"\n").unwrap();
+        let project = loomfox_core::Project::open(folder);
+        task::create(&project, &NewTask { title: "Captions for Episode 15".into(), ..NewTask::default() }).unwrap();
+
+        let companies = super::load(Some(root));
+        let rows: Vec<_> = companies[0].rows.iter().collect();
+        assert_eq!(rows.len(), 1, "no You row without a repo");
+        assert_eq!(rows[0].task.as_ref().map(|task| task.title.as_str()), Some("Captions for Episode 15"));
+        assert_eq!(rows[0].kind, loomfox_core::WorktreeKind::NotGit);
+        assert_eq!(rows[0].task.as_ref().and_then(|task| task.ahead), None);
     }
 
     /// A code project's rows: You first, then one per task (not started ones without a folder),
