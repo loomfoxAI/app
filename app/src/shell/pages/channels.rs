@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use gpui::{Animation, AnimationExt, AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, prelude::*, px};
 use loomfox_core::channel::{self, Channel, NewChannel, Outcome, Post, Unmentioned};
 use loomfox_core::fox::GOD;
-use loomfox_core::orchestrate::Sender;
+use loomfox_core::orchestrate::{Sender, Sent};
 use loomfox_host::summon::{self, Woken};
 
 use crate::shell::Shell;
@@ -48,6 +48,8 @@ pub(in crate::shell) struct ChannelData {
     /// The files each post names that are there (in the channel's folder or its project's),
     /// by post id.
     pub files: std::collections::HashMap<String, Vec<std::path::PathBuf>>,
+    /// When each task the posts name last moved to in progress (Unix seconds), by short id.
+    pub started: std::collections::HashMap<String, u64>,
 }
 
 impl ChannelData {
@@ -55,6 +57,57 @@ impl ChannelData {
     pub fn session(&self, run: u32) -> Option<usize> {
         self.sessions.iter().position(|(n, _)| *n == run).map(|ix| ix + 1)
     }
+}
+
+/// What the channel says when your mention went to bots mid-run (`names`): they read it between
+/// steps, so the answer comes after the current one. None when there are none.
+pub(in crate::shell) fn busy_line(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!("{one} will answer at the end of the current step")),
+        [rest @ .., last] => Some(format!("{} and {last} will answer at the end of their current steps", rest.join(", "))),
+    }
+}
+
+/// Under a note that @-mentioned bots (`names`): who got it, and where their answer comes. A
+/// bot answers your note by mail to you, which lands in Needs you (not in its DM).
+pub(in crate::shell) fn sent_line(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| format!("{} got this as a message · replies land in Needs you", names.join(", ")))
+}
+
+/// "3 bots invited · 3 sessions" in a channel's header: its members, and the runs that worked
+/// here (left out while none). None with neither.
+pub(in crate::shell) fn invited_line(members: usize, sessions: usize) -> Option<String> {
+    let mut parts = Vec::new();
+    if members > 0 {
+        parts.push(crate::shell::templates::companies::plural(members, "bot invited", "bots invited"));
+    }
+    if sessions > 0 {
+        parts.push(crate::shell::templates::companies::plural(sessions, "session", "sessions"));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The line under a task card's title: "Fern · started 12m ago · branch fern/gift-cards".
+/// `started` is when the task last moved to in progress.
+pub(in crate::shell) fn card_line(who: String, started: Option<String>, branch: Option<&str>) -> String {
+    let mut line = vec![who];
+    line.extend(started.map(|ago| format!("started {ago}")));
+    line.extend(branch.map(|branch| format!("branch {branch}")));
+    line.join(" · ")
+}
+
+/// When each of `named` (task short ids) last moved to in progress, from the company's activity
+/// (newest first): Unix seconds, by id.
+pub(in crate::shell) fn started_at(events: &[loomfox_core::activity::Event], named: &BTreeSet<String>) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    for event in events.iter().filter(|event| event.verb == loomfox_core::activity::verb::STARTED) {
+        let Some(id) = event.task.as_ref().filter(|id| named.contains(*id)) else { continue };
+        if let Some(at) = loomfox_core::time::parse_rfc3339(&event.ts) {
+            out.entry(id.clone()).or_insert(at);
+        }
+    }
+    out
 }
 
 /// The words in `text` that read like a file name or path (`script-ep15.md`,
@@ -156,6 +209,9 @@ pub(in crate::shell) struct ChannelUi {
     pub skill_runs: std::collections::HashMap<String, SkillRun>,
     /// What the last post couldn't do (a mention that failed).
     pub notice: Option<String>,
+    /// What the last post did that isn't an answer yet: a bot it called is mid-run and reads it
+    /// between steps. Whether it was posted in the thread, and the line.
+    pub heads_up: Option<(bool, String)>,
     pub new: Option<NewChannelForm>,
     /// What is open at the right: the channel's details, its tasks or its files.
     pub panel: Option<ChannelPanel>,
@@ -196,6 +252,7 @@ impl ChannelUi {
             skills: Vec::new(),
             skill_runs: std::collections::HashMap::new(),
             notice: None,
+            heads_up: None,
             new: None,
             panel: None,
             pick: 0,
@@ -358,6 +415,7 @@ impl Shell {
             self.ch.data = None;
             self.ch.thread = None;
             self.ch.notice = None;
+            self.ch.heads_up = None;
             // A project's channel opens with who is in it at the right.
             self.ch.panel = self
                 .current_company()
@@ -386,6 +444,7 @@ impl Shell {
             self.ch.data = None;
             self.ch.thread = None;
             self.ch.notice = None;
+            self.ch.heads_up = None;
         }
         self.load_skills();
         self.go(Page::Notes, cx);
@@ -488,7 +547,8 @@ impl Shell {
                     (!found.is_empty()).then(|| (post.id.clone(), found))
                 })
                 .collect();
-            (ChannelData { name: key, posts, stamp: now, finished, done: finished_ids, sessions, files }, done)
+            let started = started_at(&loomfox_core::activity::recent(&company_path, usize::MAX), &named);
+            (ChannelData { name: key, posts, stamp: now, finished, done: finished_ids, sessions, files, started }, done)
         });
         cx.spawn(async move |this, cx| {
             let (data, done) = job.await;
@@ -661,6 +721,8 @@ impl Shell {
         };
         self.ch.sending = true;
         self.ch.notice = None;
+        self.ch.heads_up = None;
+        let in_thread = thread.is_some();
         let job = cx.background_executor().spawn(async move {
             let company = loomfox_core::Company::open(&company_path).ok_or("The company's folder is gone.")?;
             let live = crate::shell::live_session_files();
@@ -674,7 +736,7 @@ impl Shell {
                         _ => None,
                     })
                     .collect();
-                return Ok::<_, String>((key, posted.post, Vec::new(), failed));
+                return Ok::<_, String>((key, posted.post, Vec::new(), failed, Vec::new()));
             }
             let item = channel::get(&company_path, &key).ok_or_else(|| format!("#{key} is gone."))?;
             let posted = channel::post_with(&company, &item, &Sender::You, &text, thread.as_deref(), also, &live)?;
@@ -690,7 +752,12 @@ impl Shell {
             {
                 crate::host::wake::deliver_all(&dir, &company_path, false);
             }
+            // Your mention of a bot mid-run went to that run: it reads it between steps.
+            let mut busy = Vec::new();
             for call in posted.calls {
+                if let (channel::Mention::Worker(id), Outcome::Sent(Sent::Posted(_))) = (&call.mention, &call.outcome) {
+                    busy.push(id.clone());
+                }
                 match call.outcome {
                     Outcome::Wake(worker) => {
                         let host = || crate::host::shared().ok_or_else(|| "The session host isn't running".to_string());
@@ -705,14 +772,19 @@ impl Shell {
                     Outcome::Sent(_) => {},
                 }
             }
-            Ok((key, posted.post, woke, failed))
+            Ok((key, posted.post, woke, failed, busy))
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.ch.sending = false;
                 match result {
-                    Ok((key, post, woke, failed)) => {
+                    Ok((key, post, woke, failed, busy)) => {
+                        let names: Vec<String> = match this.current_company() {
+                            Some(company) => busy.iter().map(|id| company.fox_name(id)).collect(),
+                            None => busy,
+                        };
+                        this.ch.heads_up = busy_line(&names).map(|line| (in_thread, line));
                         if let Some(input) = &clear {
                             input.update(cx, |input, cx| input.prefill("", cx));
                             this.ch.also = false;
@@ -1112,7 +1184,8 @@ impl Shell {
                 this.ch.new = None;
                 cx.notify();
             })))
-            .child(Button::new("nch-create", "Create channel").rounded_full().on_click(cx.listener(|this, _, _, cx| this.create_channel(cx))));
+            .child(Button::new("nch-create", "Create channel").rounded_full().on_click(cx.listener(|this, _, _, cx| this.create_channel(cx))))
+            .child(div().flex().items_center().text_xs().text_color(theme.muted_foreground).child("⌘↵"));
         Dialog::new("new-channel", open)
             .width(px(520.0))
             .title("New channel")
@@ -1127,6 +1200,14 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_3()
+                    // ⌘↵ creates, from any box in the form (caught before the box takes the key).
+                    .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                        let keys = &event.keystroke;
+                        if keys.key == "enter" && keys.modifiers.platform && !keys.modifiers.shift && !keys.modifiers.alt {
+                            cx.stop_propagation();
+                            this.create_channel(cx);
+                        }
+                    }))
                     .child(
                         div()
                             .flex()
@@ -1157,7 +1238,7 @@ impl Shell {
                             .gap_1()
                             .child(label("Members"))
                             .child(div().flex().flex_wrap().gap_2().children(members).child(hire))
-                            .child(hint("Anyone can still be @-mentioned here; members get every @channel.".into())),
+                            .child(hint("Anyone can still be @-mentioned here; members see every message.".into())),
                     )
                     .child(unmentioned)
                     .child(probed(
@@ -1207,9 +1288,7 @@ impl Shell {
             line.push(format!("goal: {}", goal.title));
         }
         let sessions = self.ch.data.as_ref().filter(|data| data.name == name).map(|data| data.sessions.as_slice()).unwrap_or(&[]);
-        if !sessions.is_empty() {
-            line.push(crate::shell::templates::companies::plural(sessions.len(), "session", "sessions"));
-        }
+        line.extend(invited_line(item.members.len(), sessions.len()));
         let link_label = match project {
             Some(project) => format!("project: {}", project.name),
             None => "Link project…".to_string(),
@@ -1496,6 +1575,7 @@ impl Shell {
                     .gap_2()
                     .children(asks)
                     .children(reading)
+                    .children(self.heads_up(false, theme))
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
                     .child(self.channel_composer(company, false, &format!("Message #{} · @ to call a bot", item.name), theme, cx)),
             );
@@ -1959,7 +2039,7 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(answer.by_name.clone()))
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(answer.by_name.clone()))
                         .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
                         .child(self.answer_actions(answer, &format!("top-{n}"), &pinned, theme, cx)),
                 );
@@ -1968,14 +2048,8 @@ impl Shell {
                 (format!("pin-{}", answer.id), Some(format!("post-{from}")), card)
             })
             .collect();
-        if !pins.is_empty() {
-            body.push((
-                "pinned".into(),
-                None,
-                div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("Pinned").into_any_element(),
-            ));
-            body.extend(pins);
-        }
+        // Pinned answers lead the notes, with no heading of their own.
+        body.extend(pins);
         let mut last_day = String::new();
         let owners = card_owners(posts.iter().filter(|post| post.thread.is_none()));
         for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.thread.is_none() && !self.ch.pinned_only) {
@@ -2096,9 +2170,7 @@ impl Shell {
                 .gap_3()
                 .mt_1()
                 .child(self.answer_actions(post, &format!("note-{ix}"), &pinned, theme, cx))
-                .children((!sent_to.is_empty()).then(|| {
-                    div().text_xs().text_color(theme.muted_foreground).child(format!("{} got this as a message", sent_to.join(", ")))
-                }))
+                .children(sent_line(&sent_to).map(|line| probed(format!("nt-sent-{ix}"), div().text_xs().text_color(theme.muted_foreground).child(line))))
                 .when(!company.channels.is_empty(), |this| this.child(menu)),
                 )
                 .into_any_element();
@@ -2206,6 +2278,13 @@ impl Shell {
     }
 
     /// "Fern is reading the thread…" for workers woken in `channel` (in `thread`, when given).
+    /// [`busy_line`] under the box it was posted from (the thread's, or the channel's).
+    fn heads_up(&self, in_thread: bool, theme: &Theme) -> Option<AnyElement> {
+        let (posted_in_thread, line) = self.ch.heads_up.clone()?;
+        (posted_in_thread == in_thread)
+            .then(|| probed(if in_thread { "ch-thread-heads-up" } else { "ch-heads-up" }, div().text_xs().text_color(theme.muted_foreground).child(line)))
+    }
+
     fn reading_line(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme) -> Option<AnyElement> {
         let names: Vec<String> = self
             .ch
@@ -2387,10 +2466,10 @@ impl Shell {
             Some(fox) => company.profile(fox).map(|profile| profile.name.clone()).unwrap_or_else(|| fox.to_string()),
             None => "no bot yet".into(),
         };
-        let mut line = vec![who];
-        if let Some(branch) = &task.branch {
-            line.push(format!("branch {branch}"));
-        }
+        let started = self.ch.data.as_ref().and_then(|data| data.started.get(id)).map(|at| loomfox_core::time::ago(*at, now));
+        // Started only while it is on: not once it is in review or done.
+        let started = started.filter(|_| task.status == loomfox_core::task::TaskStatus::Doing);
+        let line = card_line(who, started, task.branch.as_deref());
         let open = id.to_string();
         let mono = self.mono.clone();
         let project = company.projects.get(row.project).map(|project| project.id.as_str());
@@ -2471,7 +2550,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .child(div().text_sm().truncate().child(task.title.clone()))
-                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line.join(" · "))),
+                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line)),
             )
             .child(task_badge(company, task, format!("ch-task-{key}"), theme, cx))
             .child(
@@ -2679,6 +2758,7 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(self.reading_line(company, &item.name, Some(&first.id), theme))
+                    .children(self.heads_up(true, theme))
                     .child(self.channel_composer(company, true, "Reply in the thread", theme, cx)),
             )
             .into_any_element()
@@ -3080,5 +3160,48 @@ mod tests {
         // What the picker inserts is a worker's id, which the core resolver calls.
         let ids: Vec<&str> = mention_ranges("@kit ", &known).into_iter().map(|range| &"@kit "[range]).collect();
         assert_eq!(ids, ["@kit"]);
+    }
+
+    #[test]
+    fn a_mention_of_a_bot_mid_run_says_when_it_answers() {
+        assert_eq!(busy_line(&[]), None);
+        assert_eq!(busy_line(&["Fern".into()]).as_deref(), Some("Fern will answer at the end of the current step"));
+        assert_eq!(
+            busy_line(&["Fern".into(), "Wren".into(), "Kit".into()]).as_deref(),
+            Some("Fern, Wren and Kit will answer at the end of their current steps")
+        );
+    }
+
+    #[test]
+    fn a_channel_header_says_who_is_invited_and_how_many_sessions_worked_here() {
+        assert_eq!(invited_line(3, 3).as_deref(), Some("3 bots invited · 3 sessions"));
+        assert_eq!(invited_line(1, 0).as_deref(), Some("1 bot invited"), "no sessions yet: not said");
+        assert_eq!(invited_line(0, 2).as_deref(), Some("2 sessions"));
+        assert_eq!(invited_line(0, 0), None);
+    }
+
+    #[test]
+    fn a_task_card_says_who_and_since_when_it_is_on() {
+        assert_eq!(card_line("Fern".into(), Some("12m ago".into()), Some("fern/gift-cards")), "Fern · started 12m ago · branch fern/gift-cards");
+        assert_eq!(card_line("no bot yet".into(), None, None), "no bot yet");
+        use loomfox_core::activity::{Event, verb};
+        let event = |verb: &str, task: &str, ts: &str| Event { ts: ts.into(), verb: verb.into(), task: Some(task.into()), ..Event::default() };
+        // Newest first, as the activity reads.
+        let events = [
+            event(verb::STARTED, "ALX-11", "2026-12-08T09:40:00Z"),
+            event(verb::DONE, "ALX-11", "2026-12-08T09:30:00Z"),
+            event(verb::STARTED, "ALX-11", "2026-12-08T09:00:00Z"),
+            event(verb::STARTED, "ALX-12", "2026-12-08T08:00:00Z"),
+        ];
+        let named: BTreeSet<String> = ["ALX-11".to_string()].into();
+        let started = started_at(&events, &named);
+        assert_eq!(started.get("ALX-11").copied(), loomfox_core::time::parse_rfc3339("2026-12-08T09:40:00Z"), "the latest start");
+        assert!(!started.contains_key("ALX-12"), "only tasks the posts name");
+    }
+
+    #[test]
+    fn a_note_says_where_replies_land() {
+        assert_eq!(sent_line(&[]), None);
+        assert_eq!(sent_line(&["Wren".into()]).as_deref(), Some("Wren got this as a message · replies land in Needs you"));
     }
 }

@@ -137,6 +137,16 @@ struct TaskLine {
     runtime: Option<String>,
     state: loomfox_core::task_state::TaskState,
     spend: Option<f64>,
+    /// "Queued · waits on ALX-11" under its title, while tasks it depends on are open.
+    waits: Option<String>,
+}
+
+/// The line under a task that hasn't started because tasks it depends on (`open_deps`) are
+/// still open. None once it runs, or with nothing open before it.
+pub(in crate::shell) fn waits_line(state: &loomfox_core::task_state::TaskState, open_deps: &[String]) -> Option<String> {
+    use loomfox_core::task_state::TaskState;
+    let waiting = matches!(state, TaskState::Queued | TaskState::NoSession | TaskState::WaitingOn { .. } | TaskState::Idle);
+    (waiting && !open_deps.is_empty()).then(|| format!("Queued · waits on {}", open_deps.join(", ")))
 }
 
 impl Shell {
@@ -206,6 +216,7 @@ impl Shell {
                 runtime: item.task.agent.clone().or_else(|| item.run.map(|run| run.agent.clone())),
                 state: item.state.clone(),
                 spend: company.home.spend_by_task.get(&(project.id.clone(), item.task.key.clone())).copied().flatten(),
+                waits: waits_line(&item.state, &crate::shell::organisms::home_work::holds(company, item.task, None).open_deps),
             })
             .collect();
 
@@ -380,11 +391,11 @@ impl Shell {
             .px_4()
             .py_2()
             .child(head("ID").w(px(ID_W)).flex_none())
-            .child(head("TASK").flex_1().min_w_0())
-            .child(head("BOT").w(px(AGENT_W)).flex_none())
-            .child(head("AGENT").w(px(RUNTIME_W)).flex_none())
-            .child(head("STATUS").w(px(STATUS_W)).flex_none())
-            .child(head("SPEND").w(px(SPEND_W)).flex_none().flex().justify_end());
+            .child(head("Task").flex_1().min_w_0())
+            .child(head("Bot").w(px(AGENT_W)).flex_none())
+            .child(head("Agent").w(px(RUNTIME_W)).flex_none())
+            .child(head("Status").w(px(STATUS_W)).flex_none())
+            .child(head("Spend").w(px(SPEND_W)).flex_none().flex().justify_end());
         let empty = lines.is_empty();
         let rows: Vec<AnyElement> = lines
             .into_iter()
@@ -425,7 +436,17 @@ impl Shell {
                         .cursor_pointer()
                         .hover(|this| this.bg(theme.accent))
                         .child(div().w(px(ID_W)).flex_none().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.key))
-                        .child(div().flex_1().min_w_0().child(line.title))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(div().truncate().child(line.title))
+                                .children(line.waits.map(|waits| {
+                                    probed(format!("project-task-waits-{ix}"), div().truncate().text_xs().text_color(theme.muted_foreground).child(waits))
+                                })),
+                        )
                         .child(agent.w(px(AGENT_W)).flex_none())
                         .child(runtime.w(px(RUNTIME_W)).flex_none())
                         .child(
@@ -684,12 +705,12 @@ impl Shell {
             .gap_3()
             .px_4()
             .py_2()
-            .child(head("BOT").flex_1().min_w_0())
-            .child(head("AGENT").w(px(RUNTIME_W)).flex_none())
-            .child(head("OPEN").w(px(COUNT_W)).flex_none().flex().justify_end())
-            .child(head("RUNS").w(px(COUNT_W)).flex_none().flex().justify_end())
-            .child(head("SPEND").w(px(COUNT_W)).flex_none().flex().justify_end())
-            .child(head("STATUS").w(px(BOT_STATUS_W)).pl_4().flex_none());
+            .child(head("Bot").flex_1().min_w_0())
+            .child(head("Agent").w(px(RUNTIME_W)).flex_none())
+            .child(head("Open").w(px(COUNT_W)).flex_none().flex().justify_end())
+            .child(head("Runs").w(px(COUNT_W)).flex_none().flex().justify_end())
+            .child(head("Spend").w(px(COUNT_W)).flex_none().flex().justify_end())
+            .child(head("Status").w(px(BOT_STATUS_W)).pl_4().flex_none());
         let rows: Vec<AnyElement> = agents
             .iter()
             .filter_map(|id| company.profile(id))
@@ -990,5 +1011,16 @@ mod tests {
         assert_eq!(ProjectTab::from_index(9), ProjectTab::Overview);
         assert_eq!(ProjectTab::named("bots"), ProjectTab::Bots);
         assert_eq!(ProjectTab::named(""), ProjectTab::Overview);
+    }
+
+    #[test]
+    fn a_task_behind_open_dependencies_says_what_it_waits_on() {
+        use loomfox_core::task_state::TaskState;
+        let deps = vec!["ALX-11".to_string()];
+        assert_eq!(waits_line(&TaskState::WaitingOn { on: "ALX-11".into() }, &deps).as_deref(), Some("Queued · waits on ALX-11"));
+        assert_eq!(waits_line(&TaskState::Queued, &deps).as_deref(), Some("Queued · waits on ALX-11"));
+        assert_eq!(waits_line(&TaskState::Queued, &[]), None, "nothing open before it");
+        assert_eq!(waits_line(&TaskState::Working { detail: None }, &deps), None, "it runs");
+        assert_eq!(waits_line(&TaskState::Done, &deps), None);
     }
 }
