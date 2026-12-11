@@ -17,7 +17,7 @@ use loomfox_core::usage::Run;
 use crate::shell::templates::companies::{Page, dollars, limit_usd, quiet};
 use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::organisms::home_work::row_state;
-use crate::shell::molecules::task_state::{glyph_word, run_outcome, state_badge};
+use crate::shell::molecules::task_state::{glyph_badge, glyph_word, run_outcome, state_badge};
 use loomfox_core::task_state::TaskState;
 use loomfox_core::time::{age, ago};
 use crate::shell::pages::onboarding::probed;
@@ -127,7 +127,7 @@ impl TaskPageUi {
             reply_to: None,
             history: 0,
             live: None,
-            reply: cx.new(|cx| Textarea::new(cx).placeholder("Reply, or @mention someone")),
+            reply: cx.new(|cx| Textarea::new(cx).bare().placeholder(reply_placeholder(None))),
             subtask: None,
             block: None,
             notice: None,
@@ -196,6 +196,71 @@ fn line_counts(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
+/// The reply box's placeholder: "Reply to Sam", or an @mention prompt when no bot has the task.
+fn reply_placeholder(to: Option<&str>) -> String {
+    match to {
+        Some(name) => format!("Reply to {name}"),
+        None => "Reply, or @mention someone".into(),
+    }
+}
+
+/// The line beside the reply's recipient: what sending does.
+fn reply_hint(on_you: bool, reassigning: bool, to: Option<&str>) -> String {
+    match (on_you, reassigning, to) {
+        (true, _, _) => "Sending a reply unblocks the task".into(),
+        (false, true, _) => "Sending gives the task to them".into(),
+        (false, false, Some(name)) => format!("{name} reads it at the next step"),
+        (false, false, None) => "They read it at their next step".into(),
+    }
+}
+
+/// A bordered card for a list on the page (Runs, History, Related's lists).
+fn section_card(theme: &Theme) -> gpui::Div {
+    div().flex().flex_col().rounded(px(12.0)).border_1().border_color(theme.border).bg(brand::panel_raised())
+}
+
+/// A card's header row: its title, then a count in quiet mono ("Runs 3").
+fn card_head(title: &str, count: Option<String>, mono: &SharedString, theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px(px(14.0))
+        .py(px(10.0))
+        .border_color(theme.border)
+        .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+        .children(count.map(|count| div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(count)))
+}
+
+/// The panel's This task line after the dollars: "· 3 runs · 11m" (no time before a run).
+fn spend_line(runs: usize, runtime: u64) -> String {
+    let runs = crate::shell::templates::companies::plural(runs, "run", "runs");
+    if runtime == 0 { format!("· {runs}") } else { format!("· {runs} · {}", duration(runtime)) }
+}
+
+/// A property's empty value ("None", "Nothing"), quieter than a set one.
+fn quiet_value(text: &'static str) -> AnyElement {
+    div().text_color(gpui::rgb(0x6f6e72)).child(text).into_any_element()
+}
+
+/// An outlined pill button, as the boards draw secondary actions ("+ Sub-task", "Properties ]").
+fn ghost_pill(theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(11.0))
+        .py(px(4.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.foreground)
+        .whitespace_nowrap()
+}
+
 /// A chat line for an event where the task's agent asked, stopped without reporting, was
 /// interrupted or failed: its task-state shape and the words after the shape's own word
 /// ("Needs you · Sam asked: Which tone?"). None for any other event.
@@ -240,7 +305,7 @@ fn banner_button(
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
     if primary {
-        probed(id, crate::shell::pages::onboarding::pill_button(id, label.into(), false, on_click))
+        probed(id, crate::shell::pages::onboarding::pill_button(id, label.into(), false, on_click).flex_none().whitespace_nowrap())
     } else {
         probed(id, Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(on_click))
     }
@@ -299,7 +364,7 @@ impl Shell {
     /// Opens the task whose folder is `path` on its page; a row with no task opens its project's page.
     pub(in crate::shell) fn open_task_at(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_company().and_then(|company| {
-            let row = company.rows.iter().find(|row| row.path == path)?;
+            let row = company.task_rows().find(|row| row.path == path)?;
             Some((company.projects.get(row.project)?.id.clone(), row.task.as_ref()?.key.clone()))
         });
         match found {
@@ -312,7 +377,7 @@ impl Shell {
     /// page for a row with no task. Never changes the mode: the folder itself is in Code.
     pub(in crate::shell) fn open_row_page(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.current_company().and_then(|company| {
-            let row = company.rows.iter().find(|row| row.path == path)?;
+            let row = company.task_rows().find(|row| row.path == path)?;
             let project = company.projects.get(row.project)?.id.clone();
             Some((project, row.task.as_ref().map(|task| task.key.clone())))
         });
@@ -425,6 +490,7 @@ impl Shell {
                     Ok(data) => {
                         if this.tp.target.as_ref().is_some_and(|(p, k)| *p == data.project_id && *k == data.task.key) {
                             this.tp.data = Some(data);
+                            this.set_reply_placeholder(cx);
                         }
                     },
                     Err(error) => this.co.error = Some(error),
@@ -463,7 +529,7 @@ impl Shell {
     /// The task page's row in the company (its worktree row), if it has one.
     fn shown_task_row<'a>(&self, company: &'a CompanyView) -> Option<(&'a WorktreeRow, &'a TaskRow)> {
         let (project, key) = self.tp.target.as_ref()?;
-        company.rows.iter().filter_map(|row| row.task.as_ref().map(|task| (row, task))).find(|(row, task)| {
+        company.task_rows().filter_map(|row| row.task.as_ref().map(|task| (row, task))).find(|(row, task)| {
             company.projects.get(row.project).is_some_and(|p| &p.id == project) && &task.key == key
         })
     }
@@ -471,8 +537,7 @@ impl Shell {
     /// Every task in the company with a short id, by number, for ‹ ›.
     fn task_order(company: &CompanyView) -> Vec<(String, String, String)> {
         let mut out: Vec<(u32, String, String, String)> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| {
                 let task = row.task.as_ref()?;
                 let id = task.id.clone()?;
@@ -553,11 +618,9 @@ impl Shell {
         let mut crumbs = div().flex().items_center().gap(px(6.0)).text_sm().text_color(theme.muted_foreground).min_w_0();
         crumbs = crumbs.child(probed(
             "tp-back",
-            crumb(format!("← {}", company.name), "tp-back").on_click(cx.listener(|this, _, _, cx| this.task_page_back(cx))),
+            crumb(company.name.clone(), "tp-back").on_click(cx.listener(|this, _, _, cx| this.task_page_back(cx))),
         ));
-        if let Some(goal) = goal {
-            crumbs = crumbs.child("›").child(div().truncate().child(goal.title.clone()));
-        }
+        // The goal is on the line above the title, as on the board: the trail is company, parent, task.
         if let Some(parent) = task.parent.clone() {
             let target = parent.clone();
             crumbs = crumbs.child("›").child(probed(
@@ -567,7 +630,7 @@ impl Shell {
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
             ));
         }
-        crumbs = crumbs.child("›").child(div().font_family(mono.clone()).text_color(theme.foreground).child(id.clone()));
+        crumbs = crumbs.child("›").child(div().text_color(theme.foreground).child(id.clone()));
         let order = Self::task_order(company);
         let at = order.iter().position(|(other, _, _)| Some(other) == task.id.as_ref());
         let neighbour = |offset: isize| -> Option<(String, String, String)> {
@@ -580,16 +643,15 @@ impl Shell {
                 probe,
                 div()
                     .id(probe)
-                    .px_2()
-                    .py_1()
+                    .px_1()
                     .rounded_md()
-                    .text_sm()
+                    .text_xs()
                     .font_family(mono.clone())
-                    .text_color(if enabled { theme.foreground } else { theme.muted_foreground })
-                    .when(enabled, |this| this.cursor_pointer().hover(|this| this.bg(theme.accent)))
+                    .text_color(gpui::rgb(0x6f6e72))
+                    .when(enabled, |this| this.cursor_pointer().hover(|this| this.text_color(theme.foreground)))
                     .child(match &target {
-                        Some((other, _, _)) if label == "‹" => format!("‹ {other}"),
-                        Some((other, _, _)) => format!("{other} ›"),
+                        Some((other, _, _)) if label == "‹" => format!("{other} ‹"),
+                        Some((other, _, _)) => format!("› {other}"),
                         None => label.to_string(),
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -601,25 +663,25 @@ impl Shell {
         };
         let panel_toggle = probed(
             "tp-panel",
-            div()
+            ghost_pill(theme)
                 .id("tp-panel")
-                .px_2()
-                .py_1()
-                .rounded_md()
-                .text_sm()
-                .text_color(theme.muted_foreground)
                 .cursor_pointer()
-                .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
-                .child("Properties  ]")
+                .hover(|this| this.border_color(theme.ring))
+                .child("Properties ]")
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.tp.panel = !this.tp.panel;
                     cx.notify();
                 })),
         );
         let top = div()
+            .flex_none()
             .flex()
             .items_center()
-            .gap_3()
+            .gap_2()
+            .px(px(28.0))
+            .py(px(12.0))
+            .border_b_1()
+            .border_color(theme.border)
             .child(div().flex_1().min_w_0().child(crumbs))
             .child(arrow("tp-prev", "‹", neighbour(-1)))
             .child(arrow("tp-next", "›", neighbour(1)))
@@ -631,10 +693,9 @@ impl Shell {
         // says it works.
         let live = run.filter(|_| live_shown(&state) == LiveShown::Working).map(|run| {
             div()
-                .text_xs()
-                .font_family(mono.clone())
-                .text_color(theme.muted_foreground)
-                .child(format!("{} · {}", Glyph::of(&state).word(), age(run.started, now)))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .child(glyph_word(Glyph::Working, format!("{} · {}", Glyph::Working.word(), age(run.started, now)), "tp-live", theme, cx))
         });
         // The diff and the terminal are in Code, which only the top bar switches to.
         let review = (task.status == TaskStatus::Review).then(|| {
@@ -646,10 +707,14 @@ impl Shell {
         let title_row = div()
             .flex()
             .items_center()
-            .gap_3()
-            .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
+            .gap(px(10.0))
+            .child(crate::shell::glyph_mark(Glyph::of(&state), 12.0, "tp-head", theme, cx))
+            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
             .child(state_badge(&state, "tp-state", theme, cx))
             .children(live)
+            .children(goal.map(|goal| {
+                div().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("Goal: {}", goal.title))
+            }))
             .child(div().flex_1())
             .children(review);
         let made = match (&task.parent, &task.by) {
@@ -822,7 +887,10 @@ impl Shell {
             }
             probed(
                 format!("tp-ended-{}", glyph.name()),
+                // Fills the probe's row, so its words wrap rather than push the buttons out.
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_3()
@@ -851,20 +919,17 @@ impl Shell {
             .when(task.body.trim().is_empty(), |this| this.text_color(theme.muted_foreground))
             .child(if task.body.trim().is_empty() { "No description.".to_string() } else { task.body.trim().to_string() });
         let children: Vec<&TaskRow> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| row.task.as_ref())
             .filter(|child| task.id.is_some() && child.parent == task.id)
             .collect();
         let children_done = children.iter().filter(|child| child.status == TaskStatus::Done).count();
         let add_sub = probed(
             "tp-add-sub",
-            div()
+            ghost_pill(theme)
                 .id("tp-add-sub")
-                .text_sm()
-                .text_color(theme.muted_foreground)
                 .cursor_pointer()
-                .hover(|this| this.text_color(theme.foreground))
+                .hover(|this| this.border_color(theme.ring))
                 .child("+ Sub-task")
                 .on_click(cx.listener(|this, _, window, cx| this.start_subtask(window, cx))),
         );
@@ -872,7 +937,6 @@ impl Shell {
             let target = child.id.clone().unwrap_or_default();
             let child_state = row_state(company, child, now);
             let done = child.status == TaskStatus::Done;
-            let state = child_state.face(now).label;
             probed(
                 format!("tp-sub-{ix}"),
                 div()
@@ -881,30 +945,29 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .px_4()
+                    .px(px(14.0))
                     .py(px(8.0))
-                    .border_t_1()
+                    .when(ix > 0, |this| this.border_t_1())
                     .border_color(theme.border)
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.accent))
-                    .child(
-                        div()
-                            .size(px(14.0))
-                            .flex_none()
-                            .rounded(px(4.0))
-                            .border(px(1.5))
-                            .border_color(gpui::rgb(0x4a4a4d))
-                            .when(done, |this| this.bg(brand::cream())),
-                    )
-                    .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(target.clone()))
+                    .child(crate::shell::glyph_mark(Glyph::of(&child_state), 12.0, format!("tp-sub-mark-{ix}"), theme, cx))
+                    .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(target.clone()))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().text_sm().when(done, |this| this.text_color(theme.muted_foreground)).child(child.title.clone()))
-                            .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(state)),
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(13.5))
+                                    .when(done, |this| this.text_color(gpui::rgb(0x6f6e72)).line_through())
+                                    .child(child.title.clone()),
+                            )
+                            .child(crate::shell::molecules::task_state::state_line(&child_state, None, format!("tp-sub-{ix}"), now, theme, cx)),
                     )
                     .when(!done, |this| this.child(state_badge(&child_state, format!("tp-sub-{ix}"), theme, cx)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
@@ -915,9 +978,9 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
-                .px_4()
+                .px(px(14.0))
                 .py_2()
-                .border_t_1()
+                .when(!children.is_empty(), |this| this.border_t_1())
                 .border_color(theme.border)
                 .child(div().flex_1().child(probed("tp-sub-title", input)))
                 .child(probed(
@@ -926,10 +989,11 @@ impl Shell {
                 ))
         });
         let progress = (!children.is_empty()).then(|| {
-            div().w(px(84.0)).h(px(3.0)).rounded(px(3.0)).bg(gpui::rgb(0x2a2a2d)).child(
-                div().h_full().w(relative(children_done as f32 / children.len() as f32)).rounded(px(3.0)).bg(brand::cream()),
+            div().flex_1().max_w(px(120.0)).h(px(4.0)).rounded(px(4.0)).bg(gpui::rgb(0x232326)).child(
+                div().h_full().w(relative(children_done as f32 / children.len() as f32)).rounded(px(4.0)).bg(theme.foreground),
             )
         });
+        let has_rows = !children.is_empty() || self.tp.subtask.is_some();
         let subtasks = div()
             .flex()
             .flex_col()
@@ -941,10 +1005,11 @@ impl Shell {
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .px_4()
+                    .gap(px(10.0))
+                    .px(px(14.0))
                     .py(px(10.0))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child("Sub-tasks"))
+                    .when(has_rows, |this| this.border_b_1().border_color(theme.border))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child("Sub-tasks"))
                     .when(!children.is_empty(), |this| {
                         this.child(
                             div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!(
@@ -959,36 +1024,27 @@ impl Shell {
             )
             .children(sub_rows)
             .children(sub_input)
-            .when(children.is_empty() && self.tp.subtask.is_none(), |this| this.child(div().px_4().pb_3().child(quiet("None yet.", theme))));
+            .when(!has_rows, |this| this.child(div().px(px(14.0)).pb_3().child(quiet("None yet.", theme))));
         let output = {
             let branch = task.branch.clone();
             let files = data.files.clone();
             let changed = files.as_ref().map(Vec::len);
+            // Output, its files as pills, then its branch: one line that wraps, as on the board.
             div()
                 .flex()
-                .flex_col()
+                .flex_wrap()
+                .items_center()
                 .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_sm().child("Output"))
-                .child(match (&files, &branch) {
-                    (Some(files), Some(_)) if !files.is_empty() => div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .children(files.iter().take(8).map(|(path, added, removed)| {
-                            div()
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded(px(6.0))
-                                .border_1()
-                                .border_color(theme.border)
-                                .bg(theme.background)
-                                .text_xs()
-                                .font_family(mono.clone())
-                                .child(format!("{path} +{added} −{removed}"))
-                        }))
-                        .into_any_element(),
-                    (_, None) => quiet("Nothing yet: the task hasn't started.", theme),
-                    _ => quiet("No changes on its branch yet.", theme),
+                .child(div().mr_1().font_weight(FontWeight::SEMIBOLD).text_size(px(13.0)).child("Output"))
+                .children(match (&files, &branch) {
+                    (Some(files), Some(_)) if !files.is_empty() => files
+                        .iter()
+                        .take(8)
+                        // Line counts are on the panel's Files tab.
+                        .map(|(path, _, _)| ghost_pill(theme).child(path.clone()).into_any_element())
+                        .collect::<Vec<_>>(),
+                    (_, None) => vec![quiet("Nothing yet: the task hasn't started.", theme)],
+                    _ => vec![quiet("No changes on its branch yet.", theme)],
                 })
                 .when_some(branch, |this, branch| {
                     let count = match changed {
@@ -996,9 +1052,7 @@ impl Shell {
                         Some(n) => format!(" · {n} files changed"),
                         None => String::new(),
                     };
-                    this.child(
-                        div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("branch {branch}{count}")),
-                    )
+                    this.child(div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(format!("branch {branch}{count}")))
                 })
         };
 
@@ -1044,17 +1098,25 @@ impl Shell {
                 .size_full()
                 .flex()
                 .flex_col()
-                .gap_4()
-                .px_8()
-                .py_6()
                 .child(top)
-                .child(header)
-                .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
-                .children(banner)
-                .children(ended)
-                .children(held)
-                .child(tabs)
-                .child(div().flex_1().min_h_0().flex().child(browser))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .px(px(28.0))
+                        .pt(px(22.0))
+                        .pb_5()
+                        .child(header)
+                        .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
+                        .children(banner)
+                        .children(ended)
+                        .children(held)
+                        .child(tabs)
+                        .child(div().flex_1().min_h_0().flex().child(browser)),
+                )
                 .into_any_element();
         }
         let body = match self.tp.tab {
@@ -1065,20 +1127,18 @@ impl Shell {
         };
         let composer = (self.tp.tab == TaskTab::Chat).then(|| self.task_composer(company, task, on_you, &mono, theme, cx));
 
-        let main = div()
-            .id("tp-main")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .overflow_y_scroll()
-            .child(
+        // The bar spans the column; under it the page scrolls, no wider than the board's 820.
+        let main = div().flex_1().min_w_0().h_full().flex().flex_col().child(top).child(
+            div().id("tp-main").flex_1().min_h_0().overflow_y_scroll().child(
                 div()
+                    .w_full()
+                    .max_w(px(820.0))
                     .flex()
                     .flex_col()
-                    .gap_5()
-                    .px_8()
-                    .py_6()
-                    .child(top)
+                    .gap_4()
+                    .px(px(28.0))
+                    .pt(px(22.0))
+                    .pb_6()
                     .child(header)
                     .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
                     .when_some(self.tp.notice.clone(), |this, notice| this.child(quiet(&notice, theme)))
@@ -1093,7 +1153,8 @@ impl Shell {
                     .child(tabs)
                     .child(body)
                     .children(composer),
-            );
+            ),
+        );
         let panel = self.tp.panel.then(|| self.task_panel(company, data, run, now, &mono, theme, cx));
         let _ = window;
         div()
@@ -1116,16 +1177,12 @@ impl Shell {
 
     /// ⋯: Pause or Resume, Cancel, Add sub-task, Copy as markdown.
     fn task_menu(&self, task: &Task, run: Option<crate::data::RunView>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let trigger = div()
+        let trigger = ghost_pill(theme)
             .id("tp-more")
-            .size(px(28.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_md()
+            .h(px(26.0))
             .cursor_pointer()
-            .hover(|this| this.bg(theme.accent))
-            .child(icon(ELLIPSIS).size(px(16.0)).text_color(theme.muted_foreground));
+            .hover(|this| this.border_color(theme.ring))
+            .child(icon(ELLIPSIS).size(px(14.0)).text_color(theme.foreground));
         let paused = task.file.is_some() && self.tp_paused(task);
         let path = task.dir.clone();
         let markdown = as_markdown(task);
@@ -1260,7 +1317,7 @@ impl Shell {
         let task = &data.task;
         let id = task.id.clone().unwrap_or_default();
         let subs: Vec<&TaskRow> =
-            company.rows.iter().filter_map(|row| row.task.as_ref()).filter(|child| task.id.is_some() && child.parent == task.id).collect();
+            company.task_rows().filter_map(|row| row.task.as_ref()).filter(|child| task.id.is_some() && child.parent == task.id).collect();
         let subs_done = subs.iter().filter(|child| child.status == TaskStatus::Done).count();
         let card = || {
             div().flex().items_center().gap_3().px(px(14.0)).py(px(10.0)).rounded(px(12.0)).border_1().border_color(theme.border).bg(brand::panel_raised())
@@ -1453,8 +1510,7 @@ impl Shell {
             ));
         }
         for (ix, child) in company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| row.task.as_ref())
             .filter(|child| task.id.is_some() && child.parent == task.id)
             .enumerate()
@@ -1508,21 +1564,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let to = self.tp.reply_to.clone().or_else(|| task.fox.clone());
-        let to_name = to.as_deref().and_then(|id| company.profile(id)).map(|fox| fox.name.clone()).unwrap_or_else(|| "No one".into());
-        let chip = div()
+        let to_fox = to.as_deref().and_then(|id| company.profile(id));
+        let to_name = to_fox.map(|fox| fox.name.clone()).unwrap_or_else(|| "No one".into());
+        let chip = ghost_pill(theme)
             .id("tp-assign")
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .px_3()
-            .py(px(5.0))
-            .rounded_full()
-            .border_1()
-            .border_color(theme.border)
-            .text_sm()
+            .pl(px(5.0))
             .cursor_pointer()
             .hover(|this| this.border_color(theme.ring))
-            .child(to_name)
+            .children(to_fox.map(|fox| crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 18.0)))
+            .child(to_name.clone())
             .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut menu = DropdownMenu::new("tp-assign-menu", self.tp.reply_to_menu)
             .side(Side::Top)
@@ -1538,18 +1588,13 @@ impl Shell {
                 move |this, _, _, cx| {
                     this.tp.reply_to = Some(id.clone());
                     this.tp.reply_to_menu = false;
+                    this.set_reply_placeholder(cx);
                     cx.notify();
                 },
             )));
         }
         let reassigning = to.is_some() && to != task.fox;
-        let hint = if on_you {
-            "Sending a reply ends its wait on you"
-        } else if reassigning {
-            "Sending gives the task to them"
-        } else {
-            "They read it at their next step"
-        };
+        let hint = reply_hint(on_you, reassigning, to_fox.map(|fox| fox.name.as_str()));
         div()
             .flex()
             .flex_col()
@@ -1560,6 +1605,7 @@ impl Shell {
             .border_1()
             .border_color(theme.border)
             .bg(brand::panel_raised())
+            .text_sm()
             .child(probed("tp-reply", self.tp.reply.clone()))
             .child(
                 div()
@@ -1575,6 +1621,14 @@ impl Shell {
                     )),
             )
             .into_any_element()
+    }
+
+    /// The reply box's placeholder names who it goes to.
+    fn set_reply_placeholder(&mut self, cx: &mut Context<Self>) {
+        let Some(task) = self.tp.data.as_ref().map(|data| &data.task) else { return };
+        let to = self.tp.reply_to.clone().or_else(|| task.fox.clone());
+        let name = self.current_company().and_then(|company| company.profile(to.as_deref()?).map(|fox| fox.name.clone()));
+        self.tp.reply.update(cx, |input, cx| input.set_placeholder(reply_placeholder(name.as_deref()), cx));
     }
 
     /// Send: the message goes in the task's chat; a different worker picked takes the task; a
@@ -1645,16 +1699,18 @@ impl Shell {
         let cached = known(runs.iter().map(|run| run.cached).collect());
         let runtime: u64 = runs.iter().map(|run| run.session.last.saturating_sub(run.session.started)).sum();
         let all: Vec<Run> = runs.iter().chain(data.child_runs.iter()).cloned().collect();
-        let stat = |label: &str, value: String, line: String| {
+        let stat = |label: &str, value: String, line: String, first: bool| {
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .px(px(14.0))
+                .py(px(12.0))
+                .when(!first, |this| this.border_l_1().border_color(theme.border))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(label.to_string()))
                 .child(div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).child(value))
-                .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line))
+                .child(div().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(line))
         };
         let token_line = match (input, output, cached) {
             (Some(i), Some(o), Some(c)) => (tokens(i + o + c), format!("{} in · {} out · {} cached", tokens(i), tokens(o), tokens(c))),
@@ -1662,45 +1718,53 @@ impl Shell {
         };
         let strip = div()
             .flex()
-            .gap_4()
-            .px_4()
-            .py_3()
             .rounded(px(12.0))
             .border_1()
             .border_color(theme.border)
             .bg(brand::panel_raised())
-            .child(stat("This task", sum_usd(runs).map(dollars).unwrap_or_else(|| "—".into()), String::new()))
-            .child(stat("Tokens", token_line.0, token_line.1))
-            .child(stat("Runtime", duration(runtime), crate::shell::templates::companies::plural(runs.len(), "run", "runs")))
+            .child(stat("This task", sum_usd(runs).map(dollars).unwrap_or_else(|| "—".into()), String::new(), true))
+            .child(stat("Tokens", token_line.0, token_line.1, false))
+            .child(stat("Runtime", duration(runtime), crate::shell::templates::companies::plural(runs.len(), "run", "runs"), false))
             .child(stat(
                 "With sub-tasks",
                 sum_usd(&all).map(dollars).unwrap_or_else(|| "—".into()),
                 if data.child_runs.is_empty() { "no sub-task runs".into() } else { crate::shell::templates::companies::plural(data.child_runs.len(), "run", "runs") },
+                false,
             ));
         let live = company.home.runs.iter().filter(|run| run.running(now)).map(|run| run.file.clone()).collect::<Vec<_>>();
+        let count = runs.len();
         let run_rows = runs.iter().enumerate().rev().map(|(n, run)| {
             let session = &run.session;
             let running = live.contains(&session.file) && session.status.as_deref() != Some("needs_you");
             let (glyph, word) = if running { (Glyph::Working, Glyph::Working.word().to_string()) } else { run_outcome(session) };
-            let status = glyph_word(glyph, word, format!("tp-run-{n}"), theme, cx);
+            let status = glyph_badge(glyph, word, format!("tp-run-{n}"), theme, cx);
             let cost = run.usd.map(dollars).unwrap_or_else(|| "—".into());
             let length = if running { now.saturating_sub(session.started) } else { session.last.saturating_sub(session.started) };
             let transcript = session.transcripts.first().cloned();
             let stop = running.then(|| company.home.runs.iter().find(|live| live.file == session.file).cloned()).flatten();
+            // Run n, what it did · its agent, how it ended, how long, what it cost, its button.
             div()
                 .flex()
                 .items_center()
-                .gap_3()
-                .py(px(8.0))
-                .border_t_1()
+                .gap(px(10.0))
+                .px(px(14.0))
+                .py(px(9.0))
+                .when(n + 1 < count, |this| this.border_b_1())
                 .border_color(theme.border)
-                .text_sm()
-                .child(div().w(px(52.0)).flex_none().font_family(mono.clone()).child(format!("Run {}", n + 1)))
-                .child(div().flex_1().min_w_0().truncate().child(session.detail.clone().unwrap_or_else(|| "—".into())))
-                .child(div().w(px(96.0)).flex_none().text_color(theme.muted_foreground).child(self.agent_label(&session.agent)))
-                .child(div().w(px(112.0)).flex_none().text_xs().font_family(mono.clone()).child(status))
-                .child(div().w(px(64.0)).flex_none().text_xs().font_family(mono.clone()).child(duration(length)))
-                .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).child(cost))
+                .text_size(px(13.0))
+                .child(div().w(px(48.0)).flex_none().text_xs().font_family(mono.clone()).child(format!("Run {}", n + 1)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap_1()
+                        .child(div().min_w_0().truncate().child(session.detail.clone().unwrap_or_else(|| "—".into())))
+                        .child(div().flex_none().text_color(gpui::rgb(0x6f6e72)).child(format!("· {}", self.agent_label(&session.agent)))),
+                )
+                .child(div().w(px(104.0)).flex_none().text_xs().child(status))
+                .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(duration(length)))
+                .child(div().w(px(48.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(cost))
                 .child(div().w(px(84.0)).flex_none().flex().justify_end().children(match (stop, transcript) {
                     (Some(live), _) => Some(
                         probed(
@@ -1727,7 +1791,8 @@ impl Shell {
         let id = data.task.id.clone().unwrap_or_default();
         let name_of = |id: &str| if id == GOD { "You".to_string() } else { company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string()) };
         let filter = self.tp.history;
-        let mut history: Vec<(u64, String)> = company
+        // (when, who, what): who is a bot id or GOD, for the face beside the line.
+        let mut history: Vec<(u64, Option<String>, String)> = company
             .home
             .activity
             .iter()
@@ -1749,7 +1814,7 @@ impl Shell {
                     },
                     _ => return None,
                 };
-                Some((when, line))
+                Some((when, Some(event.by.clone()), line))
             })
             .collect();
         if filter != 2 {
@@ -1758,21 +1823,22 @@ impl Shell {
             for (path, added, removed) in data.files.iter().flatten() {
                 let edit = data.edits.iter().find(|(edited, ..)| edited == path);
                 let when = edit.map(|(_, at, _)| *at).unwrap_or(fallback);
-                history.push((when, format!("{} changed {path} +{added} −{removed}", who(edit.and_then(|(_, _, fox)| fox.as_deref())))));
+                let by = edit.and_then(|(_, _, fox)| fox.clone()).or_else(|| data.task.fox.clone());
+                history.push((when, by, format!("{} changed {path} +{added} −{removed}", who(edit.and_then(|(_, _, fox)| fox.as_deref())))));
             }
             for (path, at, fox) in &data.edits {
                 if !data.files.iter().flatten().any(|(changed, ..)| changed == path) {
-                    history.push((*at, format!("{} changed {path}", who(fox.as_deref()))));
+                    history.push((*at, fox.clone().or_else(|| data.task.fox.clone()), format!("{} changed {path}", who(fox.as_deref()))));
                 }
             }
         }
         if filter != 1 {
             for (n, run) in runs.iter().enumerate() {
                 let who = run.session.fox.as_deref().map(name_of).unwrap_or_else(|| run.session.agent.clone());
-                history.push((run.session.started, format!("{who} started Run {}", n + 1)));
+                history.push((run.session.started, run.session.fox.clone(), format!("{who} started Run {}", n + 1)));
             }
         }
-        history.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
+        history.sort_by_key(|(when, ..)| std::cmp::Reverse(*when));
         let filters = ["All", "Changes", "Runs"].into_iter().enumerate().map(|(ix, label)| {
             probed(
                 format!("tp-history-{ix}"),
@@ -1792,39 +1858,53 @@ impl Shell {
                     })),
             )
         });
+        let face = |id: Option<&str>| -> AnyElement {
+            match id {
+                Some(GOD) => self.user_avatar(18.0, theme),
+                Some(id) => {
+                    let fox = company.profile(id);
+                    crate::shell::molecules::foxes::fox_avatar(&name_of(id), fox.and_then(|fox| fox.portrait.as_ref()), 18.0)
+                },
+                None => div().size(px(18.0)).flex_none().into_any_element(),
+            }
+        };
+        let empty_history = company.home.activity.iter().all(|event| event.task.as_deref() != Some(id.as_str()))
+            && runs.is_empty()
+            && data.edits.is_empty()
+            && data.files.as_ref().is_none_or(|files| files.is_empty());
         div()
             .flex()
             .flex_col()
-            .gap_5()
+            .gap(px(14.0))
             .child(strip)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().pb_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("Runs {}", runs.len())))
+                section_card(theme)
+                    .child(card_head("Runs", Some(runs.len().to_string()), mono, theme).when(!runs.is_empty(), |this| this.border_b_1()))
                     .children(run_rows)
-                    .when(runs.is_empty(), |this| this.child(quiet("No runs yet.", theme))),
+                    .when(runs.is_empty(), |this| this.child(div().px(px(14.0)).py_3().child(quiet("No runs yet.", theme)))),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(div().flex().items_center().gap_2().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("History")).child(div().flex_1()).children(filters))
-                    .children(history.into_iter().take(30).map(|(when, line)| {
+                section_card(theme)
+                    .child(card_head("History", None, mono, theme).border_b_1().child(div().flex_1()).children(filters))
+                    .child(
                         div()
                             .flex()
-                            .gap_3()
-                            .text_sm()
-                            .child(div().w(px(36.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(age(when, now)))
-                            .child(div().flex_1().min_w_0().child(line))
-                    }))
-                    .when(
-                        company.home.activity.iter().all(|event| event.task.as_deref() != Some(id.as_str()))
-                            && runs.is_empty()
-                            && data.edits.is_empty()
-                            && data.files.as_ref().is_none_or(|files| files.is_empty()),
-                        |this| this.child(quiet("Nothing has happened to it yet.", theme)),
+                            .flex_col()
+                            .px(px(14.0))
+                            .pt_1()
+                            .pb_2()
+                            .children(history.into_iter().take(30).map(|(when, who, line)| {
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .py(px(7.0))
+                                    .text_size(px(13.0))
+                                    .child(div().w(px(44.0)).flex_none().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(age(when, now)))
+                                    .child(face(who.as_deref()))
+                                    .child(div().flex_1().min_w_0().child(line))
+                            }))
+                                    .when(empty_history, |this| this.child(quiet("Nothing has happened to it yet.", theme))),
                     ),
             )
             .into_any_element()
@@ -1837,41 +1917,53 @@ impl Shell {
         let Some(id) = data.task.id.clone() else {
             return quiet("Nothing links to this task yet.", theme);
         };
-        let tasks: Vec<&TaskRow> = company.rows.iter().filter_map(|row| row.task.as_ref()).collect();
+        let tasks: Vec<&TaskRow> = company.task_rows().filter_map(|row| row.task.as_ref()).collect();
         let now = loomfox_core::time::now_secs();
+        // A row: its id, its bot's face, its title (struck through once done), its badge.
         let row_of = |ix: usize, probe: &'static str, task: &TaskRow, line: Option<String>| {
             let target = task.id.clone().unwrap_or_default();
+            let done = task.status == TaskStatus::Done;
+            let fox = company
+                .task_rows()
+                .find(|row| row.task.as_ref().is_some_and(|other| other.id == task.id))
+                .and_then(|row| row.fox.as_deref())
+                .and_then(|id| company.profile(id));
             probed(
                 format!("{probe}-{ix}"),
                 div()
                     .id((probe, ix))
+                    .w_full()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .py(px(7.0))
+                    .gap(px(10.0))
+                    .px(px(14.0))
+                    .py(px(8.0))
+                    .border_t_1()
+                    .border_color(theme.border)
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.accent))
-                    .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(target.clone()))
+                    .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(target.clone()))
+                    .children(fox.map(|fox| crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 18.0)))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().truncate().child(task.title.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .truncate()
+                                    .when(done, |this| this.text_color(gpui::rgb(0x6f6e72)).line_through())
+                                    .child(task.title.clone()),
+                            )
                             .children(line.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line))),
                     )
                     .child(state_badge(&row_state(company, task, now), format!("{probe}-{ix}"), theme, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
             )
         };
-        let section = |title: String, rows: Vec<AnyElement>| -> Option<AnyElement> {
-            (!rows.is_empty()).then(|| {
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(div().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .children(rows)
-                    .into_any_element()
-            })
+        // A card per list: its title and a count or a note in quiet mono, then its rows.
+        let section = |title: &str, note: Option<String>, rows: Vec<AnyElement>| -> Option<AnyElement> {
+            (!rows.is_empty()).then(|| section_card(theme).child(card_head(title, note, mono, theme)).children(rows).into_any_element())
         };
         // Its own sub-tasks are on the page already, and a sub-task never holds its parent up.
         let own_sub = |task: &&&TaskRow| task.parent.as_deref() == Some(id.as_str());
@@ -1892,7 +1984,10 @@ impl Shell {
                 if others.len() > SAME_GOAL_SHOWN {
                     rows.push(
                         div()
+                            .px(px(14.0))
                             .py(px(7.0))
+                            .border_t_1()
+                            .border_color(theme.border)
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(format!("+{} more", others.len() - SAME_GOAL_SHOWN))
@@ -1906,7 +2001,7 @@ impl Shell {
         let goal_title = goal.map(|goal| {
             let done = tasks.iter().filter(|task| task.goal == Some(goal.n) && task.status == TaskStatus::Done).count();
             let total = tasks.iter().filter(|task| task.goal == Some(goal.n) && task.status != TaskStatus::Discarded).count();
-            format!("Same goal · {} · {done} of {total} done", goal.title)
+            format!("{} · {done} of {total} done", goal.title)
         });
         let mentions: Vec<AnyElement> = data
             .mentions
@@ -1920,14 +2015,18 @@ impl Shell {
                     format!("tp-mention-{ix}"),
                     div()
                         .id(("tp-mention", ix))
+                        .w_full()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .py(px(7.0))
+                        .gap(px(10.0))
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .border_t_1()
+                        .border_color(theme.border)
                         .cursor_pointer()
                         .hover(|this| this.bg(theme.accent))
-                        .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(other.clone()))
-                        .child(div().flex_1().min_w_0().truncate().text_sm().child(format!("{who}: “{text}”")))
+                        .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(gpui::rgb(0x6f6e72)).child(other.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).child(format!("{who}: “{text}”")))
                         .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
                         .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
                 )
@@ -1944,10 +2043,14 @@ impl Shell {
                     format!("tp-overlap-{ix}"),
                     div()
                         .id(("tp-overlap", ix))
+                        .w_full()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .py(px(7.0))
+                        .gap(px(10.0))
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .border_t_1()
+                        .border_color(theme.border)
                         .cursor_pointer()
                         .hover(|this| this.bg(theme.accent))
                         .child(
@@ -1964,10 +2067,10 @@ impl Shell {
             })
             .collect();
         let sections: Vec<AnyElement> = [
-            section(format!("Depends on this · {}", waiting.len()), waiting),
-            goal_title.and_then(|title| section(title, same_goal)),
-            section(format!("Mentioned in · {}", mentions.len()), mentions),
-            section("Touches the same files".into(), overlaps),
+            section("Depends on this", Some(waiting.len().to_string()), waiting),
+            goal_title.and_then(|title| section("Same goal", Some(title), same_goal)),
+            section("Mentioned in", Some(mentions.len().to_string()), mentions),
+            section("Touches the same files", None, overlaps),
         ]
         .into_iter()
         .flatten()
@@ -1975,7 +2078,7 @@ impl Shell {
         if sections.is_empty() {
             return quiet("Nothing links to this task yet.", theme);
         }
-        div().flex().flex_col().gap_5().children(sections).into_any_element()
+        div().flex().flex_col().gap(px(14.0)).children(sections).into_any_element()
     }
 
     /// The properties panel.
@@ -2066,13 +2169,20 @@ impl Shell {
         };
         // Assignee picker.
         let assignee = task.fox.as_deref().map(name_of).unwrap_or_else(|| "No one".into());
+        let assignee_fox = task.fox.as_deref().and_then(|id| company.profile(id));
+        let face = |fox: &crate::data::FoxView| crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 20.0);
         let assignee_trigger = div()
             .id("tp-assignee")
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
+            .min_w_0()
             .cursor_pointer()
-            .child(div().truncate().child(assignee))
+            .children(assignee_fox.map(face))
+            .child(div().flex_none().child(assignee))
+            .children(assignee_fox.and_then(|fox| fox.role.clone()).filter(|role| !role.is_empty()).map(|role| {
+                div().min_w_0().truncate().text_color(gpui::rgb(0x6f6e72)).child(format!("· {}", role.to_lowercase()))
+            }))
             .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut assignee_menu = DropdownMenu::new("tp-assignee-menu", self.tp.assignee_menu)
             .side(Side::Bottom)
@@ -2093,30 +2203,53 @@ impl Shell {
                     },
                 )));
         }
-        let agent = task.agent.as_deref().map(|agent| self.agent_label(agent)).unwrap_or_else(|| "—".into());
+        // The task's agent, else the one its latest run used.
+        let agent = task
+            .agent
+            .as_deref()
+            .or_else(|| data.runs.last().map(|run| run.session.agent.as_str()).filter(|agent| !agent.is_empty()))
+            .map(|agent| self.agent_label(agent))
+            .unwrap_or_else(|| "—".into());
         let goal = task
             .goal
             .and_then(|n| company.home.goals.iter().find(|goal| goal.n == n))
             .map(|goal| goal.title.clone())
             .unwrap_or_else(|| "None".into());
-        let labels = if task.labels.is_empty() {
-            text("None".into())
-        } else {
-            div().flex().flex_wrap().gap_1().children(task.labels.iter().map(|label| chip(label.clone()))).into_any_element()
+        let labels = div().flex().flex_wrap().gap_1().children(task.labels.iter().map(|label| chip(label.clone()))).into_any_element();
+        let reviewer = match task.reviewer.as_deref() {
+            Some(id) => div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .children(company.profile(id).map(face))
+                .child(div().truncate().child(name_of(id)))
+                .into_any_element(),
+            None => quiet_value("None"),
         };
+        // Approver: what its bot asks you before ("You, before publishing"); left out when it
+        // asks nothing.
+        let asks: Vec<String> = data
+            .bot
+            .iter()
+            .flat_map(|bot| bot.ask_before.iter())
+            .filter_map(|key| loomfox_core::worker::ASK_BEFORE.iter().find(|(id, _)| id == key).map(|(_, label)| label.to_lowercase()))
+            .collect();
+        let approver = (!asks.is_empty()).then(|| prop("Approver", text(format!("You, before {}", asks.join(", ")))));
         // Work.
         let work = group()
             .child(prop("Status", status_menu.into_any_element()))
             .child(prop("Assignee", assignee_menu.into_any_element()))
             .child(prop("Agent", text(agent)))
             .child(prop("Goal", text(goal)))
-            .child(prop("Labels", labels));
+            .child(prop("Reviewer", reviewer))
+            .children(approver)
+            .when(!task.labels.is_empty(), |this| this.child(prop("Labels", labels)));
 
         let id = task.id.clone().unwrap_or_default();
-        let tasks: Vec<&TaskRow> = company.rows.iter().filter_map(|row| row.task.as_ref()).collect();
+        let tasks: Vec<&TaskRow> = company.task_rows().filter_map(|row| row.task.as_ref()).collect();
         let link_chips = |ids: Vec<String>, probe: &'static str| -> AnyElement {
             if ids.is_empty() {
-                return text("Nothing".into());
+                return quiet_value("Nothing");
             }
             div()
                 .flex()
@@ -2135,8 +2268,11 @@ impl Shell {
                 }))
                 .into_any_element()
         };
-        let has_parent = task.parent.is_some();
-        let parent = link_chips(task.parent.iter().cloned().collect(), "tp-link-parent");
+        let parent = if task.parent.is_some() {
+            link_chips(task.parent.iter().cloned().collect(), "tp-link-parent")
+        } else {
+            quiet_value("None")
+        };
         // A question in a session that still runs, as the badge says.
         let asking = run.is_some() && live_shown(&state) == LiveShown::Question;
         let flag = task.blocked.as_ref().map(|blocked| {
@@ -2171,7 +2307,6 @@ impl Shell {
         let blocking_ids: Vec<String> =
             tasks.iter().filter(|other| other.deps.contains(&id) && !is_sub(other)).filter_map(|other| other.id.clone()).collect();
         let sub_ids: Vec<String> = tasks.iter().filter(|other| is_sub(other)).filter_map(|other| other.id.clone()).collect();
-        let empty = !has_parent && !has_blocked_by && blocking_ids.is_empty() && sub_ids.is_empty();
         let related: Vec<(&'static str, Vec<String>)> = [
             ("Parent", task.parent.iter().cloned().collect::<Vec<_>>()),
             ("Sub-tasks", sub_ids.clone()),
@@ -2181,27 +2316,15 @@ impl Shell {
         .into_iter()
         .filter(|(_, ids)| !ids.is_empty())
         .collect();
-        // Empty rows are left out, as on Related.
-        // Links.
+        // Links: Parent, Waiting on and Blocking always show, quiet when empty, as on the board;
+        // Sub-tasks only when it has some.
         let links = group()
-            .when(has_parent, |this| this.child(prop("Parent", parent)))
-            .when(has_blocked_by, |this| this.child(prop("Waiting on", blocked_by)))
-            .when(!blocking_ids.is_empty(), |this| this.child(prop("Blocking", link_chips(blocking_ids, "tp-link-blocking"))))
-            .when(!sub_ids.is_empty(), |this| this.child(prop("Sub-tasks", link_chips(sub_ids, "tp-link-sub"))))
-            .when(empty, |this| this.child(div().text_sm().text_color(theme.muted_foreground).child("No links.")));
-        // Approver: what its bot asks you before ("You, before publishing"); left out when it
-        // asks nothing.
-        let asks: Vec<String> = data
-            .bot
-            .iter()
-            .flat_map(|bot| bot.ask_before.iter())
-            .filter_map(|key| loomfox_core::worker::ASK_BEFORE.iter().find(|(id, _)| id == key).map(|(_, label)| label.to_lowercase()))
-            .collect();
-        // Review.
-        let review = group()
-            .child(prop("Reviewer", text(task.reviewer.as_deref().map(name_of).unwrap_or_else(|| "None".into()))))
-            .when(!asks.is_empty(), |this| this.child(prop("Approver", text(format!("You, before {}", asks.join(", "))))));
+            .child(prop("Parent", parent))
+            .child(prop("Waiting on", if has_blocked_by { blocked_by } else { quiet_value("Nothing") }))
+            .child(prop("Blocking", link_chips(blocking_ids, "tp-link-blocking")))
+            .when(!sub_ids.is_empty(), |this| this.child(prop("Sub-tasks", link_chips(sub_ids, "tp-link-sub"))));
         let per_task = data.bot.as_ref().and_then(|bot| bot.per_task_usd);
+        let runtime: u64 = data.runs.iter().map(|run| run.session.last.saturating_sub(run.session.started)).sum();
 
         let spent: Option<f64> = if data.runs.is_empty() { None } else { data.runs.iter().try_fold(0.0, |sum, run| run.usd.map(|usd| sum + usd)) };
         let fox = task.fox.as_deref().and_then(|id| company.profile(id));
@@ -2210,7 +2333,12 @@ impl Shell {
         let spend = group()
             .child(prop(
                 "This task",
-                text(format!("{} · {}", spent.map(dollars).unwrap_or_else(|| "—".into()), crate::shell::templates::companies::plural(data.runs.len(), "run", "runs"))),
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(spent.map(dollars).unwrap_or_else(|| "—".into()))
+                    .child(div().truncate().text_color(gpui::rgb(0x6f6e72)).child(spend_line(data.runs.len(), runtime)))
+                    .into_any_element(),
             ))
             .children(per_task.map(|usd| {
                 let usd = if usd.fract() == 0.0 { format!("${usd:.0}") } else { dollars(usd) };
@@ -2218,15 +2346,25 @@ impl Shell {
             }))
             .children(budget.map(|(fox, limit)| {
                 let used = company.home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0);
+                // "{name}'s budget": what it spent of its limit, the bar under the figure.
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(prop("Budget", text(format!("{}’s: {} of {}", fox.name, dollars(used), dollars(limit)))))
+                    .items_center()
+                    .gap_2()
+                    .py(px(5.0))
+                    .text_sm()
+                    .child(div().w(px(96.0)).flex_none().text_color(theme.muted_foreground).child(format!("{}’s budget", fox.name)))
                     .child(
-                        div().h(px(5.0)).rounded(px(5.0)).bg(gpui::rgb(0x232326)).child(
-                            div().h_full().w(relative((used / limit.max(0.01)).clamp(0.0, 1.0) as f32)).rounded(px(5.0)).bg(brand::cream()),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(format!("{} of {}", dollars(used), dollars(limit)))
+                            .child(div().h(px(4.0)).rounded(px(4.0)).bg(gpui::rgb(0x232326)).child(
+                                div().h_full().w(relative((used / limit.max(0.01)).clamp(0.0, 1.0) as f32)).rounded(px(4.0)).bg(brand::fox_orange()),
+                            )),
                     )
             }));
         let when = |ts: &str| -> String {
@@ -2383,7 +2521,7 @@ impl Shell {
             .child(tab(count("Tasks", tasks_count), PanelTab::Tasks, 3));
         let body = match shown {
             PanelTab::Properties => {
-                div().child(work).child(links).child(place).child(review).child(spend).child(about).into_any_element()
+                div().child(work).child(links).child(place).child(spend).child(about).into_any_element()
             },
             PanelTab::Plan => plan_body,
             PanelTab::Files => files_body,
@@ -2466,15 +2604,7 @@ impl Shell {
             .items_center()
             .gap_2()
             .child(div().flex_1().min_w_0().truncate().text_sm().text_color(color).child(status))
-            .child(probed(
-                "tp-browser-back",
-                Button::new("tp-browser-back", "← Back to task").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.tp.tab = TaskTab::Chat;
-                        cx.notify();
-                    },
-                )),
-            ))
+            // Chat is a tab away: no Back button, as on the board.
             .child(probed(
                 "tp-browser-message",
                 Button::new("tp-browser-message", format!("Message {name}")).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
@@ -2556,7 +2686,7 @@ impl Shell {
                     .items_start()
                     .gap_2()
                     .text_sm()
-                    .child(div().w(px(52.0)).flex_none().text_color(theme.muted_foreground).child(label))
+                    .child(div().w(px(84.0)).flex_none().text_color(theme.muted_foreground).child(label))
                     .child(div().flex_1().min_w_0().child(value))
             };
             let company_path = company.path.clone();
@@ -2576,9 +2706,16 @@ impl Shell {
                 .p_4()
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(gpui::rgb(0x5a4630))
+                .border_color(brand::fox_orange().opacity(0.5))
                 .bg(gpui::rgb(0x1d1611))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{}?", first.title)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(crate::shell::glyph_mark(Glyph::NeedsYou, 14.0, "tp-ask", theme, cx))
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{}?", first.title))),
+                )
                 .when(!step.host.is_empty(), |this| this.child(line("Site", step.host.clone())))
                 .children(action.map(|action| line("Step", action.label.to_string())))
                 .when(!step.detail.is_empty(), |this| this.child(line("What", step.detail.clone())))
@@ -2631,10 +2768,11 @@ impl Shell {
                 (true, other) => other.to_string(),
             };
             let asking = step.approval.is_some_and(|n| waiting.contains(&n));
-            let (mark, mark_color) = match step.outcome {
-                Outcome::Done => ("✓", theme.muted_foreground),
-                Outcome::Asked => ("?", brand::apricot()),
-                Outcome::Refused | Outcome::Failed => ("⊘", brand::fox_orange()),
+            let glyph = match step.outcome {
+                Outcome::Done => Glyph::Done,
+                Outcome::Asked if asking => Glyph::NeedsYou,
+                Outcome::Asked => Glyph::Stopped,
+                Outcome::Refused | Outcome::Failed => Glyph::Failed,
             };
             let at = loomfox_core::time::parse_rfc3339(&step.ts).map(|at| ago(at, now)).unwrap_or_default();
             let site = loomfox_core::browser::host_of(&step.url).unwrap_or_default();
@@ -2662,19 +2800,18 @@ impl Shell {
             div()
                 .flex()
                 .items_start()
-                .gap_2()
+                .gap(px(10.0))
                 .px_2()
                 .py(px(6.0))
-                .rounded(px(8.0))
                 .when(asking, |this| this.bg(brand::panel_raised()))
-                .child(div().w(px(14.0)).flex_none().text_sm().text_color(mark_color).child(mark))
+                .child(div().pt(px(3.0)).child(crate::shell::glyph_mark(glyph, 12.0, format!("tp-step-{ix}"), theme, cx)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(what))
+                        .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(what))
                         .child(div().text_xs().text_color(theme.muted_foreground).child(under.join(" · "))),
                 )
                 .children(approval)
@@ -2702,8 +2839,10 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("What {name} may do here")))
-                .child(div().pb_1().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(host.clone()))
+                .pt_4()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(div().pb_1().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(format!("What {name} may do here")))
                 .children(may_do(rules, &host).into_iter().map(|(label, word)| {
                     div()
                         .flex()
@@ -2713,9 +2852,8 @@ impl Shell {
                         .text_sm()
                         .child(div().flex_1().min_w_0().truncate().child(label))
                         .child(div().flex_none().text_color(match word {
-                            ASKS_YOU => brand::apricot(),
-                            NEVER => theme.muted_foreground,
-                            _ => theme.foreground,
+                            ASKS_YOU => brand::fox_orange(),
+                            _ => theme.muted_foreground,
                         }).child(word))
                 }))
         });
@@ -2727,13 +2865,16 @@ impl Shell {
             .h_full()
             .overflow_y_scroll()
             .child(
+                // This task's cost sits at the foot of the column, as on the board.
                 div()
+                    .min_h_full()
                     .flex()
                     .flex_col()
                     .gap_5()
                     .children(ask_card)
                     .child(steps_block)
                     .children(may)
+                    .child(div().flex_1())
                     .child(
                         div()
                             .flex()
@@ -3085,6 +3226,23 @@ mod tests {
         rules.always.push(loomfox_core::browser::Always { host: "northtype.example.com".into(), action: "pay".into() });
         assert_eq!(word(&rules, send), ON_ITS_OWN);
         assert_eq!(word(&rules, pay), ASKS_YOU);
+    }
+
+    #[test]
+    fn the_reply_box_names_who_reads_it() {
+        assert_eq!(reply_placeholder(Some("Sam")), "Reply to Sam");
+        assert_eq!(reply_placeholder(None), "Reply, or @mention someone");
+        assert_eq!(reply_hint(false, false, Some("Sam")), "Sam reads it at the next step");
+        assert_eq!(reply_hint(true, false, Some("Sam")), "Sending a reply unblocks the task");
+        assert_eq!(reply_hint(false, true, Some("Reed")), "Sending gives the task to them");
+        assert_eq!(reply_hint(false, false, None), "They read it at their next step");
+    }
+
+    #[test]
+    fn the_panel_spend_line_has_runs_then_time() {
+        assert_eq!(spend_line(0, 0), "· 0 runs");
+        assert_eq!(spend_line(3, 660), format!("· 3 runs · {}", duration(660)));
+        assert_eq!(spend_line(1, 0), "· 1 run");
     }
 
     #[test]

@@ -62,12 +62,12 @@ impl ProjectTab {
 const RECENT: u64 = 7 * 24 * 60 * 60;
 
 /// The columns of the tasks table that have a fixed width; Task takes the rest.
-const ID_W: f32 = 52.0;
-const AGENT_W: f32 = 100.0;
-const RUNTIME_W: f32 = 112.0;
-/// Wide enough for "Stopped without reporting".
-const STATUS_W: f32 = 196.0;
-const SPEND_W: f32 = 56.0;
+const ID_W: f32 = 64.0;
+const AGENT_W: f32 = 110.0;
+const RUNTIME_W: f32 = 110.0;
+/// The board's width; a longer state ("Stopped without reporting") is cut at its end.
+const STATUS_W: f32 = 112.0;
+const SPEND_W: f32 = 60.0;
 /// The Bots tab's count columns and its status column.
 const COUNT_W: f32 = 56.0;
 const BOT_STATUS_W: f32 = 112.0;
@@ -98,15 +98,15 @@ fn panel(title: Div, body: Vec<AnyElement>, theme: &Theme) -> Div {
 }
 
 fn stat(ix: usize, value: String, label: &'static str, color: Option<Hsla>, theme: &Theme) -> AnyElement {
-    probed(
+    // `probed` wraps the card, so the wrapper is what takes its share of the row.
+    div().flex_1().min_w(px(120.0)).flex().flex_col().child(probed(
         format!("project-stat-{ix}"),
         div()
             .flex_1()
-            .min_w(px(120.0))
             .flex()
             .flex_col()
-            .gap_0p5()
-            .px_4()
+            .gap_1()
+            .px(px(14.0))
             .py_3()
             .rounded_lg()
             .border_1()
@@ -114,7 +114,8 @@ fn stat(ix: usize, value: String, label: &'static str, color: Option<Hsla>, them
             .bg(brand::panel_raised())
             .child(div().text_sm().text_color(theme.muted_foreground).child(label))
             .child(div().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).text_color(color.unwrap_or(theme.foreground)).child(value)),
-    )
+    ))
+    .into_any_element()
 }
 
 /// What a bot on the project says beside its name, in the task-state tokens' words: Needs you,
@@ -129,9 +130,16 @@ pub(in crate::shell) fn bot_activity(running: usize, asking: usize) -> Option<St
     }
 }
 
+/// A task of the project that waits on you: in review, or held for you (`blocked` by you).
+pub(in crate::shell) fn task_waits_on_you(flow: Flow, blocked: Option<&loomfox_core::task::Blocked>) -> bool {
+    flow == Flow::Review || blocked.is_some_and(|blocked| blocked.by.eq_ignore_ascii_case("you"))
+}
+
 /// What one task row of the table shows.
 struct TaskLine {
     key: String,
+    /// What the ID column shows: the task's id (`KTS-4`), else its key.
+    label: String,
     title: String,
     fox: Option<String>,
     runtime: Option<String>,
@@ -171,6 +179,8 @@ impl Shell {
                 _ => false,
             })
             .collect();
+        // Its tasks that wait on you too: one to review, or one held for you.
+        let on_you: Vec<&HomeTask> = tasks.iter().filter(|item| task_waits_on_you(item.flow, item.task.blocked.as_ref())).collect();
         let running = company.home.runs.iter().filter(|run| run.project == project.id).count();
         let open = tasks.iter().filter(|item| item.flow != Flow::Done).count();
         let agents = self.project_agents(company, ix, &tasks);
@@ -194,10 +204,10 @@ impl Shell {
         let stats = div()
             .flex()
             .flex_wrap()
-            .gap_3()
+            .gap(px(10.0))
             .child(stat(0, open.to_string(), "Open tasks", None, theme))
             .child(stat(1, running.to_string(), "Working now", (running > 0).then(brand::working), theme))
-            .child(stat(2, needs.len().to_string(), "Needs you", (!needs.is_empty()).then(brand::fox_orange), theme))
+            .child(stat(2, (needs.len() + on_you.len()).to_string(), "Needs you", (needs.len() + on_you.len() > 0).then(brand::fox_orange), theme))
             .child(stat(3, dollars(spent), "Spent this month", None, theme));
 
         let shown: Vec<&HomeTask> = match tab {
@@ -211,9 +221,16 @@ impl Shell {
             .iter()
             .map(|item| TaskLine {
                 key: item.task.key.clone(),
+                label: item.task.id.clone().unwrap_or_else(|| item.task.key.clone()),
                 title: item.task.title.clone(),
                 fox: item.row.fox.clone(),
-                runtime: item.task.agent.clone().or_else(|| item.run.map(|run| run.agent.clone())),
+                // The task's own agent, its run's, else the one its bot runs on.
+                runtime: item
+                    .task
+                    .agent
+                    .clone()
+                    .or_else(|| item.run.map(|run| run.agent.clone()))
+                    .or_else(|| item.row.fox.as_deref().and_then(|id| company.profile(id)).map(|fox| fox.agent.clone()).filter(|agent| !agent.is_empty())),
                 state: item.state.clone(),
                 spend: company.home.spend_by_task.get(&(project.id.clone(), item.task.key.clone())).copied().flatten(),
                 waits: waits_line(&item.state, &crate::shell::organisms::home_work::holds(company, item.task, None).open_deps),
@@ -224,7 +241,7 @@ impl Shell {
         let table = self.tasks_table(company, project, lines, tab == ProjectTab::Overview, theme, cx);
         let runs = self.project_runs(company, project, now, tab == ProjectTab::Overview, theme, cx);
         let agents_card = self.project_agents_card(company, project, ix, &agents, now, theme, cx);
-        let needs_card = self.project_needs(company, &needs, now, theme, cx);
+        let needs_card = self.project_needs(company, project, &needs, &on_you, now, theme, cx);
         let channels_card = self.project_channels(company, &channels, theme, cx);
         let spend_card = self.project_spend(company, project, tab == ProjectTab::Spend, theme);
 
@@ -280,14 +297,13 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let goal = channels
             .iter()
             .find_map(|channel| channel.goal)
             .and_then(|n| company.home.goals.iter().find(|goal| goal.n == n))
             .map(|goal| goal.title.clone());
         let repo = project.external.as_ref().or(project.repo.as_ref()).map(|path| crate::shell::display_path(path));
-        let branch = company.rows.iter().find(|row| row.project == ix && row.task.is_none()).map(|row| row.label.clone());
+        let branch = company.task_rows().find(|row| row.project == ix && row.task.is_none()).map(|row| row.label.clone());
         let line = [goal, repo, branch].into_iter().flatten().collect::<Vec<_>>().join(" · ");
 
         let faces = agents.iter().filter_map(|id| company.profile(id)).take(4).enumerate().fold(div().flex().items_center(), |row, (n, fox)| {
@@ -329,7 +345,7 @@ impl Shell {
                             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(project.name.clone())),
                     )
                     .when(!line.is_empty(), |this| {
-                        this.child(div().text_xs().font_family(mono).text_color(theme.muted_foreground).truncate().child(line))
+                        this.child(div().text_size(px(12.5)).text_color(theme.muted_foreground).truncate().child(line))
                     }),
             )
             .child(
@@ -387,8 +403,8 @@ impl Shell {
         let header = div()
             .flex()
             .items_center()
-            .gap_3()
-            .px_4()
+            .gap(px(10.0))
+            .px(px(14.0))
             .py_2()
             .child(head("ID").w(px(ID_W)).flex_none())
             .child(head("Task").flex_1().min_w_0())
@@ -413,12 +429,10 @@ impl Shell {
                     None => div().truncate().text_color(theme.muted_foreground).child("Nobody yet"),
                 };
                 let runtime = match line.runtime.as_deref() {
-                    Some(id) => {
-                        let name = self.agent_label(id);
-                        div().flex().items_center().gap_2().min_w_0().child(agent_mark(id, &name, 18.0)).child(div().truncate().text_color(theme.muted_foreground).child(name))
-                    },
-                    None => div().text_color(theme.muted_foreground).child("—"),
+                    Some(id) => div().min_w_0().truncate().text_color(theme.muted_foreground).child(self.agent_label(id)),
+                    None => div().text_color(theme.muted_foreground).child("–"),
                 };
+                let live = matches!(line.state, loomfox_core::task_state::TaskState::Working { .. });
                 let project_id = project.id.clone();
                 let key = line.key.clone();
                 probed(
@@ -428,21 +442,23 @@ impl Shell {
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .px_4()
+                        .gap(px(10.0))
+                        .px(px(14.0))
                         .py(px(10.0))
                         .border_t_1()
                         .border_color(theme.border)
                         .cursor_pointer()
+                        // A row whose bot is at work on it is warmed, as on the board.
+                        .when(live, |this| this.bg(gpui::rgb(0x1A1612)))
                         .hover(|this| this.bg(theme.accent))
-                        .child(div().w(px(ID_W)).flex_none().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.key))
+                        .child(div().w(px(ID_W)).flex_none().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line.label))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(div().truncate().child(line.title))
+                                .child(div().child(line.title))
                                 .children(line.waits.map(|waits| {
                                     probed(format!("project-task-waits-{ix}"), div().truncate().text_xs().text_color(theme.muted_foreground).child(waits))
                                 })),
@@ -465,7 +481,7 @@ impl Shell {
                                 .justify_end()
                                 .text_xs()
                                 .font_family(mono.clone())
-                                .text_color(theme.muted_foreground)
+                                .text_color(if line.spend.is_some() { theme.foreground } else { theme.muted_foreground })
                                 .child(line.spend.map(dollars).unwrap_or_else(|| "–".into())),
                         )
                         // The task's page, in Companies.
@@ -497,9 +513,10 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .px_4()
-                    .pt_3()
-                    .pb_1()
+                    .px(px(14.0))
+                    .py_3()
+                    .border_b_1()
+                    .border_color(theme.border)
                     .child(heading("Tasks"))
                     .child(div().text_xs().text_color(theme.muted_foreground).child("open first"))
                     .children(all),
@@ -517,8 +534,7 @@ impl Shell {
     /// Live runs first, then what happened to its tasks lately.
     fn project_runs(&self, company: &CompanyView, project: &ProjectView, now: u64, overview: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let task_ids: Vec<String> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter(|row| company.projects.get(row.project).is_some_and(|other| other.id == project.id))
             .filter_map(|row| row.task.as_ref().and_then(|task| task.id.clone()))
             .collect();
@@ -786,9 +802,10 @@ impl Shell {
 
     /// Each ask with its answer beside it: the action (Approve, Answer…) runs from here, and an
     /// approval can be opened first.
-    fn project_needs(&self, company: &CompanyView, needs: &[Need], now: u64, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let count = needs.len();
-        let rows: Vec<AnyElement> = needs
+    #[allow(clippy::too_many_arguments)]
+    fn project_needs(&self, company: &CompanyView, project: &ProjectView, needs: &[Need], on_you: &[&HomeTask], now: u64, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let count = needs.len() + on_you.len();
+        let mut rows: Vec<AnyElement> = needs
             .iter()
             .enumerate()
             .map(|(ix, need)| {
@@ -851,13 +868,17 @@ impl Shell {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .child(div().child(title))
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                                 .child(div().text_sm().text_color(theme.muted_foreground).child(line))
                                 .child(buttons),
                         ),
                 )
             })
             .collect();
+        for (n, item) in on_you.iter().enumerate() {
+            let ix = needs.len() + n;
+            rows.push(self.project_task_need(company, project, item, ix, theme, cx));
+        }
         let badge = (count > 0).then(|| {
             div().px_2().rounded_full().bg(gpui::rgb(0x3A2A1A)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(brand::apricot()).child(count.to_string())
         });
@@ -867,6 +888,71 @@ impl Shell {
         let mut body = if rows.is_empty() { vec![quiet("Nothing waits on you here.", theme)] } else { rows };
         body.extend(notice);
         panel(heading("Needs you").children(badge), body, theme).when(count > 0, |this| this.border_color(gpui::rgb(0x5A4630)))
+    }
+
+    /// A task that waits on you, as a Needs you card: who asks and for what, then the answer.
+    /// One in review opens on its page, where you look at the work; one held for you is let go
+    /// here (No longer waiting) or opened.
+    fn project_task_need(&self, company: &CompanyView, project: &ProjectView, item: &HomeTask, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let fox = item.row.fox.as_deref().and_then(|id| company.profile(id));
+        let who = fox.map(|fox| fox.name.clone()).unwrap_or_else(|| "A task".into());
+        let portrait = fox.and_then(|fox| fox.portrait.clone());
+        let id = item.task.id.clone().unwrap_or_else(|| item.task.key.clone());
+        let held = item.task.blocked.as_ref().filter(|blocked| blocked.by.eq_ignore_ascii_case("you"));
+        let (title, line) = match held {
+            Some(blocked) => (format!("{who} waits on you for {id}"), if blocked.reason.is_empty() { item.task.title.clone() } else { format!("{}: {}", item.task.title, blocked.reason) }),
+            None => (format!("{who} wants a review of {id}"), item.task.title.clone()),
+        };
+        let (project_id, key) = (project.id.clone(), item.task.key.clone());
+        let open = {
+            let (project_id, key) = (project_id.clone(), key.clone());
+            cx.listener(move |this, _, window, cx| this.open_task_page(&project_id, &key, window, cx))
+        };
+        let primary = match held {
+            Some(_) => {
+                let (path, key) = (project.path.clone(), key.clone());
+                chalk_button((SharedString::from("project-need-act"), ix), "No longer waiting", cx.listener(move |this, _, _, cx| {
+                    this.unblock_project_task(&path, &key, cx);
+                }))
+            },
+            None => chalk_button((SharedString::from("project-need-act"), ix), "Review", open),
+        };
+        let buttons = div().flex().items_center().gap_2().mt_1().child(probed(format!("project-need-act-{ix}"), primary)).when(held.is_some(), |this| {
+            this.child(
+                Button::new(("project-need-open", ix), "Open task").variant(ButtonVariant::Ghost).size(ButtonSize::Xs).on_click(
+                    cx.listener(move |this, _, window, cx| this.open_task_page(&project_id, &key, window, cx)),
+                ),
+            )
+        });
+        probed(
+            format!("project-need-{ix}"),
+            div()
+                .w_full()
+                .flex()
+                .gap_3()
+                .when(ix > 0, |this| this.pt_2().border_t_1().border_color(theme.border))
+                .child(fox_badge(&who, portrait.as_ref(), 24.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(line))
+                        .child(buttons),
+                ),
+        )
+    }
+
+    /// Lets a task held for you go on (its `blocked` cleared), from the Project page.
+    fn unblock_project_task(&mut self, project: &std::path::Path, key: &str, cx: &mut Context<Self>) {
+        let foxes: Vec<String> = self.current_company().map(|company| company.profiles.iter().map(|fox| fox.id.clone()).collect()).unwrap_or_default();
+        let project = loomfox_core::Project::open(project.to_path_buf());
+        let result = loomfox_core::task::get(&project, &foxes, key).and_then(|task| loomfox_core::task::set_blocked(&project, &task, None));
+        self.co.error = result.err();
+        self.reload(cx);
+        cx.notify();
     }
 
     /// A question's answers on the Project page: a button per quick reply, then Reply…, which
@@ -1003,6 +1089,17 @@ mod tests {
         assert_eq!(bot_activity(1, 0).as_deref(), Some("Working"));
         assert_eq!(bot_activity(2, 0).as_deref(), Some("Working · 2 runs"));
         assert_eq!(bot_activity(1, 1).as_deref(), Some("Needs you"));
+    }
+
+    #[test]
+    fn a_task_waits_on_you_in_review_or_held_for_you() {
+        use loomfox_core::task::Blocked;
+        let you = Blocked { by: "you".into(), reason: "reconnect YouTube".into() };
+        let bram = Blocked { by: "bram".into(), reason: String::new() };
+        assert!(task_waits_on_you(Flow::Review, None));
+        assert!(task_waits_on_you(Flow::Todo, Some(&you)));
+        assert!(!task_waits_on_you(Flow::Todo, Some(&bram)), "held for another bot");
+        assert!(!task_waits_on_you(Flow::Doing, None));
     }
 
     #[test]

@@ -343,27 +343,20 @@ pub(in crate::shell) struct CompaniesUi {
     pub bot: crate::shell::pages::bot_page::BotPage,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
-    /// The org chart hides live tasks (Show live tasks unchecked).
-    pub org_hide_tasks: bool,
     /// The org chart's selected worker, by id; None: the one that needs you most.
     pub org_selected: Option<String>,
     /// Answering a waiting session from the org chart's panel: its session file and the answer.
     pub org_answer: Option<(PathBuf, Entity<TextInput>)>,
     /// What happened to the last answer sent from the org chart's panel.
     pub org_notice: Option<String>,
-    /// The org chart's zoom (−, +, Fit); None at 100%.
-    pub org_fit: Option<f32>,
     /// The org chart card whose ⋯ menu is open, by worker id.
     pub org_menu: Option<String>,
     /// Remove {name} from the company?: the worker, and Keep its skills and memory.
     pub org_remove: Option<(String, bool)>,
     /// A card dropped on another, waiting for Change manager: (worker, new manager).
     pub org_move: Option<(String, String)>,
-    /// The org chart canvas's last drawn size, for centering and Fit.
+    /// The org chart's last drawn width (and height), to fit a wide chart.
     pub org_view: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
-    /// The org chart canvas's scroll, and the chart width it was last centered on You for.
-    pub org_scroll: gpui::ScrollHandle,
-    pub org_centered: std::rc::Rc<std::cell::Cell<f32>>,
     /// Hard stops already written (or tried) this month, by (month, company, worker): a write
     /// that fails isn't retried on every refresh.
     pub budget_tried: HashSet<(String, PathBuf, String)>,
@@ -410,6 +403,27 @@ pub(in crate::shell) struct BudgetStop {
 /// Every company's workers past a hard stop. `over_budget` decides, whatever `paused_reason`
 /// says: another reason gives way to `"budget"`, a manual pause stays (it is stricter), and
 /// either way the worker's live sessions are paused.
+/// What a hard budget stop pauses, per stopped worker: its id, the folders of every task row
+/// its company lists (code worktrees and folder projects' task folders alike: a worker over
+/// budget must not keep running anywhere), and the company's folder.
+fn budget_stop_targets(companies: &[CompanyView], stops: &[BudgetStop]) -> Vec<(String, Vec<PathBuf>, PathBuf)> {
+    stops
+        .iter()
+        .map(|stop| {
+            let company = companies.iter().find(|company| company.path == stop.company);
+            let rows = company.map(|company| company.task_rows().map(|row| row.path.clone()).collect());
+            (stop.id.clone(), rows.unwrap_or_default(), stop.company.clone())
+        })
+        .collect()
+}
+
+/// Whether a live session (its worker and folder) is one a budget stop pauses.
+fn is_budget_stop_target(targets: &[(String, Vec<PathBuf>, PathBuf)], fox: Option<&str>, dir: Option<&std::path::Path>) -> bool {
+    targets.iter().any(|(id, rows, company)| {
+        fox == Some(id.as_str()) && dir.is_some_and(|dir| rows.iter().any(|row| row == dir) || dir.starts_with(company))
+    })
+}
+
 pub(in crate::shell) fn budget_stops(
     companies: &[CompanyView],
     tried: &HashSet<(String, PathBuf, String)>,
@@ -1434,14 +1448,7 @@ impl Shell {
             self.set_worker_paused(&stop.id, true, cx);
         }
         // Sessions in every company, tabs or not: the host knows each one's folder and worker.
-        let targets: Vec<(String, Vec<PathBuf>, PathBuf)> = stops
-            .iter()
-            .map(|stop| {
-                let company = self.companies.iter().find(|company| company.path == stop.company);
-                let rows = company.map(|company| company.rows.iter().map(|row| row.path.clone()).collect());
-                (stop.id.clone(), rows.unwrap_or_default(), stop.company.clone())
-            })
-            .collect();
+        let targets = budget_stop_targets(&self.companies, &stops);
         if let Some(host) = crate::host::shared() {
             cx.background_executor()
                 .spawn(async move {
@@ -1451,11 +1458,7 @@ impl Shell {
                         }
                         let fox = info.meta.get("fox").and_then(|v| v.as_str());
                         let dir = info.meta.get("worktree").and_then(|v| v.as_str()).map(PathBuf::from);
-                        let hit = targets.iter().any(|(id, rows, company)| {
-                            fox == Some(id.as_str())
-                                && dir.as_ref().is_some_and(|dir| rows.contains(dir) || dir.starts_with(company))
-                        });
-                        if hit {
+                        if is_budget_stop_target(&targets, fox, dir.as_deref()) {
                             signal_group(info.pid, true);
                         }
                     }
@@ -1895,7 +1898,31 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_raise, budget_stops, counts, counts_as_working, dollars, elapsed, mail_excerpt, month_name, write_budget_stops};
+    use super::{and_list, budget_raise, budget_stop_targets, budget_stops, counts, counts_as_working, dollars, elapsed, mail_excerpt, month_name, write_budget_stops};
+
+    #[test]
+    fn a_budget_stop_reaches_a_folder_projects_task() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let folder = company.join("projects/weekly-video");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"weekly-video\"\nkind = \"folder\"\n").unwrap();
+        let project = loomfox_core::Project::open(folder);
+        task::create(&project, &NewTask { title: "Captions for Episode 15".into(), fox: Some("scout".into()), ..NewTask::default() }).unwrap();
+        let companies = crate::data::load(Some(root));
+        let row = companies[0].folder_rows.first().expect("the folder project's task").path.clone();
+        let stop = super::BudgetStop { company: companies[0].path.clone(), id: "scout".into(), name: "Scout".into(), limit: Some(40.0), write: true };
+
+        let targets = budget_stop_targets(&companies, &[stop]);
+        assert!(targets[0].1.contains(&row), "the folder task's folder is a stop target");
+        // With the company folder ruled out, the task folder alone must catch the session.
+        let elsewhere = PathBuf::from("/elsewhere");
+        let moved = vec![(targets[0].0.clone(), targets[0].1.clone(), elsewhere)];
+        assert!(super::is_budget_stop_target(&moved, Some("scout"), Some(&row)));
+        assert!(!super::is_budget_stop_target(&moved, Some("fern"), Some(&row)), "only the stopped worker");
+    }
 
     #[test]
     fn counts_leave_out_zeros() {

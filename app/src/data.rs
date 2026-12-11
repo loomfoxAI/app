@@ -36,8 +36,11 @@ pub struct CompanyView {
     pub library: Vec<loomfox_core::skill_library::LibrarySkill>,
     pub projects: Vec<ProjectView>,
     /// Every code project's rows, project by project: "You" (`repo/`) first, then each fox
-    /// that has a folder in the project.
+    /// that has a folder in the project. Code mode reads only these: each is a git checkout.
     pub rows: Vec<WorktreeRow>,
+    /// Folder projects' tasks (no repo, no worktree), project by project. Companies mode lists
+    /// them with the rows ([`CompanyView::task_rows`]); Code mode never sees them.
+    pub folder_rows: Vec<WorktreeRow>,
     /// `channels/*/channel.toml`, by name.
     pub channels: Vec<loomfox_core::channel::Channel>,
     /// What Companies mode's Home and Needs you show.
@@ -334,6 +337,11 @@ pub struct TaskRow {
 }
 
 impl CompanyView {
+    /// Every row Companies mode lists: code projects' rows, then folder projects' tasks.
+    pub fn task_rows(&self) -> impl Iterator<Item = &WorktreeRow> {
+        self.rows.iter().chain(self.folder_rows.iter())
+    }
+
     pub fn profile(&self, fox: &str) -> Option<&FoxView> {
         self.profiles.iter().find(|profile| profile.id == fox)
     }
@@ -550,6 +558,10 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 exists: true,
                 task: None,
             });
+        }
+        // A folder project (no repo) has tasks too: they run in folders, not worktrees, so
+        // Companies mode lists them like any other.
+        {
             let names =
                 |id: &str| profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or(id.to_string());
             task::backfill_ids(&project);
@@ -558,11 +570,14 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                     continue;
                 }
                 let exists = item.dir.is_dir();
-                let kind =
-                    if !exists || item.dir.join(".git").exists() { WorktreeKind::Linked } else { WorktreeKind::NotGit };
+                let kind = if repo.is_some() && (!exists || item.dir.join(".git").exists()) {
+                    WorktreeKind::Linked
+                } else {
+                    WorktreeKind::NotGit
+                };
                 let label = item.branch.clone().unwrap_or_else(|| "not started".into());
                 let ahead = match (&item.base, &item.branch) {
-                    (Some(base), Some(branch)) if exists => git::ahead_of(repo, base, branch),
+                    (Some(base), Some(branch)) if exists => repo.as_deref().and_then(|repo| git::ahead_of(repo, base, branch)),
                     _ => None,
                 };
                 rows.push(WorktreeRow {
@@ -658,6 +673,9 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
     let company_path = company.path.clone();
     let waitlist = loomfox_core::waitlist::joined(&globe);
+    // A folder project's tasks stay out of `rows`: Code mode takes every row for a checkout.
+    let (rows, folder_rows): (Vec<WorktreeRow>, Vec<WorktreeRow>) =
+        rows.into_iter().partition(|row| projects.get(row.project).is_some_and(|project| project.repo.is_some()));
     CompanyView {
         initials: company.initials(),
         icon: company.icon(),
@@ -671,6 +689,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         home,
         projects,
         rows,
+        folder_rows,
         channels,
         arrivals,
         runs,
@@ -1095,6 +1114,64 @@ mod tests {
         // The next fox called Bram gets its own id; "bram stoker" is taken, ignoring case.
         assert_eq!(view.new_fox_id("Bram"), "bram");
         assert!(fox::create_fox(&company, &new("", "bram stoker", fox::GOD)).is_err());
+    }
+
+    /// A folder project (no repo) has no You row; its tasks are Companies mode's rows
+    /// (`task_rows`), never Code mode's (`rows`).
+    #[test]
+    fn a_folder_projects_tasks_are_rows() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let folder = company.join("projects/weekly-video");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"weekly-video\"\nkind = \"folder\"\n").unwrap();
+        let project = loomfox_core::Project::open(folder);
+        task::create(&project, &NewTask { title: "Captions for Episode 15".into(), ..NewTask::default() }).unwrap();
+
+        let companies = super::load(Some(root));
+        assert!(companies[0].rows.is_empty(), "Code mode's rows never hold a folder project's task");
+        let rows: Vec<_> = companies[0].task_rows().collect();
+        assert_eq!(rows.len(), 1, "no You row without a repo");
+        assert_eq!(rows[0].task.as_ref().map(|task| task.title.as_str()), Some("Captions for Episode 15"));
+        assert_eq!(rows[0].kind, loomfox_core::WorktreeKind::NotGit);
+        assert_eq!(rows[0].task.as_ref().and_then(|task| task.ahead), None);
+    }
+
+    /// With a code project beside a folder project, Code mode's `rows` hold only the code
+    /// project's; the folder project's task is in `folder_rows`, and `task_rows` has both.
+    #[test]
+    fn folder_tasks_stay_out_of_code_rows_beside_a_code_project() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let repo = company.join("projects/booking/repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.parent().unwrap().join("project.toml"), "name = \"Booking\"\nkind = \"code\"\n").unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("README.md"), "Booking\n").unwrap();
+        git(&repo, &["add", "README.md"]);
+        git(&repo, &["-c", "user.name=Ren", "-c", "user.email=ren@kitsune.studio", "commit", "-q", "-m", "Start"]);
+        loomfox_core::git::use_trust_file_on_this_thread(dir.path().join("trusted-repos.toml"));
+        loomfox_core::git::trust(&repo).unwrap();
+        let folder = company.join("projects/weekly-video");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"weekly-video\"\nkind = \"folder\"\n").unwrap();
+        let project = loomfox_core::Project::open(folder);
+        task::create(&project, &NewTask { title: "Captions for Episode 15".into(), ..NewTask::default() }).unwrap();
+
+        let companies = super::load(Some(root));
+        let view = &companies[0];
+        let project_of = |row: &super::WorktreeRow| view.projects[row.project].id.clone();
+        assert!(!view.rows.is_empty(), "the code project keeps its You row");
+        assert!(view.rows.iter().all(|row| project_of(row) == "booking"), "Code mode sees only the code project");
+        assert!(view.rows.iter().all(|row| row.kind != loomfox_core::WorktreeKind::NotGit));
+        assert_eq!(view.folder_rows.len(), 1);
+        assert_eq!(project_of(&view.folder_rows[0]), "weekly-video");
+        let titles: Vec<_> = view.task_rows().filter_map(|row| row.task.as_ref()).map(|task| task.title.as_str()).collect();
+        assert_eq!(titles, ["Captions for Episode 15"], "Companies mode lists the folder task");
     }
 
     /// A code project's rows: You first, then one per task (not started ones without a folder),

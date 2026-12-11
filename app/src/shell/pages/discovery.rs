@@ -20,8 +20,6 @@ use crate::ui::input::TextInput;
 
 /// The problem statement card's label column.
 const LABEL_W: f32 = 120.0;
-/// The proposed team card's width; the problem statement takes the rest.
-const TEAM_W: f32 = 380.0;
 
 /// The First project card's line: "weekly-video · channels: #a, #b · workflow: Script → QA",
 /// leaving out what doesn't exist.
@@ -188,15 +186,9 @@ impl Shell {
                     .gap_4()
                     .children(talk)
                     .children(self.co.error.clone().map(|error| error_line(error, theme)))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_start()
-                            .gap_4()
-                            .child(div().flex_1().min_w(px(420.0)).child(statement))
-                            .child(div().flex_none().w(px(TEAM_W)).child(team)),
-                    )
+                    // One column, as on the board: the statement, then the team.
+                    .child(statement)
+                    .child(team)
                     .children(first)
                     .child(reply),
             ))
@@ -240,6 +232,7 @@ impl Shell {
             body.push(
                 div()
                     .pt_1()
+                    .flex()
                     .child(div().px_2().py(px(2.0)).rounded(px(4.0)).border_1().border_color(theme.border).text_xs().font_family(mono).child(loomfox_core::problem::FILE))
                     .into_any_element(),
             );
@@ -269,17 +262,19 @@ impl Shell {
                     .rounded_md()
                     .border_1()
                     .border_color(theme.border)
-                    .child(fox_badge(&name, portrait, 24.0))
+                    .child(fox_badge(&name, portrait, 22.0))
+                    // Name, role and its tag on one line.
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
-                            .when(!role.is_empty(), |this| this.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(role))),
-                    )
-                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(tag)),
+                            .items_baseline()
+                            .gap_2()
+                            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
+                            .when(!role.is_empty(), |this| this.child(div().min_w_0().truncate().text_sm().text_color(theme.muted_foreground).child(role)))
+                            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(tag)),
+                    ),
             )
         };
         let mut body: Vec<AnyElement> = proposal

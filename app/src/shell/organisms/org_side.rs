@@ -14,6 +14,7 @@ use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::org_chart::{line_color, node_bg};
 use crate::shell::templates::companies::{NeedAction, Page, WorkerState, dollars, limit_usd, run_need_actions, worker_state};
+use crate::shell::molecules::task_state::{glyph_badge, glyph_word};
 use crate::shell::{Shell, glyph_mark};
 use crate::tokens::brand;
 use crate::tokens::theme::Theme;
@@ -90,14 +91,6 @@ impl Standing {
         }
     }
 
-    /// The colour its words take: muted for the quiet ones, as on a badge.
-    pub(in crate::shell) fn text_color(self, theme: &Theme) -> Hsla {
-        match self.glyph() {
-            Some(glyph) if glyph.quiet() && self != Standing::OverBudget => theme.muted_foreground,
-            _ => self.color(theme),
-        }
-    }
-
     fn of_glyph(glyph: Glyph) -> Standing {
         match glyph {
             Glyph::Working => Standing::Working,
@@ -148,7 +141,7 @@ pub(in crate::shell) fn worker_runs<'a>(fox: &FoxView, company: &'a CompanyView)
 /// The worker's tasks, with the id of the project each is in.
 fn worker_tasks<'a>(fox: &FoxView, company: &'a CompanyView) -> impl Iterator<Item = (&'a str, &'a TaskRow)> {
     let id = fox.id.clone();
-    company.rows.iter().filter(move |row| row.fox.as_deref() == Some(id.as_str())).filter_map(|row| {
+    company.task_rows().filter(move |row| row.fox.as_deref() == Some(id.as_str())).filter_map(|row| {
         let task = row.task.as_ref().filter(|task| !task.archived)?;
         Some((company.projects.get(row.project)?.id.as_str(), task))
     })
@@ -173,6 +166,38 @@ pub(in crate::shell) fn standing(fox: &FoxView, company: &CompanyView) -> Standi
         _ if worker_tasks(fox, company).any(|(_, task)| task.status == TaskStatus::Review) => Standing::Review,
         _ => Standing::Idle,
     }
+}
+
+/// The one line under a bot's name on the chart: the shape and title of its most pressing live
+/// task, else a task in review or in progress, else how it stands ("Paused", "Idle").
+#[derive(Debug, PartialEq)]
+pub(in crate::shell) struct NodeLine {
+    /// None for a hire waiting for you or a broken reporting line, which have no shape.
+    pub glyph: Option<Glyph>,
+    pub text: String,
+}
+
+pub(in crate::shell) fn node_line(fox: &FoxView, company: &CompanyView) -> NodeLine {
+    let line = |glyph: Glyph, text: String| NodeLine { glyph: Some(glyph), text };
+    match standing(fox, company) {
+        Standing::Pending => return NodeLine { glyph: None, text: "Waiting for you".into() },
+        Standing::NoManager => return NodeLine { glyph: None, text: "No manager · can't take tasks".into() },
+        Standing::OverBudget => return line(Glyph::Paused, "Stopped at budget".into()),
+        Standing::Paused => return line(Glyph::Paused, "Paused".into()),
+        _ => {},
+    }
+    if let Some(run) = worker_runs(fox, company).first() {
+        let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| run.project.clone());
+        return line(Glyph::of(&run.state), what);
+    }
+    let open = |status: TaskStatus| worker_tasks(fox, company).find(|(_, task)| task.status == status).map(|(_, task)| task.title.clone());
+    if let Some(title) = open(TaskStatus::Review) {
+        return line(Glyph::Review, title);
+    }
+    if let Some(title) = open(TaskStatus::Doing) {
+        return line(Glyph::Queued, title);
+    }
+    line(Glyph::Idle, Glyph::Idle.word().into())
 }
 
 /// "2 working · 1 needs you · …": each standing with workers in it, in [`Standing::ORDER`].
@@ -353,56 +378,75 @@ fn weekday_hm(at: &str) -> Option<String> {
 }
 
 /// A group's heading in the panel: "Live tasks 3", "Today".
-fn section(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(text.into())
+fn section(text: impl Into<SharedString>, count: Option<usize>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap_2()
+        .text_size(px(14.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(brand::cream())
+        .child(text.into())
+        .children(count.map(|n| div().text_size(px(12.0)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(n.to_string())))
+}
+
+/// A small round action, as the org panel and the workflow panel draw them: outlined, or
+/// `primary` (chalk on dark).
+pub(in crate::shell) fn action_pill(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, primary: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(30.0))
+        .px(px(11.0))
+        .rounded_full()
+        .border_1()
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .when(primary, |this| this.bg(gpui::rgb(0xf6f5f4)).border_color(gpui::rgb(0xf6f5f4)).text_color(gpui::rgb(0x0b0b0c)).hover(|this| this.opacity(0.88)))
+        .when(!primary, |this| this.border_color(gpui::rgb(0x3a3a3d)).text_color(gpui::rgb(0xf6f5f4)).hover(|this| this.border_color(gpui::rgb(0x6b6a70))))
+        .active(|this| this.opacity(0.85))
+        .child(label.into())
 }
 
 impl Shell {
-    /// "● 2 working  ? 1 needs you  ▲ 1 interrupted …" over the chart.
+    /// "◌ 2 working  ? 1 needs you  ▲ 1 interrupted …" at the top of the chart card.
     pub(in crate::shell) fn org_status_strip(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let counts = standing_counts(company);
-        let chips = counts.into_iter().map(|(kind, n)| {
-            let mark = match kind.glyph() {
-                Some(glyph) => glyph_mark(glyph, 13.0, format!("org-strip-{}", kind.label().to_lowercase()), theme, cx),
-                None => div().flex_none().size(px(8.0)).rounded_full().bg(kind.color(theme)).into_any_element(),
-            };
-            probed(
-                format!("org-strip-{}", kind.label().to_lowercase().replace(' ', "-")),
-                div()
+        let items = counts.into_iter().map(|(kind, n)| {
+            let slug = kind.label().to_lowercase().replace(' ', "-");
+            let words = format!("{n} {}", kind.label().to_lowercase());
+            let item = match kind.glyph() {
+                Some(glyph) => glyph_word(glyph, words, format!("org-strip-{slug}"), theme, cx),
+                None => div()
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(px(6.0))
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(line_color())
-                    .bg(node_bg())
-                    .text_size(px(12.5))
-                    .child(mark)
-                    // A count runs on as a line: "2 working", "1 needs you".
-                    .child(div().text_color(kind.text_color(theme)).child(format!("{n} {}", kind.label().to_lowercase()))),
-            )
+                    .text_color(kind.color(theme))
+                    .child(div().flex_none().size(px(7.0)).rounded_full().bg(kind.color(theme)))
+                    .child(words)
+                    .into_any_element(),
+            };
+            probed(format!("org-strip-{slug}"), div().flex_none().child(item))
         });
         crate::shell::templates::companies::probed_wide(
             "org-strip",
             div()
-                .flex_none()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_2()
-                .px_6()
-                .py(px(10.0))
-                .border_b_1()
-                .border_color(line_color())
-                .bg(gpui::rgb(0x0b0b0c))
-                .children(chips),
+                .gap_x(px(14.0))
+                .gap_y(px(6.0))
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .children(items),
         )
     }
 
-    /// The selected worker: who it is, Message and Open profile, its live tasks (a question it
+    /// The selected bot: who it is, Message and Open profile, its live tasks (a question it
     /// waits on can be answered here) and its day.
     pub(in crate::shell) fn org_panel(&self, company: &CompanyView, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let now = loomfox_core::time::now_secs();
@@ -414,103 +458,59 @@ impl Shell {
         };
         let runs = worker_runs(fox, company);
         let agent = if fox.agent.is_empty() { runs.first().map(|run| run.agent.clone()) } else { Some(fox.agent.clone()) };
-        let standing = standing(fox, company);
         let (id, profile) = (fox.id.clone(), fox.id.clone());
         let message = (!fox.pending && fox.blocked.is_none()).then(|| {
             probed(
                 "org-panel-message",
-                Button::new("org-panel-message", "Message").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
-                    move |this, _, _, cx| this.go(Page::Direct(id.clone()), cx),
-                )),
+                action_pill("org-panel-message", "Message", true).on_click(cx.listener(move |this, _, _, cx| this.go(Page::Direct(id.clone()), cx))),
             )
         });
+        let muted = |text: String| div().text_size(px(13.0)).text_color(theme.muted_foreground).truncate().child(text);
         let head = div()
             .flex()
-            .flex_col()
+            .items_center()
             .gap_3()
+            .child(crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 44.0))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 44.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().text_size(px(17.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(fox.name.clone()))
-                                    .child(match standing.glyph() {
-                                        Some(glyph) => crate::shell::molecules::task_state::glyph_badge(glyph, standing.label(), format!("org-panel-{}", fox.id), theme, cx),
-                                        None => div().flex_none().text_xs().text_color(standing.color(theme)).child(standing.label()).into_any_element(),
-                                    }),
-                            )
-                            .child(div().text_sm().text_color(theme.muted_foreground).child(who))
-                            .children(agent.map(|agent| {
-                                div().text_xs().text_color(theme.muted_foreground).child(format!("Runs on {}", self.agent_label(&agent)))
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .children(message)
-                    .child(probed(
-                        "org-panel-profile",
-                        Button::new("org-panel-profile", "Open profile").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
-                            cx.listener(move |this, _, _, cx| {
-                                this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
-                                this.go(Page::Worker(profile.clone()), cx)
-                            }),
-                        ),
-                    ))
-                    .when(!fox.pending, |this| this.child(self.org_menu(None, company, fox, 1.0, cx))),
+                    .flex_col()
+                    .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).truncate().child(fox.name.clone()))
+                    .child(muted(who))
+                    .children(agent.map(|agent| muted(format!("Runs on {}", self.agent_label(&agent))))),
             );
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(message)
+            .child(probed(
+                "org-panel-profile",
+                action_pill("org-panel-profile", "Open profile", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
+                    this.go(Page::Worker(profile.clone()), cx)
+                })),
+            ))
+            .when(!fox.pending, |this| this.child(div().ml_auto().child(self.org_menu(None, company, fox, 1.0, cx))));
 
         let live = live_tasks(fox, company);
         let count = live.len();
         let cards: Vec<AnyElement> = live.into_iter().enumerate().map(|(ix, item)| self.org_live_task(company, item, ix, now, theme, cx)).collect();
-        let tasks = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section(format!("Live tasks {count}"), theme))
-            .when(cards.is_empty(), |this| this.child(div().text_sm().text_color(theme.muted_foreground).child("No live tasks.")))
-            .children(cards);
 
         let day = today(fox, company, now);
         let row = |label: &'static str, value: String| {
             div()
                 .flex()
-                .gap_3()
-                .text_sm()
-                .child(div().flex_none().w(px(96.0)).text_color(theme.muted_foreground).child(label))
-                .child(div().min_w_0().child(value))
+                .text_size(px(13.0))
+                .child(div().flex_none().w(px(110.0)).text_color(theme.foreground).child(label))
+                .child(div().min_w_0().text_color(theme.foreground).child(value))
         };
         let month = match day.limit {
             Some(limit) => format!("{} of {}", dollars(day.month), dollars(limit)),
             None => dollars(day.month),
         };
-        let today = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(section("Today", theme))
-            .child(probed("org-today-done", row("Done", crate::shell::templates::companies::plural(day.done, "task", "tasks"))))
-            .child(probed(
-                "org-today-runs",
-                row("Runs", if day.runs == 0 { "0".into() } else { format!("{} · {}", day.runs, duration(day.secs)) }),
-            ))
-            .child(probed("org-today-spend", row("Spend", dollars(day.spend))))
-            .child(probed("org-today-month", row("This month", month)));
 
         probed(
             "org-panel",
@@ -522,36 +522,75 @@ impl Shell {
                 .overflow_y_scroll()
                 .border_l_1()
                 .border_color(line_color())
-                .bg(brand::panel())
-                .p_5()
+                .px(px(16.0))
+                .py(px(18.0))
                 .flex()
                 .flex_col()
-                .gap_5()
+                .gap(px(14.0))
                 .child(head)
-                .child(tasks)
-                .child(today),
+                .child(actions)
+                .child(div().h(px(1.0)).my(px(2.0)).bg(line_color()))
+                .child(section("Live tasks", Some(count), theme))
+                .when(cards.is_empty(), |this| this.child(div().text_size(px(13.0)).text_color(theme.muted_foreground).child("No live tasks.")))
+                .children(cards)
+                .child(section("Today", None, theme).mt(px(4.0)))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .child(probed("org-today-done", row("Done", crate::shell::templates::companies::plural(day.done, "task", "tasks"))))
+                        .child(probed(
+                            "org-today-runs",
+                            row("Runs", if day.runs == 0 { "0".into() } else { format!("{} · {}", day.runs, duration(day.secs)) }),
+                        ))
+                        .child(probed("org-today-spend", row("Spend", dollars(day.spend))))
+                        .child(probed("org-today-month", row("This month", month))),
+                ),
         )
     }
 
-    /// One live task in the panel: its state, and for a question, the question and Answer.
+    /// One live task in the panel: its title and id, its state on one line, a question it
+    /// asks, and its buttons.
     fn org_live_task(&self, company: &CompanyView, item: LiveTask, ix: usize, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let short_id = |project: &str, key: &str| {
             company
-                .rows
-                .iter()
+                .task_rows()
                 .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == project))
                 .filter_map(|row| row.task.as_ref())
                 .find(|task| task.key == key)
                 .and_then(|task| task.id.clone())
         };
+        let title_row = |title: String, id: Option<String>| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap_2()
+                .min_w_0()
+                .child(div().flex_1().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xf6f5f4)).child(title))
+                .children(id.map(|id| div().flex_none().font_family(mono.clone()).text_size(px(12.0)).text_color(gpui::rgb(0x8e8d91)).child(id)))
+        };
+        let state_row = |glyph: Glyph, text: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(7.0))
+                .min_w_0()
+                .text_size(px(12.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
+                .child(glyph_mark(glyph, 12.0, format!("org-live-glyph-{ix}"), theme, cx))
+                .child(div().min_w_0().truncate().child(text))
+        };
         let card = div()
             .id(("org-live", ix))
             .flex()
             .flex_col()
-            .gap_1p5()
-            .p_3()
-            .rounded_lg()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(11.0))
+            .rounded(px(10.0))
             .border_1()
             .border_color(line_color())
             .bg(node_bg());
@@ -561,19 +600,18 @@ impl Shell {
                 let glyph = Glyph::of(&run.state);
                 let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| run.project.clone());
                 let id = run.task_key.as_deref().and_then(|key| short_id(&run.project, key));
-                let sub = [id, run.worktree.as_ref().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned())]
-                    .into_iter()
-                    .flatten()
-                    .chain([crate::shell::templates::companies::elapsed(run.started, now)])
-                    .collect::<Vec<_>>()
-                    .join(" · ");
                 let question = match &run.state {
                     TaskState::NeedsYou { question, .. } if !question.is_empty() => Some(question.clone()),
                     _ => None,
                 };
                 let state = match &run.state {
                     TaskState::NeedsYou { since, .. } => format!("Needs you · asked {}", loomfox_core::time::ago(*since, now)),
-                    _ => face.label.clone(),
+                    _ => [Some(face.label.clone()), run.worktree.as_ref().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned())]
+                        .into_iter()
+                        .flatten()
+                        .chain([crate::shell::templates::companies::elapsed(run.started, now)])
+                        .collect::<Vec<_>>()
+                        .join(" · "),
                 };
                 let answering = self.co.org_answer.as_ref().filter(|(file, _)| *file == run.file).map(|(_, input)| input.clone());
                 let mut buttons: Vec<AnyElement> = Vec::new();
@@ -582,10 +620,8 @@ impl Shell {
                         // A question on a task is answered here; the answer goes to its chat and its session.
                         let inline = matches!(label, "Answer" | "Reply") && run.task_key.is_some() && matches!(action, NeedAction::Answer(_));
                         let file = run.file.clone();
-                        let button = Button::new(SharedString::from(format!("org-live-{ix}-{n}")), label)
-                            .variant(if n == 0 { ButtonVariant::Default } else { ButtonVariant::Outline })
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        let button = action_pill(SharedString::from(format!("org-live-{ix}-{n}")), label, n == 0 && label != "Open terminal").on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if inline {
                                     let input = cx.new(|cx| TextInput::new(cx).placeholder("Your answer"));
@@ -596,69 +632,55 @@ impl Shell {
                                 } else {
                                     this.need_action(action.clone(), window, cx);
                                 }
-                            }));
+                            },
+                        ));
                         let name = if inline { format!("org-answer-{ix}") } else { format!("org-live-{ix}-{}", label.to_lowercase().replace(' ', "-")) };
                         buttons.push(probed(name, button));
                     }
                 }
                 let task = run.task_key.clone().map(|key| (run.project.clone(), key));
-                card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(glyph_mark(glyph, 13.0, format!("org-live-glyph-{ix}"), theme, cx))
-                        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(what)),
-                )
-                .child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).truncate().child(sub))
-                .child(div().text_xs().text_color(glyph.color(theme)).child(state))
-                .children(question.map(|question| {
-                    div()
-                        .p_2()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(brand::fox_orange().opacity(0.35))
-                        .bg(brand::fox_orange().opacity(0.06))
-                        .text_sm()
-                        .child(question)
-                }))
-                .children(answering.map(|input| {
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(probed("org-answer-text", div().id("org-answer-box").w_full().on_click(|_, _, cx| cx.stop_propagation()).child(input)))
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(probed(
-                                    "org-answer-send",
-                                    Button::new("org-answer-send", "Send").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.send_org_answer(cx)
-                                    })),
-                                ))
-                                .child(Button::new("org-answer-cancel", "Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.co.org_answer = None;
-                                        cx.notify();
-                                    }),
-                                )),
-                        )
-                }))
-                .when(!buttons.is_empty(), |this| this.child(div().flex().flex_wrap().gap_2().pt_1().children(buttons)))
-                .when_some(self.co.org_notice.clone().filter(|_| run.needs_you || run.task_key.is_some()).filter(|_| ix == 0), |this, notice| {
-                    this.child(probed("org-answer-notice", div().text_xs().text_color(theme.muted_foreground).child(notice)))
-                })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if let Some((project, key)) = &task {
-                        this.open_task_page(project, key, window, cx);
-                    }
-                }))
-                .into_any_element()
+                card.child(title_row(what, id))
+                    .child(state_row(glyph, state))
+                    .children(question.map(|question| {
+                        div().text_size(px(13.5)).line_height(px(19.5)).text_color(brand::cream()).child(question)
+                    }))
+                    .children(answering.map(|input| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(probed("org-answer-text", div().id("org-answer-box").w_full().on_click(|_, _, cx| cx.stop_propagation()).child(input)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_2()
+                                    .child(probed(
+                                        "org-answer-send",
+                                        Button::new("org-answer-send", "Send").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.send_org_answer(cx)
+                                        })),
+                                    ))
+                                    .child(Button::new("org-answer-cancel", "Cancel").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.co.org_answer = None;
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                    }))
+                    .when(!buttons.is_empty(), |this| this.child(div().flex().flex_wrap().gap(px(6.0)).children(buttons)))
+                    .when_some(self.co.org_notice.clone().filter(|_| run.needs_you || run.task_key.is_some()).filter(|_| ix == 0), |this, notice| {
+                        this.child(probed("org-answer-notice", div().text_xs().text_color(theme.muted_foreground).child(notice)))
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some((project, key)) = &task {
+                            this.open_task_page(project, key, window, cx);
+                        }
+                    }))
+                    .into_any_element()
             },
             LiveTask::Task { project, task } => {
                 let (glyph, state) = match task.status {
@@ -667,34 +689,27 @@ impl Shell {
                     _ if !task.deps.is_empty() => (Glyph::Queued, format!("Queued · starts after {}", task.deps.join(", "))),
                     _ => (Glyph::Queued, "Queued".to_string()),
                 };
-                let sub = [task.id.clone(), task.branch.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                let state = match &task.branch {
+                    Some(branch) => format!("{state} · {branch}"),
+                    None => state,
+                };
                 let (open_project, key) = (project.to_string(), task.key.clone());
                 let review = (task.status == TaskStatus::Review).then(|| {
                     let (project, key) = (open_project.clone(), key.clone());
                     probed(
                         format!("org-live-{ix}-review"),
-                        Button::new(("org-live-review", ix), "Review").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_task_page(&project, &key, window, cx)
-                            },
-                        )),
+                        action_pill(("org-live-review", ix), "Review", true).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_task_page(&project, &key, window, cx)
+                        })),
                     )
                 });
-                card.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(glyph_mark(glyph, 13.0, format!("org-live-glyph-{ix}"), theme, cx))
-                        .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(task.title.clone())),
-                )
-                .when(!sub.is_empty(), |this| this.child(div().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).truncate().child(sub)))
-                .child(div().text_xs().text_color(glyph.color(theme)).child(state))
-                .when_some(review, |this, review| this.child(div().flex().pt_1().child(review)))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, window, cx| this.open_task_page(&open_project, &key, window, cx)))
-                .into_any_element()
+                card.child(title_row(task.title.clone(), task.id.clone()))
+                    .child(state_row(glyph, state))
+                    .when_some(review, |this, review| this.child(div().flex().child(review)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_task_page(&open_project, &key, window, cx)))
+                    .into_any_element()
             },
         };
         crate::shell::templates::companies::probed_wide(format!("org-live-{ix}"), card)
@@ -744,18 +759,18 @@ impl Shell {
         cx.notify();
     }
 
-    /// The latest workflow run under the chart: its name and state, then each step with who
-    /// does it and how far it got.
+    /// The latest workflow run under the chart: its name, where it stands and when it runs,
+    /// then each step with who does it and how far it got.
     pub(in crate::shell) fn org_workflow_strip(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (workflow, run) = strip_run(company)?;
         let now = loomfox_core::time::now_secs();
         let cells = step_cells(workflow, run.map(|(_, run)| run), company, now);
-        let (status, color) = match run.map(|(_, run)| run.status) {
-            Some(status) => {
-                let glyph = Glyph::of_run(status);
-                (glyph.word().to_string(), if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
+        let status = match run {
+            Some((_, run)) => {
+                let glyph = strip_glyph(run, &cells);
+                glyph_badge(glyph, glyph.word(), "org-wf-status", theme, cx)
             },
-            None => ("Not run yet".to_string(), theme.muted_foreground),
+            None => glyph_badge(Glyph::Queued, "Not run yet", "org-wf-status", theme, cx),
         };
         let meta = [
             run.map(|(n, run)| match weekday_hm(&run.started) {
@@ -768,95 +783,103 @@ impl Shell {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let (draft, shown) = (workflow.clone(), workflow.clone());
+        let shown = workflow.clone();
         let steps = cells.into_iter().enumerate().map(|(ix, cell)| {
             let face = match &cell.fox {
                 Some(id) => {
                     let portrait = company.profile(id).and_then(|fox| fox.portrait.clone());
-                    crate::shell::molecules::foxes::fox_avatar(&cell.who, portrait.as_ref(), 16.0)
+                    crate::shell::molecules::foxes::fox_avatar(&cell.who, portrait.as_ref(), 18.0)
                 },
-                None => self.user_avatar(16.0, theme),
+                None => self.user_avatar(18.0, theme),
+            };
+            let who = if cell.fox.is_none() { "Review gate".to_string() } else { cell.who };
+            let (note, color) = match cell.glyph {
+                Glyph::Done => (cell.note, theme.foreground),
+                glyph if glyph.quiet() => (if cell.note.is_empty() { glyph.word().to_string() } else { cell.note }, theme.muted_foreground),
+                glyph => (cell.note, glyph.color(theme)),
             };
             div().flex_1().min_w_0().child(crate::shell::templates::companies::probed_wide(
                 format!("org-wf-step-{ix}"),
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .p(px(10.0))
-                    .rounded_lg()
+                    .gap(px(6.0))
+                    .px(px(11.0))
+                    .py(px(9.0))
+                    .rounded(px(9.0))
                     .border_1()
-                    .border_color(if matches!(cell.glyph, Glyph::Queued | Glyph::Done) { line_color() } else { cell.glyph.color(theme).opacity(0.6) })
+                    .border_color(line_color())
                     .bg(node_bg())
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(cell.title))
+                    .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(cell.title))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap(px(7.0))
                             .min_w_0()
                             .child(face)
-                            .child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(cell.who)),
+                            .child(div().min_w_0().text_size(px(12.5)).text_color(theme.muted_foreground).truncate().child(who)),
                     )
-                    .when(!cell.note.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .min_w_0()
-                                .child(glyph_mark(cell.glyph, 12.0, format!("org-wf-glyph-{ix}"), theme, cx))
-                                .child(div().min_w_0().text_xs().text_color(cell.glyph.color(theme)).truncate().child(cell.note)),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(color)
+                            .child(glyph_mark(cell.glyph, 12.0, format!("org-wf-glyph-{ix}"), theme, cx))
+                            .child(div().min_w_0().truncate().child(note)),
+                    ),
             ))
         });
         Some(crate::shell::templates::companies::probed_wide(
             "org-wf-strip",
             div()
                 .flex_none()
+                .w_full()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .px_6()
-                .py_4()
-                .border_t_1()
+                .gap(px(12.0))
+                .p(px(16.0))
+                .rounded(px(12.0))
+                .border_1()
                 .border_color(line_color())
                 .bg(brand::panel())
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_3()
+                        .gap(px(10.0))
                         .min_w_0()
-                        .child(
+                        .child(probed(
+                            "org-wf-name",
                             div()
                                 .id("org-wf-name")
                                 .flex_none()
+                                .text_size(px(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .cursor_pointer()
-                                .hover(|this| this.text_color(brand::fox_orange()))
-                                .child(workflow.name.clone())
-                                .on_click(cx.listener(move |this, _, window, cx| this.wf_open(shown.clone(), window, cx))),
-                        )
-                        .child(div().flex_none().px(px(8.0)).py(px(1.0)).rounded_full().border_1().border_color(color.opacity(0.5)).text_xs().text_color(color).child(status))
-                        .child(div().flex_1().min_w_0().flex().justify_end().child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(meta)))
-                        .child(probed(
-                            "org-wf-edit",
-                            div()
-                                .id("org-wf-edit")
-                                .flex_none()
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(brand::fox_orange())
+                                .text_color(brand::cream())
                                 .cursor_pointer()
                                 .hover(|this| this.text_color(brand::apricot()))
-                                .child("Edit")
-                                .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(draft.clone(), window, cx))),
-                        )),
+                                .child(workflow.name.clone())
+                                .on_click(cx.listener(move |this, _, window, cx| this.wf_open(shown.clone(), window, cx))),
+                        ))
+                        .child(status)
+                        .child(div().flex_1().min_w_0().flex().justify_end().child(div().min_w_0().text_size(px(12.5)).text_color(theme.muted_foreground).truncate().child(meta))),
                 )
-                .child(div().flex().gap_2().children(steps)),
+                .child(div().flex().gap(px(10.0)).children(steps)),
         ))
+    }
+}
+
+/// The shape a run shows on the strip: the step it is on when that step was cut off, failed,
+/// stopped or asks you, else the run's own.
+pub(in crate::shell) fn strip_glyph(run: &Run, cells: &[StepCell]) -> Glyph {
+    match cells.get(run.step).map(|cell| cell.glyph) {
+        Some(glyph @ (Glyph::Interrupted | Glyph::NeedsYou | Glyph::Failed | Glyph::Stopped)) if !run.status.finished() => glyph,
+        _ => Glyph::of_run(run.status),
     }
 }
 
@@ -870,7 +893,7 @@ mod tests {
     use loomfox_core::workflow::{Step, Who, Workflow};
     use loomfox_core::workflow_run::{Run, Status, StepRun};
 
-    use super::{LiveTask, Standing, live_tasks, selected_worker, standing_counts, step_cells, today};
+    use super::{LiveTask, NodeLine, Standing, live_tasks, node_line, selected_worker, standing_counts, step_cells, strip_glyph, today};
     use crate::data::{CompanyView, DayRuns, FoxView, ProjectView, RunView, TaskRow, WorktreeRow};
     use crate::shell::atoms::glyphs::Glyph;
 
@@ -959,6 +982,7 @@ mod tests {
                 fox("scout", "piper"),
                 fox("wren", "piper"),
             ],
+            folder_rows: Vec::new(),
             rows: vec![
                 task("fern", "1", TaskStatus::Doing, ""),
                 task("fern", "2", TaskStatus::Review, ""),
@@ -974,6 +998,24 @@ mod tests {
             run("wren", "7", TaskState::Failed { why: "exit 1".into(), since: now - 600 }, now),
         ];
         company
+    }
+
+    #[test]
+    fn each_node_says_what_its_bot_is_on_in_one_line() {
+        let company = studio(loomfox_core::time::now_secs());
+        let line = |id: &str| node_line(company.profile(id).unwrap(), &company);
+        let title = |id: &str| company.home.runs.iter().find(|run| run.fox.as_deref() == Some(id)).and_then(|run| run.task.clone()).unwrap();
+        // A live session: its shape and what it works on.
+        assert_eq!(line("fern"), NodeLine { glyph: Some(Glyph::Working), text: title("fern") });
+        assert_eq!(line("scout").glyph, Some(Glyph::NeedsYou));
+        assert_eq!(line("bram").glyph, Some(Glyph::Interrupted));
+        assert_eq!(line("wren"), NodeLine { glyph: Some(Glyph::Failed), text: title("wren") });
+        // No session: a task in review, a pause, or nothing.
+        let reed = line("reed");
+        assert_eq!(reed.glyph, Some(Glyph::Review));
+        assert!(!reed.text.is_empty() && reed.text != "Idle");
+        assert_eq!(line("ash"), NodeLine { glyph: Some(Glyph::Paused), text: "Paused".into() });
+        assert_eq!(line("piper"), NodeLine { glyph: Some(Glyph::Idle), text: "Idle".into() });
     }
 
     #[test]
@@ -1072,6 +1114,8 @@ mod tests {
         assert_eq!(glyphs, [Glyph::Done, Glyph::Failed, Glyph::Queued, Glyph::Queued]);
         assert!(cells[0].note.starts_with("Done "), "{}", cells[0].note);
         assert_eq!(cells[1].note, "Failed 10m ago");
+        // The strip's badge says the step that went wrong, not just "Working".
+        assert_eq!(strip_glyph(&run, &cells), Glyph::Failed);
         assert_eq!((cells[3].who.as_str(), cells[3].fox.as_deref()), ("You", None));
         // A session the worker had going before the step began is another task's.
         let later = Run { steps: vec![run.steps[0].clone(), StepRun { started: loomfox_core::time::rfc3339(std::time::SystemTime::now()), ..run.steps[1].clone() }], ..run.clone() };
@@ -1085,6 +1129,7 @@ mod tests {
         };
         let cells = step_cells(&workflow, Some(&declined), &company, now);
         assert_eq!(cells.iter().map(|cell| cell.glyph).collect::<Vec<_>>(), [Glyph::Done, Glyph::Done, Glyph::Done, Glyph::Stopped]);
+        assert_eq!(strip_glyph(&declined, &cells), Glyph::of_run(Status::Stopped));
         let never = step_cells(&workflow, None, &company, now);
         assert!(never.iter().all(|cell| cell.glyph == Glyph::Queued && cell.note.is_empty()));
     }

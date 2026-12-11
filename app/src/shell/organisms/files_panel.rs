@@ -29,7 +29,7 @@ use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::popover::{Align, Side};
 use crate::ui::tooltip::Tooltip;
 
-const ROW: f32 = 24.0;
+const ROW: f32 = 26.0;
 /// Type-ahead forgets what was typed after this long.
 const TYPE_AHEAD: Duration = Duration::from_millis(900);
 /// How often changes on disk are picked up.
@@ -888,29 +888,32 @@ impl FilesPanel {
     }
 
     fn switch(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        // Names / Contents: the chosen one filled in fox orange, as Code mode's boards draw it.
         let tab = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
                 .flex_1()
-                .h(px(22.0))
+                .h(px(30.0))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(5.0))
-                .text_xs()
+                .rounded(px(7.0))
+                .text_size(px(13.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
                 .cursor_pointer()
-                .when(on, |this| this.bg(theme.background).text_color(theme.foreground))
-                .when(!on, |this| this.text_color(theme.muted_foreground))
+                .when(on, |this| this.bg(brand::fox_orange()).text_color(theme.background))
+                .when(!on, |this| this.text_color(theme.foreground).hover(|this| this.bg(brand::panel_raised())))
                 .child(label)
         };
         div()
             .flex_none()
-            .mx_2()
-            .mb_1p5()
-            .p_0p5()
+            .mx_3()
+            .mb_2()
+            .p(px(3.0))
             .flex()
-            .rounded(px(7.0))
-            .bg(brand::panel_raised())
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(theme.border)
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("files-mode-", &bounds))
             .child(tab("files-names", "Names", !self.contents).on_click(cx.listener(|this, _, window, cx| {
                 this.contents = false;
@@ -960,7 +963,7 @@ impl FilesPanel {
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().flex_none().px_2().pb_1p5().child(self.filter.clone()))
+            .child(div().flex_none().px_3().pb_2().child(self.filter.clone()))
             .child(
                 div()
                     .id("files-tree-area")
@@ -1042,13 +1045,22 @@ impl FilesPanel {
             })
             .child(icon(glyph).size(px(14.0)).flex_none().text_color(if ignored {
                 theme.muted_foreground.opacity(0.6)
-            } else if row.is_dir {
-                brand::apricot()
             } else {
                 theme.muted_foreground
             }))
-            .child(div().flex_1().min_w_0().truncate().ml_1().text_sm().text_color(name_color).child(shown(&row.name)))
-            .children(letter.filter(|_| !row.is_dir).map(|letter| {
+            // Names in mono, folders ending in `/`, as Code mode's boards list them.
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .ml_1()
+                    .font_family(crate::tokens::fonts::mono(cx))
+                    .text_size(px(12.5))
+                    .text_color(name_color)
+                    .child(if row.is_dir { format!("{}/", shown(&row.name)) } else { shown(&row.name).to_string() }),
+            )
+            .children(letter.map(|letter| {
                 div()
                     .flex_none()
                     .text_xs()
@@ -1056,9 +1068,6 @@ impl FilesPanel {
                     .text_color(name_color)
                     .child(letter.to_string())
             }))
-            .children(
-                letter.filter(|_| row.is_dir).map(|_| div().flex_none().size(px(5.0)).rounded_full().bg(name_color)),
-            )
             .on_click(cx.listener(move |this, _, window, cx| this.activate(&click_row, false, window, cx)))
             .on_mouse_down(
                 gpui::MouseButton::Right,

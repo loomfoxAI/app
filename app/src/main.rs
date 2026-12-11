@@ -711,6 +711,17 @@ mod screenshot {
             if let Some(needle) = env("LOOMFOX_SCREENSHOT_PROFILE") {
                 let _ = window.update(cx, |shell, window, cx| shell.show_profile(&needle, window, cx));
             }
+            // code-right: the right panel's tab, Review changes, a diff tab from Source control.
+            if let Some(tab) = env("LOOMFOX_SCREENSHOT_RIGHT_TAB").and_then(|tab| tab.parse().ok()) {
+                let _ = window.update(cx, |shell, window, cx| shell.show_right_tab(tab, None, false, window, cx));
+            }
+            if let Some(spec) = env("LOOMFOX_SCREENSHOT_REVIEW") {
+                // `file` opens a diff tab at it; `full` (or `full:file`) turns Review changes on.
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let (kind, file) = spec.split_once(':').map_or((spec.as_str(), None), |(kind, file)| (kind, Some(file.to_string())));
+                let full = kind == "full";
+                let _ = window.update(cx, |shell, window, cx| shell.show_right_tab(2, file, full, window, cx));
+            }
             if let Some(text) = typed {
                 let _ = window.update(cx, |shell, _, cx| shell.type_into_active(&text, cx));
             }

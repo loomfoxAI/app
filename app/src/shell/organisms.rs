@@ -24,6 +24,8 @@ pub(super) mod org_side;
 pub(super) mod pane_view;
 pub(super) mod plans;
 pub(super) mod projects;
+pub(super) mod review_changes;
+pub(super) mod right_panel;
 pub(super) mod prompt_input;
 pub(super) mod setup_guide;
 pub(crate) mod simulator;

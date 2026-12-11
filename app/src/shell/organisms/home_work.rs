@@ -165,8 +165,7 @@ pub(in crate::shell) struct HomeTask<'a> {
 /// The company's tasks with where each stands, the ones needing a hand first.
 pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeTask<'_>> {
     let mut out: Vec<HomeTask> = company
-        .rows
-        .iter()
+        .task_rows()
         .filter_map(|row| {
             let task = row.task.as_ref()?;
             if task.status == TaskStatus::Discarded || task.archived {
@@ -205,7 +204,7 @@ pub(in crate::shell) fn holds(company: &CompanyView, task: &TaskRow, fox: Option
         .deps
         .iter()
         .filter(|dep| {
-            !company.rows.iter().filter_map(|row| row.task.as_ref()).any(|other| {
+            !company.task_rows().filter_map(|row| row.task.as_ref()).any(|other| {
                 other.id.as_ref() == Some(*dep) && matches!(other.status, TaskStatus::Done | TaskStatus::Discarded)
             })
         })
@@ -238,7 +237,7 @@ pub(in crate::shell) fn task_state(
 
 /// [`task_state`] of a task by its short id ("KTS-4"), wherever it is in the company.
 pub(in crate::shell) fn state_of_id(company: &CompanyView, id: &str, now: u64) -> Option<loomfox_core::task_state::TaskState> {
-    let row = company.rows.iter().find(|row| row.task.as_ref().is_some_and(|task| task.id.as_deref() == Some(id)))?;
+    let row = company.task_rows().find(|row| row.task.as_ref().is_some_and(|task| task.id.as_deref() == Some(id)))?;
     state_of_row(company, row, now)
 }
 
@@ -253,8 +252,7 @@ pub(in crate::shell) fn state_of_row(company: &CompanyView, row: &WorktreeRow, n
 /// its row (project and bot) found from the row it is in, else by its short id.
 pub(in crate::shell) fn row_state(company: &CompanyView, task: &TaskRow, now: u64) -> loomfox_core::task_state::TaskState {
     company
-        .rows
-        .iter()
+        .task_rows()
         .find(|row| row.task.as_ref().is_some_and(|other| std::ptr::eq(other, task)))
         .and_then(|row| state_of_row(company, row, now))
         .or_else(|| task.id.as_deref().and_then(|id| state_of_id(company, id, now)))
@@ -357,8 +355,7 @@ impl Shell {
     pub(in crate::shell) fn open_goal<'a>(&self, company: &'a CompanyView) -> Option<(&'a loomfox_core::goal::Goal, usize, usize)> {
         let goal = company.home.goals.iter().find(|goal| !goal.done)?;
         let tasks: Vec<&TaskRow> = company
-            .rows
-            .iter()
+            .task_rows()
             .filter_map(|row| row.task.as_ref())
             .filter(|task| task.goal == Some(goal.n) && task.status != TaskStatus::Discarded)
             .collect();
@@ -1025,8 +1022,7 @@ impl Shell {
                         _ => (title, run.last),
                     };
                     let id = company
-                        .rows
-                        .iter()
+                        .task_rows()
                         .filter_map(|row| row.task.as_ref().map(|task| (row, task)))
                         .find(|(row, task)| {
                             company.projects.get(row.project).is_some_and(|project| project.id == run.project)

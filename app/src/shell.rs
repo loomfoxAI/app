@@ -40,7 +40,7 @@ use crate::tabs::{Mark, OpenTab, Tab};
 use crate::tokens::brand;
 use crate::tokens::fonts;
 use crate::tokens::icons::{
-    CIRCLE_CHECK, FILE_CODE, FILE_TEXT, FOLDER, GIT_BRANCH, GLOBE, LOADER_CIRCLE, SMARTPHONE, SQUARE_TERMINAL, USERS, icon,
+    CIRCLE_CHECK, FILE_CODE, FILE_TEXT, GLOBE, LOADER_CIRCLE, SMARTPHONE, SQUARE_TERMINAL, icon,
 };
 use crate::tokens::theme::{ActiveTheme, Theme};
 use crate::ui::input::{InputEvent, TextInput};
@@ -92,14 +92,11 @@ const MARKET_MODE: usize = 2;
 const TOP_BAR: f32 = 44.0;
 const RAIL: f32 = 64.0;
 const SIDEBAR: f32 = 260.0;
-const RIGHT_PANEL: f32 = 300.0;
+pub(in crate::shell) const RIGHT_PANEL: f32 = 300.0;
 const FOOTER: f32 = 32.0;
 /// How often worktrees and their git status are read again.
 const REFRESH: Duration = Duration::from_secs(5);
 
-/// The right panel's tabs: icon and tooltip.
-const RIGHT_TABS: [(&[u8], &str); 4] =
-    [(FOLDER, "Files"), (USERS, "Agents"), (GIT_BRANCH, "Source control"), (CIRCLE_CHECK, "Checks")];
 
 /// A worktree's session tabs, in panes. Every worktree keeps its own, and switching worktrees
 /// only switches which set shows: the processes keep running.
@@ -167,6 +164,8 @@ pub struct Shell {
     skl: pages::skills_library::SkillsUi,
     updates: organisms::update_card::UpdateState,
     tasks: organisms::tasks::TaskUi,
+    /// The right panel's Source control and Checks, and Review changes (code-right).
+    right: organisms::review_changes::RightUi,
     projects: organisms::projects::ProjectsUi,
     workers: organisms::workers::WorkersUi,
     activity: organisms::activity::ActivityUi,
@@ -329,6 +328,7 @@ impl Shell {
             skills_sheet: organisms::skills_sheet::SkillsSheet::new(cx),
             skl: pages::skills_library::SkillsUi::new(cx),
             tasks: organisms::tasks::TaskUi::new(cx),
+            right: organisms::review_changes::RightUi::new(cx),
             projects: organisms::projects::ProjectsUi::new(cx),
             workers: organisms::workers::WorkersUi::default(),
             activity: organisms::activity::ActivityUi::new(cx),
@@ -1313,10 +1313,16 @@ impl Shell {
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
         match kind {
             "task" => self.open_task_id(arg, window, cx),
-            // `task-activity:<id>` opens the task on its Activity tab.
-            "task-activity" => {
+            // `task-activity:<id>`, `task-related:<id>` and `task-browser:<id>` open the task on
+            // that tab.
+            "task-activity" | "task-related" | "task-browser" => {
+                use crate::shell::pages::task_page::TaskTab;
                 self.open_task_id(arg, window, cx);
-                self.tp.tab = crate::shell::pages::task_page::TaskTab::Activity;
+                self.tp.tab = match kind {
+                    "task-activity" => TaskTab::Activity,
+                    "task-related" => TaskTab::Related,
+                    _ => TaskTab::Browser,
+                };
             },
             // Hire a bot; on a first hire its dialog opens on its own. `hire-goal:<template>`
             // opens the dialog with that template picked, `hire-face:<template>` goes on to Make
