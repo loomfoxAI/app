@@ -1,0 +1,1794 @@
+//! A bot's page: its header (portrait, status, role, manager, agent, Message and Assign task)
+//! over seven tabs: Profile (its soul.md, identity and what it may do), Skills & memories,
+//! Connectors, Tasks, Runs, Costs and Budget.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use loomfox_core::activity::{self, verb};
+use loomfox_core::Level;
+use loomfox_core::task::TaskStatus;
+use loomfox_core::task_state::{Kind, TaskState, Tone};
+use loomfox_core::usage::{self, FoxCosts};
+use loomfox_core::worker::{self, ASK_BEFORE, Connector};
+
+use crate::data::{CompanyView, FoxView, RunView, TaskRow, WorktreeRow};
+use crate::shell::Shell;
+use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::molecules::foxes::fox_badge;
+use crate::shell::organisms::worker_settings::pill_chip;
+use crate::shell::pages::onboarding::probed;
+use crate::shell::templates::companies::{
+    Page, WorkerState, dollars, error_line, manager_name, mark_label, month_name, page_scroll, quiet,
+    run_need_actions, worker_state,
+};
+use crate::tokens::brand;
+use crate::tokens::icons::{CHEVRON_DOWN, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::input::TextInput;
+use crate::ui::popover::Side;
+use crate::ui::progress::Progress;
+use crate::ui::switch::Switch;
+use crate::ui::tabs::{Tabs, TabsVariant};
+use crate::ui::textarea::Textarea;
+
+/// The bot page's tabs, in order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum BotTab {
+    #[default]
+    Profile,
+    Memory,
+    Connectors,
+    Tasks,
+    Runs,
+    Costs,
+    Budget,
+}
+
+impl BotTab {
+    pub(in crate::shell) const ALL: [Self; 7] =
+        [Self::Profile, Self::Memory, Self::Connectors, Self::Tasks, Self::Runs, Self::Costs, Self::Budget];
+
+    /// Its name on the page; `LOOMFOX_SCREENSHOT_PAGE=worker:<id>:<tab>` takes its first word.
+    pub(in crate::shell) fn label(self) -> &'static str {
+        match self {
+            Self::Profile => "Profile",
+            Self::Memory => "Skills & memories",
+            Self::Connectors => "Connectors",
+            Self::Tasks => "Tasks",
+            Self::Runs => "Runs",
+            Self::Costs => "Costs",
+            Self::Budget => "Budget",
+        }
+    }
+}
+
+/// Which of the bot's tasks the Tasks tab lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::shell) enum TaskFilter {
+    #[default]
+    Open,
+    Done,
+    All,
+}
+
+/// The bot page's state: its editors, and what it read from disk.
+#[derive(Default)]
+pub(in crate::shell) struct BotPage {
+    /// The bot the editors were filled for.
+    pub fox: String,
+    pub soul: Option<Entity<TextInput>>,
+    /// The soul as last read or saved, to tell Saved from edited.
+    pub soul_saved: String,
+    pub monthly: Option<Entity<TextInput>>,
+    pub tasks: TaskFilter,
+    /// The connector whose access menu is open.
+    pub access_open: Option<String>,
+    pub notice: Option<String>,
+    data: RefCell<Option<Rc<BotData>>>,
+}
+
+/// What the tabs read from the bot's folder, the company's usage and its activity log. Read
+/// again after a few seconds, or after a change.
+struct BotData {
+    fox: String,
+    company: PathBuf,
+    read: Instant,
+    settings: worker::Settings,
+    model: String,
+    /// When SOUL.md last changed.
+    soul_edited: Option<u64>,
+    /// When it was hired (its `hired` event).
+    joined: Option<u64>,
+    done_this_month: usize,
+    runs: Vec<usage::Run>,
+    /// Run numbers, by session file.
+    run_numbers: HashMap<PathBuf, u32>,
+    month: String,
+    costs: FoxCosts,
+    past: Vec<(String, f64)>,
+    /// The company's connectors.
+    connectors: Vec<Connector>,
+    /// This month's budget alert, if one was written.
+    alert: Option<u64>,
+    /// MEMORY.md of the bot, the company and the globe: (level, file, its notes).
+    memories: Vec<(Level, PathBuf, Vec<String>)>,
+    /// The skills it sees: (name, level, where it came from).
+    skills: Vec<(String, Level, String)>,
+}
+
+impl BotData {
+    fn load(company: &CompanyView, fox: &FoxView) -> Self {
+        let path = &company.path;
+        let month = usage::this_month();
+        let soul_edited = std::fs::metadata(fox.path.join("SOUL.md"))
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|age| age.as_secs());
+        let at = |event: Option<activity::Event>| event.and_then(|event| loomfox_core::time::parse_rfc3339(&event.ts));
+        let month_start = format!("{month}-01T00:00:00Z");
+        let alert = at(activity::latest(path, verb::BUDGET_ALERT, &fox.id)).filter(|_| {
+            activity::count_since(path, verb::BUDGET_ALERT, &fox.id, &month_start) > 0
+        });
+        let run_numbers = loomfox_core::Company::open(path)
+            .map(|view| loomfox_core::dispatch::list(&view))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|run| (run.session_file, run.n))
+            .collect();
+        let memory = |level: Level, dir: &Path| {
+            let file = dir.join("memories").join("MEMORY.md");
+            let notes = loomfox_core::skills::memory_notes(&loomfox_core::read_regular(&file).unwrap_or_default());
+            (level, file, notes)
+        };
+        let lock = loomfox_core::skills::home().map(|home| loomfox_core::skills::read_lock(&home)).unwrap_or_default();
+        let skills = fox
+            .skills
+            .iter()
+            .map(|(name, level)| {
+                let source = match level {
+                    Level::Fox => {
+                        let own = fox.path.join("skills").join(name);
+                        let linked = std::fs::symlink_metadata(&own).is_ok_and(|meta| meta.file_type().is_symlink());
+                        match lock.skills.get(name) {
+                            Some(entry) if linked => entry.source.clone(),
+                            _ if linked => "Linked".into(),
+                            _ => "Local".into(),
+                        }
+                    },
+                    Level::Company => "Company".into(),
+                    Level::Globe => "Globe".into(),
+                };
+                (name.clone(), *level, source)
+            })
+            .collect();
+        BotData {
+            fox: fox.id.clone(),
+            company: path.clone(),
+            read: Instant::now(),
+            settings: worker::settings(path, &fox.id).unwrap_or_default(),
+            model: worker::model(path, &fox.id),
+            soul_edited,
+            joined: at(activity::latest(path, verb::HIRED, &fox.id)),
+            done_this_month: activity::count_since(path, verb::DONE, &fox.id, &month_start),
+            runs: usage::fox_runs(path, &fox.id),
+            run_numbers,
+            costs: usage::fox_costs(path, &fox.id, &month),
+            past: usage::fox_past_months(path, &fox.id, &month),
+            month,
+            connectors: worker::connectors(path),
+            alert,
+            memories: vec![
+                memory(Level::Fox, &fox.path),
+                memory(Level::Company, path),
+                memory(Level::Globe, &company.globe),
+            ],
+            skills,
+        }
+    }
+}
+
+/// One of the bot's rules on Profile's "What {name} may do": its words, whether it holds, and
+/// how to turn it off. Only rules the bot already has are listed, and a switch only narrows.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell) struct MayDo {
+    pub label: String,
+    pub note: Option<&'static str>,
+    pub on: bool,
+    pub narrow: Narrow,
+}
+
+/// What turning a [`MayDo`] off writes.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::shell) enum Narrow {
+    /// Takes the connector (by id) away.
+    Connector(String),
+    /// Sets a `[permissions]` switch off.
+    Permission(&'static str),
+    /// Adds the item to "Ask before".
+    AskBefore(&'static str),
+}
+
+/// The bot's rules: each connector it has, its `[permissions]`, and what it does without asking
+/// (each "Ask before" item it doesn't have).
+pub(in crate::shell) fn may_do(
+    connectors: &[(String, String)],
+    may_propose_foxes: bool,
+    may_publish_without_asking: bool,
+    ask_before: &[String],
+) -> Vec<MayDo> {
+    let mut out: Vec<MayDo> = connectors
+        .iter()
+        .map(|(id, name)| MayDo { label: format!("Use {name}"), note: None, on: true, narrow: Narrow::Connector(id.clone()) })
+        .collect();
+    out.push(MayDo {
+        label: "Propose new bots".into(),
+        note: Some("Always needs your approval"),
+        on: may_propose_foxes,
+        narrow: Narrow::Permission("may_propose_foxes"),
+    });
+    out.push(MayDo {
+        label: "Publish without asking".into(),
+        note: None,
+        on: may_publish_without_asking,
+        narrow: Narrow::Permission("may_publish_without_asking"),
+    });
+    for (key, label) in ASK_BEFORE.iter().filter(|(key, _)| *key != "publish") {
+        out.push(MayDo {
+            label: format!("{label} without asking"),
+            note: None,
+            on: !ask_before.iter().any(|item| item == key),
+            narrow: Narrow::AskBefore(key),
+        });
+    }
+    out
+}
+
+/// The day of the month (1-based) a bot spending at its pace so far reaches `limit`: None when
+/// nothing is spent yet or it stays under the limit this month; `today` when it is already there.
+pub(in crate::shell) fn pace_day(spent: f64, limit: f64, today: u32, days: u32) -> Option<u32> {
+    if limit <= 0.0 || spent <= 0.0 || today == 0 {
+        return None;
+    }
+    if spent >= limit {
+        return Some(today);
+    }
+    let per_day = spent / today as f64;
+    let day = (limit / per_day).ceil() as u32;
+    (day <= days).then_some(day.max(today))
+}
+
+/// The Tasks tab's word for where a task stands.
+pub(in crate::shell) fn state_word(state: &TaskState, now: u64) -> &'static str {
+    if let Some(badge) = state.face(now).badge {
+        return badge.word();
+    }
+    match state.kind() {
+        Kind::Queued => "todo",
+        Kind::Review => "in review",
+        Kind::Done => "done",
+        Kind::StoppedNoReport => "stopped",
+        Kind::Unverified => "no update",
+        _ => "in progress",
+    }
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// "Dec 9" for a `2026-12-09` date.
+fn short_date(date: &str) -> String {
+    let month = date.get(5..7).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1);
+    let day = date.get(8..10).and_then(|d| d.parse::<u32>().ok()).unwrap_or(1);
+    format!("{} {day}", MONTHS[month.clamp(1, 12) - 1])
+}
+
+/// "Today 10:01", "Yesterday", else "Dec 8", on the local clock.
+fn when(secs: u64, now: u64) -> String {
+    let local = loomfox_core::time::local(secs);
+    if local.date == loomfox_core::time::local(now).date {
+        format!("Today {}", local.hm)
+    } else if local.date == loomfox_core::time::local(now.saturating_sub(86_400)).date {
+        "Yesterday".into()
+    } else {
+        short_date(&local.date)
+    }
+}
+
+/// "12m 04s", "1h 06m", "40s".
+fn took(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, (secs % 3600) / 60),
+    }
+}
+
+/// "2.1M", "412K", "980".
+fn tokens(n: u64) -> String {
+    match n {
+        0..1_000 => n.to_string(),
+        1_000..1_000_000 => format!("{}K", n / 1_000),
+        _ => format!("{:.1}M", n as f64 / 1_000_000.0),
+    }
+}
+
+/// "$51.40": cents always, for the Costs and Budget tabs' totals.
+fn cents(usd: f64) -> String {
+    format!("${:.2}", usd + 0.0)
+}
+
+fn level_color(level: Level, theme: &Theme) -> Hsla {
+    match level {
+        Level::Fox => brand::fox_orange(),
+        Level::Company => brand::working(),
+        Level::Globe => theme.foreground,
+    }
+}
+
+fn dot(color: Hsla) -> Div {
+    div().flex_none().size(px(6.0)).rounded_full().bg(color)
+}
+
+/// A bordered card with a header line (`title` and what goes at its right) over `body`.
+fn boxed(title: impl IntoElement, right: Option<AnyElement>, body: impl IntoElement, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(brand::panel_raised())
+        .overflow_hidden()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_h(px(48.0))
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().flex_1().min_w_0().flex().items_center().gap_2().child(title))
+                .children(right),
+        )
+        .child(body)
+}
+
+/// A card title with a muted note after it ("Skills  6 in use").
+fn titled(title: impl Into<SharedString>, note: Option<String>, theme: &Theme) -> Div {
+    div()
+        .flex()
+        .items_baseline()
+        .gap_2()
+        .min_w_0()
+        .child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.into()))
+        .children(note.map(|note| div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(note)))
+}
+
+/// Rows under a card's header, a line between each.
+fn rows(items: Vec<AnyElement>, theme: &Theme) -> Div {
+    let last = items.len().saturating_sub(1);
+    div().flex().flex_col().children(
+        items.into_iter().enumerate().map(|(ix, row)| div().when(ix < last, |this| this.border_b_1().border_color(theme.border)).child(row)),
+    )
+}
+
+/// A table's header row: its column names over their widths (None: the column that grows).
+fn header_row(columns: &[(&'static str, Option<f32>)], theme: &Theme) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_4()
+        .h(px(36.0))
+        .border_b_1()
+        .border_color(theme.border)
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .children(columns.iter().map(|(name, width)| match width {
+            Some(width) => div().w(px(*width)).flex_none().child(*name),
+            None => div().flex_1().min_w_0().child(*name),
+        }))
+        .into_any_element()
+}
+
+fn cell(width: f32) -> Div {
+    div().w(px(width)).flex_none().min_w_0()
+}
+
+fn mono_text(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).truncate().child(text.into())
+}
+
+/// A task state's word in a rounded outline, in its tone's color.
+fn state_pill(word: &'static str, tone: Tone, theme: &Theme) -> Div {
+    let color = match tone {
+        Tone::Attention => brand::fox_orange(),
+        Tone::Failed => brand::failed(),
+        Tone::Live => brand::fox_orange(),
+        Tone::Finished => brand::success(),
+        _ => theme.muted_foreground,
+    };
+    div().flex_none().px_2().h(px(20.0)).flex().items_center().rounded_full().border_1().border_color(color.opacity(0.6)).text_xs().text_color(color).child(word)
+}
+
+fn link(id: &'static str, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Link).size(ButtonSize::Xs)
+}
+
+fn outline(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Xs)
+}
+
+impl Shell {
+    /// Fills the bot page's editors for bot `id` when it isn't the one they hold, and reads its
+    /// data again.
+    pub(in crate::shell) fn open_bot_page(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.co.bot.data.replace(None);
+        if self.co.bot.fox == id && self.co.bot.soul.is_some() {
+            return;
+        }
+        let Some(company) = self.current_company() else { return };
+        let soul = worker::settings(&company.path, id).map(|settings| settings.soul.trim().to_string()).unwrap_or_default();
+        let limit = company.profile(id).and_then(|fox| fox.budget).map(|budget| format!("{:.2}", budget.limit as f64 / 100.0));
+        self.co.bot.fox = id.to_string();
+        self.co.bot.soul_saved = soul.clone();
+        self.co.bot.soul = Some(cx.new(|cx| Textarea::new(cx).multi_line(16).placeholder("Who this bot is: temperament, voice, what it cares about.").default_value(soul)));
+        self.co.bot.monthly = Some(cx.new(|cx| TextInput::new(cx).placeholder("No limit").default_value(limit.unwrap_or_default())));
+        self.co.bot.tasks = TaskFilter::Open;
+        self.co.bot.access_open = None;
+        self.co.bot.notice = None;
+    }
+
+    fn bot_data(&self, company: &CompanyView, fox: &FoxView) -> Rc<BotData> {
+        let mut cached = self.co.bot.data.borrow_mut();
+        if let Some(data) = cached.as_ref().filter(|data| {
+            data.fox == fox.id && data.company == company.path && data.read.elapsed() < Duration::from_secs(5)
+        }) {
+            return data.clone();
+        }
+        let data = Rc::new(BotData::load(company, fox));
+        *cached = Some(data.clone());
+        data
+    }
+
+    /// Writes a change for the open bot, then reads everything again.
+    fn bot_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&Path, &str) -> Result<(), String>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        let id = self.co.bot.fox.clone();
+        match change(&company, &id) {
+            Ok(()) => {
+                self.co.error = None;
+                self.co.bot.notice = Some(format!("Saved {what}."));
+            },
+            Err(error) => {
+                self.co.bot.notice = None;
+                self.co.error = Some(error);
+            },
+        }
+        self.co.bot.data.replace(None);
+        self.reload(cx);
+        cx.notify();
+    }
+
+    pub(in crate::shell) fn worker_page(
+        &self,
+        company: &CompanyView,
+        id: &str,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(fox) = company.profile(id) else {
+            return page_scroll("worker-scroll", div().child(quiet("This bot is gone.", theme)));
+        };
+        let data = self.bot_data(company, fox);
+        let now = loomfox_core::time::now_secs();
+        let tasks: Vec<(&WorktreeRow, &TaskRow)> = company
+            .rows
+            .iter()
+            .filter(|row| row.fox.as_deref() == Some(&fox.id))
+            .filter_map(|row| row.task.as_ref().map(|task| (row, task)))
+            .filter(|(_, task)| !task.archived)
+            .collect();
+        let connectors: Vec<&Connector> = data.connectors.iter().filter(|c| fox.connectors.contains(&c.id)).collect();
+        let tab = self.co.worker_tab;
+        let selected = BotTab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+        let mut tabs = Tabs::new("worker-tabs", selected).variant(TabsVariant::Line);
+        for each in BotTab::ALL {
+            let count = match each {
+                BotTab::Connectors => Some(connectors.len()),
+                BotTab::Tasks => Some(tasks.len()),
+                BotTab::Runs => Some(data.runs.len()),
+                _ => None,
+            };
+            tabs = tabs.tab(match count.filter(|n| *n > 0) {
+                Some(n) => format!("{}  {n}", each.label()),
+                None => each.label().to_string(),
+            });
+        }
+        let tabs = tabs.on_select(cx.listener(|this, ix: &usize, _, cx| {
+            this.co.worker_tab = BotTab::ALL.get(*ix).copied().unwrap_or_default();
+            this.co.bot.access_open = None;
+            cx.notify();
+        }));
+        let body = match tab {
+            BotTab::Profile => self.bot_profile(company, fox, &data, &connectors, theme, window, cx),
+            BotTab::Memory => self.bot_memory(company, fox, &data, theme, cx),
+            BotTab::Connectors => self.bot_connectors(fox, &data, theme, cx),
+            BotTab::Tasks => self.bot_tasks(company, fox, &tasks, now, theme, cx),
+            BotTab::Runs => self.bot_runs(company, &data, now, theme, cx),
+            BotTab::Costs => self.bot_costs(company, fox, &data, now, theme, cx),
+            BotTab::Budget => self.bot_budget(company, fox, &data, now, theme, cx),
+        };
+        page_scroll(
+            "worker-scroll",
+            div()
+                .flex()
+                .flex_col()
+                .gap_5()
+                .max_w(px(1240.0))
+                .child(self.bot_header(company, fox, &connectors, now, theme, cx))
+                .child(probed("worker-tabs", tabs))
+                .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
+                .when_some(self.co.bot.notice.clone(), |this, notice| {
+                    this.child(div().text_xs().text_color(theme.muted_foreground).child(notice))
+                })
+                .child(body),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bot_header(
+        &self,
+        company: &CompanyView,
+        fox: &FoxView,
+        connectors: &[&Connector],
+        now: u64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let state = worker_state(fox, &company.home);
+        // The task it works on, by its short id, when one of its runs is live.
+        let on = company
+            .home
+            .runs
+            .iter()
+            .filter(|run| run.fox.as_deref() == Some(&fox.id) && run.running(now))
+            .find_map(|run| {
+                let key = run.task_key.as_deref()?;
+                company.rows.iter().filter_map(|row| row.task.as_ref()).find(|task| task.key == key).and_then(|task| task.id.clone())
+            });
+        let word = {
+            let label = state.label();
+            let mut chars = label.chars();
+            let capital: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+            match on {
+                Some(task) if state == WorkerState::Working => format!("{capital} on {task}"),
+                _ => capital,
+            }
+        };
+        let glyph = match state {
+            WorkerState::Working => Some(Glyph::Working),
+            WorkerState::NeedsYou => Some(Glyph::NeedsYou),
+            _ => None,
+        };
+        let agent = if fox.agent.is_empty() { "Default agent".to_string() } else { self.agent_label(&fox.agent) };
+        let tools = std::iter::once(agent).chain(connectors.iter().map(|c| c.name.clone())).collect::<Vec<_>>().join(" + ");
+        let role = fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "No role".into());
+        let sep = || div().text_color(theme.muted_foreground).child("·");
+        let message_id = fox.id.clone();
+        let assign_id = fox.id.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(fox_badge(&fox.name, fox.portrait.as_ref(), 56.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
+                            .child(probed(
+                                "worker-status",
+                                mark_label(glyph, state.color(theme), &word, format!("profile-{}", fox.id), theme, cx),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(role)
+                            .child(sep())
+                            .child(format!("Reports to {}", manager_name(company, fox)))
+                            .child(sep())
+                            .child(tools),
+                    ),
+            )
+            .child(probed(
+                "worker-message",
+                Button::new("worker-message", "Message").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                    cx.listener(move |this, _, _, cx| this.go(Page::Direct(message_id.clone()), cx)),
+                ),
+            ))
+            .child(probed(
+                "worker-assign",
+                Button::new("worker-assign", "Assign task").size(ButtonSize::Sm).disabled(fox.pending).on_click(cx.listener(
+                    move |this, _, window, cx| this.new_task_for(Some(assign_id.clone()), window, cx),
+                )),
+            ))
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bot_profile(
+        &self,
+        company: &CompanyView,
+        fox: &FoxView,
+        data: &BotData,
+        connectors: &[&Connector],
+        theme: &Theme,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let folder = fox.path.strip_prefix(&company.path).map(|p| format!("{}/", p.display())).unwrap_or_else(|_| crate::shell::display_path(&fox.path));
+        let soul_path = format!("{folder}SOUL.md");
+        let edited = self.co.bot.soul.as_ref().is_some_and(|input| input.read(cx).text().trim() != self.co.bot.soul_saved.trim());
+        let state: AnyElement = if edited {
+            probed(
+                "worker-soul-save",
+                Button::new("worker-soul-save", "Save").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
+                    let Some(text) = this.co.bot.soul.as_ref().map(|input| input.read(cx).text().to_string()) else { return };
+                    this.co.bot.soul_saved = text.trim().to_string();
+                    this.bot_save("the soul", cx, move |co, id| worker::set_soul(co, id, &text));
+                })),
+            )
+        } else {
+            div().text_xs().text_color(theme.muted_foreground).child("Saved").into_any_element()
+        };
+        let edited_on = data.soul_edited.map(|secs| format!(" · edited {}", short_date(&loomfox_core::time::local(secs).date)));
+        let soul = boxed(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_2()
+                .min_w_0()
+                .child(div().text_sm().font_family("Menlo").font_weight(FontWeight::SEMIBOLD).child("soul.md"))
+                .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(format!("{soul_path}{}", edited_on.unwrap_or_default()))),
+            Some(state),
+            div().p_3().children(self.co.bot.soul.clone().map(|input| probed("worker-soul", input))),
+            theme,
+        );
+        let id = fox.id.clone();
+        let agent = if fox.agent.is_empty() { "Default".to_string() } else { self.agent_label(&fox.agent) };
+        let agent = if data.model.is_empty() { agent } else { format!("{agent} · {}", data.model) };
+        let identity_row = |label: &'static str, value: AnyElement| {
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .px_4()
+                .py_1p5()
+                .text_sm()
+                .child(div().w(px(96.0)).flex_none().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().child(value))
+                .into_any_element()
+        };
+        let text = |text: String| div().child(text).into_any_element();
+        let manager = company.profile(&fox.reports_to);
+        let reports = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .children(manager.map(|m| fox_badge(&m.name, m.portrait.as_ref(), 18.0)))
+            .child(manager_name(company, fox))
+            .into_any_element();
+        let mut identity = vec![
+            identity_row("Role", text(fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "No role".into()))),
+            identity_row("Reports to", reports),
+            identity_row("Agent", text(agent)),
+        ];
+        if let Some(joined) = data.joined {
+            identity.push(identity_row("Joined", text(short_date(&loomfox_core::time::local(joined).date))));
+        }
+        identity.push(identity_row(
+            "This month",
+            text(match data.done_this_month {
+                1 => "1 task done".into(),
+                n => format!("{n} tasks done"),
+            }),
+        ));
+        identity.push(identity_row("Folder", mono_text(folder, theme).into_any_element()));
+        let identity = boxed(
+            titled("Identity", None, theme),
+            Some(probed(
+                "worker-portrait",
+                link("worker-portrait", "Change portrait").on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_worker_settings(id.clone(), window, cx)
+                })),
+            )),
+            div().py_2().flex().flex_col().children(identity),
+            theme,
+        );
+        let named: Vec<(String, String)> = connectors.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+        let rules = may_do(&named, fox.may_propose_foxes, fox.may_publish_without_asking, &data.settings.ask_before);
+        let rule_rows: Vec<AnyElement> = rules
+            .into_iter()
+            .enumerate()
+            .map(|(ix, rule)| {
+                let narrow = rule.narrow.clone();
+                // Only narrows: a rule that is off stays off here.
+                let switch = Switch::new(("worker-may", ix), rule.on).disabled(!rule.on).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
+                    if *on {
+                        return;
+                    }
+                    let narrow = narrow.clone();
+                    this.bot_save("what it may do", cx, move |co, id| match &narrow {
+                        Narrow::Connector(connector) => worker::set_connector(co, id, connector, false),
+                        Narrow::Permission(key) => loomfox_core::fox::set_permission(co, id, key, false),
+                        Narrow::AskBefore(key) => worker::set_ask_before(co, id, key, true),
+                    });
+                }));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().text_color(if rule.on { theme.foreground } else { theme.muted_foreground }).child(rule.label))
+                            .children(rule.note.map(|note| div().text_xs().text_color(theme.muted_foreground).child(note))),
+                    )
+                    .child(probed(format!("worker-may-{ix}"), switch))
+                    .into_any_element()
+            })
+            .collect();
+        let settings_id = fox.id.clone();
+        let may = boxed(
+            titled(format!("What {} may do", fox.name), None, theme),
+            None,
+            div()
+                .flex()
+                .flex_col()
+                .child(rows(rule_rows, theme))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(div().flex_1().child("Turning a rule on is in Settings."))
+                        .child(probed(
+                            "worker-may-settings",
+                            link("worker-may-settings", "Settings").on_click(cx.listener(move |this, _, window, cx| {
+                                this.open_worker_settings(settings_id.clone(), window, cx)
+                            })),
+                        )),
+                ),
+            theme,
+        );
+        columns(soul, div().flex().flex_col().gap_4().child(identity).child(may))
+    }
+
+    fn bot_memory(&self, company: &CompanyView, fox: &FoxView, data: &BotData, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let own: Option<PathBuf> = data.memories.first().map(|(_, file, _)| file.clone());
+        let folder = fox.path.strip_prefix(&company.path).map(|p| p.display().to_string()).unwrap_or_default();
+        let source = |level: Level| match level {
+            Level::Fox => format!("{} · bot memory", fox.name),
+            Level::Company => format!("{} · company memory", company.name),
+            Level::Globe => "Your globe · globe memory".to_string(),
+        };
+        let notes: Vec<AnyElement> = data
+            .memories
+            .iter()
+            .flat_map(|(level, _, notes)| notes.iter().map(move |note| (*level, note)))
+            .map(|(level, note)| {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .child(div().pt(px(7.0)).child(dot(level_color(level, theme))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().child(note.clone()))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(source(level))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let open: Option<AnyElement> = own.filter(|file| file.is_file()).map(|file| {
+            probed(
+                "worker-memory-open",
+                outline("worker-memory-open", "Open file").on_click(move |_, _, cx| cx.open_with_system(&file)),
+            )
+        });
+        let sheet_id = fox.id.clone();
+        let memory = boxed(
+            div()
+                .flex()
+                .items_baseline()
+                .gap_2()
+                .min_w_0()
+                .child(div().text_sm().font_family("Menlo").font_weight(FontWeight::SEMIBOLD).child("MEMORY.md"))
+                .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(format!("{folder}/memories/MEMORY.md"))),
+            open,
+            if notes.is_empty() {
+                div().p_4().child(quiet("No memories yet. Its runs add them, or add one from Skills & memories in Settings.", theme))
+            } else {
+                rows(notes, theme)
+            },
+            theme,
+        );
+        // Memory changes from its runs that clash with another run's: you pick a side.
+        let clashes: Vec<AnyElement> = company
+            .home
+            .conflicts
+            .iter()
+            .filter(|run| run.worker.as_deref() == Some(&fox.id))
+            .enumerate()
+            .map(|(ix, run)| {
+                let n = run.n;
+                let pick = |id: &'static str, label: &'static str, take_run: bool, cx: &mut Context<Self>| {
+                    probed(format!("{id}-{ix}"), outline((id, ix), label).on_click(cx.listener(move |this, _, _, cx| this.settle_memory(n, take_run, cx))))
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().child(format!("Run #{n} changed the same lines as another run")))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("Use this run's version of the memory, or keep the one there now.")),
+                    )
+                    .child(pick("worker-merge-run", "Use this run's", true, cx))
+                    .child(pick("worker-merge-keep", "Keep current", false, cx))
+                    .into_any_element()
+            })
+            .collect();
+        let skill_rows: Vec<AnyElement> = data
+            .skills
+            .iter()
+            .map(|(name, level, source)| {
+                let from = match level {
+                    Level::Fox => fox.name.clone(),
+                    Level::Company => company.name.clone(),
+                    Level::Globe => "Your globe".to_string(),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .h(px(40.0))
+                    .child(div().flex_1().min_w_0().text_xs().font_family("Menlo").truncate().child(name.clone()))
+                    .child(cell(130.0).flex().items_center().gap_2().text_sm().child(dot(level_color(*level, theme))).child(div().truncate().child(from)))
+                    .child(cell(90.0).text_xs().text_color(theme.muted_foreground).truncate().child(source.clone()))
+                    .into_any_element()
+            })
+            .collect();
+        let count = skill_rows.len();
+        let skills = boxed(
+            titled("Skills", Some(format!("{count} in use")), theme),
+            Some(probed(
+                "worker-add-skill",
+                outline("worker-add-skill", "Add skill").on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_skills_sheet(sheet_id.clone(), window, cx)
+                })),
+            )),
+            div()
+                .flex()
+                .flex_col()
+                .child(header_row(&[("Skill", None), ("From", Some(130.0)), ("Source", Some(90.0))], theme))
+                .child(if skill_rows.is_empty() { div().p_4().child(quiet("No skills yet.", theme)) } else { rows(skill_rows, theme) }),
+            theme,
+        );
+        let left = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .when(!clashes.is_empty(), |this| this.child(boxed(titled("Edits to merge", None, theme), None, rows(clashes, theme), theme)))
+            .child(memory);
+        halves(left, skills)
+    }
+
+    fn bot_connectors(&self, fox: &FoxView, data: &BotData, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (have, missing): (Vec<&Connector>, Vec<&Connector>) = data.connectors.iter().partition(|c| fox.connectors.contains(&c.id));
+        let what_for = |connector: &Connector| {
+            let about = worker::entry(&connector.catalog).map(|entry| entry.description.clone()).unwrap_or_default();
+            match (about.is_empty(), connector.asks_before_writes) {
+                (false, true) => format!("{about} · asks before writes"),
+                (true, true) => "Asks before writes".into(),
+                (false, false) => about,
+                (true, false) => String::new(),
+            }
+        };
+        let rows_have: Vec<AnyElement> = have
+            .iter()
+            .enumerate()
+            .map(|(ix, connector)| {
+                let read_only = data.settings.access.get(&connector.id).is_some_and(|level| level == "read");
+                let open = self.co.bot.access_open.as_deref() == Some(connector.id.as_str());
+                let trigger = div()
+                    .id(("worker-access", ix))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px_2()
+                    .h(px(28.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .cursor_pointer()
+                    .child(div().flex_1().child(if read_only { "Read only" } else { "Read and write" }))
+                    .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
+                let id = connector.id.clone();
+                let mut menu = DropdownMenu::new(("worker-access-menu", ix), open)
+                    .side(Side::Bottom)
+                    .width(px(160.0))
+                    .trigger(probed(format!("worker-access-{ix}"), trigger))
+                    .on_open_change(cx.listener({
+                        let id = id.clone();
+                        move |this, open: &bool, _, cx| {
+                            this.co.bot.access_open = if *open { Some(id.clone()) } else { None };
+                            cx.notify();
+                        }
+                    }));
+                for (label, read) in [("Read and write", false), ("Read only", true)] {
+                    let id = id.clone();
+                    menu = menu.item(MenuItem::new(label).checked(read_only == read).on_select(cx.listener(move |this, _, _, cx| {
+                        this.co.bot.access_open = None;
+                        let id = id.clone();
+                        this.bot_save("the access", cx, move |co, worker| worker::set_access(co, worker, &id, read));
+                    })));
+                }
+                menu = menu.item(MenuItem::new("Remove access").on_select(cx.listener(move |this, _, _, cx| {
+                    this.co.bot.access_open = None;
+                    let id = id.clone();
+                    this.bot_save("the connectors", cx, move |co, worker| worker::set_connector(co, worker, &id, false));
+                })));
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .child(crate::shell::atoms::logos::connector_mark(&connector.catalog, &connector.name, 28.0))
+                    .child(
+                        cell(200.0)
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().truncate().child(connector.name.clone()))
+                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(where_line(connector))),
+                    )
+                    .child(div().flex_1().min_w_0().text_sm().text_color(theme.muted_foreground).child(what_for(connector)))
+                    .child(cell(150.0).child(menu))
+                    .into_any_element()
+            })
+            .collect();
+        let rows_missing: Vec<AnyElement> = missing
+            .iter()
+            .enumerate()
+            .map(|(ix, connector)| {
+                let id = connector.id.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .child(crate::shell::atoms::logos::connector_mark(&connector.catalog, &connector.name, 28.0).opacity(0.6))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(connector.name.clone()))
+                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(what_for(connector))),
+                    )
+                    .child(probed(
+                        format!("worker-give-{ix}"),
+                        outline(("worker-give", ix), "Give access").on_click(cx.listener(move |this, _, _, cx| {
+                            let id = id.clone();
+                            this.bot_save("the connectors", cx, move |co, worker| worker::set_connector(co, worker, &id, true));
+                        })),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        let company_link: AnyElement = probed(
+            "worker-company-connectors",
+            link("worker-company-connectors", "Company connectors").on_click(cx.listener(|this, _, _, cx| this.go(Page::Connectors, cx))),
+        );
+        let can_use = boxed(
+            titled(format!("{} can use", fox.name), Some(format!("{} of {} company connectors", have.len(), data.connectors.len())), theme),
+            Some(company_link),
+            if rows_have.is_empty() {
+                div().p_4().child(quiet(
+                    if data.connectors.is_empty() { "The company has no connectors yet." } else { "No connectors yet." },
+                    theme,
+                ))
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(header_row(&[("", Some(28.0)), ("Connector", Some(200.0)), ("What for", None), ("Access", Some(150.0))], theme))
+                    .child(rows(rows_have, theme))
+            },
+            theme,
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .max_w(px(900.0))
+            .child(can_use)
+            .when(!rows_missing.is_empty(), |this| this.child(boxed(titled("No access", None, theme), None, rows(rows_missing, theme), theme)))
+            .into_any_element()
+    }
+
+    fn bot_tasks(
+        &self,
+        company: &CompanyView,
+        fox: &FoxView,
+        tasks: &[(&WorktreeRow, &TaskRow)],
+        now: u64,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let done = |task: &TaskRow| matches!(task.status, TaskStatus::Done | TaskStatus::Discarded);
+        let open_count = tasks.iter().filter(|(_, task)| !done(task)).count();
+        let filter = self.co.bot.tasks;
+        let chip = |filter_to: TaskFilter, label: &'static str, n: usize, cx: &mut Context<Self>| {
+            probed(
+                format!("worker-tasks-{}", label.to_lowercase()),
+                pill_chip(("worker-tasks", filter_to as usize), format!("{label}  {n}"), filter == filter_to, theme).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.co.bot.tasks = filter_to;
+                        cx.notify();
+                    },
+                )),
+            )
+        };
+        let assign_id = fox.id.clone();
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(chip(TaskFilter::Open, "Open", open_count, cx))
+            .child(chip(TaskFilter::Done, "Done", tasks.len() - open_count, cx))
+            .child(chip(TaskFilter::All, "All", tasks.len(), cx))
+            .child(div().flex_1())
+            .child(probed(
+                "worker-tasks-assign",
+                outline("worker-tasks-assign", "Assign task").disabled(fox.pending).on_click(cx.listener(move |this, _, window, cx| {
+                    this.new_task_for(Some(assign_id.clone()), window, cx)
+                })),
+            ));
+        let mut shown: Vec<&(&WorktreeRow, &TaskRow)> = tasks
+            .iter()
+            .filter(|(_, task)| match filter {
+                TaskFilter::Open => !done(task),
+                TaskFilter::Done => done(task),
+                TaskFilter::All => true,
+            })
+            .collect();
+        // Open ones first, the latest change first within each.
+        shown.sort_by(|a, b| done(a.1).cmp(&done(b.1)).then_with(|| b.1.updated.cmp(&a.1.updated)));
+        let table: Vec<AnyElement> = shown
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (row, task))| {
+                let project = company.projects.get(row.project);
+                let project_id = project.map(|p| p.id.clone()).unwrap_or_default();
+                let run: Option<&RunView> = company
+                    .home
+                    .runs
+                    .iter()
+                    .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
+                let state = run.map(|run| run.state.clone()).unwrap_or_else(|| loomfox_core::task_state::derive(task.status, &[], 0, now));
+                let face = state.face(now);
+                let glyph = Glyph::of(&state);
+                let line = match &state {
+                    TaskState::NeedsYou { question, .. } if !question.is_empty() => format!("Needs you: {question}"),
+                    _ => face.label.clone(),
+                };
+                let action: Option<AnyElement> = match run.and_then(|run| run_need_actions(run, now).into_iter().next()) {
+                    Some((label, act)) => Some(probed(
+                        format!("worker-task-act-{ix}"),
+                        outline(("worker-task-act", ix), label).on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.need_action(act.clone(), window, cx)
+                        })),
+                    )),
+                    None if task.status == TaskStatus::Review => {
+                        let (project, key) = (project_id.clone(), task.key.clone());
+                        Some(probed(
+                            format!("worker-task-act-{ix}"),
+                            outline(("worker-task-act", ix), "Review").on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.open_task_page(&project, &key, window, cx)
+                            })),
+                        ))
+                    },
+                    None => None,
+                };
+                let (open_project, open_key) = (project_id.clone(), task.key.clone());
+                div()
+                    .id(("worker-task", ix))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.accent))
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_task_page(&open_project, &open_key, window, cx)))
+                    .child(cell(64.0).child(mono_text(task.id.clone().unwrap_or_else(|| task.key.clone()), theme)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(task.title.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .text_color(glyph.color(theme))
+                                    .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-task-{ix}"), theme, cx))
+                                    .child(div().truncate().child(line)),
+                            ),
+                    )
+                    .child(cell(110.0).flex().child(state_pill(state_word(&state, now), face.tone, theme)))
+                    .child(cell(120.0).text_sm().text_color(theme.muted_foreground).truncate().child(project.map(|p| p.name.clone()).unwrap_or_default()))
+                    .child(cell(200.0).child(mono_text(task.branch.clone().unwrap_or_default(), theme)))
+                    .child(cell(112.0).flex().justify_end().children(action))
+                    .into_any_element()
+            })
+            .collect();
+        let list = boxed(
+            titled("Tasks", None, theme),
+            None,
+            if table.is_empty() {
+                div().p_4().child(quiet(
+                    match filter {
+                        TaskFilter::Open => "No open tasks.",
+                        TaskFilter::Done => "Nothing done yet.",
+                        TaskFilter::All => "No tasks yet.",
+                    },
+                    theme,
+                ))
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(header_row(
+                        &[("Task", Some(64.0)), ("", None), ("State", Some(110.0)), ("Project", Some(120.0)), ("Branch", Some(200.0)), ("", Some(112.0))],
+                        theme,
+                    ))
+                    .child(rows(table, theme))
+            },
+            theme,
+        );
+        div().flex().flex_col().gap_4().child(bar).child(list).into_any_element()
+    }
+
+    fn bot_runs(&self, company: &CompanyView, data: &BotData, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        const SHOWN: usize = 50;
+        let titles: HashMap<(String, String), (Option<String>, String)> = company
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let task = row.task.as_ref()?;
+                let project = company.projects.get(row.project)?.id.clone();
+                Some(((project, task.key.clone()), (task.id.clone(), task.title.clone())))
+            })
+            .collect();
+        let numbered = data.runs.iter().take(SHOWN).any(|run| data.run_numbers.contains_key(&run.session.file));
+        let table: Vec<AnyElement> = data
+            .runs
+            .iter()
+            .take(SHOWN)
+            .enumerate()
+            .map(|(ix, run)| {
+                let session = &run.session;
+                let live = company.home.runs.iter().find(|live| live.file == session.file);
+                let (glyph, word): (Glyph, String) = match live {
+                    Some(live) => (Glyph::of(&live.state), live.state.face(now).label),
+                    None => {
+                        let outcome = session.outcome();
+                        let glyph = match outcome.as_str() {
+                            "completed" => Glyph::Done,
+                            "stopped" => Glyph::Stopped,
+                            "blocked" => Glyph::NeedsYou,
+                            "ended" => Glyph::NoUpdate,
+                            _ => Glyph::Failed,
+                        };
+                        let mut chars = outcome.chars();
+                        (glyph, chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default())
+                    },
+                };
+                let task = session.task.as_ref().map(|key| {
+                    match titles.get(&(session.project.clone(), key.clone())) {
+                        Some((Some(id), title)) => format!("{title} · {id}"),
+                        Some((None, title)) => title.clone(),
+                        None => format!("Task {key}"),
+                    }
+                });
+                let task = task.unwrap_or_else(|| format!("{} · no task", session.project));
+                let end = if live.is_some() { now } else { session.last };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .h(px(44.0))
+                    .when(live.is_some_and(|live| live.running(now)), |this| this.bg(brand::fox_orange().opacity(0.06)))
+                    .when(numbered, |this| {
+                        this.child(cell(48.0).child(mono_text(data.run_numbers.get(&session.file).map(|n| format!("#{n}")).unwrap_or_default(), theme)))
+                    })
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(task))
+                    .child(cell(90.0).text_xs().text_color(theme.muted_foreground).truncate().child(self.agent_label(&session.agent)))
+                    .child(
+                        cell(200.0)
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(glyph.color(theme))
+                            .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-run-{ix}"), theme, cx))
+                            .child(div().truncate().child(word)),
+                    )
+                    .child(cell(72.0).text_sm().text_color(theme.muted_foreground).child(took(end.saturating_sub(session.started))))
+                    .child(cell(64.0).text_sm().font_weight(FontWeight::MEDIUM).child(run.usd.map(cents).unwrap_or_else(|| "—".into())))
+                    .child(cell(96.0).text_xs().text_color(theme.muted_foreground).child(when(session.started, now)))
+                    .into_any_element()
+            })
+            .collect();
+        let total = data.runs.len();
+        boxed(
+            titled("Runs", (total > SHOWN).then(|| format!("latest {SHOWN} of {total}")), theme),
+            None,
+            if table.is_empty() {
+                div().p_4().child(quiet("No runs yet.", theme))
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(header_row(
+                        &[("Run", Some(48.0)), ("Task", None), ("Agent", Some(90.0)), ("Status", Some(200.0)), ("Took", Some(72.0)), ("Cost", Some(64.0)), ("Started", Some(96.0))][usize::from(!numbered)..],
+                        theme,
+                    ))
+                    .child(rows(table, theme))
+            },
+            theme,
+        )
+        .into_any_element()
+    }
+
+    /// Each task cost line's short id and title, else the key.
+    fn cost_rows(company: &CompanyView, costs: &FoxCosts) -> Vec<(String, String, f64)> {
+        costs
+            .by_task
+            .iter()
+            .map(|spend| match &spend.task {
+                None => (String::new(), "Chat and memory upkeep".to_string(), spend.usd),
+                Some(key) => {
+                    let task = company
+                        .rows
+                        .iter()
+                        .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == spend.project))
+                        .filter_map(|row| row.task.as_ref())
+                        .find(|task| &task.key == key);
+                    match task {
+                        Some(task) => (task.id.clone().unwrap_or_else(|| key.clone()), task.title.clone(), spend.usd),
+                        None => (key.clone(), format!("{} task {key}", spend.project), spend.usd),
+                    }
+                },
+            })
+            .collect()
+    }
+
+    fn bot_costs(&self, company: &CompanyView, fox: &FoxView, data: &BotData, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let costs = &data.costs;
+        let today = loomfox_core::time::civil(now).0;
+        let day = today.get(8..10).and_then(|d| d.parse::<usize>().ok()).unwrap_or(1).max(1);
+        let today_usd = costs.by_day.get(day - 1).copied().unwrap_or(0.0);
+        let shown = &costs.by_day[..day.min(costs.by_day.len())];
+        let most = shown.iter().copied().fold(0.0_f64, f64::max);
+        let month_word = MONTHS[data.month.get(5..7).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1).clamp(1, 12) - 1];
+        let bars = div().h(px(120.0)).flex().items_end().gap_1().children(shown.iter().enumerate().map(|(ix, usd)| {
+            let height = if most > 0.0 { (usd / most * 116.0).max(if *usd > 0.0 { 3.0 } else { 1.0 }) } else { 1.0 };
+            div()
+                .flex_1()
+                .h(px(height as f32))
+                .rounded_t(px(2.0))
+                .bg(if ix + 1 == day { brand::fox_orange() } else { brand::fox_orange().opacity(0.45) })
+        }));
+        let axis = div()
+            .flex()
+            .justify_between()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .children([1, 8, 15, 22].into_iter().filter(|d| *d < day).map(|d| div().child(format!("{month_word} {d}"))))
+            .child(div().child("Today"));
+        let month = boxed(
+            titled(month_name(&data.month), None, theme),
+            Some(div().text_xs().text_color(theme.muted_foreground).child("This month").into_any_element()),
+            div()
+                .p_4()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap_2()
+                        .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(cents(costs.usd)))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                            "spent so far · {} a day on average · {} today",
+                            cents(costs.usd / day as f64),
+                            cents(today_usd)
+                        ))),
+                )
+                .child(crate::shell::templates::companies::probed_wide("worker-costs-chart", bars))
+                .child(axis)
+                .when(costs.unpriced, |this| {
+                    this.child(div().text_xs().text_color(theme.muted_foreground).child("Some usage is of a model with no price, so it isn't counted."))
+                }),
+            theme,
+        );
+        let swatches = [brand::apricot(), brand::working(), brand::success(), theme.muted_foreground];
+        let tools: Vec<AnyElement> = costs
+            .by_agent
+            .iter()
+            .enumerate()
+            .map(|(ix, spend)| {
+                let name = if spend.agent.is_empty() { "Unknown agent".to_string() } else { self.agent_label(&spend.agent) };
+                let models = spend.models.iter().take(2).cloned().collect::<Vec<_>>().join(", ");
+                let line = if models.is_empty() { format!("{} tokens", tokens(spend.tokens)) } else { format!("{} tokens · {models}", tokens(spend.tokens)) };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .child(div().flex_none().size(px(8.0)).rounded(px(2.0)).bg(swatches[ix.min(swatches.len() - 1)]))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_sm().child(name))
+                            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
+                    )
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(cents(spend.usd)))
+                    .into_any_element()
+            })
+            .collect();
+        let by_tool = boxed(
+            titled("By tool", None, theme),
+            None,
+            if tools.is_empty() { div().p_4().child(quiet("Nothing spent this month.", theme)) } else { rows(tools, theme) },
+            theme,
+        );
+        let lines = Self::cost_rows(company, costs);
+        let task_rows: Vec<AnyElement> = lines
+            .iter()
+            .map(|(id, title, usd)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .h(px(40.0))
+                    .child(cell(64.0).child(mono_text(id.clone(), theme)))
+                    .child(div().flex_1().min_w_0().text_sm().truncate().child(title.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(cents(*usd)))
+                    .into_any_element()
+            })
+            .collect();
+        let export: Option<AnyElement> = (!lines.is_empty()).then(|| {
+            let mut csv = vec![vec!["kind".to_string(), "name".into(), "detail".into(), "tokens".into(), "usd".into()]];
+            for spend in &costs.by_agent {
+                csv.push(vec!["tool".into(), spend.agent.clone(), spend.models.join(" "), spend.tokens.to_string(), format!("{:.2}", spend.usd)]);
+            }
+            for (id, title, usd) in &lines {
+                csv.push(vec!["task".into(), id.clone(), title.clone(), String::new(), format!("{usd:.2}")]);
+            }
+            let text = usage::to_csv(&csv);
+            let name = format!("{}-costs-{}.csv", fox.id, data.month);
+            let start = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| company.path.clone());
+            probed(
+                "worker-costs-export",
+                link("worker-costs-export", "Export CSV").on_click(cx.listener(move |this, _, _, cx| {
+                    let chosen = cx.prompt_for_new_path(&start, Some(&name));
+                    let text = text.clone();
+                    cx.spawn(async move |this, cx| {
+                        let Ok(Ok(Some(path))) = chosen.await else { return };
+                        let result = std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()));
+                        this.update(cx, |this, cx| {
+                            match result {
+                                Ok(()) => this.co.bot.notice = Some(format!("Saved {}.", crate::shell::display_path(&path))),
+                                Err(error) => this.co.error = Some(error),
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                    })
+                    .detach();
+                    this.co.error = None;
+                })),
+            )
+        });
+        let by_task = boxed(
+            titled("By task", None, theme),
+            export,
+            div()
+                .flex()
+                .flex_col()
+                .child(if task_rows.is_empty() { div().p_4().child(quiet("Nothing spent this month.", theme)) } else { rows(task_rows, theme) })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .px_4()
+                        .h(px(40.0))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .text_sm()
+                        .child(div().flex_1().text_color(theme.muted_foreground).child("Total"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(cents(costs.usd))),
+                ),
+            theme,
+        );
+        halves(div().flex().flex_col().gap_4().child(month).child(by_tool), by_task)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bot_budget(&self, company: &CompanyView, fox: &FoxView, data: &BotData, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let spent = company.home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0);
+        let month = month_name(&data.month);
+        let today = loomfox_core::time::civil(now).0;
+        let day = today.get(8..10).and_then(|d| d.parse::<u32>().ok()).unwrap_or(1);
+        let days = usage::days_in_month(&data.month) as u32;
+        let next_month = {
+            let n = data.month.get(5..7).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1);
+            MONTHS[n % 12]
+        };
+        let summary: Div = match fox.budget {
+            Some(budget) => {
+                let limit = budget.limit as f64 / 100.0;
+                let (status, color) = if budget.over() {
+                    ("Out of budget".to_string(), brand::failed())
+                } else if budget.warns() {
+                    (format!("Past the {}% alert", budget.soft_pct), brand::fox_orange())
+                } else {
+                    (format!("Under the {}% alert", budget.soft_pct), theme.muted_foreground)
+                };
+                let alert_line = data
+                    .alert
+                    .map(|secs| format!("Alert sent {} at {}%", short_date(&loomfox_core::time::local(secs).date), budget.soft_pct))
+                    .unwrap_or_else(|| format!("Alerts at {} ({}%)", cents(limit * budget.soft_pct as f64 / 100.0), budget.soft_pct));
+                let pace = match pace_day(spent, limit, day, days) {
+                    Some(_) if spent >= limit => format!("{} reached {} this month", fox.name, dollars(limit)),
+                    Some(at) => format!("At this pace {} reaches {} on {} {at}", fox.name, dollars(limit), MONTHS[data.month.get(5..7).and_then(|m| m.parse::<usize>().ok()).unwrap_or(1).clamp(1, 12) - 1]),
+                    None if spent > 0.0 => format!("At this pace {} stays under {}", fox.name, dollars(limit)),
+                    None => String::new(),
+                };
+                let tick = budget.soft_pct.min(100) as f32 / 100.0;
+                boxed(
+                    titled(format!("{month} budget"), None, theme),
+                    Some(div().text_xs().text_color(color).child(status).into_any_element()),
+                    div()
+                        .p_4()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_baseline()
+                                .gap_2()
+                                .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(cents(spent)))
+                                .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                                    "of {} · {} left · resets {next_month} 1",
+                                    cents(limit),
+                                    cents((limit - spent).max(0.0))
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .child(Progress::new(budget.percent().min(100) as f32))
+                                .child(div().absolute().top(px(-3.0)).left(gpui::relative(tick)).w(px(2.0)).h(px(14.0)).bg(theme.foreground)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .justify_between()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(alert_line)
+                                .child(pace),
+                        ),
+                    theme,
+                )
+            },
+            None => boxed(
+                titled(format!("{month} budget"), None, theme),
+                None,
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(cents(spent)))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(format!("spent in {month}"))),
+                    )
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("No monthly budget. Set one below.")),
+                theme,
+            ),
+        };
+        let label = |text: &'static str| div().w(px(140.0)).flex_none().text_sm().text_color(theme.muted_foreground).child(text);
+        let line = || div().flex().items_center().gap_3().px_4().py_2p5();
+        let raise = fox.budget.map(|budget| usage::suggested_raise(budget.limit as f64 / 100.0));
+        let raise_id = fox.id.clone();
+        let monthly = line()
+            .child(label("Monthly limit"))
+            .child(
+                div()
+                    .w(px(120.0))
+                    .flex_none()
+                    .children(self.co.bot.monthly.clone().map(|input| probed("worker-monthly", input))),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child("USD"))
+            .children(raise.map(|raise| {
+                probed(
+                    "worker-raise",
+                    link("worker-raise", format!("Raise to {}", dollars(raise))).on_click(cx.listener(move |this, _, window, cx| {
+                        this.raise_and_resume(&raise_id, raise, cx);
+                        if let Some(input) = this.co.bot.monthly.clone() {
+                            input.update(cx, |input, cx| input.set_text(format!("{raise:.2}"), window, cx));
+                        }
+                        this.co.bot.data.replace(None);
+                    })),
+                )
+            }));
+        let mut limits = vec![monthly.into_any_element()];
+        if let Some(budget) = fox.budget {
+            let alert = line().child(label("Alert me at")).child(div().flex().flex_wrap().gap_2().children([50u64, 60, 70, 80, 90, 100].into_iter().map(|pct| {
+                probed(
+                    format!("worker-alert-{pct}"),
+                    pill_chip(("worker-alert", pct as usize), format!("{pct}%"), budget.soft_pct == pct, theme).on_click(cx.listener(move |this, _, _, cx| {
+                        this.bot_save("the alert", cx, move |co, id| loomfox_core::fox::set_budget_alert(co, id, pct));
+                    })),
+                )
+            })));
+            let stop = line().child(label("When it runs out")).child(div().flex().flex_wrap().gap_2().children(
+                [(true, format!("Pause {} and tell me", fox.name)), (false, "Keep going".to_string())].into_iter().map(|(on, words)| {
+                    probed(
+                        format!("worker-stop-{on}"),
+                        pill_chip(("worker-stop", on as usize), words, budget.hard_stop == on, theme).on_click(cx.listener(move |this, _, _, cx| {
+                            this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_hard_stop(co, id, on));
+                        })),
+                    )
+                }),
+            ));
+            limits.push(alert.into_any_element());
+            limits.push(stop.into_any_element());
+        }
+        let save = probed(
+            "worker-budget-save",
+            Button::new("worker-budget-save", "Save").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
+                let Some(text) = this.co.bot.monthly.as_ref().map(|input| input.read(cx).text().trim().trim_start_matches('$').to_string()) else { return };
+                match text.parse::<f64>() {
+                    Ok(usd) => this.bot_save("the monthly limit", cx, move |co, id| loomfox_core::fox::set_monthly_budget(co, id, usd)),
+                    Err(_) => {
+                        this.co.error = Some("A budget is a number of dollars above 0.".into());
+                        cx.notify();
+                    },
+                }
+            })),
+        );
+        let limits = boxed(titled("Limits", None, theme), Some(save), div().py_1().child(rows(limits, theme)), theme);
+        let mut right = div().flex().flex_col().gap_4();
+        if let Some(company_budget) = &company.home.budget {
+            let total = company.home.spend;
+            let pct = if company_budget.monthly_usd > 0.0 { (total / company_budget.monthly_usd * 100.0).min(100.0) } else { 0.0 };
+            right = right.child(boxed(
+                titled(company.name.clone(), None, theme),
+                None,
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap_2()
+                            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(dollars(total)))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(format!("of {} this month", dollars(company_budget.monthly_usd)))),
+                    )
+                    .child(Progress::new(pct as f32))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!(
+                        "{} is {} of it · {} left for every bot",
+                        fox.name,
+                        cents(spent),
+                        dollars((company_budget.monthly_usd - total).max(0.0))
+                    ))),
+                theme,
+            ));
+        }
+        let past: Vec<AnyElement> = data
+            .past
+            .iter()
+            .take(6)
+            .map(|(month, usd)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .px_4()
+                    .h(px(40.0))
+                    .text_sm()
+                    .child(div().flex_1().child(format!("{} {}", month_name(month), month.get(..4).unwrap_or_default())))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(cents(*usd)))
+                    .into_any_element()
+            })
+            .collect();
+        if !past.is_empty() {
+            right = right.child(boxed(titled("Past months", None, theme), None, rows(past, theme), theme));
+        }
+        columns(div().flex().flex_col().gap_4().child(summary).child(limits), right)
+    }
+}
+
+/// The two columns most tabs use: a wide one, and a narrow one at the right.
+fn columns(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
+    div()
+        .flex()
+        .items_start()
+        .gap_4()
+        .child(div().flex_1().min_w_0().child(left))
+        .child(div().w(px(340.0)).flex_none().child(right))
+        .into_any_element()
+}
+
+/// Two columns, the left a little wider.
+fn halves(left: impl IntoElement, right: impl IntoElement) -> AnyElement {
+    div()
+        .flex()
+        .items_start()
+        .gap_4()
+        .child(div().flex_1().min_w_0().child(left))
+        .child(div().w(px(440.0)).flex_none().min_w_0().child(right))
+        .into_any_element()
+}
+
+/// Where a connector's server is: its URL, or the command it runs.
+fn where_line(connector: &Connector) -> String {
+    if !connector.url.is_empty() {
+        connector.url.clone()
+    } else if connector.local {
+        "Runs on this computer".into()
+    } else {
+        connector.command.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_bot_may_do_lists_only_its_rules_and_off_ones_cannot_be_turned_on() {
+        let connectors = vec![("higgsfield".to_string(), "Higgsfield".to_string())];
+        let rules = may_do(&connectors, false, false, &["merge".to_string(), "hire".to_string(), "spend".to_string(), "email".to_string()]);
+        let labels: Vec<(&str, bool)> = rules.iter().map(|rule| (rule.label.as_str(), rule.on)).collect();
+        assert_eq!(
+            labels,
+            [
+                ("Use Higgsfield", true),
+                ("Propose new bots", false),
+                ("Publish without asking", false),
+                ("Merging to main without asking", false),
+                ("Hiring without asking", false),
+                ("Spending past a limit without asking", false),
+                ("Sending email without asking", false),
+            ]
+        );
+        // Every rule only narrows: turning it off takes the connector away, sets a permission
+        // off or adds an "Ask before".
+        assert_eq!(rules[0].narrow, Narrow::Connector("higgsfield".into()));
+        assert_eq!(rules[1].narrow, Narrow::Permission("may_propose_foxes"));
+        assert_eq!(rules[3].narrow, Narrow::AskBefore("merge"));
+        let open = may_do(&[], true, true, &[]);
+        assert!(open.iter().all(|rule| rule.on));
+        assert!(!open.iter().any(|rule| rule.label.starts_with("Use ")));
+    }
+
+    #[test]
+    fn pace_says_the_day_a_budget_runs_out() {
+        assert_eq!(pace_day(30.0, 60.0, 10, 31), Some(20));
+        assert_eq!(pace_day(10.0, 60.0, 10, 31), None);
+        assert_eq!(pace_day(61.0, 60.0, 10, 31), Some(10));
+        assert_eq!(pace_day(0.0, 60.0, 10, 31), None);
+        assert_eq!(pace_day(5.0, 0.0, 10, 31), None);
+    }
+
+    #[test]
+    fn tabs_parse_by_first_word_and_states_have_words() {
+        assert_eq!(BotTab::ALL.map(BotTab::label)[1], "Skills & memories");
+        assert_eq!(state_word(&TaskState::Queued, 0), "todo");
+        assert_eq!(state_word(&TaskState::Working { detail: None }, 0), "in progress");
+        assert_eq!(state_word(&TaskState::Review, 0), "in review");
+        assert_eq!(state_word(&TaskState::NeedsYou { question: String::new(), since: 0 }, 0), "needs you");
+        assert_eq!(state_word(&TaskState::Done, 0), "done");
+        assert_eq!(took(724), "12m 04s");
+        assert_eq!(took(3960), "1h 06m");
+        assert_eq!(tokens(2_100_000), "2.1M");
+        assert_eq!(short_date("2026-12-09"), "Dec 9");
+    }
+}

@@ -559,21 +559,6 @@ struct Colors {
     links: Links,
 }
 
-/// Markdown text shown in place (a card, not a file): the same blocks as the viewer's preview.
-/// Links to the web still open; there is no folder for relative file links.
-pub fn render_text(text: &str, prefix: &str, cx: &gpui::App) -> Vec<AnyElement> {
-    let theme = cx.theme();
-    let colors = Colors {
-        fg: theme.foreground,
-        muted: theme.muted_foreground,
-        border: theme.border,
-        link: brand::apricot(),
-        code_bg: brand::panel_raised(),
-        links: Links { dir: PathBuf::new(), root: None, view: None },
-    };
-    render_blocks(&parse(text), prefix, &colors, &crate::tokens::fonts::mono(cx))
-}
-
 fn render_blocks(blocks: &[Block], prefix: &str, colors: &Colors, mono: &SharedString) -> Vec<AnyElement> {
     blocks
         .iter()

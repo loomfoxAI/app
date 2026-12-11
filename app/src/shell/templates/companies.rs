@@ -292,8 +292,9 @@ pub(in crate::shell) struct CompaniesUi {
     pub ceo_off: HashSet<u32>,
     /// Home's reply box to the CEO is open over its proposal or brief.
     pub ceo_reply: bool,
-    /// The worker page's tab: 0 Overview, 1 Budget.
-    pub worker_tab: usize,
+    /// The bot page's open tab, and its editors and data.
+    pub worker_tab: crate::shell::pages::bot_page::BotTab,
+    pub bot: crate::shell::pages::bot_page::BotPage,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
     /// The org chart hides live tasks (Show live tasks unchecked).
@@ -512,6 +513,9 @@ impl Shell {
     pub(in crate::shell) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         if let Page::Approval(n) = page {
             self.load_review(n, cx);
+        }
+        if let Page::Worker(id) = &page {
+            self.open_bot_page(id, cx);
         }
         // What arrived while the page was open, and the page opened, are read.
         let left = self.co.page.clone();
@@ -910,7 +914,7 @@ impl Shell {
                 },
                 _ => {
                     if matches!(open, Page::Worker(_)) {
-                        this.co.worker_tab = 1;
+                        this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
                     }
                     this.go(open.clone(), cx);
                 },
@@ -988,7 +992,7 @@ impl Shell {
                 if self.mode == CODE_MODE {
                     self.open_worker_settings(worker, window, cx);
                 } else {
-                    self.co.worker_tab = 0;
+                    self.co.worker_tab = crate::shell::pages::bot_page::BotTab::Memory;
                     self.go(Page::Worker(worker), cx);
                 }
             },

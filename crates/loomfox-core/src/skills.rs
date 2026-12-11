@@ -264,6 +264,38 @@ pub fn add_memory(level: &Path, text: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// The notes in a memory file, in order: each bullet, and each paragraph of plain text, on one
+/// line. Headings, rules and HTML comments are left out.
+pub fn memory_notes(text: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut paragraph: Vec<&str> = Vec::new();
+    let flush = |paragraph: &mut Vec<&str>, notes: &mut Vec<String>| {
+        if !paragraph.is_empty() {
+            notes.push(paragraph.join(" "));
+            paragraph.clear();
+        }
+    };
+    let mut comment = false;
+    for line in text.lines().map(str::trim) {
+        if comment || line.starts_with("<!--") {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let bullet = ["- ", "* ", "+ "].iter().find_map(|mark| line.strip_prefix(mark));
+        if line.is_empty() || line.starts_with('#') || line == "---" || bullet.is_some() {
+            flush(&mut paragraph, &mut notes);
+        }
+        match bullet {
+            Some(note) if !note.trim().is_empty() => notes.push(note.trim().to_string()),
+            Some(_) => {},
+            None if !line.is_empty() && !line.starts_with('#') && line != "---" => paragraph.push(line),
+            None => {},
+        }
+    }
+    flush(&mut paragraph, &mut notes);
+    notes
+}
+
 /// A level's memory files, `MEMORY.md` first, with the first line of text in each.
 pub fn level_memories(level: &Path) -> Vec<(String, PathBuf, String)> {
     let mut files: Vec<(String, PathBuf, String)> = crate::list_dir(&level.join("memories"))
@@ -544,5 +576,20 @@ mod tests {
             assert!(dir.path().join(".agents/skills").join(name).join("SKILL.md").is_file(), "{name}");
             assert!(dir.path().join(".loomfox/skills").join(name).join("SKILL.md").is_file(), "{name}");
         }
+    }
+
+    #[test]
+    fn memory_notes_are_bullets_and_paragraphs() {
+        let text = "# Memory\n\n- Prefers warm palettes.\n- Piper picks from three options.\n\nEpisodes go out\non Fridays.\n\n<!-- a hint\nover lines -->\n---\n## Later\n* Never post without approval.\n";
+        assert_eq!(
+            memory_notes(text),
+            [
+                "Prefers warm palettes.",
+                "Piper picks from three options.",
+                "Episodes go out on Fridays.",
+                "Never post without approval.",
+            ]
+        );
+        assert!(memory_notes("# Memory\n").is_empty());
     }
 }

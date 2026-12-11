@@ -1310,7 +1310,15 @@ impl Shell {
                 let page = match kind {
                     "inbox" => Page::Inbox,
                     "workers" => Page::Workers,
-                    "worker" => Page::Worker(arg.to_string()),
+                    "worker" => {
+                        // `worker:<id>:<tab>` opens one of its tabs.
+                        let (id, tab) = arg.split_once(':').unwrap_or((arg, ""));
+                        self.co.worker_tab = crate::shell::pages::bot_page::BotTab::ALL
+                            .into_iter()
+                            .find(|each| each.label().split(' ').next().is_some_and(|word| word.eq_ignore_ascii_case(tab)))
+                            .unwrap_or_default();
+                        Page::Worker(id.to_string())
+                    },
                     "org" => Page::Org,
                     "workflows" => Page::Workflows,
                     "workflow" => Page::Workflow,
