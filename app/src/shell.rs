@@ -1307,7 +1307,8 @@ impl Shell {
 
     /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
     /// `workflows`, `workflow`, `spend`, `skills`, `task:{short id}`, `channel:{name}`, `notes`,
-    /// `direct:{worker id}`, `new-channel` or `project:{n}` (the nth project, 0 first).
+    /// `direct:{worker id}`, `new-channel`, `discovery` or `project:{n}[:{tab}]` (the nth project, 0
+    /// first).
     pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         use templates::companies::Page;
         self.set_mode(COMPANIES_MODE, window, cx);
@@ -1341,11 +1342,13 @@ impl Shell {
             // `workflow:<id>` opens a saved workflow; `workflow-status:<id>` its run on Workflows.
             "workflow" | "workflow-status" if !arg.is_empty() => self.show_workflow(arg, kind == "workflow-status", window, cx),
             "project" => {
+                let (n, tab) = arg.split_once(':').unwrap_or((arg, ""));
                 let id = self.current_company().and_then(|company| {
-                    company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())
+                    company.projects.iter().filter(|project| !project.hidden).nth(n.parse().unwrap_or(0)).map(|p| p.id.clone())
                 });
                 if let Some(id) = id {
                     self.open_project_page(&id, cx);
+                    self.co.project_tab = crate::shell::pages::project_page::ProjectTab::named(tab);
                 }
             },
             _ => {
@@ -1368,6 +1371,7 @@ impl Shell {
                     "skills" => Page::Skills,
                     "connectors" => Page::Connectors,
                     "storefront" => Page::Storefront,
+                    "discovery" => Page::Discovery,
                     _ => Page::Home,
                 };
                 self.go(page, cx);

@@ -161,6 +161,12 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `globes/{account}/` into the Trash under a free name and never deletes. It refuses the active
   globe, the last globe, an account with a slash or dots, and a folder that is a link or lies
   outside `globes/`.
+- `problem` keeps a company's problem statement in `problem-statement.md`: a `+++` header with
+  `status = "draft"|"approved"` and `lead = "<bot id>"`, then `## Goal`, `## In scope`,
+  `## Out of scope` and `## Done looks like` (600 characters each at most; other headings are
+  ignored). The CEO's kickoff reply may carry a `problem` object (`goal`, `in_scope`,
+  `out_of_scope`, `done`); `file_kickoff` writes it as a draft, never over an approved
+  statement. `approve` marks it approved.
 - `channel` reads and writes `companies/{company}/channels/{name}/` (`channel.toml` and
   `messages.jsonl`):
   - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
@@ -848,8 +854,9 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
-  project's page). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
+  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `task:<id>`, or `project:<n>` (the
+  nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
+  `runs` and `spend`). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
   and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
@@ -1058,6 +1065,15 @@ address and title).
     build.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+  - A project's bots are the bots with an unfinished task or a run there; there is no project
+    membership list, so a bot with nothing open on the project isn't listed. The Bots tab's
+    Agent column shows a bot's agent only when its profile names one. "+ Add" on Bots on
+    `<project>` opens New task for the bot on that project.
+  - Discovery (in the sidebar while the CEO's plan waits: hires, a draft problem statement, or
+    no other bots yet) shows your brief and the CEO's one-line answer; earlier chat with the CEO
+    isn't kept. First project names the first project, its channels and the workflow that works
+    in it; the design's per-project budget isn't shown (no such data). Approve team approves
+    each proposed hire, then the statement, and stops at the first that fails.
   - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
     task in review, else idle. Clicking a bot selects it for the side panel (with none picked,

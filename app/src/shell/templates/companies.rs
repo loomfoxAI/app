@@ -243,6 +243,8 @@ pub(in crate::shell) enum Page {
     /// A project's own page in Companies mode, by project id (an index would point at another
     /// project after the projects are reordered or one is hidden).
     Project(String),
+    /// A new company's first plan: the lead's problem statement and proposed team.
+    Discovery,
 }
 
 /// What the Needs you inbox lists.
@@ -331,6 +333,10 @@ pub(in crate::shell) struct CompaniesUi {
     pub task_paused: HashSet<PathBuf>,
     /// The Project page's tab.
     pub project_tab: crate::shell::pages::project_page::ProjectTab,
+    /// Discovery's Edit: the company being edited and its problem statement's four parts.
+    pub discovery_edit: Option<(PathBuf, Vec<Entity<TextInput>>)>,
+    /// The Project page's + Add menu on Bots on {project} is open.
+    pub project_add: bool,
     /// Spend's month when it isn't this month: (company, `yyyy-mm`, its report once read).
     pub spend_month: Option<(PathBuf, String, Option<loomfox_core::usage::MonthReport>)>,
     /// Spend's month picker is open.
@@ -506,6 +512,7 @@ impl Shell {
             Page::Notes => self.notes_page(company, theme, cx),
             Page::Direct(fox) => self.direct_page(company, fox, theme, cx),
             Page::Project(id) => self.company_project_page(company, id, theme, cx),
+            Page::Discovery => self.discovery_page(company, theme, cx),
         };
         div()
             .flex_1()
@@ -618,7 +625,32 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| this.open_project_page(&id, cx))),
                 )
             });
-        let projects: Vec<AnyElement> = projects.collect();
+        let mut projects: Vec<AnyElement> = projects.collect();
+        if self.discovery_shown(company) {
+            let selected = page == Page::Discovery;
+            projects.insert(
+                0,
+                probed(
+                    "co-discovery",
+                    div()
+                        .id("co-discovery")
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(theme.muted_foreground)
+                        .when(selected, |this| this.bg(theme.accent).text_color(theme.accent_foreground))
+                        .hover(|this| this.bg(theme.accent).text_color(theme.foreground))
+                        .child(icon(FOLDER).size(px(14.0)).flex_none().text_color(if selected { theme.accent_foreground } else { theme.muted_foreground }))
+                        .child(div().flex_1().min_w_0().truncate().child("Discovery"))
+                        .on_click(cx.listener(|this, _, _, cx| this.go(Page::Discovery, cx))),
+                ),
+            );
+        }
         let channels = self.channel_rows(company, theme, cx);
         let channels_heading = div()
             .flex()
