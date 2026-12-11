@@ -147,6 +147,24 @@ fn shown_state(company: &CompanyView, row: Option<(&WorktreeRow, &TaskRow)>, sta
     }
 }
 
+/// What the task page shows of its live session beside the badge, read from the same state:
+/// the "Waiting on you" banner only for a question in a session that still runs, the "Working
+/// for" card only while it works, and neither once it has stopped, failed or gone quiet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum LiveShown {
+    Question,
+    Working,
+    Neither,
+}
+
+pub(in crate::shell) fn live_shown(state: &TaskState) -> LiveShown {
+    match state {
+        TaskState::NeedsYou { .. } => LiveShown::Question,
+        TaskState::Working { .. } | TaskState::Monitoring { .. } => LiveShown::Working,
+        _ => LiveShown::Neither,
+    }
+}
+
 /// "4m 12s", "1h 5m"; "—" for nothing.
 fn duration(secs: u64) -> String {
     match secs {
@@ -621,7 +639,10 @@ impl Shell {
             )
             .child(div().text_sm().text_color(theme.muted_foreground).child(about_line));
 
+        let shown = live_shown(&state);
         // Blocked, not on a question in its session: by you (the flag), a worker or a task.
+        // A session that needs you for any other reason (stopped, failed, interrupted) says so in
+        // the badge only: it isn't a block.
         let held = (!run.is_some_and(|run| run.needs_you)).then_some(()).and(waits.clone()).map(|words| {
             let on_you = task.blocked.as_ref().is_some_and(|blocked| matches!(blocked.by.as_str(), "you" | GOD));
             let flagged = task.blocked.is_some();
@@ -681,8 +702,8 @@ impl Shell {
                 )
         });
 
-        // Waiting on you: a question in its session.
-        let banner = run.filter(|run| run.needs_you).map(|run| {
+        // Waiting on you: a question in its session, as the badge says.
+        let banner = run.filter(|_| shown == LiveShown::Question).map(|run| {
             let worker = name_of(task.fox.as_deref().unwrap_or(GOD));
             let ask = match task.blocked.as_ref().filter(|blocked| matches!(blocked.by.as_str(), "you" | GOD) && !blocked.reason.is_empty()) {
                 Some(blocked) => format!("{worker} needs {}.", blocked.reason.trim_end_matches('.')),
@@ -1170,12 +1191,14 @@ impl Shell {
                     .into_any_element(),
             ));
         }
-        let live_file = run.map(|run| run.file.clone());
+        // Only a session the badge says works gets the live card.
+        let state = shown_state(company, self.shown_task_row(company), data.task.status, now);
+        let live_file = run.filter(|_| live_shown(&state) == LiveShown::Working).map(|run| run.file.clone());
         for (n, item) in data.runs.iter().enumerate() {
             let session = &item.session;
             let who = session.fox.as_deref().map(name_of).unwrap_or_else(|| session.agent.clone());
             let agent = self.agent_label(&session.agent);
-            if live_file.as_ref() == Some(&session.file) && !session.exited && session.status.as_deref() != Some("needs_you") {
+            if live_file.as_ref() == Some(&session.file) {
                 let stop_run = run.cloned().expect("live run");
                 // What its transcript says it did; agents without one (Codex, Devin) keep the
                 // one line their hooks report.
@@ -1994,7 +2017,8 @@ impl Shell {
         };
         let has_parent = task.parent.is_some();
         let parent = link_chips(task.parent.iter().cloned().collect(), "tp-link-parent");
-        let asking = run.is_some_and(|run| run.needs_you);
+        // A question in a session that still runs, as the badge says.
+        let asking = run.is_some() && live_shown(&state) == LiveShown::Question;
         let flag = task.blocked.as_ref().map(|blocked| {
             let who = match blocked.by.as_str() {
                 "you" | GOD => "You".to_string(),
@@ -2794,6 +2818,43 @@ mod tests {
         assert_eq!(step_line(&step("Read", "/elsewhere/a.md", 0), Some(worktree)), "read  /elsewhere/a.md");
         assert_eq!(step_line(&step("TodoWrite", "x", 0), None), "plan");
         assert_eq!(step_line(&step("mcp__github__get_issue", "42", 0), None), "mcp__github__get_issue  42");
+    }
+
+    #[test]
+    fn the_banner_and_live_card_follow_the_badges_state() {
+        use loomfox_core::task::TaskStatus;
+        use loomfox_core::task_state::{Liveness, SessionFacts, derive};
+        use loomfox_core::usage::Session;
+        const NOW: u64 = 1_800_000_000;
+        // A session started 33h ago, last heard from `ago` seconds ago, as the host sees it.
+        let shown = |status: &str, exited: bool, liveness: Liveness, ago: u64| {
+            let session = Session {
+                agent: "claude".into(),
+                started: NOW - 33 * 3600,
+                last: NOW - ago,
+                exited,
+                exit_code: exited.then_some(0),
+                status: Some(status.into()),
+                detail: Some("Which plan?".into()),
+                ..Session::default()
+            };
+            let state = derive(TaskStatus::Doing, &[SessionFacts { session: &session, liveness, open_jobs: Vec::new() }], NOW - 3600, NOW);
+            (state.face(NOW).label, live_shown(&state))
+        };
+        // A live session asking: Waiting on you, and no Working card.
+        assert_eq!(shown("needs_you", false, Liveness::Alive, 60).1, LiveShown::Question);
+        // Working now: the card, no banner.
+        assert_eq!(shown("working", false, Liveness::Alive, 60).1, LiveShown::Working);
+        // Its turn ended without a report, its program gone: the badge says so, and neither the
+        // banner (nothing asks) nor "Working for 33h" shows.
+        assert_eq!(shown("ready", false, Liveness::Gone, 60), ("Stopped without reporting".to_string(), LiveShown::Neither));
+        assert_eq!(shown("ready", true, Liveness::Unknown, 60).1, LiveShown::Neither);
+        // A question whose program is gone isn't waiting on you any more.
+        assert_eq!(shown("needs_you", false, Liveness::Gone, 60).1, LiveShown::Neither);
+        // Old working evidence says when it was heard from, not that it works.
+        assert_eq!(shown("working", false, Liveness::Unknown, 2 * 3600).1, LiveShown::Neither);
+        assert_eq!(live_shown(&TaskState::Review), LiveShown::Neither);
+        assert_eq!(live_shown(&TaskState::Monitoring { commands: vec!["npm run dev".into()] }), LiveShown::Working);
     }
 
     #[test]

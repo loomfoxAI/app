@@ -201,8 +201,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     (Done, Working, waiting, …; nothing for a step not reached).
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
     shows a card for each one the company has, under the first post in view that names it
-    (a later "depends on ALX-11" shows no second card; `card_owners`). While an agent's session runs on the task, the
-    card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
+    (a later "depends on ALX-11" shows no second card; `card_owners`). While the task's state
+    (its badge) is Working or Monitoring, the card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
     Home's Stop). Once it is in review or done, it says how many files its branch changed and
     what its runs cost (`usage::task_runs`), each left out when unknown, with Diff, which opens
     the task's page on its Files tab: the diff stays in Companies. Nothing records test
@@ -904,8 +904,8 @@ The screenshot run also understands these variables:
   nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
   `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>`, `new-channel` (Home
   with the New channel dialog open) or `new-company[:<name>]` (New company, the name typed in;
-  its steps' names are `nc-…`, Create is `nc-next` on the Review step). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's
-  or your notes' box first, so `@` or `/` opens its picker. `skills:check` opens Skills and runs
+  its steps' names are `nc-…`, Create is `nc-next` on the Review step). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's,
+  your notes' or a DM's box first, so `@` or `/` opens its picker. `skills:check` opens Skills and runs
   Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill
   (`skill-add:<query>` searches skills.sh for the query). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
   and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
@@ -1353,7 +1353,11 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   `browser::last_steps`).
 - **Task page.** Tabs Chat, Activity, Related and Browser. Chat starts with run cards (worker,
   duration, tokens, cost, outcome, transcript); a live run shows its detail, its cost so far and
-  how many sub-tasks are done, with Stop. The Waiting on you banner says what the bot needs:
+  how many sub-tasks are done, with Stop. The badge, the Waiting on you banner and the live
+  card read one state (`home_work::task_state`, `task_page::live_shown`): the banner shows
+  only for Needs you (a question in a session that still runs), the live card only for Working
+  or Monitoring, so a session that stopped without reporting, failed, was interrupted or has
+  gone quiet shows its badge and an ordinary run card. The banner says what the bot needs:
   the task's blocked reason when it is blocked on you, else the session's last detail. The
   Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
   progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about;

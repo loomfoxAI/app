@@ -1367,7 +1367,15 @@ impl Shell {
                     window.focus(&handle, cx);
                 }
             },
-            "direct" => self.open_direct(arg.to_string(), cx),
+            "direct" => {
+                self.open_direct(arg.to_string(), cx);
+                if let Ok(text) = std::env::var("LOOMFOX_SCREENSHOT_COMPOSE") {
+                    let input = self.direct.input.text.clone();
+                    input.update(cx, |input, cx| input.set_text(text, window, cx));
+                    let handle = gpui::Focusable::focus_handle(&input, cx);
+                    window.focus(&handle, cx);
+                }
+            },
             // New company, with `new-company:<name>` typed as its name.
             "new-company" => {
                 self.open_new_company(window, cx);

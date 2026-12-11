@@ -2400,7 +2400,12 @@ impl Shell {
             .home
             .runs
             .iter()
-            .find(|run| run.task_key.as_deref() == Some(task.key.as_str()) && Some(run.project.as_str()) == project && run.running(now));
+            .find(|run| run.task_key.as_deref() == Some(task.key.as_str()) && Some(run.project.as_str()) == project)
+            // "Working for" only while the badge beside it says it works.
+            .filter(|_| {
+                use crate::shell::pages::task_page::{LiveShown, live_shown};
+                live_shown(&crate::shell::organisms::home_work::row_state(company, task, now)) == LiveShown::Working
+            });
         let small = |text: String| div().flex_1().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
         let live = run.map(|run| {
             let mut words = format!("Working for {}", crate::shell::templates::companies::elapsed(run.started, now));
