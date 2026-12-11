@@ -1106,6 +1106,12 @@ address and title).
     may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
     without an "Ask before"); a switch there turns a rule off and back on. A connector switched
     off leaves the list (the bot no longer has it); Connectors' Give access brings it back.
+  - Skills & memories lists the notes of the bot's, the company's and the globe's `MEMORY.md`.
+    Clicking a bot or company note opens it in place: Share with {company} saves it into the
+    company's `memories/MEMORY.md`, Keep it {name}'s into the bot's, moving it when it lived in
+    the other (added there first, then removed here); an empty note is removed. Only that note's
+    lines change. Globe notes are read only here. There is no "saved from #channel" line or
+    pending-note card: where a note came from isn't recorded.
   - The bot page has no soul history and no line numbers in the soul editor. Joined is its
     `hired` event, so bots made before the activity log have none. "This month" counts its
     `done` events; the share approved first time isn't recorded.

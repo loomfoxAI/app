@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::activity::{self, verb};
 use loomfox_core::Level;
 use loomfox_core::task::TaskStatus;
@@ -92,7 +92,18 @@ pub(in crate::shell) struct BotPage {
     /// The connector whose access menu is open.
     pub access_open: Option<String>,
     pub notice: Option<String>,
+    /// The memory note open for editing on Skills & memories.
+    pub note: Option<NoteEdit>,
     data: RefCell<Option<Rc<BotData>>>,
+}
+
+/// A memory note being edited: its level, file, place there and text as read, and the editor.
+pub(in crate::shell) struct NoteEdit {
+    level: Level,
+    file: PathBuf,
+    ix: usize,
+    was: String,
+    input: Entity<TextInput>,
 }
 
 /// What the tabs read from the bot's folder, the company's usage and its activity log. Read
@@ -467,6 +478,30 @@ impl Shell {
         self.co.bot.tasks = TaskFilter::Open;
         self.co.bot.access_open = None;
         self.co.bot.notice = None;
+        self.co.bot.note = None;
+    }
+
+    /// Saves the open note: edited where it is, or moved to the bot's memory (`to` Fox) or its
+    /// company's (`to` Company).
+    fn save_note(&mut self, to: Level, cx: &mut Context<Self>) {
+        let Some(note) = self.co.bot.note.take() else { return };
+        let new = note.input.read(cx).text().to_string();
+        let (file, ix, was) = (note.file.clone(), note.ix, note.was.clone());
+        let what = if to == note.level { "the memory" } else { "where the memory lives" };
+        let saved = self.bot_save(what, cx, move |co, id| {
+            let level = match to {
+                Level::Company => co.to_path_buf(),
+                _ => loomfox_core::fox::fox_dir(co, id)?,
+            };
+            if to == note.level || new.trim().is_empty() {
+                loomfox_core::skills::edit_note(&file, ix, &was, &new)
+            } else {
+                loomfox_core::skills::move_note(&file, ix, &was, &new, &level)
+            }
+        });
+        if !saved {
+            self.co.bot.note = Some(note);
+        }
     }
 
     fn bot_data(&self, company: &CompanyView, fox: &FoxView) -> Rc<BotData> {
@@ -807,12 +842,19 @@ impl Shell {
             Level::Company => format!("{} · company memory", company.name),
             Level::Globe => "Your globe · globe memory".to_string(),
         };
+        let editing = self.co.bot.note.as_ref();
         let notes: Vec<AnyElement> = data
             .memories
             .iter()
-            .flat_map(|(level, _, notes)| notes.iter().map(move |note| (*level, note)))
-            .map(|(level, note)| {
-                div()
+            .flat_map(|(level, file, notes)| notes.iter().enumerate().map(move |(ix, note)| (*level, file, ix, note)))
+            .enumerate()
+            .map(|(row, (level, file, ix, note))| {
+                let open = editing.is_some_and(|edit| edit.file == *file && edit.ix == ix);
+                if let (true, Some(edit)) = (open, editing) {
+                    return self.note_editor(company, fox, edit, theme, cx);
+                }
+                let line = div()
+                    .id(("worker-note", row))
                     .flex()
                     .items_start()
                     .gap_3()
@@ -827,8 +869,21 @@ impl Shell {
                             .flex_col()
                             .child(div().text_sm().child(note.clone()))
                             .child(div().text_xs().text_color(theme.muted_foreground).child(source(level))),
-                    )
-                    .into_any_element()
+                    );
+                // The bot's and its company's notes open for editing; the globe's are read here.
+                if level == Level::Globe {
+                    return line.into_any_element();
+                }
+                let (file, was) = (file.clone(), note.clone());
+                probed(
+                    format!("worker-note-{row}"),
+                    line.cursor_pointer().hover(|this| this.bg(theme.accent)).on_click(cx.listener(move |this, _, window, cx| {
+                        let input = cx.new(|cx| TextInput::new(cx).default_value(was.clone()));
+                        window.focus(&input.focus_handle(cx), cx);
+                        this.co.bot.note = Some(NoteEdit { level, file: file.clone(), ix, was: was.clone(), input });
+                        cx.notify();
+                    })),
+                )
             })
             .collect();
         let open: Option<AnyElement> = own.filter(|file| file.is_file()).map(|file| {
@@ -930,6 +985,51 @@ impl Shell {
             .when(!clashes.is_empty(), |this| this.child(boxed(titled("Edits to merge", None, theme), None, rows(clashes, theme), theme)))
             .child(memory);
         halves(left, skills)
+    }
+
+    /// An open memory note: its editor, then where it lives, as the board's card asks of a new
+    /// note: Share with the company, or Keep it the bot's. Either saves the edit.
+    fn note_editor(&self, company: &CompanyView, fox: &FoxView, edit: &NoteEdit, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let place = |id: &'static str, label: String, to: Level, primary: bool, cx: &mut Context<Self>| {
+            let button = Button::new(id, label).size(ButtonSize::Xs);
+            let button = if primary { button } else { button.variant(ButtonVariant::Outline) };
+            probed(id, button.on_click(cx.listener(move |this, _, _, cx| this.save_note(to, cx))))
+        };
+        let cancel = probed(
+            "worker-note-cancel",
+            link("worker-note-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
+                this.co.bot.note = None;
+                cx.notify();
+            })),
+        );
+        let here = match edit.level {
+            Level::Company => format!("{} · company memory · empty removes it", company.name),
+            _ => format!("{} · bot memory · empty removes it", fox.name),
+        };
+        div()
+            .m_3()
+            .px_3p5()
+            .py_3()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .rounded_lg()
+            .border_1()
+            .border_color(brand::fox_orange().opacity(0.35))
+            .bg(brand::fox_orange().opacity(0.06))
+            .child(probed("worker-note-input", edit.input.clone()))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(here))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(place("worker-note-share", format!("Share with {}", company.name), Level::Company, true, cx))
+                    .child(place("worker-note-keep", format!("Keep it {}’s", fox.name), Level::Fox, false, cx))
+                    .child(cancel),
+            )
+            .into_any_element()
     }
 
     fn bot_connectors(&self, fox: &FoxView, data: &BotData, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
