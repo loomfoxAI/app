@@ -1408,6 +1408,7 @@ impl Shell {
                     "connectors" => Page::Connectors,
                     "storefront" => Page::Storefront,
                     "discovery" => Page::Discovery,
+                    "activity" => Page::Activity,
                     _ => Page::Home,
                 };
                 self.go(page, cx);

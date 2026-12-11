@@ -864,7 +864,7 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `task:<id>`, or `project:<n>` (the
+  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `activity`, `task:<id>`, or `project:<n>` (the
   nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
   `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>` or `new-channel` (Home
   with the New channel dialog open). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's
@@ -1107,9 +1107,11 @@ address and title).
   - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
     the task box, then Tasks on the left (the status bar and a row per open task with its state
     badge and one button) and the four tiles, Needs you and Recent activity on the right. Live
-    runs show in their task's row; there is no separate Working now card. Left out: Reconnect
-    (Loomfox can't tell that a connector's sign-in ran out), the connectors count in Waiting on
-    you, and Recent activity's Full log link (there is no full log page). A hire waiting for
+    runs show in their task's row; there is no separate Working now card. Recent activity's
+    Full log → opens Activity (`Page::Activity`, Home stays lit in the sidebar): every event in
+    the company's `activity.jsonl`, newest first, read off the UI thread on opening and on each
+    refresh, in Home's row style. Left out: Reconnect (Loomfox can't tell that a connector's
+    sign-in ran out) and the connectors count in Waiting on you. A hire waiting for
     you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
     design shows one Review button.
   - Only Home's rows use the shared task-state badge so far; the task page, the bot page and
