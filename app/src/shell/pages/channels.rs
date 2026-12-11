@@ -2507,11 +2507,16 @@ impl Shell {
             return None;
         }
         let who = company.profile(&post.by).map(|fox| fox.name.clone()).unwrap_or_else(|| post.by_name.clone());
-        // The task it holds up: one the question names, else one its thread's first post names.
+        // The task it holds up: one the question names, else the first its thread names.
         let task = mail.task.clone().or_else(|| {
             channel::task_ids(&post.text)
                 .into_iter()
-                .chain(posts.iter().filter(|other| other.id == root).flat_map(|other| channel::task_ids(&other.text)))
+                .chain(
+                    posts
+                        .iter()
+                        .filter(|other| other.id == root || other.thread.as_deref() == Some(root.as_str()))
+                        .flat_map(|other| channel::task_ids(&other.text)),
+                )
                 .find(|id| task_row(company, id).is_some())
         });
         let mut buttons: Vec<AnyElement> = post
