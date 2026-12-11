@@ -380,13 +380,13 @@ fn check_repo(url: &str, skill_path: &str, folder: &Path) -> Result<Option<Updat
         .parent()
         .map(|dir| dir.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
-    let mut args = vec!["ls-tree", "-r", "HEAD"];
+    let mut args = vec!["ls-tree", "-r", "-z", "HEAD"];
     if !prefix.is_empty() {
         args.extend(["--", prefix.as_str()]);
     }
     let listing = run(&mut git::command(Some(&repo), &args, Hooks::Off)?)?;
     let remote: BTreeMap<String, String> = listing
-        .lines()
+        .split('\0')
         .filter_map(|line| {
             let (meta, path) = line.split_once('\t')?;
             let mut parts = meta.split_whitespace();
@@ -607,10 +607,16 @@ pub fn add_git(level: &Path, url: &str) -> Result<PathBuf, String> {
 
 /// Copies the skill folder `folder` (with a `SKILL.md`) into `level/skills/`.
 pub fn add_folder(level: &Path, folder: &Path) -> Result<PathBuf, String> {
-    if !folder.join("SKILL.md").is_file() {
+    if !std::fs::symlink_metadata(folder.join("SKILL.md")).is_ok_and(|meta| meta.is_file()) {
         return Err("That folder has no SKILL.md.".into());
     }
-    skills::add_skill(level, folder, Mode::Copy)
+    let target = skills::add_skill(level, folder, Mode::Copy)?;
+    // A linked worktree's `.git` file points at the original repository's state.
+    let git = target.join(".git");
+    if std::fs::symlink_metadata(&git).is_ok_and(|meta| meta.is_file()) {
+        std::fs::remove_file(&git).map_err(|error| format!("{}: {error}", git.display()))?;
+    }
+    Ok(target)
 }
 
 /// The skills worker folder `fox_dir` doesn't get (`skills_off` in its `fox.toml`).
@@ -895,8 +901,18 @@ mod tests {
             &dir.path().join("outline/SKILL.md"),
             "---\nname: outline\n---\n",
         );
+        write(&dir.path().join("outline/.git"), "gitdir: /Users/ren/repo/.git/worktrees/outline\n");
         let added = add_folder(&company, &dir.path().join("outline")).unwrap();
         assert!(std::fs::symlink_metadata(&added).unwrap().is_dir());
+        assert!(!added.join(".git").exists());
+
+        let linked = dir.path().join("linked");
+        std::fs::create_dir_all(&linked).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("outline/SKILL.md"), linked.join("SKILL.md")).unwrap();
+            assert!(add_folder(&company, &linked).is_err());
+        }
         assert_eq!(
             library(&company, &dir.path().join("globe"), None)[0].source,
             Source::Local
