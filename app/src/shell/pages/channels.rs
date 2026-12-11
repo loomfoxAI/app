@@ -687,7 +687,7 @@ impl Shell {
             members,
             goal_menu: false,
             project_menu: false,
-            unmentioned: if crate::shell::organisms::workflow_chat::lead_of(company).is_some() { Unmentioned::Lead } else { Unmentioned::Nobody },
+            unmentioned: if channel_lead(company).is_some() { Unmentioned::Lead } else { Unmentioned::Nobody },
             error: None,
         });
         cx.notify();
@@ -879,7 +879,7 @@ impl Shell {
                     this.open_hire(None, window, cx);
                 })),
         );
-        let lead = crate::shell::organisms::workflow_chat::lead_of(company);
+        let lead = channel_lead(company);
         let radio = |id: &'static str, on: bool, face: Option<AnyElement>, text: String, choice: Unmentioned, cx: &mut Context<Self>| {
             probed(
                 id,
@@ -1195,6 +1195,9 @@ impl Shell {
             let open_thread = move |root: String| {
                 move |this: &mut Shell, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
                     cx.stop_propagation();
+                    if this.ch.thread.as_ref() != Some(&root) {
+                        this.ch.also = false;
+                    }
                     this.ch.thread = Some(root.clone());
                     this.direct.side = None;
                     cx.notify();
@@ -1688,7 +1691,9 @@ impl Shell {
                 .rounded_full()
                 .on_click(cx.listener(|this, _, window, cx| {
                     let composer = this.ch.composer.clone();
-                    composer.update(cx, |input, cx| input.set_text("/", window, cx));
+                    if composer.read(cx).text().trim().is_empty() {
+                        composer.update(cx, |input, cx| input.set_text("/", window, cx));
+                    }
                     let handle = composer.focus_handle(cx);
                     window.focus(&handle, cx);
                 })),
@@ -2000,6 +2005,7 @@ impl Shell {
             .map(|(k, (id, row))| self.post_task_card(company, row, &id, &format!("{ix}-{k}"), theme, cx))
             .collect();
         let id = post.id.clone();
+        let root = post.thread.clone().unwrap_or_else(|| id.clone());
         let row = div()
             .id(("ch-post", ix))
             .flex()
@@ -2035,7 +2041,10 @@ impl Shell {
                     .children(footer),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.ch.thread = Some(id.clone());
+                if this.ch.thread.as_ref() != Some(&root) {
+                    this.ch.also = false;
+                }
+                this.ch.thread = Some(root.clone());
                 cx.notify();
             }));
         if !arrived {
@@ -2482,6 +2491,11 @@ fn relay_line(id: &str, lead: String, arrived: bool, theme: &Theme, cx: &App) ->
             },
         )
         .into_any_element()
+}
+
+/// Who a channel's unmentioned posts go to, as `channel::lead` picks them: the hired CEO.
+fn channel_lead(company: &CompanyView) -> Option<&crate::data::FoxView> {
+    company.profiles.iter().find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.trim().eq_ignore_ascii_case("ceo")))
 }
 
 #[cfg(test)]
