@@ -91,8 +91,8 @@ pub(in crate::shell) struct ChannelUi {
     /// What the last post couldn't do (a mention that failed).
     pub notice: Option<String>,
     pub new: Option<NewChannelForm>,
-    /// The channel's details at the right: who is in it, its tasks and files.
-    pub panel: bool,
+    /// What is open at the right: the channel's details, its tasks or its files.
+    pub panel: Option<ChannelPanel>,
     /// The @ picker's highlighted row (↑↓ move it).
     pub pick: usize,
     /// A reply in the thread is also sent to the channel.
@@ -131,7 +131,7 @@ impl ChannelUi {
             skill_runs: std::collections::HashMap::new(),
             notice: None,
             new: None,
-            panel: false,
+            panel: None,
             pick: 0,
             also: false,
             invite_menu: false,
@@ -139,6 +139,15 @@ impl ChannelUi {
             pinned_only: false,
         }
     }
+}
+
+/// What the channel's right panel shows: everything (who is in it, its tasks, workflows and
+/// files), or only its tasks or its files (the header's Tasks and Files buttons).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum ChannelPanel {
+    Details,
+    Tasks,
+    Files,
 }
 
 /// One row of the @ picker.
@@ -298,10 +307,22 @@ impl Shell {
             self.ch.panel = self
                 .current_company()
                 .and_then(|company| company.channels.iter().find(|item| item.name == name))
-                .is_some_and(|item| item.project.is_some());
+                .is_some_and(|item| item.project.is_some())
+                .then_some(ChannelPanel::Details);
         }
+        self.load_skills();
         self.go(Page::Channel(name.to_string()), cx);
         self.load_channel(cx);
+    }
+
+    /// Your own skills, for the `/` picker in your notes and in channels.
+    fn load_skills(&mut self) {
+        if let Some(company) = self.current_company() {
+            self.ch.skills = loomfox_core::notes_skill::yours(&company.globe)
+                .into_iter()
+                .map(|skill| (skill.name, skill.description.unwrap_or_default()))
+                .collect();
+        }
     }
 
     /// Your notes' page.
@@ -311,12 +332,7 @@ impl Shell {
             self.ch.thread = None;
             self.ch.notice = None;
         }
-        if let Some(company) = self.current_company() {
-            self.ch.skills = loomfox_core::notes_skill::yours(&company.globe)
-                .into_iter()
-                .map(|skill| (skill.name, skill.description.unwrap_or_default()))
-                .collect();
-        }
+        self.load_skills();
         self.go(Page::Notes, cx);
         self.load_channel(cx);
     }
@@ -486,11 +502,18 @@ impl Shell {
         if text.trim().is_empty() || self.ch.sending {
             return;
         }
-        // A note naming one of your skills runs it; one run at a time.
-        let skill = (key == NOTES)
-            .then(|| loomfox_core::notes_skill::parse(&text).map(|(name, _)| name.to_string()))
-            .flatten();
+        // A note naming one of your skills runs it; one run at a time. Typed in a channel, it
+        // runs in your notes too, where its answer is kept: it is never posted to the channel.
+        let skill = loomfox_core::notes_skill::parse(&text).map(|(name, _)| name.to_string());
         let known = skill.as_ref().is_some_and(|name| self.ch.skills.iter().any(|(skill, _)| skill == name));
+        if key != NOTES && clear.is_some() && let Some(name) = skill.as_ref().filter(|_| !known) {
+            self.ch.notice = Some(format!("No skill named /{name}"));
+            cx.notify();
+            return;
+        }
+        let skill = skill.filter(|_| key == NOTES || clear.is_some());
+        let key = if skill.is_some() { NOTES.to_string() } else { key };
+        let thread = if skill.is_some() { None } else { thread };
         if known && self.ch.skill_runs.values().any(|run| *run == SkillRun::Running) {
             self.ch.notice = Some("One skill runs at a time. Save this when the one running finishes.".into());
             cx.notify();
@@ -559,9 +582,12 @@ impl Shell {
                             (Some(name), false) => notice = Some(format!("No skill named /{name}")),
                             _ => {},
                         }
-                        // Sent on from your notes: you see it where it went.
+                        // Sent on from your notes, or a skill run from a channel: you see it where
+                        // it went.
                         if clear.is_none() && key != NOTES && this.shown_key().as_deref() == Some(NOTES) {
                             this.open_channel(&key, cx);
+                        } else if key == NOTES && this.shown_key().as_deref() != Some(NOTES) {
+                            this.open_notes(cx);
                         }
                         this.ch.notice = notice;
                     },
@@ -1053,7 +1079,7 @@ impl Shell {
         }
         let members: Vec<&crate::data::FoxView> = item.members.iter().filter_map(|id| company.profile(id)).collect();
         let toggle = cx.listener(|this, _, _, cx| {
-            this.ch.panel = !this.ch.panel;
+            this.ch.panel = (this.ch.panel != Some(ChannelPanel::Details)).then_some(ChannelPanel::Details);
             this.ch.thread = None;
             this.direct.side = None;
             cx.notify();
@@ -1077,15 +1103,21 @@ impl Shell {
                 .child(div().text_xs().text_color(theme.muted_foreground).child(members.len().to_string()))
                 .on_click(toggle),
         );
-        let header_button = |id: &'static str, label: String, cx: &mut Context<Self>| {
+        // Each opens its own view; again closes it.
+        let header_button = |id: &'static str, label: String, view: ChannelPanel, cx: &mut Context<Self>| {
+            let on = self.ch.panel == Some(view);
             probed(
                 id,
-                Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).rounded_full().on_click(cx.listener(|this, _, _, cx| {
-                    this.ch.panel = !this.ch.panel;
-                    this.ch.thread = None;
-                    this.direct.side = None;
-                    cx.notify();
-                })),
+                Button::new(id, label)
+                    .variant(if on { ButtonVariant::Secondary } else { ButtonVariant::Outline })
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ch.panel = (this.ch.panel != Some(view)).then_some(view);
+                        this.ch.thread = None;
+                        this.direct.side = None;
+                        cx.notify();
+                    })),
             )
         };
         let dir = item.dir.clone();
@@ -1111,8 +1143,8 @@ impl Shell {
                 this.ch.more_menu = *open;
                 cx.notify();
             }))
-            .item(MenuItem::new(if self.ch.panel { "Hide details" } else { "Show details" }).on_select(cx.listener(|this, _, _, cx| {
-                this.ch.panel = !this.ch.panel;
+            .item(MenuItem::new(if self.ch.panel == Some(ChannelPanel::Details) { "Hide details" } else { "Show details" }).on_select(cx.listener(|this, _, _, cx| {
+                this.ch.panel = (this.ch.panel != Some(ChannelPanel::Details)).then_some(ChannelPanel::Details);
                 this.ch.thread = None;
                 this.ch.more_menu = false;
                 cx.notify();
@@ -1161,8 +1193,8 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .child(faces)
-                    .child(header_button("ch-tasks", format!("Tasks {}", tasks.len()), cx))
-                    .child(header_button("ch-files", "Files".into(), cx))
+                    .child(header_button("ch-tasks", format!("Tasks {}", tasks.len()), ChannelPanel::Tasks, cx))
+                    .child(header_button("ch-files", "Files".into(), ChannelPanel::Files, cx))
                     .child(more),
             );
 
@@ -1305,7 +1337,7 @@ impl Shell {
                     Some(self.thread_panel(company, item, first, &replies(&root), &known, theme, cx))
                 })
             })
-            .or_else(|| self.ch.panel.then(|| self.channel_panel(company, item, &tasks, theme, cx)));
+            .or_else(|| self.ch.panel.map(|view| self.channel_panel(company, item, &tasks, view, theme, cx)));
         div().flex_1().min_h_0().flex().child(main).children(panel).into_any_element()
     }
 
@@ -1365,7 +1397,8 @@ impl Shell {
 
     /// The channel's details at the right: who is in it (with Invite a bot), the tasks its posts
     /// name, workflows that post here, and its folders.
-    fn channel_panel(&self, company: &CompanyView, item: &Channel, tasks: &[&WorktreeRow], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// `view` picks what shows: all of it, or only the tasks or only the files.
+    fn channel_panel(&self, company: &CompanyView, item: &Channel, tasks: &[&WorktreeRow], view: ChannelPanel, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono = self.mono.clone();
         let members: Vec<AnyElement> = item.members.iter().filter_map(|id| company.profile(id)).enumerate().map(|(ix, fox)| {
             let state = crate::shell::templates::companies::worker_state(fox, &company.home);
@@ -1510,13 +1543,58 @@ impl Shell {
             )
         };
         let project = item.project.as_deref().and_then(|id| company.projects.iter().find(|project| project.id == id));
-        let files = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(panel_heading("Files".into(), theme, &mono))
-            .children(project.map(|project| folder_line("ch-files-project", format!("projects/{}/", project.id), project.path.clone(), cx)))
-            .child(folder_line("ch-files-channel", format!("channels/{}/", item.name), item.dir.clone(), cx));
+        // The view's first heading carries the panel's ×.
+        let close = probed(
+            "ch-panel-close",
+            div()
+                .id("ch-panel-close")
+                .px_1()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground))
+                .child("×")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ch.panel = None;
+                    cx.notify();
+                })),
+        );
+        let mut close = Some(close);
+        let mut heading = |text: String| {
+            div().flex().items_center().justify_between().child(panel_heading(text, theme, &mono)).children(close.take())
+        };
+        let details = view == ChannelPanel::Details;
+        let who = details.then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(heading("In this channel".into()))
+                .when(item.members.is_empty(), |this| {
+                    this.child(div().text_xs().text_color(theme.muted_foreground).child("No bot is a member yet; anyone can still be @-mentioned."))
+                })
+                .children(members)
+                .child(div().w_full().flex().flex_col().child(invite))
+        });
+        let task_list = (details || view == ChannelPanel::Tasks).then(|| {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(heading(format!("Tasks · {}", task_rows.len())))
+                .when(task_rows.is_empty(), |this| this.child(div().text_xs().text_color(theme.muted_foreground).child("No task is named here yet.")))
+                .children(task_rows)
+        });
+        let files = (details || view == ChannelPanel::Files).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(heading("Files".into()))
+                .children(project.map(|project| folder_line("ch-files-project", format!("projects/{}/", project.id), project.path.clone(), cx)))
+                .child(folder_line("ch-files-channel", format!("channels/{}/", item.name), item.dir.clone(), cx))
+        });
         probed(
             "ch-panel",
             div()
@@ -1536,53 +1614,10 @@ impl Shell {
                             .flex_col()
                             .gap_5()
                             .p_4()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(panel_heading("In this channel".into(), theme, &mono))
-                                            .child(probed(
-                                                "ch-panel-close",
-                                                div()
-                                                    .id("ch-panel-close")
-                                                    .px_1()
-                                                    .cursor_pointer()
-                                                    .text_color(theme.muted_foreground)
-                                                    .hover(|this| this.text_color(theme.foreground))
-                                                    .child("×")
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.ch.panel = false;
-                                                        cx.notify();
-                                                    })),
-                                            )),
-                                    )
-                                    .when(item.members.is_empty(), |this| {
-                                        this.child(div().text_xs().text_color(theme.muted_foreground).child("No bot is a member yet; anyone can still be @-mentioned."))
-                                    })
-                                    .children(members)
-                                    .child(div().w_full().flex().flex_col().child(invite)),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_2()
-                                    .child(panel_heading(format!("Tasks · {}", task_rows.len()), theme, &mono))
-                                    .when(task_rows.is_empty(), |this| {
-                                        this.child(div().text_xs().text_color(theme.muted_foreground).child("No task is named here yet."))
-                                    })
-                                    .children(task_rows),
-                            )
-                            .children(workflows)
-                            .child(files),
+                            .children(who)
+                            .children(task_list)
+                            .children(if details { workflows } else { Vec::new() })
+                            .children(files),
                     ),
                 ),
         )
@@ -2295,7 +2330,7 @@ impl Shell {
                         .child(format!("↑↓ to pick · ↵ to mention · {what}")),
                 )
         });
-        let slash = (notes && picker.is_none())
+        let slash = picker.is_none()
             .then(|| text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace)))
             .flatten()
             .map(|word| {
@@ -2416,7 +2451,7 @@ impl Shell {
                                 this.child(div().min_w_0().truncate().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes {
                                     "/ for your skills · @ a bot to send them this note"
                                 } else {
-                                    "@ a bot to hand them work"
+                                    "@ a bot to hand them work · / for your skills"
                                 }))
                             })
                             .child(div().flex_1())

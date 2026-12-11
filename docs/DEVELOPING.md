@@ -1052,9 +1052,13 @@ address and title).
     (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
     the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
     until you save it. The run panel shows the latest run only.
-  - Channels: Files opens the channel's folder (or its project's) rather than a list of files
-    posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
-    posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
+  - Channels: the header's Tasks N and Files each open their own view at the right (only the
+    tasks, or only the folders); the faces and ⋯ › Show details open everything. Files lists the
+    channel's folder (and its project's) rather than files posted there; posts carry no
+    attachments. Tasks N counts the tasks named in the channel's posts. `/` in a channel's box
+    offers your own skills, as in your notes: sending `/name …` saves it in your notes and runs
+    it there (its answer is kept in your notes, never posted to the channel), and an unknown
+    `/name` is refused rather than posted. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
     is not added to the channel by itself. A bot's status in the picker is its worker state,
     not what it is doing.
   - Direct: notes have no "skills in this note" pinning beyond Pin on a skill's answer. The
