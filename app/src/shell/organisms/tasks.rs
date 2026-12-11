@@ -1929,14 +1929,14 @@ impl Shell {
             })
             // A task whose work is on GitHub is reviewed and merged there, from its PR button.
             .when(active && started && !task.merges_on_github, |this| {
-                let (review, merge) = (path.clone(), path.clone());
+                let merge = path.clone();
                 let reviewing = self.review_active(&path);
                 this.child(
                     Button::new("task-review", "Review changes")
                         .variant(if reviewing { ButtonVariant::Secondary } else { ButtonVariant::Outline })
                         .size(ButtonSize::Sm)
                         .on_click(
-                            cx.listener(move |this, _, window, cx| this.toggle_review(review.clone(), window, cx)),
+                            cx.listener(move |this, _, window, cx| this.open_review_changes(window, cx)),
                         ),
                 )
                 .child(

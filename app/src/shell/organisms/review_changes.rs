@@ -220,6 +220,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// The centre header's Review changes: on or off for the selected worktree.
+    pub(in crate::shell) fn open_review_changes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(path) = self.selected.clone() {
+            self.toggle_review(path, window, cx);
+        }
+    }
+
+    /// The old name of [`Self::toggle_review`]: the centre header in code-center's branch calls
+    /// it until it moves to [`Self::open_review_changes`], so either branch can land first.
+    #[allow(dead_code)]
+    pub(in crate::shell) fn review_changes(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_review(path, window, cx);
+    }
+
     /// Review changes for the worktree at `path`, for the centre to show instead of its tabs.
     pub(in crate::shell) fn review_body(&self, path: &Path) -> Option<AnyElement> {
         self.right.full.get(path).map(|view| view.clone().into_any_element())
