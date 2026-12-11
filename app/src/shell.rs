@@ -1267,7 +1267,7 @@ impl Shell {
 
     /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
     /// `workflows`, `workflow`, `spend`, `skills`, `task:{short id}`, `channel:{name}`, `notes`,
-    /// `direct:{worker id}` or `project:{n}` (the nth project, 0 first).
+    /// `direct:{worker id}`, `new-channel` or `project:{n}` (the nth project, 0 first).
     pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         use templates::companies::Page;
         self.set_mode(COMPANIES_MODE, window, cx);
@@ -1298,6 +1298,22 @@ impl Shell {
                     }
                 }
             },
+            // A channel (opened as its row does) or your notes; LOOMFOX_SCREENSHOT_COMPOSE types
+            // into the composer first, to show the @ or / picker.
+            "channel" | "notes" | "new-channel" => {
+                match kind {
+                    "channel" => self.open_channel(arg, cx),
+                    "notes" => self.open_notes(cx),
+                    _ => self.open_new_channel(cx),
+                }
+                if let Ok(text) = std::env::var("LOOMFOX_SCREENSHOT_COMPOSE") {
+                    let composer = self.ch.composer.clone();
+                    composer.update(cx, |input, cx| input.set_text(text, window, cx));
+                    let handle = gpui::Focusable::focus_handle(&composer, cx);
+                    window.focus(&handle, cx);
+                }
+            },
+            "direct" => self.open_direct(arg.to_string(), cx),
             "project" => {
                 let id = self.current_company().and_then(|company| {
                     company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())
@@ -1318,9 +1334,6 @@ impl Shell {
                     "skills" => Page::Skills,
                     "connectors" => Page::Connectors,
                     "storefront" => Page::Storefront,
-                    "channel" => Page::Channel(arg.to_string()),
-                    "notes" => Page::Notes,
-                    "direct" => Page::Direct(arg.to_string()),
                     _ => Page::Home,
                 };
                 self.go(page, cx);
