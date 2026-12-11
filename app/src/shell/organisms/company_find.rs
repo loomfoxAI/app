@@ -8,13 +8,14 @@ use gpui::{
 };
 use loomfox_core::find::{self, Hit, Kind, Target};
 use loomfox_core::task::TaskStatus;
-use loomfox_core::task_state::{self, TaskState};
+use loomfox_core::task_state::{self as states, TaskState};
 
 use crate::data::CompanyView;
 use crate::shell::atoms::glyphs::Glyph;
-use crate::shell::organisms::home_work::{Flow, held};
+use crate::shell::molecules::task_state::state_badge;
+use crate::shell::organisms::home_work::task_state;
 use crate::shell::pages::onboarding::probed;
-use crate::shell::pages::task_page::{TaskTab, status_flow};
+use crate::shell::pages::task_page::TaskTab;
 use crate::shell::templates::companies::{Page, mark_label};
 use crate::shell::{CODE_MODE, COMPANIES_MODE, Shell};
 use crate::tokens::brand;
@@ -145,18 +146,19 @@ pub(in crate::shell) fn counts(hits: &[Hit], pages: &[PageHit], query: &str) -> 
     Filter::ALL.iter().map(|&filter| (filter, rows(hits, pages, query, filter).len())).collect()
 }
 
-/// A task as its row shows it: the badge (the task's flow word) and where its session stands
-/// (its live session's state, else its status's), the same on every screen.
-fn task_marks(company: &CompanyView, project: &str, key: &str, status: TaskStatus, fox: bool) -> (Flow, TaskState) {
+/// Where a task stands, for its badge and the line under it: its row's state (see
+/// `home_work::task_state`), the same on every screen; its status's when no row has it.
+fn task_marks(company: &CompanyView, project: &str, key: &str, status: TaskStatus) -> TaskState {
     let now = loomfox_core::time::now_secs();
-    let run = company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(key));
     let info = company
         .rows
         .iter()
         .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == project))
         .find_map(|row| row.task.as_ref().filter(|task| task.key == key));
-    let state = run.map(|run| run.state.clone()).unwrap_or_else(|| task_state::derive(status, &[], 0, now));
-    (status_flow(status, fox, info.and_then(|info| held(company, info, run, now))), state)
+    match info {
+        Some(info) => task_state(company, project, info, now),
+        None => states::derive(status, &[], 0, now),
+    }
 }
 
 /// A bot's live state: a session asking you something first, else one running.
@@ -471,19 +473,12 @@ impl Shell {
             let mut group = "";
             for (ix, row) in rows.iter().enumerate() {
                 let label = group_label(row);
+                // Kinds are grouped; a line between groups, not a caption over each.
                 if label != group {
+                    if !group.is_empty() {
+                        list.push(div().mx_3().my_1().h(px(1.0)).bg(theme.border).into_any_element());
+                    }
                     group = label;
-                    list.push(
-                        div()
-                            .px_3()
-                            .pt_3()
-                            .pb_1()
-                            .text_xs()
-                            .font_family(self.mono.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(label.to_uppercase())
-                            .into_any_element(),
-                    );
                 }
                 list.push(self.find_result_row(company, ix, row, ix == highlight, &text, theme, cx));
             }
@@ -598,9 +593,8 @@ impl Shell {
                 // A task says its row's badge; a bot, its session's shape and word.
                 let mark = match (&hit.kind, &hit.target, hit.status) {
                     (Kind::Task, Target::Task { project, key }, Some(status)) => {
-                        let (flow, _) = task_marks(company, project, key, status, hit.fox.is_some());
-                        let pill = crate::shell::pages::task_page::pill(flow, &self.mono, theme);
-                        Some(probed(format!("co-search-badge-{ix}-{}", flow.label()), pill))
+                        let state = task_marks(company, project, key, status);
+                        Some(state_badge(&state, format!("co-search-{ix}"), theme, cx))
                     },
                     (Kind::Bot, Target::Bot(id), _) => bot_state(company, id).map(|state| {
                         let glyph = Glyph::of(&state);
@@ -680,20 +674,13 @@ impl Shell {
         let mut actions: Vec<AnyElement> = Vec::new();
         match row {
             FindRow::Hit(hit) => {
-                let kind = match hit.kind {
-                    Kind::Task => "Task",
-                    Kind::Bot => "Bot",
-                    Kind::Message => "Message",
-                    Kind::File => "File",
-                };
                 pane = pane
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(kind.to_uppercase()))
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(hit.title.clone()));
                 // The badge, then the line under it: the state's shape and words in its colour.
                 let state = match (&hit.target, hit.status) {
                     (Target::Task { project, key }, Some(status)) => {
-                        let (flow, state) = task_marks(company, project, key, status, hit.fox.is_some());
-                        pane = pane.child(div().flex().child(crate::shell::pages::task_page::pill(flow, &self.mono, theme)));
+                        let state = task_marks(company, project, key, status);
+                        pane = pane.child(div().flex().child(state_badge(&state, "co-search-preview", theme, cx)));
                         Some(state)
                     },
                     (Target::Bot(id), _) => bot_state(company, id),
@@ -760,7 +747,6 @@ impl Shell {
             },
             FindRow::Page(page) => {
                 pane = pane
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(page.meta.to_uppercase()))
                     .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(page.label.clone()));
                 let open = row.clone();
                 actions.push(probed(
@@ -862,7 +848,6 @@ mod tests {
     #[test]
     fn a_task_result_shows_its_row_badge_and_state_as_every_screen_does() {
         use crate::data::{ProjectView, RunView, TaskRow, WorktreeRow};
-        use loomfox_core::task_state::Badge;
         let mut company = CompanyView::default();
         company.projects.push(ProjectView {
             id: "site".into(),
@@ -928,15 +913,13 @@ mod tests {
             session: Default::default(),
             open_jobs: Vec::new(),
         });
-        // Held: the badge says why ("interrupted", not "in progress"), the line its own words.
-        let (flow, shown) = task_marks(&company, "site", "1", TaskStatus::Doing, true);
-        assert_eq!((flow, flow.label()), (Flow::Held(Badge::Interrupted), "interrupted"));
-        assert_eq!((Glyph::of(&shown), shown), (Glyph::Interrupted, state));
-        // In review is blue "in review", with the half circle.
-        let (flow, shown) = task_marks(&company, "site", "2", TaskStatus::Review, true);
-        assert_eq!((flow, flow.label(), Glyph::of(&shown)), (Flow::Review, "in review", Glyph::Review));
-        let blue: gpui::Hsla = gpui::rgb(0x8AB4FF).into();
-        assert_eq!(flow.color(), blue);
+        // Held: the badge says why ("Interrupted", not "in progress").
+        let shown = task_marks(&company, "site", "1", TaskStatus::Doing);
+        assert_eq!((Glyph::of(&shown), shown.name()), (Glyph::Interrupted, "Interrupted"));
+        assert_eq!(shown, state);
+        // In review, with the half circle.
+        let shown = task_marks(&company, "site", "2", TaskStatus::Review);
+        assert_eq!((Glyph::of(&shown), shown.name()), (Glyph::Review, "In review"));
     }
 
     #[test]

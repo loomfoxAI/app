@@ -296,6 +296,8 @@ pub struct FoxView {
     pub connectors: Vec<String>,
     /// Why its agent sessions are paused (`paused_reason` in `fox.toml`), if they are.
     pub paused_reason: Option<String>,
+    /// You chose Keep paused on its pause banner (`kept_paused` in `fox.toml`).
+    pub kept_paused: bool,
     /// The agent its tasks start with (an agent id), or empty: the default.
     pub agent: String,
     /// `[permissions]` in its `fox.toml`.
@@ -556,6 +558,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 reports_to: fox.reports_to.clone(),
                 connectors: fox.connectors.clone(),
                 paused_reason: fox.paused_reason.clone(),
+                kept_paused: fox.kept_paused,
                 agent: fox.agent.clone(),
                 may_propose_foxes: fox.may_propose_foxes,
                 may_publish_without_asking: fox.may_publish_without_asking,

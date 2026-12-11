@@ -26,8 +26,9 @@ const TEAM: usize = 2;
 const WORK: usize = 3;
 const REVIEW: usize = 4;
 const PREVIEW_W: f32 = 520.0;
-/// The CEO's name until another is typed.
+/// The CEO's name until another is typed, and the sample portrait until you pick another.
 const CEO_NAME: &str = "Reed";
+const CEO_PORTRAIT: usize = 0;
 const STARTERS: [&str; 5] =
     ["Ship a new app", "Grow a newsletter", "Run support for a product", "Research a market", "Maintain an open-source repo"];
 /// Connectors shown as rows before More.
@@ -86,8 +87,9 @@ pub(in crate::shell) struct NewCo {
     /// The channel was typed in, so it no longer follows the goal.
     pub channel_typed: bool,
     pub team: TeamChoice,
-    /// The CEO's name, "Reed" to start.
+    /// The CEO's name, "Reed" to start, and sample portrait (an index into the samples).
     pub ceo: Entity<TextInput>,
+    pub portrait: usize,
     pub agent: String,
     pub agent_open: bool,
     pub budget: Entity<TextInput>,
@@ -139,6 +141,7 @@ impl Shell {
             channel_typed: false,
             team: TeamChoice::Ceo,
             ceo,
+            portrait: CEO_PORTRAIT,
             agent,
             agent_open: false,
             budget,
@@ -366,7 +369,7 @@ impl Shell {
             TeamChoice::Ceo => Team::Ceo {
                 name: ceo_name(&new.ceo.read(cx).text()),
                 agent: new.agent.clone(),
-                portrait: loomfox_core::fox::Portrait::from_bytes(crate::shell::molecules::portraits::SAMPLES[0].to_vec()).ok(),
+                portrait: loomfox_core::fox::Portrait::from_bytes(crate::shell::molecules::portraits::SAMPLES[new.portrait].to_vec()).ok(),
             },
             TeamChoice::Pick => Team::Pick,
             TeamChoice::JustMe => Team::JustMe,
@@ -968,23 +971,49 @@ impl Shell {
                 cx.notify();
             })));
         }
+        // The sample portraits, as a bot's settings show them: the picked one ringed.
+        let portraits = (0..crate::shell::molecules::portraits::SAMPLES.len()).map(|ix| {
+            let on = new.portrait == ix;
+            probed(
+                format!("nc-portrait-{ix}"),
+                div()
+                    .id(("nc-portrait", ix))
+                    .flex_none()
+                    .size(px(28.0))
+                    .rounded_full()
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .border_2()
+                    .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
+                    .child(img(crate::shell::molecules::portraits::sample_image(ix)).size_full().rounded_full())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(new) = this.new_co.as_mut() {
+                            new.portrait = ix;
+                            new.team = TeamChoice::Ceo;
+                            new.spot = Spot::Team;
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
         let ceo = div()
             .mt_2()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(px(10.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(10.0))
                     .text_sm()
-                    .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(24.0)).rounded(px(6.0)))
-                    .child(probed("nc-ceo-name", div().w(px(140.0)).child(new.ceo.clone())))
+                    .child(img(crate::shell::molecules::portraits::sample_image(new.portrait)).size(px(40.0)).rounded(px(8.0)))
+                    .child(probed("nc-ceo-name", div().w(px(180.0)).child(new.ceo.clone())))
                     .child(div().text_color(theme.muted_foreground).child("CEO · plans and hands out work"))
                     .child(div().flex_1())
                     .child(menu),
             )
+            .child(div().flex().flex_wrap().gap(px(6.0)).children(portraits))
             .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Asleep until you create {company}")))
             .child(
                 div()
@@ -1241,7 +1270,7 @@ impl Shell {
                 .items_center()
                 .gap(px(16.0))
                 .child(
-                    img(crate::shell::molecules::portraits::sample_image(0))
+                    img(crate::shell::molecules::portraits::sample_image(new.portrait))
                         .size(px(72.0))
                         .rounded(px(8.0))
                         .border_2()
@@ -1339,7 +1368,7 @@ impl Shell {
                 .px_2()
                 .py_1()
                 .text_size(px(12.5))
-                .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(16.0)).rounded(px(4.0)))
+                .child(img(crate::shell::molecules::portraits::sample_image(new.portrait)).size(px(16.0)).rounded(px(4.0)))
                 .child(ceo.clone())
                 .child(div().flex_1())
                 .child(div().text_size(px(11.0)).text_color(theme.muted_foreground).child("CEO")),
@@ -1410,7 +1439,7 @@ impl Shell {
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(theme.border)
-                .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(20.0)).rounded(px(5.0)))
+                .child(img(crate::shell::molecules::portraits::sample_image(new.portrait)).size(px(20.0)).rounded(px(5.0)))
                 .child(
                     div()
                         .flex_1()

@@ -7,14 +7,17 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, div, prelude::*, px};
 use loomfox_core::Loomfox;
-use loomfox_core::cleanup::{self, Candidate, Places, ProjectMode, ProjectRules, Rule, Rules, Usage, human_bytes};
+use loomfox_core::cleanup::{self, Candidate, Folder, InactiveThen, LastRun, Places, ProjectMode, ProjectRules, Rule, Rules, Usage, human_bytes};
 
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::settings_page::SettingsSection;
 use crate::tokens::brand;
+use crate::tokens::icons::{CHEVRON_DOWN, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::popover::Side;
 use crate::ui::switch::Switch;
 
 /// How often the rules that are on run while the app is open.
@@ -24,6 +27,8 @@ const FIRST_LOOK: Duration = Duration::from_secs(3);
 /// Under this much free space the page says the disk is almost full.
 const LOW_DISK: u64 = 10_000_000_000;
 const DAYS: [u32; 5] = [7, 14, 30, 60, 90];
+/// How many folders "Show biggest folders" lists.
+const BIGGEST: usize = 10;
 
 #[derive(Default)]
 pub(in crate::shell) struct StorageUi {
@@ -42,6 +47,17 @@ pub(in crate::shell) struct StorageUi {
     /// Finished workflow runs, for "Clear finished workflow runs".
     pub workflows: Vec<cleanup::WorkflowRun>,
     pub show_workflows: bool,
+    /// When the hourly check runs next.
+    pub next_run: Option<Instant>,
+    /// What the last cleanup since launch did, even when it cleared nothing (the log only has
+    /// lines for what it looked at).
+    pub last_run: Option<LastRun>,
+    /// Show biggest folders: listed, measured (None until then), being measured.
+    pub show_biggest: bool,
+    pub biggest: Option<Vec<Folder>>,
+    pub sizing_biggest: bool,
+    /// The inactive rule's "Then:" menu is open.
+    pub then_open: bool,
 }
 
 /// The folders live sessions work in; None when the session host can't be asked.
@@ -81,6 +97,9 @@ impl Shell {
                 return;
             }
             loop {
+                if this.update(cx, |this, _| this.storage.next_run = Some(Instant::now() + EVERY)).is_err() {
+                    return;
+                }
                 cx.background_executor().timer(EVERY).await;
                 let on = this.update(cx, |this, _| this.storage.any_on || this.cleanup_rules().anything_on());
                 match on {
@@ -155,11 +174,45 @@ impl Shell {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.storage.running = false;
-                if let Err(error) = result {
-                    this.storage.error = Some(error);
+                match result {
+                    Ok(outcomes) => {
+                        let cleared = outcomes.iter().filter(|outcome| outcome.outcome == "cleared");
+                        this.storage.last_run = Some(cleared.fold(
+                            LastRun { at: loomfox_core::time::now_secs(), ..LastRun::default() },
+                            |run, outcome| LastRun { cleared: run.cleared + 1, bytes: run.bytes + outcome.bytes, ..run },
+                        ));
+                        // What was cleared no longer counts among the biggest folders.
+                        this.storage.biggest = None;
+                    },
+                    Err(error) => this.storage.error = Some(error),
                 }
                 this.reload(cx);
                 this.refresh_storage(cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Measures the biggest folders off the UI thread, for "Show biggest folders".
+    fn measure_biggest(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else { return };
+        if self.storage.sizing_biggest {
+            return;
+        }
+        self.storage.sizing_biggest = true;
+        let task = cx.background_executor().spawn(async move {
+            let loomfox = Loomfox::open(&root).map_err(|error| error.to_string())?;
+            Ok::<_, String>(cleanup::biggest_folders(&loomfox, BIGGEST))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.storage.sizing_biggest = false;
+                match result {
+                    Ok(folders) => this.storage.biggest = Some(folders),
+                    Err(error) => this.storage.error = Some(error),
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -306,6 +359,8 @@ impl Shell {
         let parts = [
             (usage.task_worktrees, brand::fox_orange(), "Task worktrees"),
             (history, gpui::rgb(0x8AB4FF).into(), "Agent history"),
+            (usage.run_logs, gpui::rgb(0xC9A2F2).into(), "Run logs"),
+            (usage.archived_bots, gpui::rgb(0xE8C468).into(), "Archived bots"),
             (usage.own_worktrees, gpui::rgb(0x7AD9A0).into(), "Your own worktrees"),
             (usage.other, gpui::rgb(0x3A3A3D).into(), "Everything else"),
         ];
@@ -341,12 +396,31 @@ impl Shell {
                     cx.notify();
                 })),
         );
+        let biggest = probed(
+            "storage-biggest",
+            Button::new("storage-biggest", if self.storage.show_biggest { "Hide biggest folders" } else { "Show biggest folders" })
+                .variant(ButtonVariant::Outline)
+                .size(ButtonSize::Sm)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.storage.show_biggest = !this.storage.show_biggest;
+                    if this.storage.show_biggest && this.storage.biggest.is_none() {
+                        this.measure_biggest(cx);
+                    }
+                    cx.notify();
+                })),
+        );
         let again = probed(
             "storage-measure",
             Button::new("storage-measure", "Measure again")
                 .variant(ButtonVariant::Ghost)
                 .size(ButtonSize::Sm)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_storage(cx))),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.refresh_storage(cx);
+                    this.storage.biggest = None;
+                    if this.storage.show_biggest {
+                        this.measure_biggest(cx);
+                    }
+                })),
         );
         let mut disk_rows = vec![bar.into_any_element(), legend.into_any_element()];
         disk_rows.extend(low.map(IntoElement::into_any_element));
@@ -356,12 +430,16 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .child(review)
+                .child(biggest)
                 .child(again)
                 .child(div().ml_auto().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(measured))
                 .into_any_element(),
         );
         if self.storage.review {
             disk_rows.push(self.match_list(None, &mono, theme));
+        }
+        if self.storage.show_biggest {
+            disk_rows.push(self.biggest_list(&mono, theme, cx));
         }
         page = page.child(section(
             "On disk",
@@ -371,14 +449,23 @@ impl Shell {
 
         // Automatic cleanup.
         let log = self.root.as_deref().map(cleanup::history).unwrap_or_default();
-        let last = log.last().and_then(|last| loomfox_core::time::parse_rfc3339(&last.at));
+        // This session's last run knows when nothing was cleared; the log covers earlier ones.
+        let last = match (self.storage.last_run, cleanup::last_run(&log)) {
+            (Some(here), Some(logged)) => Some(if logged.at > here.at { logged } else { here }),
+            (here, logged) => here.or(logged),
+        };
         let now = loomfox_core::time::now_secs();
         let any_on = rules.anything_on() || self.storage.any_on;
         let when = if any_on {
-            match last {
-                Some(last) => format!("Checks every hour while Loomfox is open. Last run {}.", loomfox_core::time::ago(last, now)),
-                None => "Checks every hour while Loomfox is open.".into(),
+            let mut when = "Checks every hour while Loomfox is open.".to_string();
+            if let Some(last) = last {
+                when.push_str(&format!(" Last run {} {}.", loomfox_core::time::ago(last.at, now), last_run_did(&last)));
             }
+            if let Some(next) = self.storage.next_run {
+                let minutes = next.saturating_duration_since(Instant::now()).as_secs().div_ceil(60).max(1);
+                when.push_str(&format!(" Next run in {minutes}m."));
+            }
+            when
         } else {
             "Every rule is off, so nothing is cleared. Turn one on to have it checked every hour.".into()
         };
@@ -425,6 +512,7 @@ impl Shell {
             "A bot or terminal is running in it",
             "The task is in progress, in review or blocked, or waits on an approval",
             "Uncommitted changes, unpushed commits, or a branch not in main yet",
+            "An unresolved memory merge from a run in it",
             "Pinned (locked) worktrees, and every project’s main checkout",
         ];
         let mut kept_rows: Vec<AnyElement> = kept
@@ -536,6 +624,19 @@ impl Shell {
         if activity.is_empty() {
             activity.push(div().text_sm().text_color(theme.muted_foreground).child("Nothing cleared yet.").into_any_element());
         }
+        let full_log = self.root.as_deref().map(|root| root.join(cleanup::LOG_FILE)).filter(|file| file.is_file());
+        if let Some(file) = full_log {
+            activity.push(probed(
+                "storage-full-log",
+                div()
+                    .id("storage-full-log")
+                    .text_sm()
+                    .text_color(brand::apricot())
+                    .cursor_pointer()
+                    .child("Full log")
+                    .on_click(move |_, _, _| crate::shell::organisms::projects::open_text(&file)),
+            ).into_any_element());
+        }
         page = page.child(section("Activity", "What each cleanup cleared and kept.".into(), card(activity)));
         page.into_any_element()
     }
@@ -581,7 +682,39 @@ impl Shell {
             )
         });
         let days = (rule == Rule::Inactive).then(|| {
-            // Clearing always archives: the folder goes, the task and its branch stay.
+            let then = rules.inactive_then;
+            let trigger = div()
+                .id("storage-then")
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py(px(2.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(theme.border)
+                .text_xs()
+                .cursor_pointer()
+                .child(format!("Then: {}", then.label()))
+                .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
+            let mut menu = DropdownMenu::new("storage-then-menu", self.storage.then_open)
+                .side(Side::Bottom)
+                .width(px(160.0))
+                .trigger(probed("storage-then", trigger))
+                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                    this.storage.then_open = *open;
+                    cx.notify();
+                }));
+            for option in InactiveThen::ALL {
+                menu = menu.item(MenuItem::new(option.label()).checked(then == option).on_select(cx.listener(move |this, _, _, cx| {
+                    this.storage.then_open = false;
+                    this.change_rules(cx, |rules| rules.inactive_then = option);
+                })));
+            }
+            let what = match then {
+                InactiveThen::Archive => "The folder goes; the task and its branch stay.",
+                InactiveThen::List => "Listed under its matches; cleanup leaves it until you press Clear.",
+            };
             div().flex().flex_wrap().items_center().gap_1().children(DAYS.iter().map(|days| {
                 let days = *days;
                 let picked = rules.inactive_days == days;
@@ -600,13 +733,8 @@ impl Shell {
                         .on_click(cx.listener(move |this, _, _, cx| this.change_rules(cx, |rules| rules.inactive_days = days))),
                 )
             }))
-            .child(
-                div()
-                    .pl_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Then: Archive. The folder goes; the task and its branch stay."),
-            )
+            .child(div().pl_2().child(menu))
+            .child(div().pl_2().text_xs().text_color(theme.muted_foreground).child(what))
         });
         div()
             .flex()
@@ -750,6 +878,40 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The biggest folders, each with its size and Reveal in Finder.
+    fn biggest_list(&self, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let list = div().flex().flex_col().gap_1().pl_2().border_l_1().border_color(theme.border);
+        let note = |text: &str| div().text_xs().text_color(theme.muted_foreground).child(text.to_string());
+        let folders = match (&self.storage.biggest, self.storage.sizing_biggest) {
+            (_, true) | (None, false) => return list.child(note("Measuring…")).into_any_element(),
+            (Some(folders), false) if folders.is_empty() => return list.child(note("Nothing on disk yet.")).into_any_element(),
+            (Some(folders), false) => folders,
+        };
+        let root = self.root.clone().unwrap_or_default();
+        list.children(folders.iter().enumerate().map(|(ix, folder)| {
+            let name = folder.path.strip_prefix(&root).unwrap_or(&folder.path).display().to_string();
+            let path = folder.path.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .text_xs()
+                .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).child(name))
+                .child(div().flex_none().w(px(64.0)).font_family(mono.clone()).text_color(theme.muted_foreground).child(human_bytes(folder.bytes)))
+                .child(probed(
+                    format!("storage-biggest-reveal-{ix}"),
+                    div()
+                        .id(SharedString::from(format!("storage-biggest-reveal-{ix}")))
+                        .flex_none()
+                        .text_color(brand::apricot())
+                        .cursor_pointer()
+                        .child("Reveal in Finder")
+                        .on_click(cx.listener(move |_, _, _, _| crate::shell::organisms::projects::reveal(&path))),
+                ))
+        }))
+        .into_any_element()
+    }
+
     /// The worktrees `rule` fits (every one looked at, with None), each with why it is kept.
     fn match_list(&self, rule: Option<Rule>, mono: &SharedString, theme: &Theme) -> AnyElement {
         let rows: Vec<AnyElement> = self
@@ -877,6 +1039,15 @@ impl Shell {
             }
         }
         body.into_any_element()
+    }
+}
+
+/// "cleared 4 worktrees and freed 1.9 GB", for the Last run line.
+fn last_run_did(run: &LastRun) -> String {
+    match run.cleared {
+        0 => "cleared nothing".into(),
+        1 => format!("cleared 1 worktree and freed {}", human_bytes(run.bytes)),
+        n => format!("cleared {n} worktrees and freed {}", human_bytes(run.bytes)),
     }
 }
 

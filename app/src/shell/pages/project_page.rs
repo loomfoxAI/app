@@ -10,8 +10,10 @@ use loomfox_core::fox::GOD;
 use crate::data::{CompanyView, ProjectView};
 use crate::shell::atoms::logos::agent_mark;
 use crate::shell::molecules::foxes::fox_badge;
+use crate::shell::molecules::task_state::state_badge;
 use crate::shell::organisms::home_work::{Flow, HomeTask, home_tasks};
 use crate::shell::pages::onboarding::{chalk_button, probed};
+use crate::shell::pages::task_page::quick_replies;
 use crate::shell::pages::settings_page::SettingsSection;
 use crate::shell::templates::companies::{
     Need, NeedAction, NeedParts, Page, dollars, elapsed, mark_label, month_name, page_scroll, plural, quiet, status_label, worker_state,
@@ -22,6 +24,7 @@ use crate::tokens::icons::{FOLDER, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
+use crate::ui::input::TextInput;
 use crate::ui::tabs::Tabs;
 
 /// The page's tabs. The Overview shows a bit of each of the others.
@@ -62,7 +65,8 @@ const RECENT: u64 = 7 * 24 * 60 * 60;
 const ID_W: f32 = 52.0;
 const AGENT_W: f32 = 100.0;
 const RUNTIME_W: f32 = 112.0;
-const STATUS_W: f32 = 92.0;
+/// Wide enough for the longest state badge, "Stopped without reporting".
+const STATUS_W: f32 = 176.0;
 const SPEND_W: f32 = 56.0;
 /// The Bots tab's count columns and its status column.
 const COUNT_W: f32 = 56.0;
@@ -79,19 +83,6 @@ fn flow_color(flow: Flow, theme: &Theme) -> Hsla {
         Flow::Done => theme.foreground,
         other => other.color(),
     }
-}
-
-fn chip(label: impl Into<SharedString>, flow: Flow, theme: &Theme) -> Div {
-    div()
-        .flex_none()
-        .px_2()
-        .py(px(2.0))
-        .rounded_full()
-        .border_1()
-        .border_color(theme.border)
-        .text_xs()
-        .text_color(flow_color(flow, theme))
-        .child(label.into())
 }
 
 fn heading(text: impl Into<SharedString>) -> Div {
@@ -150,7 +141,7 @@ struct TaskLine {
     title: String,
     fox: Option<String>,
     runtime: Option<String>,
-    flow: Flow,
+    state: loomfox_core::task_state::TaskState,
     spend: Option<f64>,
 }
 
@@ -219,7 +210,7 @@ impl Shell {
                 title: item.task.title.clone(),
                 fox: item.row.fox.clone(),
                 runtime: item.task.agent.clone().or_else(|| item.run.map(|run| run.agent.clone())),
-                flow: item.flow,
+                state: item.state.clone(),
                 spend: company.home.spend_by_task.get(&(project.id.clone(), item.task.key.clone())).copied().flatten(),
             })
             .collect();
@@ -443,7 +434,7 @@ impl Shell {
                         .child(div().flex_1().min_w_0().child(line.title))
                         .child(agent.w(px(AGENT_W)).flex_none())
                         .child(runtime.w(px(RUNTIME_W)).flex_none())
-                        .child(div().w(px(STATUS_W)).flex_none().flex().child(chip(line.flow.label(), line.flow, theme)))
+                        .child(div().w(px(STATUS_W)).flex_none().flex().child(state_badge(&line.state, format!("project-task-{ix}"), theme, cx)))
                         .child(
                             div()
                                 .w(px(SPEND_W))
@@ -782,29 +773,51 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(ix, need)| {
-                let NeedParts { who, portrait, title, line, action, open, act } = self.need_parts(company, need, now);
+                let NeedParts { who, portrait, mut title, line, action, open, act } = self.need_parts(company, need, now);
                 let approval = matches!(act, NeedAction::Approve(_));
-                let primary = act.clone();
-                let buttons = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .mt_1()
-                    .child(probed(
-                        format!("project-need-act-{ix}"),
-                        chalk_button(
-                            (SharedString::from("project-need-act"), ix),
-                            action,
-                            cx.listener(move |this, _, window, cx| this.need_action(primary.clone(), window, cx)),
-                        ),
-                    ))
-                    .when(approval, |this| {
-                        this.child(
-                            Button::new(("project-need-open", ix), "Open").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
-                                cx.listener(move |this, _, _, cx| this.go(open.clone(), cx)),
-                            ),
-                        )
-                    });
+                // A question on a task is answered here, as on the org chart: its quick replies,
+                // or Reply… to write one.
+                let question = match (need, &act) {
+                    (Need::Question(run), NeedAction::Answer(_)) if run.task_key.is_some() && matches!(action, "Answer" | "Reply") => Some(run),
+                    _ => None,
+                };
+                let buttons = match question {
+                    Some(run) => {
+                        let asked = match &run.state {
+                            loomfox_core::task_state::TaskState::NeedsYou { question, .. } => question.clone(),
+                            _ => String::new(),
+                        };
+                        let replies = quick_replies(&asked);
+                        if let Some((plain, _)) = &replies {
+                            title = title.replace(asked.trim(), plain);
+                        }
+                        let answering = self.co.project_answer.as_ref().filter(|(file, _)| *file == run.file).map(|(_, input)| input.clone());
+                        self.project_quick_replies(ix, &run.file, replies.map(|(_, options)| options).unwrap_or_default(), answering, cx)
+                    },
+                    None => {
+                        let primary = act.clone();
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .mt_1()
+                            .child(probed(
+                                format!("project-need-act-{ix}"),
+                                chalk_button(
+                                    (SharedString::from("project-need-act"), ix),
+                                    action,
+                                    cx.listener(move |this, _, window, cx| this.need_action(primary.clone(), window, cx)),
+                                ),
+                            ))
+                            .when(approval, |this| {
+                                this.child(
+                                    Button::new(("project-need-open", ix), "Open").variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
+                                        cx.listener(move |this, _, _, cx| this.go(open.clone(), cx)),
+                                    ),
+                                )
+                            })
+                    },
+                };
                 probed(
                     format!("project-need-{ix}"),
                     div()
@@ -829,8 +842,82 @@ impl Shell {
         let badge = (count > 0).then(|| {
             div().px_2().rounded_full().bg(gpui::rgb(0x3A2A1A)).text_xs().font_weight(FontWeight::SEMIBOLD).text_color(brand::apricot()).child(count.to_string())
         });
-        let body = if rows.is_empty() { vec![quiet("Nothing waits on you here.", theme)] } else { rows };
+        let notice = self.co.project_notice.clone().map(|notice| {
+            probed("project-answer-notice", div().text_xs().text_color(theme.muted_foreground).child(notice))
+        });
+        let mut body = if rows.is_empty() { vec![quiet("Nothing waits on you here.", theme)] } else { rows };
+        body.extend(notice);
         panel(heading("Needs you").children(badge), body, theme).when(count > 0, |this| this.border_color(gpui::rgb(0x5A4630)))
+    }
+
+    /// A question's answers on the Project page: a button per quick reply, then Reply…, which
+    /// opens a box to write one. Each goes into the task's chat and is typed into the session.
+    fn project_quick_replies(
+        &self,
+        ix: usize,
+        file: &std::path::Path,
+        options: Vec<&str>,
+        answering: Option<gpui::Entity<TextInput>>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let row = div().flex().flex_wrap().items_center().gap_2().mt_1();
+        if let Some(input) = answering {
+            return row
+                .child(probed(format!("project-answer-text-{ix}"), div().w_full().child(input)))
+                .child(probed(
+                    format!("project-answer-send-{ix}"),
+                    Button::new(("project-answer-send", ix), "Send").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| this.send_project_answer(None, cx))),
+                ))
+                .child(Button::new(("project-answer-cancel", ix), "Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Xs).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.co.project_answer = None;
+                        cx.notify();
+                    },
+                )));
+        }
+        let mut row = row;
+        for (n, option) in options.into_iter().enumerate() {
+            let (file, text) = (file.to_path_buf(), option.to_string());
+            row = row.child(probed(
+                format!("project-need-reply-{ix}-{n}"),
+                Button::new(SharedString::from(format!("project-need-reply-{ix}-{n}")), option.to_string())
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs)
+                    .on_click(cx.listener(move |this, _, _, cx| this.send_project_answer(Some((file.clone(), text.clone())), cx))),
+            ));
+        }
+        let file = file.to_path_buf();
+        row.child(probed(
+            format!("project-need-write-{ix}"),
+            Button::new(("project-need-write", ix), "Reply…").variant(ButtonVariant::Ghost).size(ButtonSize::Xs).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let input = cx.new(|cx| TextInput::new(cx).placeholder("Your answer"));
+                    window.focus(&gpui::Focusable::focus_handle(&input, cx), cx);
+                    this.co.project_answer = Some((file.clone(), input));
+                    this.co.project_notice = None;
+                    cx.notify();
+                },
+            )),
+        ))
+    }
+
+    /// Sends a quick reply (`picked`), else the answer written in Reply…'s box.
+    fn send_project_answer(&mut self, picked: Option<(std::path::PathBuf, String)>, cx: &mut Context<Self>) {
+        let Some((file, text)) = picked.or_else(|| {
+            self.co.project_answer.as_ref().map(|(file, input)| (file.clone(), input.read(cx).text().to_string()))
+        }) else {
+            return;
+        };
+        match self.answer_session(&file, &text) {
+            Ok(notice) => {
+                self.co.project_answer = None;
+                self.co.error = None;
+                self.co.project_notice = Some(notice);
+            },
+            Err(error) => self.co.error = Some(error),
+        }
+        self.reload(cx);
+        cx.notify();
     }
 
     /// The project's spend this month against the company's budget; on the Spend tab, also who
