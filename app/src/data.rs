@@ -32,6 +32,8 @@ pub struct CompanyView {
     /// Skills a new fox can start with: the company's and the globe's, the company's winning
     /// on a shared name.
     pub skills: Vec<SkillEntry>,
+    /// Companies › Skills: the company's and the globe's skills with their sources.
+    pub library: Vec<loomfox_core::skill_library::LibrarySkill>,
     pub projects: Vec<ProjectView>,
     /// Every code project's rows, project by project: "You" (`repo/`) first, then each fox
     /// that has a folder in the project.
@@ -51,6 +53,8 @@ pub struct CompanyView {
     pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
     /// What arrived for you, by unread key (see [`loomfox_core::unread`]).
     pub arrivals: std::collections::BTreeMap<String, Vec<u64>>,
+    /// The globe joined the Market waitlist (Storefront's paywall).
+    pub waitlist: Option<loomfox_core::waitlist::Joined>,
 }
 
 /// Whose run a session is and what it is on.
@@ -118,8 +122,6 @@ pub struct HomeView {
     /// by (project, task key).
     pub spend_by_project: HashMap<String, usage::ProjectSpend>,
     pub spend_by_task: HashMap<(String, String), Option<f64>>,
-    /// Tokens this month, by bot (None: your own sessions).
-    pub tokens_by_fox: HashMap<Option<String>, u64>,
     /// `company.toml` `[budget]`.
     pub budget: Option<BudgetSettings>,
     /// This month's spend split by day, bot, project, model and run (the Spend page), and the
@@ -292,6 +294,9 @@ pub struct FoxView {
     pub paused_reason: Option<String>,
     /// The agent its tasks start with (an agent id), or empty: the default.
     pub agent: String,
+    /// `[permissions]` in its `fox.toml`.
+    pub may_propose_foxes: bool,
+    pub may_publish_without_asking: bool,
 }
 
 #[derive(Clone)]
@@ -548,6 +553,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 connectors: fox.connectors.clone(),
                 paused_reason: fox.paused_reason.clone(),
                 agent: fox.agent.clone(),
+                may_propose_foxes: fox.may_propose_foxes,
+                may_publish_without_asking: fox.may_publish_without_asking,
                 // Exactly what its sessions get (see loomfox_core::session_skills).
                 skills: loomfox_core::session_skills::usable(scope.skills()).into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
@@ -562,6 +569,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         .collect();
     let foxes: Vec<String> = profiles.iter().map(|fox| fox.id.clone()).collect();
     let skills = Scope::new(globe, Some(&company), None).skills();
+    let library = loomfox_core::skill_library::library(&company.path, &globe.path, loomfox_core::skills::home().as_deref());
     let mut projects = Vec::new();
     let mut rows = Vec::new();
     for (ix, project) in company.projects().into_iter().enumerate() {
@@ -685,6 +693,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
     let company_path = company.path.clone();
+    let waitlist = loomfox_core::waitlist::joined(&globe);
     CompanyView {
         initials: company.initials(),
         icon: company.icon(),
@@ -694,6 +703,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         foxes,
         profiles,
         skills,
+        library,
         home,
         projects,
         rows,
@@ -706,6 +716,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             .map(|workflow| (workflow.id.clone(), loomfox_core::workflow_run::list(&company_path, &workflow.id)))
             .collect(),
         workflows: loomfox_core::workflow::list(&company_path),
+        waitlist,
     }
 }
 
@@ -783,16 +794,11 @@ fn home(
         .collect();
     let tasks = || rows.iter().filter_map(|row| row.task.as_ref());
     let lines = usage::read_month(company, &month);
-    let mut tokens_by_fox: HashMap<Option<String>, u64> = HashMap::new();
-    for line in &lines {
-        *tokens_by_fox.entry(line.fox.clone()).or_insert(0) += line.tokens();
-    }
     let spend_report = usage::month_report(company, &month, &sessions);
     HomeView {
         spend: lines.iter().filter_map(|line| line.usd).sum(),
         spend_report,
         spend_months: usage::months(company),
-        tokens_by_fox,
         budget: usage::budget_settings(&company.join("company.toml")),
         approvals: approval::list(company).into_iter().rev().collect(),
         spend_by_fox,

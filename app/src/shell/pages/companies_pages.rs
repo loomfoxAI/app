@@ -3,23 +3,21 @@
 //! (Overview and Budget), the org chart with each worker's live task and a reporting-line
 //! picker, Skills, and Workflows. Spend is in `spend.rs`.
 
-use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::GOD;
-use loomfox_core::task::TaskStatus;
 
 use crate::shell::templates::companies::{
-    InboxFilter, Page, card, dollars, error_line, heading, limit_usd, list_row, manager_name, mark_label, month_name,
-    over_budget, page_scroll, probed_wide, quiet, run_line, status_label, worker_state,
+    InboxFilter, Page, card, dollars, error_line, limit_usd, list_row, manager_name, page_scroll, probed_wide, quiet,
+    status_label, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::Shell;
 use crate::tokens::brand;
-use crate::data::{CompanyView, FoxView};
+use crate::data::CompanyView;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::progress::Progress;
 use crate::ui::tabs::Tabs;
 
 fn title(text: impl Into<String>) -> Div {
@@ -166,7 +164,7 @@ impl Shell {
     }
 
     /// Settles run `n`'s memory clash: its version, or the one there now.
-    fn settle_memory(&mut self, n: u32, take_run: bool, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn settle_memory(&mut self, n: u32, take_run: bool, cx: &mut Context<Self>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
         let result = loomfox_core::Company::open(&company)
             .and_then(|view| loomfox_core::dispatch::get(&view, n))
@@ -457,7 +455,7 @@ impl Shell {
                                 .child(status_label(state, format!("workers-{ix}"), theme, cx)),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.co.worker_tab = 0;
+                            this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
                             this.go(Page::Worker(id.clone()), cx)
                         })),
                 );
@@ -472,335 +470,6 @@ impl Shell {
                 // A worker just hired comes in; the rest stay.
                 crate::shell::templates::companies::motion_card(&format!("workers-{}", company.path.display()), rows, theme, cx)
             }),
-        )
-    }
-
-    /// A worker: who it is, what it does now, its tasks, skills and connectors (Overview), and
-    /// its budget (Budget).
-    pub(in crate::shell) fn worker_page(
-        &self,
-        company: &CompanyView,
-        id: &str,
-        theme: &Theme,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let Some(fox) = company.profile(id) else {
-            return page_scroll("worker-scroll", div().child(quiet("This bot is gone.", theme)));
-        };
-        let now = loomfox_core::time::now_secs();
-        let state = worker_state(fox, &company.home);
-        let spent = company.home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0);
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(fox_badge(&fox.name, fox.portrait.as_ref(), 56.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(title(fox.name.clone()))
-                    .child(div().text_color(theme.muted_foreground).child(format!(
-                        "{} · reports to {}",
-                        fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "no role".into()),
-                        manager_name(company, fox)
-                    )))
-                    .child(status_label(state, format!("profile-{}", fox.id), theme, cx)),
-            );
-        let tabs = Tabs::new("worker-tabs", self.co.worker_tab).tab("Overview").tab("Budget").on_select(cx.listener(
-            |this, ix: &usize, _, cx| {
-                this.co.worker_tab = *ix;
-                cx.notify();
-            },
-        ));
-        let body = if self.co.worker_tab == 0 {
-            let runs: Vec<AnyElement> = company
-                .home
-                .runs
-                .iter()
-                .filter(|run| run.fox.as_deref() == Some(&fox.id))
-                .enumerate()
-                .map(|(n, run)| {
-                    // Where its task stands, from the one mapping: the spinner while it works.
-                    let face = run.state.face(now);
-                    let live = face.tone == loomfox_core::task_state::Tone::Live;
-                    let word = face.badge.map(|badge| badge.word()).unwrap_or(if live { "working" } else { "no update" });
-                    let glyph = crate::shell::atoms::glyphs::Glyph::of(&run.state);
-                    list_row(
-                        mark_label(Some(glyph), glyph.color(theme), word, format!("profile-run-{n}"), theme, cx),
-                        &format!("{} · {}", run.agent, face.label),
-                        &run_line(run, now),
-                        theme,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            let tasks: Vec<AnyElement> = company
-                .rows
-                .iter()
-                .filter(|row| row.fox.as_deref() == Some(&fox.id))
-                .filter_map(|row| row.task.as_ref().map(|task| (row, task)))
-                .filter(|(_, task)| task.status != TaskStatus::Done)
-                .map(|(row, task)| {
-                    let project = company.projects.get(row.project).map(|p| p.name.clone()).unwrap_or_default();
-                    list_row(
-                        div().into_any_element(),
-                        &task.title,
-                        &format!("{project} · {}", task.status.as_str()),
-                        theme,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            let skills: Vec<String> = fox.skills.iter().map(|(name, _)| name.clone()).collect();
-            // Memory changes from its runs that clash with another run's: you pick a side.
-            let clashes: Vec<AnyElement> = company
-                .home
-                .conflicts
-                .iter()
-                .filter(|run| run.worker.as_deref() == Some(&fox.id))
-                .enumerate()
-                .map(|(ix, run)| {
-                    let n = run.n;
-                    let pick = |id: &'static str, label: &'static str, n: u32, take_run: bool, cx: &mut Context<Self>| {
-                        probed(
-                            format!("{id}-{ix}"),
-                            Button::new((id, ix), label).variant(ButtonVariant::Outline).size(ButtonSize::Xs).on_click(
-                                cx.listener(move |this, _, _, cx| this.settle_memory(n, take_run, cx)),
-                            ),
-                        )
-                    };
-                    list_row(
-                        div().into_any_element(),
-                        &format!("Run #{} changed the same lines as another run", run.n),
-                        "Use this run's version of the memory, or keep the one there now.",
-                        theme,
-                    )
-                    .child(pick("worker-merge-run", "Use this run's", n, true, cx))
-                    .child(pick("worker-merge-keep", "Keep current", n, false, cx))
-                    .into_any_element()
-                })
-                .collect();
-            let clash_count = clashes.len();
-            let soul = loomfox_core::worker::settings(&company.path, &fox.id).map(|s| s.soul).unwrap_or_default();
-            let soul_id = fox.id.clone();
-            let open = move |name: &'static str, label: &'static str, then: u8, cx: &mut Context<Self>| {
-                let id = soul_id.clone();
-                probed(
-                    name,
-                    Button::new(name, label).variant(if then == 2 { ButtonVariant::Ghost } else { ButtonVariant::Outline }).size(ButtonSize::Xs).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.open_worker_settings(id.clone(), window, cx);
-                            match then {
-                                1 => {
-                                    this.ws.soul_open = true;
-                                    let name = this.current_company().and_then(|c| c.profile(&id)).map(|f| f.name.clone()).unwrap_or_default();
-                                    this.ws.soul.update(cx, |input, cx| input.set_text(format!("# {name}\n\n"), window, cx));
-                                },
-                                2 => this.ws_generate_soul(window, cx),
-                                _ => {},
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                )
-                .into_any_element()
-            };
-            // The soul as it reads to the agent (hints dropped), without the "# {name}" the page
-            // header already shows.
-            let soul = {
-                let text = loomfox_core::worker::soul_text(&soul);
-                let mut lines = text.lines();
-                match lines.next() {
-                    Some(first) if first.trim().trim_start_matches('#').trim().eq_ignore_ascii_case(&fox.name)
-                        && first.trim_start().starts_with("# ") =>
-                    {
-                        lines.collect::<Vec<_>>().join("\n").trim().to_string()
-                    },
-                    _ => text,
-                }
-            };
-            let soul_section = if soul.trim().is_empty() {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(heading("Soul", None, None))
-                    .child(
-                        panel(theme).child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(div().flex_1().text_color(theme.muted_foreground).child("No soul yet"))
-                                .child(open("worker-soul-write", "Write one", 1, cx))
-                                .child(open("worker-soul-generate", "Generate", 2, cx)),
-                        ),
-                    )
-            } else {
-                let blocks = crate::shell::organisms::markdown::render_text(&soul, "worker-soul", cx);
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(heading("Soul", None, Some(open("worker-soul-edit", "Edit", 0, cx))))
-                    .child(panel(theme).child(
-                        probed("worker-soul-text", div().flex().flex_col().gap_2().text_sm().children(blocks)),
-                    ))
-            };
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .when(clash_count > 0, |this| {
-                    this.child(heading("Edits to merge", Some(clash_count), None))
-                    .child(card(clashes, theme))
-                })
-                .child(heading("Now", None, None))
-                .child(if runs.is_empty() { quiet("Not running.", theme) } else { card(runs, theme) })
-                .child(heading("Tasks", Some(tasks.len()), None))
-                .child(if tasks.is_empty() { quiet("No open tasks.", theme) } else { card(tasks, theme) })
-                .child(soul_section)
-                .child(
-                    panel(theme)
-                        .child(field(
-                            "Skills",
-                            if skills.is_empty() { "none".into() } else { skills.join(", ") },
-                            theme,
-                        ))
-                        .child(field(
-                            "Connectors",
-                            if fox.connectors.is_empty() { "none".into() } else { fox.connectors.join(", ") },
-                            theme,
-                        )),
-                )
-        } else {
-            self.budget_tab(fox, spent, &company.home.month, theme, cx)
-        };
-        page_scroll(
-            "worker-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_5()
-                .max_w(px(960.0))
-                .child(probed(
-                    "worker-back",
-                    Button::new("worker-back", "← Bots")
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .on_click(cx.listener(|this, _, _, cx| this.go(Page::Workers, cx))),
-                ))
-                .child(header)
-                .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
-                .child(probed("worker-tabs", tabs))
-                .child(body),
-        )
-    }
-
-    fn budget_tab(&self, fox: &FoxView, spent: f64, month: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let Some(budget) = fox.budget else {
-            return div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(field("This month", format!("{} spent in {}", dollars(spent), month_name(month)), theme))
-                .child(quiet(
-                    &format!("No monthly budget. Set one with: loomfox worker set {} --monthly-usd 60", fox.id),
-                    theme,
-                ));
-        };
-        let limit = budget.limit as f64 / 100.0;
-        let raise = loomfox_core::usage::suggested_raise(limit);
-        let pct = budget.percent();
-        let id = fox.id.clone();
-        let paused = over_budget(fox) || fox.paused_reason.as_deref() == Some("budget");
-        let line = if budget.over() {
-            format!(
-                "At its limit: {}.",
-                if budget.hard_stop { "its sessions are paused" } else { "it keeps working (no hard stop)" }
-            )
-        } else if budget.warns() {
-            format!("Past its {}% alert.", budget.soft_pct)
-        } else {
-            format!("Alerts at {}%.", budget.soft_pct)
-        };
-        panel(theme)
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(dollars(spent)))
-                    .child(div().text_color(theme.muted_foreground).child(format!(
-                        "of {} in {}",
-                        dollars(limit),
-                        month_name(month)
-                    ))),
-            )
-            .child(Progress::new(pct.min(100) as f32))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(if budget.warns() { brand::fox_orange() } else { theme.muted_foreground })
-                    .child(line),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_6()
-                    .child(field("Monthly budget", dollars(limit), theme))
-                    .child(field("Soft alert", format!("{}%", budget.soft_pct), theme))
-                    .child(field(
-                        "At the limit",
-                        if budget.hard_stop { "pause its sessions" } else { "keep working" },
-                        theme,
-                    )),
-            )
-            .child(div().flex().child(probed(
-                "budget-raise",
-                crate::shell::pages::onboarding::chalk_button(
-                    "budget-raise",
-                    if paused {
-                        format!("Raise to {} and resume", dollars(raise))
-                    } else {
-                        format!("Raise to {}", dollars(raise))
-                    },
-                    cx.listener(move |this, _, _, cx| this.raise_and_resume(&id, raise, cx)),
-                ),
-            )))
-    }
-
-    pub(in crate::shell) fn skills_page(&self, company: &CompanyView, theme: &Theme) -> AnyElement {
-        // Loomfox's own first: every worker has them, through the consent in Settings › Setup.
-        let bundled = loomfox_core::agent_skill::SKILLS
-            .iter()
-            .map(|skill| list_row(div().into_any_element(), skill.name, "installed by Loomfox · every bot", theme).into_any_element());
-        let skills: Vec<AnyElement> = bundled
-            .chain(company.skills.iter().filter(|skill| !loomfox_core::agent_skill::is_bundled(&skill.name)).map(|skill| {
-                let users: Vec<String> = company
-                    .profiles
-                    .iter()
-                    .filter(|fox| fox.skills.iter().any(|(name, _)| name == &skill.name))
-                    .map(|fox| fox.name.clone())
-                    .collect();
-                let line = if users.is_empty() { "no bot uses it".to_string() } else { users.join(", ") };
-                list_row(div().into_any_element(), &skill.name, &line, theme).into_any_element()
-            }))
-            .collect();
-        page_scroll(
-            "skills-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .max_w(px(960.0))
-                .child(title("Skills"))
-                .child(card(skills, theme)),
         )
     }
 }

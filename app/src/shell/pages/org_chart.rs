@@ -451,7 +451,7 @@ impl Shell {
                         .on_drop(cx.listener(move |this, drag: &OrgDrag, _, cx| this.drop_on(&drag.id, &target, cx)))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.co.worker_tab = 0;
+                    this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
                     this.go(Page::Worker(id.clone()), cx)
                 }));
             // On hover, a + under the card: hire someone who reports to this worker.
@@ -1028,7 +1028,7 @@ impl Shell {
                 let id = id.clone();
                 move |this, _, _, cx| {
                     this.co.org_menu = None;
-                    this.co.worker_tab = 0;
+                    this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
                     this.go(Page::Worker(id.clone()), cx);
                 }
             })))

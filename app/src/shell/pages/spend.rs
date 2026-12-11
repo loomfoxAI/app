@@ -574,6 +574,16 @@ impl Shell {
                     div().min_w_0().truncate().text_sm().text_color(theme.muted_foreground).child(role.to_string())
                 }))
         };
+        // Dollars, with the month's model tokens under them.
+        let money_cell = |usd: String, tokens: u64| {
+            cell(84.0)
+                .flex()
+                .flex_col()
+                .items_end()
+                .font_family(mono.clone())
+                .child(div().text_sm().child(usd))
+                .child(div().text_xs().text_color(theme.muted_foreground).child(format!("{} tok", tokens_short(tokens))))
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
         for (ix, (fox, state, spent)) in bots.into_iter().enumerate() {
             let budget = match (limit_usd(fox), fox.budget) {
@@ -615,7 +625,7 @@ impl Shell {
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.accent))
                     .child(name_cell(fox_badge(&fox.name, fox.portrait.as_ref(), 24.0), &fox.name, role.as_deref()))
-                    .child(cell(84.0).flex().justify_end().font_family(mono.clone()).text_sm().child(cents(spent.usd)))
+                    .child(money_cell(cents(spent.usd), spent.tokens))
                     .child(cell(150.0).child(budget))
                     .child(
                         cell(44.0)
@@ -642,7 +652,7 @@ impl Shell {
                         )
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.co.worker_tab = 1;
+                        this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
                         this.go(Page::Worker(id.clone()), cx)
                     })),
             ));
@@ -659,7 +669,7 @@ impl Shell {
                     .px_4()
                     .py_2p5()
                     .child(name_cell(fox_badge(id, None, 24.0), id, Some("removed")))
-                    .child(cell(84.0).flex().justify_end().font_family(mono.clone()).text_sm().child(cents(spent.usd)))
+                    .child(money_cell(cents(spent.usd), spent.tokens))
                     .child(cell(150.0))
                     .child(
                         cell(44.0)
@@ -683,14 +693,7 @@ impl Shell {
                     .px_4()
                     .py_2p5()
                     .child(name_cell(you_avatar(24.0, theme), "You", Some("your own sessions")))
-                    .child(
-                        cell(84.0)
-                            .flex()
-                            .justify_end()
-                            .font_family(mono.clone())
-                            .text_sm()
-                            .child(cents(report.yours.usd)),
-                    )
+                    .child(money_cell(cents(report.yours.usd), report.yours.tokens))
                     .child(cell(150.0).child(div().text_xs().text_color(theme.muted_foreground).child("no budget")))
                     .child(
                         cell(44.0)
