@@ -220,7 +220,9 @@ pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<Stri
             counts_as_working(worker_state(fox, &company.home), &runs, now)
         })
         .count();
-    counts(&[(company.profiles.len(), "bot", "bots"), (working, "working", "working")])
+    // A hire waiting for your approval isn't a bot yet.
+    let bots = company.profiles.iter().filter(|fox| !fox.pending).count();
+    counts(&[(bots, "bot", "bots"), (working, "working", "working")])
 }
 
 /// Whether a bot counts in "N working": browsing, or one of its sessions running by the same
@@ -849,14 +851,14 @@ impl Shell {
         div()
             .flex()
             .items_center()
-            .gap_4()
-            .px_4()
-            .py_3()
-            .rounded_lg()
+            .gap_3()
+            .px(px(14.0))
+            .py(px(9.0))
+            .rounded(px(12.0))
             .border_1()
-            .border_color(brand::fox_orange().opacity(0.35))
-            .bg(brand::fox_orange().opacity(0.06))
-            .child(div().flex_none().text_color(brand::fox_orange()).child("⚠"))
+            .border_color(gpui::rgb(0x5a4630))
+            .bg(gpui::rgb(0x1d1711))
+            .child(icon(crate::tokens::icons::TRIANGLE_ALERT).size(px(16.0)).flex_none().text_color(brand::fox_orange()))
             .child(
                 div()
                     .flex_1()
