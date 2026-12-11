@@ -111,7 +111,10 @@ pub fn set_prices(company: &Path, input_per_m: Option<f64>, output_per_m: Option
         return Err("A price is a number of credits, 0 or more.".into());
     }
     let path = pricing_path(company);
-    let mut table: toml::Table = crate::read_regular(&path).and_then(|text| text.parse().ok()).unwrap_or_default();
+    let mut table: toml::Table = match crate::read_regular(&path) {
+        Some(text) => text.parse().map_err(|_| format!("{PRICING} can't be read. Fix it, then set the prices again."))?,
+        None => toml::Table::new(),
+    };
     for (key, value) in [("input_per_m", input_per_m), ("output_per_m", output_per_m)] {
         match value {
             Some(n) => table.insert(key.into(), toml::Value::Float(n)),
@@ -174,6 +177,12 @@ mod tests {
         assert_eq!(read.packages.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Launch kit", "Thumbs"]);
 
         assert!(set_prices(co, Some(-2.0), None).is_err());
+        let broken = "input_per_m = 2\n[[package]\nname = \"Launch kit\"\n";
+        std::fs::write(pricing_path(co), broken).unwrap();
+        assert!(set_prices(co, Some(3.0), None).is_err(), "a file that doesn't parse is left for you to fix");
+        assert_eq!(std::fs::read_to_string(pricing_path(co)).unwrap(), broken);
+        set_prices(co, Some(2.5), Some(10.0)).unwrap_err();
+        std::fs::write(pricing_path(co), "[[package]]\nname = \"Launch kit\"\ncredits = 400\n\n[[package]]\nname = \"Thumbs\"\n").unwrap();
         assert!(set_prices(co, Some(f64::NAN), None).is_err());
         set_prices(co, None, Some(8.0)).unwrap();
         let read = pricing(co);
