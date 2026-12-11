@@ -904,7 +904,7 @@ impl Shell {
                     MailKind::Reply => format!("{who} replied: {about}"),
                     MailKind::Message => format!("{who}: {about}"),
                 };
-                let mut line = vec![first_line(&mail.body)];
+                let mut line = vec![mail_excerpt(&mail.body)];
                 if let Some(task) = &mail.task {
                     line.push(task.clone());
                 }
@@ -1664,6 +1664,16 @@ pub(in crate::shell) fn mail_about(mail: &loomfox_core::mail::Mail) -> String {
 }
 
 /// The first line of `text`, cut to a row's length.
+/// What a mail says, for its Needs you row: its first line, or the line after it when that is
+/// only a heading ("Fern in #shop-launch (thread):"), so the row shows the words themselves.
+fn mail_excerpt(body: &str) -> String {
+    let mut lines = body.lines().map(str::trim).filter(|line| !line.is_empty());
+    match (lines.next(), lines.next()) {
+        (Some(heading), Some(next)) if heading.ends_with(':') => first_line(next),
+        _ => first_line(body),
+    }
+}
+
 pub(in crate::shell) fn first_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
     let mut cut: String = line.chars().take(120).collect();
@@ -1851,7 +1861,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_raise, budget_stops, counts, counts_as_working, dollars, elapsed, month_name, write_budget_stops};
+    use super::{and_list, budget_raise, budget_stops, counts, counts_as_working, dollars, elapsed, mail_excerpt, month_name, write_budget_stops};
 
     #[test]
     fn counts_leave_out_zeros() {
@@ -1879,6 +1889,14 @@ mod tests {
         assert!(counts_as_working(WorkerState::Browsing, &[], now));
         assert!(!counts_as_working(WorkerState::Idle, &[], now));
         assert!(!counts_as_working(WorkerState::Paused, &[&working], now));
+    }
+
+    #[test]
+    fn a_mails_row_shows_its_words_not_its_heading() {
+        let body = "Fern in #shop-launch (thread):\n\nNeed your OK since it changes the terms page.\n\nAnswer in the channel: …";
+        assert_eq!(mail_excerpt(body), "Need your OK since it changes the terms page.");
+        assert_eq!(mail_excerpt("Ship it today?"), "Ship it today?");
+        assert_eq!(mail_excerpt("Heading only:"), "Heading only:");
     }
 
     #[test]
