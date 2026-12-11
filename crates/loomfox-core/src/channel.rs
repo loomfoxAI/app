@@ -59,6 +59,10 @@ pub struct Channel {
     /// Who answers your post that @-mentions nobody.
     #[serde(default, skip_serializing_if = "Unmentioned::is_lead")]
     pub unmentioned: Unmentioned,
+    /// Loomfox posts here when a task of its project, or one its posts name, starts, goes to
+    /// review or is done (see [`task_update`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_updates: bool,
     #[serde(default)]
     pub created: String,
     #[serde(skip)]
@@ -114,6 +118,12 @@ pub struct Post {
     /// A reply in a thread that is also shown in the channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub also_in_channel: bool,
+    /// A question to you from a run: the answers it offers, shown as buttons (see [`ask`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// The run (`dispatch:<n>`) that posted it, for a worker's post.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<u32>,
 }
 
 impl Post {
@@ -172,6 +182,7 @@ pub struct NewChannel {
     pub project: Option<String>,
     pub members: Vec<String>,
     pub unmentioned: Unmentioned,
+    pub task_updates: bool,
 }
 
 /// Makes a channel. Refuses an empty or taken name.
@@ -200,6 +211,7 @@ pub fn create(company: &Path, new: &NewChannel) -> Result<Channel, String> {
         project: new.project.clone().filter(|project| !project.is_empty()),
         members,
         unmentioned: new.unmentioned,
+        task_updates: new.task_updates,
         created: crate::time::rfc3339(std::time::SystemTime::now()),
         dir: dir.clone(),
     };
@@ -416,6 +428,49 @@ pub fn post_with(
     also_in_channel: bool,
     live: Live,
 ) -> Result<Posted, String> {
+    post_full(company, channel, sender, text, thread, also_in_channel, &[], live)
+}
+
+/// A run's question to you, posted like [`post`] with the answers it offers as `choices`
+/// (each one line, at most [`MAX_CHOICES`]). It calls you whether or not it @-mentions you, as
+/// a question: it waits in Needs you, and the channel shows the choices as buttons under it.
+/// Only a run asks; your answer in the thread replies to it (see [`asked_mail`]).
+pub fn ask(
+    company: &Company,
+    channel: &Channel,
+    sender: &Sender,
+    text: &str,
+    thread: Option<&str>,
+    choices: &[String],
+    live: Live,
+) -> Result<Posted, String> {
+    if !matches!(sender, Sender::Run(_)) {
+        return Err("Only a bot's session asks a question in a channel.".into());
+    }
+    let choices: Vec<String> = choices.iter().map(|choice| choice.trim().to_string()).filter(|choice| !choice.is_empty()).collect();
+    if choices.len() > MAX_CHOICES {
+        return Err(format!("Offer at most {MAX_CHOICES} answers."));
+    }
+    if choices.iter().any(|choice| choice.chars().any(char::is_control) || choice.chars().count() > 80) {
+        return Err("Keep each answer to one line of at most 80 characters.".into());
+    }
+    post_full(company, channel, sender, text, thread, false, &choices, live)
+}
+
+/// The most answers a question offers.
+pub const MAX_CHOICES: usize = 4;
+
+#[allow(clippy::too_many_arguments)]
+fn post_full(
+    company: &Company,
+    channel: &Channel,
+    sender: &Sender,
+    text: &str,
+    thread: Option<&str>,
+    also_in_channel: bool,
+    choices: &[String],
+    live: Live,
+) -> Result<Posted, String> {
     if matches!(sender, Sender::Unregistered) {
         return Err("Only you and sessions Loomfox started can post to a channel.".into());
     }
@@ -447,8 +502,11 @@ pub fn post_with(
         (Sender::You, None) if named.is_empty() && channel.unmentioned == Unmentioned::Lead => lead(company).map(|fox| fox.id),
         _ => None,
     };
+    // A question calls you, named or not.
+    let asks_you = (!choices.is_empty() && !named.contains(&Mention::You)).then_some(Mention::You);
     let called: Vec<Mention> = named
         .into_iter()
+        .chain(asks_you)
         .chain(lead.clone().map(Mention::Worker))
         .filter(|mention| match mention {
             Mention::Worker(id) => me.as_ref() != Some(id),
@@ -470,6 +528,11 @@ pub fn post_with(
         usd_micros: None,
         lead: lead.clone(),
         also_in_channel: also_in_channel && thread.is_some(),
+        choices: choices.to_vec(),
+        run: match sender {
+            Sender::Run(run) => Some(run.n),
+            _ => None,
+        },
     };
     append(channel, &post)?;
     let answer_in = thread.clone().unwrap_or_else(|| post.id.clone());
@@ -481,8 +544,13 @@ pub fn post_with(
                 Mention::You => GOD.to_string(),
                 Mention::Channel => format!("{MEMBERS}{}", channel.name),
             };
+            let offered = if post.choices.is_empty() {
+                String::new()
+            } else {
+                format!("Answers offered: {}\n\n", post.choices.join(" · "))
+            };
             let body = format!(
-                "{} in #{}{}:\n\n{text}\n\n{}Answer in the channel: loomfox channel post {} --thread {answer_in} --body \"…\"\nThe whole conversation: loomfox channel read {}",
+                "{} in #{}{}:\n\n{text}\n\n{offered}{}Answer in the channel: loomfox channel post {} --thread {answer_in} --body \"…\"\nThe whole conversation: loomfox channel read {}",
                 post.by_name,
                 channel.name,
                 if thread.is_some() { " (thread)" } else { "" },
@@ -490,9 +558,10 @@ pub fn post_with(
                 channel.name,
                 channel.name,
             );
+            let question = !post.choices.is_empty() && mention == Mention::You;
             let message = Message {
                 to: &to,
-                kind: Kind::Message,
+                kind: if question { Kind::Question } else { Kind::Message },
                 subject: format!("#{}", channel.name),
                 body,
                 reply_to: None,
@@ -521,6 +590,19 @@ pub fn post_with(
         })
         .collect();
     Ok(Posted { post, calls })
+}
+
+/// The message to you that `post` (a run's post calling you in `channel`) left waiting in
+/// Needs you, among `waiting` (your mailbox): the one about the channel, from the post's thread,
+/// carrying its words. Your answer in the thread replies to it, which takes it out of Needs you.
+pub fn asked_mail<'a>(waiting: &'a [crate::mail::Mail], channel: &Channel, post: &Post) -> Option<&'a crate::mail::Mail> {
+    if post.by == GOD || !post.mentions.iter().any(|id| id == GOD) {
+        return None;
+    }
+    let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
+    let subject = format!("#{}", channel.name);
+    let answer_in = format!("--thread {thread} ");
+    waiting.iter().find(|mail| mail.subject == subject && mail.body.contains(&answer_in) && mail.body.contains(post.text.trim()))
 }
 
 /// Your notes: a channel only you see, in `companies/{co}/notes/` (not under `channels/`, so no
@@ -554,6 +636,8 @@ pub fn note_to_self(company: &Company, text: &str, live: Live) -> Result<Posted,
         usd_micros: None,
         lead: None,
         also_in_channel: false,
+        choices: Vec::new(),
+        run: None,
     };
     append(&channel, &post)?;
     let calls = called
@@ -592,9 +676,42 @@ pub fn note(channel: &Channel, thread: &str, text: &str) -> Result<Post, String>
         usd_micros: None,
         lead: None,
         also_in_channel: false,
+        choices: Vec::new(),
+        run: None,
     };
     append(channel, &post)?;
     Ok(post)
+}
+
+/// Posts a task's news in each channel set to take task updates that it concerns: one linked
+/// to the task's project (`project`, its folder name), or one whose posts name the task's id.
+/// `what` is `started`, `review` or `done` (the activity verbs); anything else posts nothing.
+/// The post is Loomfox's own and calls nobody.
+pub fn task_update(company: &Path, project: &str, id: Option<&str>, title: &str, what: &str) {
+    let said = match what {
+        crate::activity::verb::STARTED => "started",
+        crate::activity::verb::REVIEW => "is in review",
+        crate::activity::verb::DONE => "is done",
+        _ => return,
+    };
+    let text = match id {
+        Some(id) => format!("{id} {said}: {}", flat(title)),
+        None => format!("“{}” {said}", flat(title)),
+    };
+    for channel in list(company).into_iter().filter(|channel| channel.task_updates) {
+        let named = || id.is_some_and(|id| posts(&channel).iter().any(|post| post.by != LOOMFOX && task_ids(&post.text).iter().any(|named| named == id)));
+        if channel.project.as_deref() == Some(project) || named() {
+            let post = Post {
+                id: new_id(),
+                ts: crate::time::rfc3339(std::time::SystemTime::now()),
+                by: LOOMFOX.into(),
+                by_name: "Loomfox".into(),
+                text: text.clone(),
+                ..Post::default()
+            };
+            let _ = append(&channel, &post);
+        }
+    }
 }
 
 /// Who a note from Loomfox itself is by.
@@ -954,6 +1071,60 @@ mod tests {
         assert!(first.in_channel() && !quiet.in_channel() && loud.in_channel() && !top.also_in_channel);
         let shown: Vec<String> = posts(&channel).into_iter().filter(Post::in_channel).map(|p| p.text).collect();
         assert_eq!(shown, ["Plan?", "everyone sees", "top"]);
+    }
+
+    #[test]
+    fn a_run_asks_you_with_choices_and_your_answer_finds_its_message() {
+        use crate::mail::waiting;
+        let (_dir, company) = company();
+        let channel = create(&company.path, &new("launch", &["fern"])).unwrap();
+        let first = post(&company, &channel, &Sender::You, "@fern gift cards?", None, &[]).unwrap().post;
+        let fern = Sender::Run(Box::new(run(&company, 4, "fern")));
+        let choices = ["Yes, no expiry".to_string(), " Expire after 1 year ".to_string(), "  ".to_string()];
+        // No @you: a question calls you anyway, as a question, with the answers it offers.
+        let asked = ask(&company, &channel, &fern, "No expiry on gift cards?", Some(&first.id), &choices, &[]).unwrap().post;
+        assert_eq!(asked.choices, ["Yes, no expiry", "Expire after 1 year"]);
+        assert_eq!((asked.mentions.as_slice(), asked.run), (&[GOD.to_string()][..], Some(4)));
+        let mail = waiting(&company.path, &Mailbox::God);
+        assert_eq!(mail.len(), 1);
+        assert_eq!(mail[0].kind, Kind::Question);
+        assert!(mail[0].body.contains("Answers offered: Yes, no expiry · Expire after 1 year"), "{}", mail[0].body);
+        // The thread's question finds its message; a post that didn't call you finds none.
+        assert_eq!(asked_mail(&mail, &channel, &asked).map(|found| found.id.as_str()), Some(mail[0].id.as_str()));
+        assert!(asked_mail(&mail, &channel, &first).is_none());
+        let other = create(&company.path, &new("other", &[])).unwrap();
+        assert!(asked_mail(&mail, &other, &asked).is_none(), "another channel's message");
+        // Only a run asks, with at most four one-line answers.
+        assert!(ask(&company, &channel, &Sender::You, "?", None, &choices, &[]).is_err());
+        let five: Vec<String> = (0..5).map(|n| n.to_string()).collect();
+        assert!(ask(&company, &channel, &fern, "?", None, &five, &[]).is_err());
+        assert!(ask(&company, &channel, &fern, "?", None, &["two\nlines".to_string()], &[]).is_err());
+        // A plain post by a run records its run too, and offers nothing.
+        let plain = post(&company, &channel, &fern, "On it.", Some(&first.id), &[]).unwrap().post;
+        assert!(plain.choices.is_empty() && plain.run == Some(4) && first.run.is_none());
+        assert_eq!(posts(&channel).iter().find(|p| p.id == asked.id).unwrap().choices.len(), 2);
+    }
+
+    #[test]
+    fn task_updates_go_to_channels_that_take_them() {
+        let (_dir, company) = company();
+        let on = |name: &str, project: Option<&str>| NewChannel { task_updates: true, project: project.map(str::to_string), ..new(name, &[]) };
+        let linked = create(&company.path, &on("shop", Some("shop"))).unwrap();
+        let naming = create(&company.path, &on("launch", None)).unwrap();
+        let quiet = create(&company.path, &NewChannel { project: Some("shop".into()), ..new("quiet", &[]) }).unwrap();
+        let elsewhere = create(&company.path, &on("blog", Some("blog"))).unwrap();
+        post(&company, &naming, &Sender::You, "ALX-11 first, please.", None, &[]).unwrap();
+        assert!(get(&company.path, "shop").unwrap().task_updates && !quiet.task_updates);
+        task_update(&company.path, "shop", Some("ALX-11"), "Add gift cards", crate::activity::verb::REVIEW);
+        task_update(&company.path, "shop", Some("ALX-11"), "Add gift cards", crate::activity::verb::ASSIGNED);
+        let texts = |channel: &Channel| posts(channel).into_iter().filter(|post| post.by == LOOMFOX).map(|post| post.text).collect::<Vec<_>>();
+        assert_eq!(texts(&linked), ["ALX-11 is in review: Add gift cards"]);
+        assert_eq!(texts(&naming), ["ALX-11 is in review: Add gift cards"]);
+        assert!(texts(&quiet).is_empty() && texts(&elsewhere).is_empty());
+        // Loomfox's own update doesn't make a channel "name" the task.
+        task_update(&company.path, "shop", Some("ALX-12"), "Gift card picker", crate::activity::verb::DONE);
+        assert_eq!(texts(&naming).len(), 1);
+        assert_eq!(texts(&linked).last().map(String::as_str), Some("ALX-12 is done: Gift card picker"));
     }
 
     #[test]

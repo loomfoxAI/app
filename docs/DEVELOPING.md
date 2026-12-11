@@ -172,12 +172,42 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
     `unmentioned`: `"lead"` (the default, left out of the file) sends a post that @-mentions no
     one to the company's lead; `"nobody"` leaves it alone, so bots act only when called.
+    `task_updates = true` (New channel's "Post task updates here", left out when off) has
+    Loomfox post "ALX-11 is in review: <title>" there when a task starts, goes to review or is
+    done (`task_update`, called where `task` logs those to the activity feed), for tasks of the
+    channel's project and tasks its posts name. "Needs you" is not posted: it is read off a
+    session's state, not logged when it happens.
   - A post in a thread has `thread`; `also_in_channel = true` (from "Also send to #channel")
     shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
   - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
   - `invite(company, channel, bot)` adds a hired bot to `members` once.
+  - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
+    --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
+    whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps
+    its `run` (dispatch number). `asked_mail(waiting, channel, post)` finds the message a post
+    calling you left in your mailbox. Under such a post, while that message waits and you
+    haven't written in its thread since, the channel shows "Fern asks you", a button per
+    choice, Reply… (opens the thread's box) and "Also in Needs you · ALX-11 is waiting on this"
+    (a task the post or its thread names). A choice posts as your reply in the thread; any
+    reply of yours in the thread also answers each such message there (`orchestrate::reply`,
+    then delivered to the live run), which takes it out of Needs you.
+  - A channel counts the sessions that worked in it: the runs that posted there (`run` on
+    their posts) and the runs a mention there woke (`dispatch` runs with `channel`). The header
+    says "N sessions", a run's post says "session N" (its run's place among them, oldest
+    first) and each member in the panel says how many were its own. A word in a post that
+    reads like a file name (`script-ep15.md`, `docs/plan.md`) becomes a chip when that file is
+    in the channel's folder or its project's; a click shows it in its folder. A workflow that
+    works in the channel lists its steps in the panel with where each stands in its latest run
+    (Done, Working, waiting, …; nothing for a step not reached).
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
-    shows a card for each one the company has.
+    shows a card for each one the company has, under the first post in view that names it
+    (a later "depends on ALX-11" shows no second card; `card_owners`). While an agent's session runs on the task, the
+    card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
+    Home's Stop). Once it is in review or done, it says how many files its branch changed and
+    what its runs cost (`usage::task_runs`), each left out when unknown, with Diff, which opens
+    the task's page on its Files tab: the diff stays in Companies. Nothing records test
+    results, so the card never says whether tests pass. The counts are read off the UI thread
+    with the posts, again when a task finishes.
 - `workflow_chat::edit_step(company, fox, StepEdit)` edits the workflow draft a Direct chat with
   the lead keeps (`direct/{fox}/draft.toml`): rename a step, give it to a bot or to you, remove
   it, or add one (given to you). The next prompt to the lead carries the edited draft.
@@ -1077,14 +1107,22 @@ address and title).
     Reset to org chart turns Show whole company back on and fits the chart again; cards can't be
     dragged to new places, and steps have no Effort setting (nothing passes one to an agent).
     Stop on a working step stops the run (`workflow_run::stop`: stopped at that step, an
-    approval it waited on declined) and ends that step's live session through the session host (`summon::stop`); only a working
-    step has Stop, so a run waiting on you is stopped by declining its approval.
-  - Channels: Files opens the channel's folder (or its project's) rather than a list of files
-    posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
-    posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
+    approval it waited on declined) and ends that step's live session through the session host
+    (`summon::stop`); only a working step has Stop, so a run waiting on you is stopped by
+    declining its approval.
+  - Channels: the header's Tasks N and Files each open their own view at the right (only the
+    tasks, or only the folders); the faces and ⋯ › Show details open everything. Files lists the
+    channel's folder (and its project's) rather than files posted there; posts carry no
+    attachments. Tasks N counts the tasks named in the channel's posts. `/` in a channel's box
+    offers your own skills, as in your notes: sending `/name …` saves it in your notes and runs
+    it there (its answer is kept in your notes, never posted to the channel), and an unknown
+    `/name` is refused rather than posted. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
     is not added to the channel by itself. A bot's status in the picker is its worker state,
     not what it is doing.
-  - Direct: notes have no "skills in this note" pinning beyond Pin on a skill's answer. The
+  - Direct: every note and every skill's answer in your notes has Pin and Make a task. Make a
+    task makes a To do task for you (no bot) in the first listed project at once, titled by the
+    note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
+    from this note" in the note's thread, which shows the task's card under the note. The
     workflow draft's steps can be renamed, reassigned, removed and added by hand, but not
     reordered, and a step's rule is edited only in the editor.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
