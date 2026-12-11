@@ -293,9 +293,11 @@ Integration tests run `/bin/sh` and check:
   only the rest does), then newest first, 30 at most. Pages (the company's own, its channels and
   its visible projects) match by name at once; an empty query lists them. Filters: All, Tasks,
   Bots, Messages, Files, Pages, with counts (Tab / ⇧Tab cycle them). Rows are grouped, the
-  query is marked in orange, and tasks and bots show their state as a pill (a live session's
-  state, else the task status's, from `TaskState::face`). The selected row's preview on the
-  right has its details and Open task / Open bot / Open channel, Reply (the task's reply box,
+  query is marked in orange. States follow the Task states design, as on every other screen: a
+  task shows its row badge (todo, in progress, needs you, interrupted, failed, in review, done,
+  in the task page's pill), a bot its session's shape and word. The selected row's preview on
+  the right has the badge, then the line under it (the state's shape and `TaskState::face`
+  words in its colour, "Interrupted 5m ago"), its details and Open task / Open bot / Open channel, Reply (the task's reply box,
   the channel, or a bot's conversation as Message) and Open in Code (a task's folder, or a
   report in a tab; off for a task with no folder). ↑/↓ move, ↵ opens, ⌘↵ opens in Code, Esc or
   a click outside closes. When nothing matches: "Nothing in {company} matches", Give someone a
