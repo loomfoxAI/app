@@ -1,7 +1,7 @@
 //! Create worktree: a project's "+" and its New worktree row open this dialog. The bot (or you),
 //! the project and where it runs; what it is made from (a name, a pull request or issue, an
-//! existing branch, or an exact branch name) and from which base; the agent; and, under
-//! Advanced, the branch it gets (`{bot}/{task}`) and what will run.
+//! existing branch, or an exact branch name) and from which base; and the agent. The branch is
+//! `{bot}/{name}` (Aa: exactly as typed).
 
 use gpui::{
     AnyElement, Context, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -14,13 +14,11 @@ use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::organisms::menu::agent_mark;
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
-use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, CHEVRONS_UP_DOWN, FOLDER_PLUS, GIT_BRANCH, GITHUB, MONITOR, SEARCH, SPARKLES, SQUARE_TERMINAL, TERMINAL, icon};
+use crate::tokens::icons::{CHEVRON_DOWN, CHEVRONS_UP_DOWN, FOLDER_PLUS, GIT_BRANCH, GITHUB, MONITOR, SEARCH, SPARKLES, SQUARE_TERMINAL, TERMINAL, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::dialog::{Modal, ModalTransition, close_button_at};
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::popover::{Align, Side};
-use crate::ui::scroll_area::ScrollArea;
-use crate::ui::switch::Switch;
 use crate::ui::tooltip::Tooltip;
 
 /// Two words for a new worktree's name, picked from the clock: "quiet-otter".
@@ -172,23 +170,6 @@ pub(in crate::shell) fn default_bot(opened_from: Option<&str>, can_work: &[Strin
     opened_from.filter(|fox| can_work.iter().any(|can| can == fox)).map(str::to_string)
 }
 
-/// What happens after Create: with Create more on, the dialog stays open with an empty name;
-/// otherwise it closes and the new worktree is selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::shell) struct AfterCreate {
-    pub open: bool,
-    pub clear_name: bool,
-    pub select: bool,
-}
-
-pub(in crate::shell) fn after_created(more: bool) -> AfterCreate {
-    AfterCreate { open: more, clear_name: more, select: !more }
-}
-
-/// Half the dialog's height with Advanced closed: its top edge sits that far above the window's
-/// middle, so it opens centred and Advanced only grows it downward.
-const DIALOG_HALF: f32 = 314.0;
-
 impl Shell {
     /// Who a new worktree's branch is named after: the worker, else the user's first name.
     pub(in crate::shell) fn branch_owner(&self, fox: Option<&str>) -> String {
@@ -206,30 +187,16 @@ impl Shell {
         let form = &self.tasks.new_task;
         let owner = self.branch_owner(form.fox.as_deref());
         let ask = plan(form.from, form.title.read(cx).text().as_ref(), &form.fallback, &owner, &form.branches, form.base.as_deref());
-        Some(match ask {
-            Ask::Ready(mut plan) => {
-                // Advanced's branch, once edited, is the branch.
-                let edited = form.branch.read(cx).text().trim().to_string();
-                if form.branch_edit && !edited.is_empty() {
-                    plan.branch = edited;
-                }
-                Ask::Ready(plan)
-            },
-            other => other,
-        })
+        Some(ask)
     }
 
-    pub(in crate::shell) fn new_worktree_plan_from(&self, item: &github::Item, cx: &gpui::App) -> Plan {
+    pub(in crate::shell) fn new_worktree_plan_from(&self, item: &github::Item) -> Plan {
         let form = &self.tasks.new_task;
-        let mut plan = plan_from_item(item, &self.branch_owner(form.fox.as_deref()), &form.branches, form.base.as_deref());
-        let edited = form.branch.read(cx).text().trim().to_string();
-        if form.branch_edit && !edited.is_empty() {
-            plan.branch = edited;
-        }
-        plan
+        plan_from_item(item, &self.branch_owner(form.fox.as_deref()), &form.branches, form.base.as_deref())
     }
 
-    /// The branch a new worktree gets, as Advanced shows it.
+    /// The branch a new worktree gets (a check prints it).
+    #[cfg(feature = "screenshot")]
     pub(in crate::shell) fn new_worktree_branch(&self, cx: &gpui::App) -> String {
         match self.new_worktree_ask(cx) {
             Some(Ask::Ready(plan)) => plan.branch,
@@ -561,122 +528,6 @@ impl Shell {
             ));
         }
 
-        // Advanced: the branch it gets (editable) and what will run.
-        let branch = self.new_worktree_branch(cx);
-        let advanced = form.advanced.then(|| {
-            let branch_row: AnyElement = if form.branch_edit {
-                crate::shell::templates::companies::probed_wide("nt-branch", div().w_full().child(form.branch.clone()))
-            } else {
-                let (owner, slug) = branch.split_once('/').map(|(a, b)| (format!("{a}/"), b.to_string())).unwrap_or((String::new(), branch.clone()));
-                let shown = branch.clone();
-                crate::shell::templates::companies::probed_wide(
-                    "nt-branch",
-                    div()
-                        .id("nt-branch-box")
-                        .h(px(44.0))
-                        .px(px(14.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .rounded(px(9.0))
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .cursor_text()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let form = &mut this.tasks.new_task;
-                            form.branch_edit = true;
-                            form.branch.update(cx, |input, cx| {
-                                input.set_text(shown.clone(), window, cx);
-                                input.select_all(window, cx);
-                            });
-                            let handle = form.branch.read(cx).focus_handle(cx);
-                            window.focus(&handle, cx);
-                            cx.notify();
-                        }))
-                        .child(icon(GIT_BRANCH).size(px(13.0)).text_color(theme.muted_foreground))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(self.mono.clone())
-                                .text_size(px(12.5))
-                                .child(gpui::StyledText::new(format!("{owner}{slug}")).with_highlights([(
-                                    0..owner.len(),
-                                    gpui::HighlightStyle { color: Some(theme.muted_foreground), ..Default::default() },
-                                )])),
-                        )
-                        .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("Edit")),
-                )
-            };
-            let folder = format!("work/…-{}", branch.rsplit('/').next().unwrap_or_default());
-            let then = match (picked.map(|spec| spec.name.clone()), &form.fox) {
-                (Some(agent), Some(fox)) => Some(format!("{agent} as {}", company.fox_name(fox))),
-                (Some(agent), None) => Some(agent),
-                (None, _) => None,
-            };
-            let lookup = match self.new_worktree_ask(cx) {
-                Some(Ask::GitHub(reference)) => Some(format!("gh {} view {}", if reference.pull == Some(false) { "issue" } else { "pr" }, reference.number)),
-                _ => None,
-            };
-            let base = form.base.clone().unwrap_or_else(|| "HEAD".into());
-            let line = |head: &'static str, text: String| {
-                div()
-                    .flex()
-                    .gap(px(14.0))
-                    .child(div().flex_none().w(px(64.0)).whitespace_nowrap().text_color(theme.muted_foreground).child(head))
-                    .child(div().min_w_0().child(text))
-            };
-            let will_run = div()
-                .px(px(14.0))
-                .py(px(12.0))
-                .rounded(px(9.0))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.background)
-                .font_family(self.mono.clone())
-                .text_size(px(12.5))
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .children(lookup.map(|lookup| line("first", lookup)))
-                .child(line(
-                    "will run",
-                    if code { format!("git worktree add {folder} -b {branch} {base}") } else { format!("mkdir {folder}") },
-                ))
-                .children(then.map(|then| line("then", then)));
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .when(code, |this| this.child(div().flex().flex_col().gap(px(7.0)).child(label("Branch")).child(branch_row)))
-                .child(will_run)
-        });
-        let advanced_toggle = probed(
-            "nt-advanced",
-            div()
-                .id("nt-advanced")
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .cursor_pointer()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .hover(|style| style.text_color(theme.foreground))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let form = &mut this.tasks.new_task;
-                    form.advanced = !form.advanced;
-                    if form.advanced {
-                        // Advanced grows the dialog downward; past the window's bottom, show it.
-                        form.scroll.scroll_to_bottom();
-                    }
-                    cx.notify();
-                }))
-                .child("Advanced")
-                .child(icon(if form.advanced { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(13.0)).text_color(theme.muted_foreground)),
-        );
-
         let body = div()
             .flex()
             .flex_col()
@@ -685,8 +536,6 @@ impl Shell {
             .child(columns)
             .child(create_from)
             .child(div().flex().flex_col().gap(px(7.0)).child(optional("Agent")).child(agents))
-            .child(advanced_toggle)
-            .children(advanced)
             .when_some(form.error.clone(), |this, error| this.child(crate::shell::organisms::tasks::error_box(error, theme)));
 
         let busy = form.busy;
@@ -694,18 +543,8 @@ impl Shell {
             .w_full()
             .flex()
             .items_center()
-            .justify_between()
+            .justify_end()
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("nt-footer-", &bounds))
-            .child({
-                let this = cx.entity().downgrade();
-                Switch::new("nt-more", form.more).label("Create more").on_toggle(move |on, _, cx| {
-                    let on = *on;
-                    let _ = this.update(cx, |this, cx| {
-                        this.tasks.new_task.more = on;
-                        cx.notify();
-                    });
-                })
-            })
             .child(
                 div()
                     .id("nt-create")
@@ -744,14 +583,9 @@ impl Shell {
             .id("nt-panel")
             .relative()
             .w(px(540.0))
-            // Its top stays where the closed Advanced puts it; Advanced grows it downward and
-            // the fields scroll when the window is too short.
-            .flex_shrink(1.0)
-            .min_h_0()
-            .py(px(28.0))
+            .p(px(28.0))
             .flex()
             .flex_col()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .rounded(px(16.0))
             .border_1()
             .border_color(theme.border)
@@ -765,11 +599,10 @@ impl Shell {
                 spread_radius: px(-12.0),
                 inset: false,
             }])
-            .child(div().px(px(28.0)).text_xl().font_weight(FontWeight::SEMIBOLD).mb(px(24.0)).child("Create worktree"))
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).mb(px(24.0)).child("Create worktree"))
             .child(
-                ScrollArea::new("nt-scroll").track_scroll(&form.scroll).flex_1().min_h_0().child(div()
+                div()
                     .id("nt-body")
-                    .px(px(28.0))
                     .track_focus(&form.focus)
                     // Before the fields see it: ⌘↵ creates from any of them.
                     .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
@@ -778,12 +611,10 @@ impl Shell {
                             this.create_task(window, cx);
                         }
                     }))
-                    .child(body)),
+                    .child(body),
             )
-            .child(div().px(px(28.0)).mt(px(28.0)).child(footer))
+            .child(div().mt(px(28.0)).child(footer))
             .child(close_button_at("nt-close", px(20.0), move |window, cx| close(&(), window, cx), cx));
-        // The scrim's layer keeps 16px clear around the panel.
-        let room = (form.window_h - px(32.0)).max(px(200.0));
         Modal::new("new-task", form.open)
             .scrim_color(gpui::black().opacity(0.55))
             .transition(ModalTransition::DIALOG_NEW_YORK)
@@ -794,21 +625,7 @@ impl Shell {
                     cx.notify();
                 }
             }))
-            .panel(
-                // The whole window below the scrim: a click beside the panel closes it.
-                div()
-                    .w(px(560.0))
-                    .h(room)
-                    .pt(((room / 2.0) - px(DIALOG_HALF)).max(px(0.0)))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-                        this.tasks.new_task.open = false;
-                        cx.notify();
-                    }))
-                    .child(panel),
-            )
+            .panel(panel)
             .into_any_element()
     }
 
@@ -845,7 +662,6 @@ impl Shell {
             .or_else(|| self.installed_agents().first().map(|spec| spec.id.clone()));
         let form = &mut self.tasks.new_task;
         form.fox = fox;
-        form.branch_edit = false;
         if form.fox.is_some() && form.agent.is_none() {
             form.agent = fallback;
         }
@@ -923,11 +739,5 @@ mod tests {
         assert_eq!(default_bot(Some("fern"), &can).as_deref(), Some("fern"));
         assert_eq!(default_bot(None, &can), None, "from a project's +: you");
         assert_eq!(default_bot(Some("scout"), &can), None, "a bot that can't take work: you");
-    }
-
-    #[test]
-    fn create_more_stays_open_with_an_empty_name() {
-        assert_eq!(after_created(true), AfterCreate { open: true, clear_name: true, select: false });
-        assert_eq!(after_created(false), AfterCreate { open: false, clear_name: false, select: true });
     }
 }

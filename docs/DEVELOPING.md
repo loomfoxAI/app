@@ -495,10 +495,8 @@ Integration tests run `/bin/sh` and check:
     branch; disabled with a tooltip until gh is connected), branch (on top of an existing branch)
     and Aa (the branch named exactly as typed). An empty name takes a random two-word one.
   - Agent (optional): agents found on this Mac, Claude Code first; Blank terminal for You.
-  - Advanced (collapsed): the branch, editable, and what Create runs ("will run git worktree add
-    … -b {branch} {base}", "then {agent} as {bot}").
-  - Create more keeps the dialog open with an empty name after Create; Create ⌘↵ creates from
-    any field.
+  - The branch is `{bot}/{name}`, with -2, -3… when that one exists (Aa: exactly as typed).
+  - The footer is Create ⌘↵ alone; ⌘↵ creates from any field.
 
   Rows are read again:
   - off the UI thread every 5 seconds,
