@@ -1,7 +1,7 @@
-//! Home once the company has work: the goal line, a banner for a worker near its budget, four
-//! tiles, then Needs you and the Tasks card (a status bar, then the open tasks with who, the
-//! latest word, a status and the one thing to do) on the left, and Working now and Recent
-//! activity on the right. The ideas come from Paperclip's dashboard; none of its code is used.
+//! Home once the company has work: the goal line, a banner for a worker near its budget, the
+//! Tasks card (a status bar, then the open tasks with who, the latest word, a status and the
+//! one thing to do), and on the right four tiles, Needs you and Recent activity. The ideas come
+//! from Paperclip's dashboard; none of its code is used.
 
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::activity::{Event, verb};
@@ -10,18 +10,13 @@ use loomfox_core::fox::GOD;
 use loomfox_core::task::TaskStatus;
 use loomfox_core::task_state::{Badge, Tone};
 
-use crate::shell::templates::companies::{
-    Need, NeedAction, Page, WorkerState, dollars, limit_usd, list_row, month_name, over_budget, probed_wide, quiet,
-};
+use crate::shell::templates::companies::{Need, NeedAction, Page, WorkerState, dollars, limit_usd, month_name, probed_wide, quiet};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::data::{CompanyView, FoxView, RunView, TaskRow, WorktreeRow};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-
-/// In progress with no word from it for this long: it may be stuck.
-pub(in crate::shell) const STALE: u64 = 2 * 60 * 60;
 
 const IN_PROGRESS: u32 = 0xFF9A4B;
 const IN_REVIEW: u32 = 0x8AB4FF;
@@ -115,7 +110,8 @@ pub(in crate::shell) struct HomeTask<'a> {
     pub run: Option<&'a RunView>,
     /// When anything last happened to it (Unix seconds); 0 if unknown.
     pub updated: u64,
-    pub stale: bool,
+    /// Where it stands: its session's state, else what its status and dates say.
+    pub state: loomfox_core::task_state::TaskState,
 }
 
 /// The company's tasks with where each stands, the ones needing a hand first.
@@ -143,14 +139,15 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
                 (TaskStatus::Todo, None) if row.fox.is_none() => Flow::Backlog,
                 (TaskStatus::Todo, None) => Flow::Todo,
             };
-            // A session's own state says when it went quiet; only a task with none (or still
-            // "working") is told stale from its dates.
-            let told = run.is_some_and(|run| !matches!(run.state, loomfox_core::task_state::TaskState::Working { .. }));
-            let stale = flow == Flow::Doing && !told && updated > 0 && now.saturating_sub(updated) >= STALE;
-            Some(HomeTask { row, task, flow, run, updated, stale })
+            let state = match run {
+                Some(run) if task.status != TaskStatus::Done => run.state.clone(),
+                _ => loomfox_core::task_state::for_task(task.status, &[], updated, 0, now),
+            };
+            Some(HomeTask { row, task, flow, run, updated, state })
         })
         .collect();
-    out.sort_by_key(|item| (item.flow, !item.stale, std::cmp::Reverse(item.updated)));
+    let quiet = |item: &HomeTask| matches!(item.state, loomfox_core::task_state::TaskState::Unverified { .. });
+    out.sort_by_key(|item| (item.flow, !quiet(item), std::cmp::Reverse(item.updated)));
     out
 }
 
@@ -474,50 +471,37 @@ impl Shell {
                         .border_color(theme.border)
                         .into_any_element(),
                 };
-                let when = (item.updated > 0).then(|| format!("updated {}", loomfox_core::time::ago(item.updated, now)));
-                let (line, warn) = match item.flow {
-                    _ if item.stale => (format!("No update for {}h · may be stuck", now.saturating_sub(item.updated) / 3600), true),
-                    Flow::Held(_) | Flow::Blocked => (join(&[worker.clone(), waits_on(company, item.task, item.run)]), false),
-                    Flow::Review => (join(&[worker.clone(), Some("waiting for your review".into())]), false),
-                    // Working says what it does and when it last said so; any other state of its
-                    // session ("No update in 50m", "Monitoring: npm run dev") says that instead.
-                    Flow::Doing => match item.run {
-                        Some(run) if !matches!(run.state, loomfox_core::task_state::TaskState::Working { .. }) => {
-                            (join(&[worker.clone(), Some(run.state.face(now).label)]), false)
-                        },
-                        run => (join(&[worker.clone(), run.and_then(|run| run.detail.clone()), when.clone()]), false),
-                    },
-                    Flow::Todo => (join(&[worker.clone(), Some("not started".into())]), false),
-                    _ => ("No one on it yet".to_string(), false),
-                };
-                let action: Option<(&'static str, TaskAction)> = match item.flow {
-                    _ if item.stale => Some(("Check in", TaskAction::Open)),
-                    Flow::Held(_) | Flow::Blocked => Some(match item.run.filter(|run| run.needs_you).map(|run| (run, &run.state)) {
-                        Some((run, loomfox_core::task_state::TaskState::NeedsYou { .. })) => ("Answer", TaskAction::Answer(run.clone())),
-                        Some((run, loomfox_core::task_state::TaskState::Interrupted { .. })) => ("Open terminal", TaskAction::Answer(run.clone())),
-                        // Failed: Reply while its program can read it, else its terminal.
-                        Some((run, loomfox_core::task_state::TaskState::Failed { .. })) if run.reachable => ("Reply", TaskAction::Answer(run.clone())),
-                        Some((run, loomfox_core::task_state::TaskState::Failed { .. })) => ("Open terminal", TaskAction::Answer(run.clone())),
-                        Some(_) => ("Review", TaskAction::Open),
-                        None => ("Open", TaskAction::Open),
+                // Under the title: who, then what the state says. Working says what it does,
+                // for how long and what it cost so far; any other state says its own words.
+                use loomfox_core::task_state::{Action, TaskState};
+                let line = match (&item.state, item.flow) {
+                    (TaskState::Working { .. }, _) => item.run.map(|run| {
+                        let usd = (run.usd > 0.0).then(|| dollars(run.usd));
+                        join(&[worker.clone(), run.detail.clone(), Some(crate::shell::templates::companies::elapsed(run.started, now)), usd])
                     }),
-                    Flow::Review => Some(("Review", TaskAction::Open)),
-                    Flow::Doing => item.run.filter(|run| !run.needs_you).map(|run| ("Stop", TaskAction::Stop(run.clone()))),
+                    (_, Flow::Blocked) => Some(join(&[worker.clone(), waits_on(company, item.task, item.run)])),
+                    (TaskState::Review, _) => Some(join(&[worker.clone(), Some("waiting for your review".into())])),
+                    (TaskState::Queued, Flow::Todo) => Some(join(&[worker.clone(), Some("not started".into())])),
+                    (TaskState::Queued, _) => Some("No one on it yet".to_string()),
+                    (TaskState::NoSession, _) => Some(join(&[worker.clone(), Some("no agent session on it".into())])),
                     _ => None,
                 };
+                // Its one button, from the state: only what Loomfox can do for that state.
+                let run = item.run.cloned();
+                let action: Option<(&'static str, TaskAction)> = item.state.row_action(now).and_then(|act| {
+                    let word = crate::shell::molecules::task_state::action_label(act);
+                    Some(match (act, run) {
+                        (Action::Stop, Some(run)) if run.reachable => (word, TaskAction::Stop(run)),
+                        (Action::Stop, _) => return None,
+                        // Reply while its program can read it, else its terminal.
+                        (Action::Reply, Some(run)) if !run.reachable => ("Open terminal", TaskAction::Answer(run)),
+                        (Action::Answer | Action::Reply | Action::OpenTerminal | Action::CheckIn, Some(run)) => (word, TaskAction::Answer(run)),
+                        (_, _) => (word, TaskAction::Open),
+                    })
+                });
                 let path = item.row.path.clone();
                 let id = item.task.id.clone().or_else(|| item.task.n.map(|n| format!("#{n}"))).unwrap_or_default();
-                let pill = div()
-                    .flex_none()
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .font_family(mono.clone())
-                    .text_color(item.flow.text(theme))
-                    .child(item.flow.label());
+                let badge = crate::shell::molecules::task_state::state_badge(&item.state, format!("home-task-{ix}"), theme, cx);
                 let button = action.map(|(label, act)| {
                     let path = path.clone();
                     probed(
@@ -530,13 +514,7 @@ impl Shell {
                         ),
                     )
                 });
-                // Where it stands as a shape: its session's state, else its status's.
-                let state = item.run.map(|run| run.state.clone()).unwrap_or_else(|| loomfox_core::task_state::derive(item.task.status, &[], 0, now));
-                let glyph = crate::shell::atoms::glyphs::Glyph::of(&state);
-                let mark = Some(probed(
-                    format!("home-taskmark-{ix}-{}", glyph.name()),
-                    crate::shell::glyph_mark(glyph, 14.0, format!("home-task-{ix}"), theme, cx),
-                ));
+                let line = crate::shell::molecules::task_state::state_line(&item.state, line, format!("home-task-{ix}"), now, theme, cx);
                 let row = div()
                     .id(("home-taskrow", ix))
                     .w_full()
@@ -558,25 +536,9 @@ impl Shell {
                             .flex()
                             .flex_col()
                             .child(div().truncate().child(item.task.title.clone()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .min_w_0()
-                                    // Its session's state: the spinner while it works, else a still dot.
-                                    .children(mark)
-                                    .child(
-                                        div()
-                                            .min_w_0()
-                                            .text_size(px(12.5))
-                                            .truncate()
-                                            .text_color(if warn { brand::apricot() } else { theme.muted_foreground })
-                                            .child(line),
-                                    ),
-                            ),
+                            .child(line),
                     )
-                    .child(pill)
+                    .child(badge)
                     .children(button)
                     .on_click(cx.listener(move |this, _, window, cx| this.home_task_action(TaskAction::Open, path.clone(), window, cx)));
                 (key, probed_wide(format!("home-taskrow-{ix}"), row))
@@ -644,14 +606,22 @@ impl Shell {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let count = |state: WorkerState| states.iter().filter(|(_, s)| *s == state).count();
         let active = states.iter().filter(|(_, state)| !matches!(state, WorkerState::Pending)).count();
-        let running = home.runs.iter().filter(|run| run.running(now)).count();
+        // Bots with an agent at work, and bots whose last run failed: from their runs.
+        let bots_with = |hit: &dyn Fn(&RunView) -> bool| {
+            let mut ids: Vec<&str> = home.runs.iter().filter(|run| hit(run)).filter_map(|run| run.fox.as_deref()).collect();
+            ids.sort_unstable();
+            ids.dedup();
+            ids.len()
+        };
+        let working = bots_with(&|run: &RunView| run.running(now));
+        let failed = bots_with(&|run: &RunView| matches!(run.state, loomfox_core::task_state::TaskState::Failed { .. }));
         let paused = count(WorkerState::Paused) + count(WorkerState::OverBudget);
         let tasks = home_tasks(company, now);
         let open = tasks.iter().filter(|item| item.flow != Flow::Done).count();
         let doing = tasks.iter().filter(|item| item.flow == Flow::Doing).count();
         let flows = |flow: Flow| tasks.iter().filter(|item| item.flow == flow).count();
-        // "2 doing · 2 need you · 1 failed": the badge words, counted.
-        let tasks_line = std::iter::once(format!("{doing} doing"))
+        // "2 in progress · 2 need you · 1 failed": the badge words, counted.
+        let tasks_line = std::iter::once(format!("{doing} in progress"))
             .chain(Flow::BAR.into_iter().filter(|flow| matches!(flow, Flow::Held(_) | Flow::Blocked)).filter_map(|flow| {
                 let n = flows(flow);
                 (n > 0).then(|| flow.counted(n))
@@ -679,7 +649,10 @@ impl Shell {
                 .collect::<Vec<_>>()
                 .join(" · ")
         };
+        let waiting = needs.len();
         let tile = |ix: usize, label: String, value: AnyElement, under: AnyElement, target: Option<Page>| {
+            // Waiting on you is outlined in orange while something waits.
+            let border = if ix == 3 && waiting > 0 { brand::fox_orange().opacity(0.6) } else { theme.border };
             probed(
                 format!("home-tile-{ix}"),
                 div()
@@ -693,7 +666,7 @@ impl Shell {
                     .py(px(14.0))
                     .rounded(px(12.0))
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(border)
                     .bg(brand::panel_raised())
                     .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(label))
                     .child(value)
@@ -705,7 +678,7 @@ impl Shell {
                     }),
             )
         };
-        let big = |text: String| div().text_size(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(text);
+        let big = |text: String| div().text_size(px(22.0)).line_height(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(text);
         // Wraps to a second line rather than cut a count off.
         let small = |text: String| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
         let spend_value = div()
@@ -723,13 +696,12 @@ impl Shell {
             .rounded(px(5.0))
             .bg(gpui::rgb(0x232326))
             .child(crate::shell::atoms::changes::meter_fill(&format!("spend-{}", company.path.display()), share as f32, 5.0, brand::cream(), cx));
-        let waiting = needs.len();
         let tiles = [
             tile(
                 0,
                 "Bots".into(),
-                big(format!("{active} active")).into_any_element(),
-                small(line(&[(running, "running"), (paused, "paused")], 1)).into_any_element(),
+                big(format!("{working} of {active} working")).into_any_element(),
+                small(line(&[(paused, "paused"), (failed, "failed")], 1)).into_any_element(),
                 Some(Page::Org),
             ),
             tile(
@@ -748,17 +720,16 @@ impl Shell {
             ),
             tile(
                 3,
-                "Approvals".into(),
-                // "None waiting" wraps at the big size, so the word moves to the small line.
-                big(if waiting > 0 { format!("{waiting} waiting") } else { "None".into() }).into_any_element(),
-                small(if waiting > 0 { waiting_line } else { "waiting".into() }).into_any_element(),
+                "Waiting on you".into(),
+                big(waiting.to_string()).when(waiting > 0, |this| this.text_color(brand::fox_orange())).into_any_element(),
+                small(if waiting > 0 { waiting_line } else { "nothing waiting".into() }).into_any_element(),
                 Some(Page::Inbox),
             ),
         ];
-        // One row of four equal tiles.
+        // An even 2×2 grid: equal columns, and each row as tall as its taller tile.
         div()
             .grid()
-            .grid_cols(4)
+            .grid_cols(2)
             .gap_3()
             .children(tiles.into_iter().map(|tile| div().min_w_0().child(tile)))
             .into_any_element()
@@ -945,23 +916,16 @@ impl Shell {
                 Need::Question(run) => {
                     let who = run.fox.as_deref().map(name_of).unwrap_or_else(|| run.agent.clone());
                     let title = crate::shell::templates::companies::run_need_title(run, &who, now);
-                    let (head, ask) = match &run.state {
-                        loomfox_core::task_state::TaskState::NeedsYou { question, .. } => (
-                            format!("{who} asks:"),
-                            if question.is_empty() { "is waiting for your answer".to_string() } else { question.clone() },
-                        ),
-                        loomfox_core::task_state::TaskState::StoppedNoReport { since, .. } => {
-                            (title, format!("{who} · turn ended {}", loomfox_core::time::ago(*since, now)))
-                        },
-                        loomfox_core::task_state::TaskState::Interrupted { .. } => {
-                            (title, format!("{who} · its program is gone; start it again from its terminal"))
-                        },
-                        loomfox_core::task_state::TaskState::Failed { since, .. } => {
-                            (title, format!("{who} · {}", loomfox_core::time::ago(*since, now)))
-                        },
-                        _ => (title, crate::shell::templates::companies::run_line(run, now)),
+                    // One line of what it asks (or how its turn ended), who and when under it,
+                    // and its first button at the right.
+                    let (head, since) = match &run.state {
+                        loomfox_core::task_state::TaskState::NeedsYou { question, since } if !question.is_empty() => (question.clone(), *since),
+                        loomfox_core::task_state::TaskState::NeedsYou { since, .. } => (format!("{who} is waiting for your answer"), *since),
+                        loomfox_core::task_state::TaskState::StoppedNoReport { since, .. }
+                        | loomfox_core::task_state::TaskState::Interrupted { since }
+                        | loomfox_core::task_state::TaskState::Failed { since, .. } => (title, *since),
+                        _ => (title, run.last),
                     };
-                    let question = matches!(run.state, loomfox_core::task_state::TaskState::NeedsYou { .. });
                     let id = company
                         .rows
                         .iter()
@@ -971,21 +935,18 @@ impl Shell {
                                 && run.task_key.as_deref() == Some(task.key.as_str())
                         })
                         .and_then(|(_, task)| task.id.clone());
-                    let mut buttons: Vec<AnyElement> = crate::shell::templates::companies::run_need_actions(run, now)
-                        .into_iter()
-                        .enumerate()
-                        .map(|(n, (label, act))| {
-                            let probe = format!("home-need-{ix}-{}", label.to_lowercase().replace(' ', "-"));
-                            let button = Button::new(SharedString::from(probe.clone()), label)
-                                .variant(if n == 0 { ButtonVariant::Outline } else { ButtonVariant::Ghost })
-                                .size(ButtonSize::Xs)
-                                .on_click(cx.listener(move |this, _, window, cx| this.need_action(act.clone(), window, cx)));
-                            probed(probe, button).into_any_element()
-                        })
-                        .collect();
+                    let line = join(&[Some(who.clone()), id, (since > 0).then(|| loomfox_core::time::ago(since, now))]);
+                    let button = crate::shell::templates::companies::run_need_actions(run, now).into_iter().next().map(|(label, act)| {
+                        let probe = format!("home-need-{ix}-{}", label.to_lowercase().replace(' ', "-"));
+                        let button = Button::new(SharedString::from(probe.clone()), label)
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Xs)
+                            .on_click(cx.listener(move |this, _, window, cx| this.need_action(act.clone(), window, cx)));
+                        probed(probe, button).into_any_element()
+                    });
                     div()
                         .flex()
-                        .items_start()
+                        .items_center()
                         .gap_3()
                         .px_4()
                         .py_3()
@@ -1004,20 +965,15 @@ impl Shell {
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
                                         .child(probed(
                                             format!("home-need-{ix}-glyph-{}", crate::shell::atoms::glyphs::Glyph::of(&run.state).name()),
                                             crate::shell::state_glyph(&run.state, 14.0, format!("home-need-{ix}"), theme, cx),
                                         ))
-                                        .child(div().min_w_0().child(head)),
+                                        .child(div().min_w_0().truncate().child(head)),
                                 )
-                                .child(div().text_sm().when(!question, |this| this.text_color(theme.muted_foreground)).child(ask))
-                                .children(id.map(|id| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id)))
-                                // A question keeps its buttons at the right; the others put theirs
-                                // under the words, which need the width.
-                                .when(!question, |this| this.child(div().pt_2().flex().justify_end().gap_1().children(buttons.drain(..)))),
+                                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
                         )
-                        .when(question, |this| this.child(div().flex().gap_1().children(buttons)))
+                        .children(button)
                         .into_any_element()
                 },
                 other => div().border_t_1().border_color(theme.border).child(self.need_row("home", ix, company, other, now, theme, cx)).into_any_element(),
@@ -1135,95 +1091,6 @@ impl Shell {
     }
 }
 
-impl Shell {
-    /// Working now: each live run with Stop, then each paused bot, then who is idle and the next
-    /// scheduled workflow run.
-    pub(in crate::shell) fn working_card(
-        &self,
-        company: &CompanyView,
-        states: &[(&FoxView, WorkerState)],
-        now: u64,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut rows: Vec<AnyElement> = company
-            .home
-            .runs
-            .iter()
-            .filter(|run| !run.needs_you)
-            .enumerate()
-            .map(|(ix, run)| self.run_row(ix, company, run, now, theme, cx))
-            .collect();
-        rows.extend(states.iter().filter(|(_, state)| matches!(state, WorkerState::Paused | WorkerState::OverBudget)).map(|(fox, _)| {
-            let title = match fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label) {
-                Some(role) => format!("{} · {role}", fox.name),
-                None => fox.name.clone(),
-            };
-            probed_wide(
-                format!("home-paused-{}", fox.id),
-                list_row(crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 28.0), &title, &paused_line(fox), theme),
-            )
-        }));
-        let idle: Vec<String> =
-            states.iter().filter(|(_, state)| *state == WorkerState::Idle).map(|(fox, _)| fox.name.clone()).collect();
-        let today = crate::shell::organisms::workflow_runs::local_now();
-        let next = company
-            .workflows
-            .iter()
-            .filter_map(|workflow| loomfox_core::workflow_run::next(workflow, &today).map(|(slot, label)| (slot, workflow.name.clone(), label)))
-            .min();
-        let footer = idle_line(&idle, next.as_ref().map(|(_, name, label)| (name.as_str(), label.as_str())));
-        let body = if rows.is_empty() {
-            vec![div().px_4().py_3().child(quiet("When a bot starts a task it shows here, with Stop.", theme)).into_any_element()]
-        } else {
-            rows
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(brand::panel_raised())
-                    .child(div().px_4().py_3().font_weight(FontWeight::SEMIBOLD).child("Working now"))
-                    .child(div().border_t_1().border_color(theme.border).py_1().children(body)),
-            )
-            .children(footer.map(|line| probed("home-idle", div().px_1().text_sm().text_color(theme.muted_foreground).child(line))))
-            .into_any_element()
-    }
-}
-
-/// "Paused · over budget", or the reason the bot was paused.
-fn paused_line(fox: &FoxView) -> String {
-    if over_budget(fox) || fox.paused_reason.as_deref() == Some("budget") {
-        return "Paused · over budget".into();
-    }
-    match fox.paused_reason.as_deref() {
-        Some(reason) if !reason.is_empty() => format!("Paused · {reason}"),
-        _ => "Paused".into(),
-    }
-}
-
-/// "Piper and Reed are idle. Next scheduled run: Weekly episode, Mon 09:00." Either half alone,
-/// or None when no one is idle and nothing is scheduled.
-pub(in crate::shell) fn idle_line(idle: &[String], next: Option<(&str, &str)>) -> Option<String> {
-    let who = match idle {
-        [] => None,
-        [one] => Some(format!("{one} is idle.")),
-        [first, second] => Some(format!("{first} and {second} are idle.")),
-        [first, second, third] => Some(format!("{first}, {second} and {third} are idle.")),
-        [first, second, rest @ ..] => Some(format!("{first}, {second} and {} more are idle.", rest.len())),
-    };
-    let next = next.map(|(name, when)| format!("Next scheduled run: {name}, {when}."));
-    match (who, next) {
-        (None, None) => None,
-        (who, next) => Some([who, next].into_iter().flatten().collect::<Vec<_>>().join(" ")),
-    }
-}
-
 #[derive(Clone)]
 enum TaskAction {
     Open,
@@ -1254,21 +1121,6 @@ pub(in crate::shell) fn target_icon(size: f32) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_idle_line_names_who_is_idle_and_the_next_run() {
-        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
-        let next = Some(("Weekly episode", "Mon 09:00"));
-        assert_eq!(
-            idle_line(&names(&["Piper", "Reed"]), next).as_deref(),
-            Some("Piper and Reed are idle. Next scheduled run: Weekly episode, Mon 09:00.")
-        );
-        assert_eq!(idle_line(&names(&["Piper"]), None).as_deref(), Some("Piper is idle."));
-        assert_eq!(idle_line(&names(&["A", "B", "C"]), None).as_deref(), Some("A, B and C are idle."));
-        assert_eq!(idle_line(&names(&["A", "B", "C", "D", "E"]), None).as_deref(), Some("A, B and 3 more are idle."));
-        assert_eq!(idle_line(&[], next).as_deref(), Some("Next scheduled run: Weekly episode, Mon 09:00."));
-        assert_eq!(idle_line(&[], None), None);
-    }
 
     #[test]
     fn days_read_relative_in_local_time() {

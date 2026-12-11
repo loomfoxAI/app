@@ -1,6 +1,7 @@
 //! Molecules: small groups of atoms used across screens (a worker's badge, a project tile,
-//! portraits).
+//! portraits, a task state's badge and line).
 
 pub(super) mod foxes;
 pub(super) mod portraits;
 pub(super) mod project_tile;
+pub(super) mod task_state;

@@ -685,7 +685,7 @@ impl Shell {
         let limit = limit_usd(fox).unwrap_or_default();
         let raise = loomfox_core::usage::suggested_raise(limit);
         let line = if budget_stop {
-            format!("{} reached the {} monthly budget, so its sessions are paused.", fox.name, dollars(limit))
+            format!("It reached its {} monthly budget, so its sessions are paused.", dollars(limit))
         } else {
             match fox.paused_reason.as_deref() {
                 Some(reason) if !reason.is_empty() => format!("Paused: {reason}."),
@@ -720,15 +720,16 @@ impl Shell {
             .py_3()
             .rounded_lg()
             .border_1()
-            .border_color(theme.border)
-            .bg(brand::panel_raised())
+            .border_color(brand::fox_orange().opacity(0.35))
+            .bg(brand::fox_orange().opacity(0.06))
+            .child(div().flex_none().text_color(brand::fox_orange()).child("⚠"))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
+                    .flex_wrap()
+                    .gap_x_1()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} is paused.", fox.name)))
                     .child(div().text_color(theme.muted_foreground).child(line)),
             )
@@ -1497,6 +1498,8 @@ pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'stat
                 Action::MarkDone if run.task_key.is_some() => ("Mark done", NeedAction::MarkDone(run)),
                 Action::MarkDone => return None,
                 Action::OpenTerminal => ("Open terminal", NeedAction::Answer(run)),
+                // Row buttons only: no state that needs you offers them.
+                Action::Stop | Action::CheckIn => return None,
             })
         })
         .collect()
