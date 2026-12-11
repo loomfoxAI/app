@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px, rgb};
-use loomfox_core::github::{self, Repo};
+use loomfox_core::github::{self, Access, Repo};
 
 use crate::shell::Shell;
 use crate::shell::organisms::tasks::SourceChoice;
@@ -41,6 +41,16 @@ pub(in crate::shell) struct CloneUi {
     /// The group the project joins (None: no group).
     pub group: Option<usize>,
     pub error: Option<String>,
+    /// Where GitHub stands (None until read): only Ready lists repositories.
+    pub access: Option<Access>,
+    /// The public URL field shown while GitHub isn't connected.
+    pub url: Entity<TextInput>,
+    /// Connect GitHub's sign-in, while it runs.
+    pub signing_in: Option<crate::shell::organisms::github_connect::LoginRun>,
+    /// Install with Homebrew, while it runs.
+    pub installing: bool,
+    /// A clone started here: its failure comes back to this dialog.
+    pub cloning: Option<String>,
 }
 
 impl CloneUi {
@@ -58,6 +68,11 @@ impl CloneUi {
             picked: None,
             group: None,
             error: None,
+            access: None,
+            url: cx.new(|cx| TextInput::new(cx).bare().placeholder("https://github.com/owner/repo")),
+            signing_in: None,
+            installing: false,
+            cloning: None,
         }
     }
 }
@@ -84,21 +99,36 @@ impl Shell {
         self.load_clone_list(owner, cx);
     }
 
-    /// Reads who is signed in, the accounts, and `owner`'s (else the first account's)
-    /// repositories, and which of them are projects already.
-    fn load_clone_list(&mut self, owner: Option<String>, cx: &mut Context<Self>) {
+    /// Reads where GitHub stands and, once the globe uses gh's sign-in, the accounts,
+    /// `owner`'s (else the first account's) repositories, and which of them are projects already.
+    pub(in crate::shell) fn load_clone_list(&mut self, owner: Option<String>, cx: &mut Context<Self>) {
+        let globe = self.clone_globe();
         let repos_here: Vec<PathBuf> =
             self.current_company().map(|company| company.projects.iter().filter_map(|p| p.repo.clone()).collect()).unwrap_or_default();
         self.projects.clone.loading = true;
         cx.notify();
         let job = cx.background_executor().spawn(async move {
+            let access = globe.as_deref().map(github::check).unwrap_or(Access::Missing);
+            // Without the globe's consent nothing is listed.
+            let Access::Ready(_) = &access else { return Ok((access, None)) };
             let login = github::signed_in()?;
             let owners = github::owners(&login);
-            let owner = owner.filter(|owner| owners.contains(owner)).unwrap_or_else(|| owners[owners.len().min(2) - 1].clone());
-            let repos = github::repos(&owner)?;
-            let have: BTreeSet<String> =
+            let origins: Vec<String> =
                 repos_here.iter().filter_map(|repo| loomfox_core::git::origin_url(repo)).filter_map(|url| loomfox_core::pr::github_repo(&url)).collect();
-            Ok::<_, String>((login, owners, owner, repos, have))
+            // The org picked: the one asked for, else the company's (where its projects come
+            // from), else the first organization, else your own account.
+            let linked = github::linked_org(&origins).and_then(|org| owners.iter().find(|owner| owner.eq_ignore_ascii_case(&org)).cloned());
+            let owner = owner
+                .filter(|owner| owners.contains(owner))
+                .or(linked)
+                .unwrap_or_else(|| owners[owners.len().min(2) - 1].clone());
+            // Every account's lists, so org/repo can search them all.
+            let mut repos = github::repos(&owner)?;
+            for other in owners.iter().filter(|other| **other != owner) {
+                repos.extend(github::repos(other).unwrap_or_default());
+            }
+            let have: BTreeSet<String> = origins.into_iter().collect();
+            Ok::<_, String>((access, Some((login, owners, owner, repos, have))))
         });
         cx.spawn(async move |this, cx| {
             let result = job.await;
@@ -106,11 +136,20 @@ impl Shell {
                 let form = &mut this.projects.clone;
                 form.loading = false;
                 match result {
-                    Ok((login, owners, owner, repos, have)) => {
+                    Ok((access, None)) => {
+                        form.access = Some(access);
+                        form.login = None;
+                        form.repos.clear();
+                    },
+                    Ok((access, Some((login, owners, owner, repos, have)))) => {
+                        form.access = Some(access);
                         form.login = Some(login);
                         form.owners = owners;
-                        form.owner = Some(owner);
-                        form.picked = repos.iter().find(|repo| !have.contains(&repo.full_name)).map(|repo| repo.full_name.clone());
+                        form.owner = Some(owner.clone());
+                        form.picked = repos
+                            .iter()
+                            .find(|repo| repo.owner() == owner && !have.contains(&repo.full_name))
+                            .map(|repo| repo.full_name.clone());
                         form.repos = repos;
                         form.have = have;
                         form.error = None;
@@ -138,8 +177,20 @@ impl Shell {
             cx.notify();
             return;
         };
+        self.clone_url(url, window, cx);
+    }
+
+    /// Clones `url` with git into the picked group (a public URL needs no GitHub account).
+    pub(in crate::shell) fn clone_url(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !is_url(&url) {
+            self.projects.clone.error = Some("Paste the repository's URL, like https://github.com/owner/repo.".into());
+            cx.notify();
+            return;
+        }
+        self.projects.clone.cloning = Some(url.clone());
         self.projects.add_to_group = self.projects.clone.group;
         self.projects.clone.open = false;
+        self.cancel_login(cx);
         self.open_clone_project(window, cx);
         let form = &mut self.tasks.new_project;
         form.open = false;
@@ -164,21 +215,31 @@ impl Shell {
     pub(in crate::shell) fn clone_github_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.projects.clone;
         let Some(company) = self.current_company() else { return div().into_any_element() };
+        if let Some(access) = form.access.as_ref().filter(|access| !matches!(access, Access::Ready(_))) {
+            return self.connect_dialog(access, theme, cx);
+        }
         let query = form.query.read(cx).text().to_string();
         let url = is_url(&query);
-        // Those already projects here go after the rest.
-        let shown: Vec<&Repo> = if url {
-            Vec::new()
+        // org/repo searches every account; a word, the picked org. Those already projects here
+        // go after the rest.
+        let everywhere = !url && query.contains('/');
+        let owner_now = form.owner.clone().unwrap_or_default();
+        let (first, elsewhere): (Vec<&Repo>, Vec<&Repo>) = if url {
+            (Vec::new(), Vec::new())
         } else {
-            let mut found = github::matching(&form.repos, &query);
-            found.sort_by_key(|repo| form.have.contains(&repo.full_name));
-            found.into_iter().take(SHOWN).collect()
+            let mut found = github::search(&form.repos, &owner_now, &query);
+            found.first.sort_by_key(|repo| form.have.contains(&repo.full_name));
+            found.elsewhere.sort_by_key(|repo| form.have.contains(&repo.full_name));
+            let first: Vec<&Repo> = found.first.into_iter().take(SHOWN).collect();
+            let room = SHOWN.saturating_sub(first.len()).max(2);
+            (first, found.elsewhere.into_iter().take(room).collect())
         };
+        let shown_count = first.len() + elsewhere.len();
         let picked = (!url).then(|| form.picked.clone()).flatten();
         let picked_repo = picked.as_ref().and_then(|picked| form.repos.iter().find(|repo| &repo.full_name == picked));
 
         // The account whose repositories are listed.
-        let owner_label = form.owner.clone().unwrap_or_else(|| "GitHub".into());
+        let owner_label = if everywhere { "All my orgs".to_string() } else { form.owner.clone().unwrap_or_else(|| "GitHub".into()) };
         let mut owners = DropdownMenu::new("clone-owner", form.owner_open)
             .side(Side::Bottom)
             .align(Align::End)
@@ -197,7 +258,7 @@ impl Shell {
                     .cursor_pointer()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(crate::shell::molecules::project_tile::tile(&owner_label, None, 18.0))
+                    .child(if everywhere { icon(GITHUB).size(px(15.0)).text_color(theme.foreground).into_any_element() } else { crate::shell::molecules::project_tile::tile(&owner_label, None, 18.0).into_any_element() })
                     .child(owner_label)
                     .child(icon(CHEVRON_DOWN).size(px(13.0)).text_color(theme.muted_foreground)),
             )
@@ -209,8 +270,15 @@ impl Shell {
             let pick = owner.clone();
             owners = owners.item(MenuItem::new(owner.clone()).checked(form.owner.as_deref() == Some(owner.as_str())).on_select(
                 cx.listener(move |this, _, _, cx| {
-                    this.projects.clone.owner_open = false;
-                    this.load_clone_list(Some(pick.clone()), cx);
+                    let form = &mut this.projects.clone;
+                    form.owner_open = false;
+                    form.picked = form
+                        .repos
+                        .iter()
+                        .find(|repo| repo.owner() == pick && !form.have.contains(&repo.full_name))
+                        .map(|repo| repo.full_name.clone());
+                    form.owner = Some(pick.clone());
+                    cx.notify();
                 }),
             ));
         }
@@ -226,7 +294,16 @@ impl Shell {
                     .child(icon(GITHUB).size(px(18.0)).text_color(theme.foreground))
                     .child(div().text_size(px(16.0)).font_weight(FontWeight::BOLD).child("Clone from GitHub")),
             )
-            .child(owners);
+            // Clear of the dialog's close button.
+            .child(
+                div()
+                    .mr(px(28.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("GitHub org"))
+                    .child(owners),
+            );
 
         let search = div()
             .h(px(42.0))
@@ -240,21 +317,21 @@ impl Shell {
             .bg(theme.background)
             .child(icon(SEARCH).size(px(14.0)).text_color(theme.muted_foreground))
             .child(crate::shell::templates::companies::probed_wide("clone-search", div().w_full().min_w_0().child(form.query.clone())))
-            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("or paste a URL"));
+            .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(if everywhere {
+                format!("Searching your orgs: {}", form.owners.join(", "))
+            } else {
+                "type org/repo to search every org you can access".to_string()
+            }));
 
         let now = crate::activity::now();
         let list: AnyElement = if form.loading && form.repos.is_empty() {
             div().py_3().text_sm().text_color(theme.muted_foreground).child("Reading your repositories…").into_any_element()
         } else if url {
             div().py_3().text_sm().text_color(theme.muted_foreground).child("Clone clones this URL.").into_any_element()
-        } else if shown.is_empty() && form.error.is_none() {
+        } else if shown_count == 0 && form.error.is_none() {
             div().py_3().text_sm().text_color(theme.muted_foreground).child("No repository by that name.").into_any_element()
         } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .children(shown.into_iter().enumerate().map(|(n, repo)| {
+            let row = |(n, repo): (usize, &Repo)| {
                     let on = picked.as_deref() == Some(repo.full_name.as_str());
                     let have = form.have.contains(&repo.full_name);
                     let name = repo.full_name.clone();
@@ -332,7 +409,38 @@ impl Shell {
                             }))
                             .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(age)),
                     )
-                }))
+            };
+            let split = first.len();
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .children(first.into_iter().enumerate().map(row))
+                // The other orgs' matches, after a rule.
+                .when(!elsewhere.is_empty() && split > 0, |this| this.child(div().my(px(6.0)).h(px(1.0)).bg(theme.border)))
+                .children(elsewhere.into_iter().enumerate().map(|(n, repo)| (split + n, repo)).map(row))
+                .when(everywhere, |this| {
+                    this.child(
+                        div()
+                            .pt(px(8.0))
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(4.0))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Searches only orgs and accounts your GitHub sign-in can see. Missing an org?")
+                            .child(crate::shell::pages::onboarding::probed(
+                                "clone-grant",
+                                div()
+                                    .id("clone-grant")
+                                    .cursor_pointer()
+                                    .text_color(brand::fox_orange())
+                                    .hover(|style| style.underline())
+                                    .on_click(cx.listener(|this, _, _, cx| this.open_in_browser(github::GRANT_URL, cx)))
+                                    .child("Grant Loomfox access on GitHub"),
+                            )),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -427,7 +535,7 @@ impl Shell {
             .child(div().mr_auto().text_sm().text_color(theme.muted_foreground).child(signed))
             .child(Button::new("clone-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(|this, _, _, cx| {
                 this.projects.clone.open = false;
-                cx.notify();
+                this.cancel_login(cx);
             })))
             .on_children_prepainted(|bounds, _, _| crate::probe::record_all("clone-footer-", &bounds))
             .child({
@@ -441,10 +549,61 @@ impl Shell {
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.projects.clone.open = false;
-                    cx.notify();
+                    this.cancel_login(cx);
                 }
             }))
             .child(div().flex().flex_col().gap(px(14.0)).child(head).child(search).child(list).child(lower))
+            .footer(footer)
+            .into_any_element()
+    }
+}
+
+impl Shell {
+    /// Clone from GitHub while GitHub isn't connected: "Not connected", the Connect panel, a
+    /// public URL, and Cancel (which also stops a sign-in).
+    fn connect_dialog(&self, access: &Access, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let head = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon(GITHUB).size(px(18.0)).text_color(theme.foreground))
+                    .child(div().text_size(px(16.0)).font_weight(FontWeight::BOLD).child("Clone from GitHub")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    // Clear of the dialog's close button.
+                    .mr(px(28.0))
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(div().size(px(7.0)).rounded_full().bg(theme.muted_foreground))
+                    .child("Not connected"),
+            );
+        let footer = div()
+            .w_full()
+            .flex()
+            .justify_end()
+            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("clone-footer-", &bounds))
+            .child(Button::new("clone-cancel", "Cancel").variant(ButtonVariant::Outline).on_click(cx.listener(|this, _, _, cx| {
+                this.projects.clone.open = false;
+                this.cancel_login(cx);
+            })));
+        Dialog::new("clone-github", self.projects.clone.open)
+            .width(px(640.0))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.projects.clone.open = false;
+                    this.cancel_login(cx);
+                }
+            }))
+            .child(div().flex().flex_col().gap(px(16.0)).child(head).child(self.connect_body(access, theme, cx)))
             .footer(footer)
             .into_any_element()
     }

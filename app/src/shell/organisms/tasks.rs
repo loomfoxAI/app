@@ -1060,6 +1060,8 @@ impl Shell {
                 match result {
                     Ok((made, companies, git)) => {
                         this.tasks.new_project.open = false;
+                        this.projects.forms.empty_open = false;
+                        this.projects.clone.cloning = None;
                         this.apply(companies, git, cx);
                         // Added from a group (or with one picked in Clone from GitHub): it joins it.
                         if let Some(group) = this.projects.add_to_group.take() {
@@ -1070,6 +1072,18 @@ impl Shell {
                             let path = this.row_path(&repo).unwrap_or(repo);
                             this.select_worktree(Some(path), window, cx);
                         }
+                    },
+                    Err(error) if this.projects.forms.empty_open => {
+                        // New empty project says why in its own dialog.
+                        this.projects.add_to_group = None;
+                        this.tasks.new_project.error = Some(error);
+                    },
+                    Err(error) if this.projects.clone.cloning.is_some() => {
+                        // From Clone from GitHub: back there, saying why (a private repo says so).
+                        this.projects.add_to_group = None;
+                        let url = this.projects.clone.cloning.take().unwrap_or_default();
+                        this.projects.clone.open = true;
+                        this.projects.clone.error = Some(loomfox_core::github::clone_error(&url, &error));
                     },
                     Err(error) => {
                         this.projects.add_to_group = None;

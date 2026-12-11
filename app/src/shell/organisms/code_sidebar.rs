@@ -314,7 +314,7 @@ impl Shell {
     }
 
     /// The projects in the list, in order: not hidden (unless View › Show hidden projects).
-    fn left_listed(&self) -> Vec<usize> {
+    pub(in crate::shell) fn left_listed(&self) -> Vec<usize> {
         let Some(company) = self.current_company() else { return Vec::new() };
         let ui = self.company_ui();
         crate::shell::organisms::projects::ordered(&company.projects, company, &ui)
@@ -357,6 +357,9 @@ impl Shell {
                     listed.iter().copied().filter(|ix| group.projects.contains(&company.projects[*ix].id)).collect();
                 list.push(self.group_row(group_ix, &group.name, group.collapsed, &members, theme, cx));
                 let here = if cloning_group == Some(group_ix) { cloning.take() } else { None };
+                if !group.collapsed && members.is_empty() && here.is_none() {
+                    list.push(self.empty_group_hint(group_ix, theme, cx));
+                }
                 if !group.collapsed && (!members.is_empty() || here.is_some()) {
                     let mut rows: Vec<AnyElement> = here.into_iter().collect();
                     rows.extend(members.iter().flat_map(|ix| self.left_project(*ix, theme, cx)));
@@ -386,6 +389,7 @@ impl Shell {
         list.push(self.skills_sheet_dialog(theme, cx));
         list.push(self.new_worktree_dialog(theme, cx));
         list.push(self.new_project_dialog(theme, cx));
+        list.push(self.empty_project_dialog(theme, cx));
         list.push(self.clone_github_dialog(theme, cx));
         list.push(self.merge_dialog(theme, cx));
         list.push(self.discard_dialog(theme, cx));
@@ -401,6 +405,7 @@ impl Shell {
             .h_full()
             .flex()
             .flex_col()
+            .relative()
             .bg(brand::panel())
             .border_r_1()
             .border_color(theme.border)
@@ -411,6 +416,8 @@ impl Shell {
                     .scrollbar(false)
                     .child(div().w_full().min_w_0().overflow_hidden().flex().flex_col().gap(px(2.0)).pl(px(14.0)).pr(px(12.0)).pt(px(16.0)).pb_3().children(list)),
             )
+            // Over the list, as the board draws it.
+            .children(self.new_group_form(theme, cx))
     }
 
     /// "⌄ Projects" (the view menu), the bell and Add project.
@@ -676,8 +683,7 @@ impl Shell {
             })))
             .item(MenuItem::new("Add a project…").icon_svg(PLUS).on_select(cx.listener(move |this, _, window, cx| {
                 close(this);
-                this.projects.add_to_group = Some(group);
-                this.open_new_project(window, cx);
+                this.open_empty_project(Some(group), window, cx);
             })))
             .item(MenuItem::new("Collapse all").icon_svg(CHEVRONS_UP_DOWN).on_select(cx.listener(move |this, _, _, cx| {
                 close(this);
@@ -1272,16 +1278,13 @@ impl Shell {
             .item(MenuItem::new("New empty project").icon_svg(FOLDER_PLUS).shortcut("⇧⌘N").on_select(cx.listener(
                 |this, _, window, cx| {
                     this.projects.add_open = false;
-                    this.open_new_project(window, cx);
+                    this.open_empty_project(None, window, cx);
                 },
             )))
             .separator()
             .item(MenuItem::new("New group").icon_svg(LAYERS).on_select(cx.listener(|this, _, window, cx| {
                 this.projects.add_open = false;
-                let at = std::rc::Rc::new(std::cell::Cell::new(0));
-                let made = at.clone();
-                this.update_company_ui(move |ui| made.set(ui.new_group("New group")), cx);
-                this.start_group_edit(at.get(), window, cx);
+                this.open_new_group(window, cx);
             })))
             .into_any_element()
     }

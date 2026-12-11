@@ -771,6 +771,16 @@ mod screenshot {
                 let _ = window.update(cx, |shell, _, cx| shell.show_project_menu(ix, cx));
             }
             // code-left: Clone from GitHub, joining group N ("none" for no group).
+            // code-left: New empty project (in group N, "-" for none) and New group.
+            if let Some(group) = env("LOOMFOX_SCREENSHOT_EMPTY_PROJECT") {
+                let group = group.parse().ok();
+                let _ = window.update(cx, |shell, window, cx| shell.open_empty_project(group, window, cx));
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            if env("LOOMFOX_SCREENSHOT_NEW_GROUP").is_some() {
+                let _ = window.update(cx, |shell, window, cx| shell.open_new_group(window, cx));
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
             if let Some(group) = env("LOOMFOX_SCREENSHOT_CLONE_GITHUB") {
                 let group = group.parse().ok();
                 let _ = window.update(cx, |shell, window, cx| shell.open_clone_github(group, window, cx));
