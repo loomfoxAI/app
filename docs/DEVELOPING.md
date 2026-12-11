@@ -846,6 +846,8 @@ address and title).
     build (it has no Finder or open panel).
   - The spec asked for ⇧⌘N and ⌃⌘1–9; those were taken, so globes use ⌥⌘N and ⌥⌘1–9.
 - **Companies pages**:
+  - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
+    from your own sessions count only in the total; they have no row. Connectors shows no usage.
   - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
     and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not
     "connected". Pricing for buyers and hosting are not shown: the app has no data for them.
