@@ -282,21 +282,21 @@ impl Shell {
     /// What buyers would pay: the two token prices (editable here) and the one-time packages.
     fn pricing_card(&self, company: &CompanyView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let pricing = finance::pricing(&company.path);
-        let editing = self.ws.pricing_open;
+        let editing = self.ws.pricing_for.as_ref() == Some(&company.path);
         let control = probed(
             "pricing-edit",
             Button::new("pricing-edit", if editing { "Save" } else { "Edit" })
                 .variant(if editing { ButtonVariant::Default } else { ButtonVariant::Ghost })
                 .size(ButtonSize::Sm)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    if this.ws.pricing_open {
+                    if editing {
                         this.save_prices(cx);
                     } else {
                         let pricing = this.current_company().map(|c| finance::pricing(&c.path)).unwrap_or_default();
                         let text = |n: Option<f64>| n.map(finance::credits).unwrap_or_default();
                         this.ws.price_in.update(cx, |input, cx| input.set_text(text(pricing.input_per_m), window, cx));
                         this.ws.price_out.update(cx, |input, cx| input.set_text(text(pricing.output_per_m), window, cx));
-                        this.ws.pricing_open = true;
+                        this.ws.pricing_for = this.current_company().map(|c| c.path.clone());
                         this.ws.error = None;
                         cx.notify();
                     }
@@ -345,6 +345,11 @@ impl Shell {
 
     /// Save on Pricing for buyers: both prices, an empty one cleared.
     fn save_prices(&mut self, cx: &mut Context<Self>) {
+        // Only into the company the draft was loaded from.
+        if self.ws.pricing_for.as_ref() != self.current_company().map(|c| &c.path) {
+            self.ws.pricing_for = None;
+            return cx.notify();
+        }
         let read = |input: &gpui::Entity<crate::ui::input::TextInput>, cx: &Context<Self>| parse_price(&input.read(cx).text());
         let prices = read(&self.ws.price_in, cx).and_then(|input| Ok((input, read(&self.ws.price_out, cx)?)));
         self.ws_save("the prices", cx, move |co, _| {
@@ -352,7 +357,7 @@ impl Shell {
             finance::set_prices(co, input, output)
         });
         if self.ws.error.is_none() {
-            self.ws.pricing_open = false;
+            self.ws.pricing_for = None;
         }
     }
 }

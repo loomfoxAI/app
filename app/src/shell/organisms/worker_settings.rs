@@ -87,8 +87,9 @@ pub(in crate::shell) struct WorkerSettingsUi {
     pub adding: bool,
     /// Companies' Connectors page: the Add MCP server card is open.
     pub mcp_open: bool,
-    /// Companies' Connectors page: Pricing for buyers is being edited, with these two prices.
-    pub pricing_open: bool,
+    /// Companies' Connectors page: the company (its folder) whose Pricing for buyers is being
+    /// edited, with these two prices.
+    pub pricing_for: Option<std::path::PathBuf>,
     pub price_in: Entity<TextInput>,
     pub price_out: Entity<TextInput>,
     pub picker: Picker,
@@ -143,7 +144,7 @@ impl WorkerSettingsUi {
             mcp_target: cx.new(|cx| TextInput::new(cx).placeholder("A command (npx -y my-server) or a URL")),
             adding: false,
             mcp_open: false,
-            pricing_open: false,
+            pricing_for: None,
             price_in: cx.new(|cx| TextInput::new(cx).placeholder("Not set")),
             price_out: cx.new(|cx| TextInput::new(cx).placeholder("Not set")),
             picker: Picker::new(None, None),
