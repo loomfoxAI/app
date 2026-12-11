@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Hsla, SharedString, Window,
+    AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, SharedString, Window,
     div, prelude::*, px, relative,
 };
 use loomfox_core::activity::verb;
@@ -15,7 +15,9 @@ use loomfox_core::task::{self, Message, NewTask, Task, TaskStatus};
 use loomfox_core::usage::Run;
 
 use crate::shell::templates::companies::{Page, dollars, limit_usd, quiet};
-use crate::shell::organisms::home_work::Flow;
+use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::molecules::task_state::{glyph_word, run_outcome, state_badge};
+use loomfox_core::task_state::TaskState;
 use loomfox_core::time::{age, ago};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::Shell;
@@ -93,7 +95,7 @@ pub(in crate::shell) struct TaskPageUi {
     pub history: usize,
     pub reply: Entity<TextInput>,
     pub subtask: Option<Entity<TextInput>>,
-    /// Mark blocked…: what it waits on, being typed.
+    /// Mark waiting on…: what it waits on you for, being typed.
     pub block: Option<Entity<TextInput>>,
     pub notice: Option<String>,
     pub focus: FocusHandle,
@@ -128,51 +130,29 @@ impl TaskPageUi {
 /// How many tasks "Same goal" lists before "+N more".
 const SAME_GOAL_SHOWN: usize = 5;
 
-/// `held`: what holds it up (see `home_work::held`).
-pub(in crate::shell) fn status_flow(status: TaskStatus, fox: bool, held: Option<Flow>) -> Flow {
-    match (status, held) {
-        (TaskStatus::Done | TaskStatus::Discarded, _) => Flow::Done,
-        (TaskStatus::Review, _) => Flow::Review,
-        (_, Some(held)) => held,
-        (TaskStatus::Doing, None) => Flow::Doing,
-        (TaskStatus::Todo, None) if fox => Flow::Todo,
-        (TaskStatus::Todo, None) => Flow::Backlog,
-    }
+/// Where a task listed on the page stands (a sub-task, a related task): the same state its
+/// own page and Home show.
+pub(in crate::shell) fn row_state(company: &CompanyView, task: &TaskRow, now: u64) -> TaskState {
+    task.id
+        .as_deref()
+        .and_then(|id| crate::shell::organisms::home_work::state_of_id(company, id, now))
+        .unwrap_or_else(|| loomfox_core::task_state::for_task(task.status, &[], &Default::default(), 0, 0, now))
 }
 
-pub(in crate::shell) fn pill(flow: Flow, mono: &SharedString, theme: &Theme) -> Div {
-    pill_frame(mono, theme).text_color(pill_color(flow, theme)).child(flow.label())
-}
-
-/// [`pill`] for a task whose status can change while it is shown: the word and its colour
-/// crossfade and the pill's width follows (see `changes`). `key` names the task.
-fn live_pill(key: &str, flow: Flow, mono: &SharedString, theme: &Theme, cx: &App) -> AnyElement {
+/// The task's badge where its state can change while it is shown: the old badge crossfades into
+/// the new one and the width follows (see `changes`). `key` names the task.
+fn live_badge(key: &str, state: &TaskState, theme: &Theme, cx: &App) -> AnyElement {
     use crate::shell::atoms::changes;
-    let word = |flow: Flow| div().whitespace_nowrap().text_color(pill_color(flow, theme)).child(flow.label()).into_any_element();
-    let change = changes::watch(&format!("pill-{key}"), &flow);
-    let old = change.previous.filter(|_| change.changed()).map(word);
-    let content = changes::crossfade(&format!("pill-{key}"), change.generation, old, word(flow));
-    pill_frame(mono, theme).child(changes::follow_width(&format!("pill-{key}"), word(flow), content, cx)).into_any_element()
-}
-
-fn pill_color(flow: Flow, theme: &Theme) -> Hsla {
-    match flow {
-        Flow::Backlog | Flow::Todo => theme.muted_foreground,
-        Flow::Done => theme.foreground,
-        other => other.color(),
-    }
-}
-
-fn pill_frame(mono: &SharedString, theme: &Theme) -> Div {
-    div()
-        .flex_none()
-        .px_2()
-        .py(px(2.0))
-        .rounded_full()
-        .border_1()
-        .border_color(theme.border)
-        .text_xs()
-        .font_family(mono.clone())
+    use crate::shell::molecules::task_state::glyph_badge;
+    let shown = (Glyph::of(state), state.badge_word());
+    let change = changes::watch(&format!("pill-{key}"), &shown);
+    let old = change
+        .previous
+        .clone()
+        .filter(|_| change.changed())
+        .map(|(glyph, word)| glyph_badge(glyph, word, format!("{key}-was"), theme, cx));
+    let content = changes::crossfade(&format!("pill-{key}"), change.generation, old, glyph_badge(shown.0, shown.1.clone(), key.to_string(), theme, cx));
+    changes::follow_width(&format!("pill-{key}"), glyph_badge(shown.0, shown.1, format!("{key}-size"), theme, cx), content, cx)
 }
 
 /// "4m 12s", "1h 5m"; "—" for nothing.
@@ -456,9 +436,14 @@ impl Shell {
             company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(info.key.as_str()))
         });
         let waits = row.and_then(|(_, info)| crate::shell::organisms::home_work::waits_on(company, info, run));
-        let blocked = waits.is_some();
-        let held = row.and_then(|(_, info)| crate::shell::organisms::home_work::held(company, info, run, now));
-        let flow = status_flow(task.status, task.fox.is_some(), held);
+        // A reply answers its session's question, or ends a wait marked on you: not a wait on
+        // another task or bot.
+        let on_you = run.is_some_and(|run| run.needs_you)
+            || task.blocked.as_ref().is_some_and(|blocked| loomfox_core::task_state::by_you(&blocked.by));
+        let state = match row {
+            Some((row, info)) => crate::shell::organisms::home_work::task_state(company, info, row.fox.as_deref(), run, now),
+            None => loomfox_core::task_state::for_task(task.status, &[], &Default::default(), 0, 0, now),
+        };
         let name_of = |id: &str| -> String {
             if id == GOD {
                 "You".into()
@@ -584,7 +569,7 @@ impl Shell {
             .gap_3()
             .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
             .children(live)
-            .child(live_pill(&format!("{}-{id}", company.path.display()), flow, &mono, theme, cx))
+            .child(live_badge(&format!("{}-{id}", company.path.display()), &state, theme, cx))
             .child(div().flex_1())
             .children(review);
         let made = match (&task.parent, &task.by) {
@@ -619,7 +604,7 @@ impl Shell {
             )
             .child(div().text_sm().text_color(theme.muted_foreground).child(about_line));
 
-        // Blocked, not on a question in its session: by you (the flag), a worker or a task.
+        // Waiting, not on a question in its session: on you (the flag), a bot or a task.
         let held = (!run.is_some_and(|run| run.needs_you)).then_some(()).and(waits.clone()).map(|words| {
             let on_you = task.blocked.as_ref().is_some_and(|blocked| matches!(blocked.by.as_str(), "you" | GOD));
             let flagged = task.blocked.is_some();
@@ -631,20 +616,20 @@ impl Shell {
                 .py(px(10.0))
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(gpui::rgb(0x4a2a26))
-                .bg(gpui::rgb(0x1d1311))
-                .child(div().flex_none().text_color(gpui::rgb(0xF07A6A)).child("⊘"))
+                .when(on_you, |this| this.border_color(gpui::rgb(0x4a2a26)).bg(gpui::rgb(0x1d1311)))
+                .when(!on_you, |this| this.border_color(theme.border).bg(brand::panel_raised()))
+                .child(crate::shell::glyph_mark(Glyph::of(&state), 14.0, "tp-held", theme, cx))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(if on_you { "Waiting on you." } else { "Blocked." }))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(if on_you { "Waiting on you." } else { "Waiting on other work." }))
                         .child(div().text_sm().text_color(theme.muted_foreground).child(words)),
                 )
                 .when(flagged, |this| {
                     this.child(probed(
                         "tp-unblock",
-                        crate::shell::pages::onboarding::chalk_button("tp-unblock", "Mark unblocked", cx.listener(|this, _, _, cx| {
+                        crate::shell::pages::onboarding::chalk_button("tp-unblock", "No longer waiting", cx.listener(|this, _, _, cx| {
                             this.change_task(cx, |project, task| task::set_blocked(project, task, None));
                         }))
                         .h(px(32.0))
@@ -661,7 +646,7 @@ impl Shell {
                 .child(div().flex_1().child(probed("tp-block-reason", input)))
                 .child(probed(
                     "tp-block-save",
-                    Button::new("tp-block-save", "Mark blocked").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| {
+                    Button::new("tp-block-save", "Mark waiting").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| {
                         let reason = this.tp.block.as_ref().map(|input| input.read(cx).text().trim().to_string()).unwrap_or_default();
                         this.tp.block = None;
                         this.change_task(cx, move |project, task| {
@@ -697,7 +682,7 @@ impl Shell {
                 .border_1()
                 .border_color(gpui::rgb(0x4a2a26))
                 .bg(gpui::rgb(0x1d1311))
-                .child(div().flex_none().text_color(gpui::rgb(0xF07A6A)).child("⊘"))
+                .child(crate::shell::glyph_mark(Glyph::of(&run.state), 14.0, "tp-asking", theme, cx))
                 .child(
                     div()
                         .flex_1()
@@ -744,12 +729,9 @@ impl Shell {
         );
         let sub_rows = children.iter().enumerate().map(|(ix, child)| {
             let target = child.id.clone().unwrap_or_default();
-            let child_flow = status_flow(child.status, true, None);
+            let child_state = row_state(company, child, now);
             let done = child.status == TaskStatus::Done;
-            let mut state = child_flow.label().to_string();
-            if !done && !child.deps.is_empty() {
-                state.push_str(&format!(" · waits for {}", child.deps.join(", ")));
-            }
+            let state = child_state.face(now).label;
             probed(
                 format!("tp-sub-{ix}"),
                 div()
@@ -783,7 +765,7 @@ impl Shell {
                             .child(div().truncate().text_sm().when(done, |this| this.text_color(theme.muted_foreground)).child(child.title.clone()))
                             .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(state)),
                     )
-                    .when(!done, |this| this.child(pill(child_flow, &mono, theme)))
+                    .when(!done, |this| this.child(state_badge(&child_state, format!("tp-sub-{ix}"), theme, cx)))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
             )
         });
@@ -939,7 +921,7 @@ impl Shell {
             TaskTab::Related => self.related_tab(company, data, &mono, theme, cx),
             TaskTab::Browser => div().into_any_element(),
         };
-        let composer = (self.tp.tab == TaskTab::Chat).then(|| self.task_composer(company, task, blocked, &mono, theme, cx));
+        let composer = (self.tp.tab == TaskTab::Chat).then(|| self.task_composer(company, task, on_you, &mono, theme, cx));
 
         let main = div()
             .id("tp-main")
@@ -1244,7 +1226,10 @@ impl Shell {
                             .text_xs()
                             .font_family(mono.clone())
                             .text_color(theme.muted_foreground)
-                            .child(session.outcome()),
+                            .child({
+                                let (glyph, word) = run_outcome(session);
+                                glyph_word(glyph, word, format!("tp-act-run-{n}"), theme, cx)
+                            }),
                     )
                     .when_some(transcript, |this, path| {
                         this.child(probed(
@@ -1312,7 +1297,10 @@ impl Shell {
                             .flex_1()
                             .min_w_0()
                             .child(div().text_sm().truncate().child(format!("Sub-task {} {}", target, child.title)))
-                            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(status_flow(child.status, true, None).label())),
+                            .child({
+                                let state = row_state(company, child, loomfox_core::time::now_secs());
+                                div().text_xs().child(glyph_word(Glyph::of(&state), state.badge_word(), format!("tp-act-sub-{ix}"), theme, cx))
+                            }),
                     )
                     .child(probed(
                         format!("tp-sub-open-{ix}"),
@@ -1335,7 +1323,7 @@ impl Shell {
         &self,
         company: &CompanyView,
         task: &Task,
-        blocked: bool,
+        on_you: bool,
         mono: &SharedString,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -1376,8 +1364,8 @@ impl Shell {
             )));
         }
         let reassigning = to.is_some() && to != task.fox;
-        let hint = if blocked {
-            "Sending a reply unblocks the task"
+        let hint = if on_you {
+            "Sending a reply ends its wait on you"
         } else if reassigning {
             "Sending gives the task to them"
         } else {
@@ -1514,7 +1502,8 @@ impl Shell {
         let run_rows = runs.iter().enumerate().rev().map(|(n, run)| {
             let session = &run.session;
             let running = live.contains(&session.file) && session.status.as_deref() != Some("needs_you");
-            let status = if running { "running".to_string() } else { session.outcome() };
+            let (glyph, word) = if running { (Glyph::Working, Glyph::Working.word().to_string()) } else { run_outcome(session) };
+            let status = glyph_word(glyph, word, format!("tp-run-{n}"), theme, cx);
             let cost = run.usd.map(dollars).unwrap_or_else(|| "—".into());
             let length = if running { now.saturating_sub(session.started) } else { session.last.saturating_sub(session.started) };
             let transcript = session.transcripts.first().cloned();
@@ -1672,7 +1661,7 @@ impl Shell {
                             .child(div().text_sm().truncate().child(task.title.clone()))
                             .children(line.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line))),
                     )
-                    .child(pill(status_flow(task.status, true, None), mono, theme))
+                    .child(state_badge(&row_state(company, task, loomfox_core::time::now_secs()), format!("{probe}-{ix}"), theme, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
             )
         };
@@ -1839,10 +1828,10 @@ impl Shell {
                 .font_family(mono.clone())
                 .child(value)
         };
-        let held = self
-            .shown_task_row(company)
-            .and_then(|(_, info)| crate::shell::organisms::home_work::held(company, info, run, loomfox_core::time::now_secs()));
-        let flow = status_flow(task.status, task.fox.is_some(), held);
+        let state = match self.shown_task_row(company) {
+            Some((row, info)) => crate::shell::organisms::home_work::task_state(company, info, row.fox.as_deref(), run, now),
+            None => loomfox_core::task_state::for_task(task.status, &[], &Default::default(), 0, 0, now),
+        };
 
         // Status picker.
         let status_trigger = div()
@@ -1851,7 +1840,7 @@ impl Shell {
             .items_center()
             .gap_1()
             .cursor_pointer()
-            .child(live_pill(&format!("panel-{}", task.key), flow, mono, theme, cx))
+            .child(live_badge(&format!("panel-{}", task.key), &state, theme, cx))
             .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
         let mut status_menu = DropdownMenu::new("tp-status-menu", self.tp.status_menu)
             .side(Side::Bottom)
@@ -1861,7 +1850,7 @@ impl Shell {
                 this.tp.status_menu = *open;
                 cx.notify();
             }));
-        for (label, status) in [("todo", TaskStatus::Todo), ("in progress", TaskStatus::Doing), ("in review", TaskStatus::Review)] {
+        for (label, status) in [("To do", TaskStatus::Todo), ("In progress", TaskStatus::Doing), ("In review", TaskStatus::Review)] {
             status_menu = status_menu.item(MenuItem::new(label).checked(task.status == status).on_select(cx.listener(move |this, _, _, cx| {
                 this.tp.status_menu = false;
                 this.change_task(cx, move |project, task| task::set_status(project, task, status));
@@ -1869,12 +1858,12 @@ impl Shell {
         }
         status_menu = status_menu.separator();
         status_menu = if task.blocked.is_some() {
-            status_menu.item(MenuItem::new("Mark unblocked").on_select(cx.listener(|this, _, _, cx| {
+            status_menu.item(MenuItem::new("No longer waiting").on_select(cx.listener(|this, _, _, cx| {
                 this.tp.status_menu = false;
                 this.change_task(cx, |project, task| task::set_blocked(project, task, None));
             })))
         } else {
-            status_menu.item(MenuItem::new("Mark blocked…").on_select(cx.listener(|this, _, window, cx| {
+            status_menu.item(MenuItem::new("Mark waiting on…").on_select(cx.listener(|this, _, window, cx| {
                 this.tp.status_menu = false;
                 let input = cx.new(|cx| TextInput::new(cx).placeholder("What it waits on, e.g. the final logo"));
                 let handle = input.read(cx).focus_handle(cx);
@@ -1963,15 +1952,21 @@ impl Shell {
             };
             if blocked.reason.is_empty() { who } else { format!("{who} · {}", blocked.reason) }
         });
+        // Waiting on you is orange (it needs you); on a bot or a task, quiet.
+        let flag_color = if task.blocked.as_ref().is_some_and(|blocked| loomfox_core::task_state::by_you(&blocked.by)) {
+            brand::fox_orange()
+        } else {
+            theme.muted_foreground
+        };
         let has_blocked_by = asking || flag.is_some() || !task.deps.is_empty();
         let blocked_by = match (asking, flag) {
-            (true, _) => div().text_color(gpui::rgb(0xF07A6A)).child("You · a question in its session").into_any_element(),
-            (false, Some(flag)) if task.deps.is_empty() => div().truncate().text_color(gpui::rgb(0xF07A6A)).child(flag).into_any_element(),
+            (true, _) => div().text_color(brand::fox_orange()).child("You · a question in its session").into_any_element(),
+            (false, Some(flag)) if task.deps.is_empty() => div().truncate().text_color(flag_color).child(flag).into_any_element(),
             (false, Some(flag)) => div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().truncate().text_color(gpui::rgb(0xF07A6A)).child(flag))
+                .child(div().truncate().text_color(flag_color).child(flag))
                 .child(link_chips(task.deps.clone(), "tp-link-dep"))
                 .into_any_element(),
             (false, None) => link_chips(task.deps.clone(), "tp-link-dep"),
@@ -1986,7 +1981,7 @@ impl Shell {
         let related: Vec<(&'static str, Vec<String>)> = [
             ("Parent", task.parent.iter().cloned().collect::<Vec<_>>()),
             ("Sub-tasks", sub_ids.clone()),
-            ("Waits for", task.deps.clone()),
+            ("Waiting on", task.deps.clone()),
             ("Blocking", blocking_ids.clone()),
         ]
         .into_iter()
@@ -1995,7 +1990,7 @@ impl Shell {
         // Empty rows are left out, as on Related.
         let links = group("Links")
             .when(has_parent, |this| this.child(prop("Parent", parent)))
-            .when(has_blocked_by, |this| this.child(prop("Blocked by", blocked_by)))
+            .when(has_blocked_by, |this| this.child(prop("Waiting on", blocked_by)))
             .when(!blocking_ids.is_empty(), |this| this.child(prop("Blocking", link_chips(blocking_ids, "tp-link-blocking"))))
             .when(!sub_ids.is_empty(), |this| this.child(prop("Sub-tasks", link_chips(sub_ids, "tp-link-sub"))))
             .when(empty, |this| this.child(div().text_sm().text_color(theme.muted_foreground).child("No links.")));
@@ -2128,7 +2123,7 @@ impl Shell {
                             .hover(|this| this.bg(theme.accent))
                             .child(div().w(px(52.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(other.clone()))
                             .child(div().flex_1().min_w_0().truncate().text_sm().child(row.map(|row| row.title.clone()).unwrap_or_default()))
-                            .children(row.map(|row| pill(status_flow(row.status, true, None), mono, theme)))
+                            .children(row.map(|row| state_badge(&row_state(company, row, loomfox_core::time::now_secs()), format!("tp-ptask-{ix}"), theme, cx)))
                             .on_click(cx.listener(move |this, _, window, cx| this.open_task_id(&target, window, cx))),
                     ));
                     ix += 1;

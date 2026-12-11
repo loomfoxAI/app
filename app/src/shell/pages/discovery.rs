@@ -3,7 +3,7 @@
 //! like), the team it proposes and the first project, with Edit, Approve team and a reply box.
 //! Nothing here is made up: a part with no data is left out or says so.
 
-use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, App, Context, Div, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
 use loomfox_core::problem::{PARTS, Problem};
 
 use crate::data::CompanyView;
@@ -153,7 +153,7 @@ impl Shell {
         }
 
         let statement = self.problem_statement_card(company, problem.as_ref(), &lead, theme, cx);
-        let team = self.proposed_team_card(company, &ceo.id, &proposal, theme);
+        let team = self.proposed_team_card(company, &ceo.id, &proposal, theme, cx);
         let first = self.discovery_project_card(company, theme);
         let reply = div()
             .flex()
@@ -249,7 +249,14 @@ impl Shell {
     }
 
     /// The hires the lead proposed, waiting on you; once approved, who reports to the lead.
-    fn proposed_team_card(&self, company: &CompanyView, ceo: &str, proposal: &[(&loomfox_core::approval::Approval, Option<&crate::data::FoxView>)], theme: &Theme) -> Div {
+    fn proposed_team_card(
+        &self,
+        company: &CompanyView,
+        ceo: &str,
+        proposal: &[(&loomfox_core::approval::Approval, Option<&crate::data::FoxView>)],
+        theme: &Theme,
+        cx: &App,
+    ) -> Div {
         let row = |ix: usize, name: String, role: String, portrait: Option<&std::path::PathBuf>, tag: &'static str| {
             probed(
                 format!("discovery-team-{ix}"),
@@ -303,7 +310,13 @@ impl Shell {
         let needs = (!proposal.is_empty()).then(|| {
             probed(
                 "discovery-needs",
-                div().ml_auto().px_2().py(px(1.0)).rounded_full().border_1().border_color(gpui::rgb(0x5A4630)).text_xs().text_color(brand::apricot()).child("Needs you"),
+                div().ml_auto().child(crate::shell::molecules::task_state::glyph_badge(
+                    crate::shell::atoms::glyphs::Glyph::NeedsYou,
+                    crate::shell::atoms::glyphs::Glyph::NeedsYou.word(),
+                    "discovery-needs",
+                    theme,
+                    cx,
+                )),
             )
         });
         card(div().child(heading("Proposed team")).children(needs), body, theme)

@@ -1845,7 +1845,7 @@ pub(in crate::shell) fn tone_color(tone: loomfox_core::task_state::Tone, theme: 
         Tone::Attention => brand::fox_orange(),
         Tone::Failed => brand::failed(),
         Tone::Quiet => theme.muted_foreground,
-        Tone::Review => gpui::rgb(0x8AB4FF).into(),
+        Tone::Review => brand::review(),
         Tone::Finished => brand::ready(),
     }
 }

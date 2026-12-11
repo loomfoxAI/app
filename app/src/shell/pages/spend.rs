@@ -611,7 +611,8 @@ impl Shell {
                 .as_deref()
                 .filter(|role| !role.is_empty())
                 .map(crate::shell::organisms::workflow_chat::role_label);
-            let color = state.color(theme);
+            // The task-state token's pill: the quiet states (Paused, Idle) keep a plain border.
+            let border = if matches!(state, WorkerState::Paused | WorkerState::Idle) { theme.border } else { state.color(theme).opacity(0.45) };
             let id = fox.id.clone();
             rows.push(probed_wide(
                 format!("spend-row-{ix}"),
@@ -645,7 +646,7 @@ impl Shell {
                                         .py_0p5()
                                         .rounded_full()
                                         .border_1()
-                                        .border_color(color.opacity(0.45))
+                                        .border_color(border)
                                         .child(status_label(state, format!("spend-state-{ix}"), theme, cx)),
                                 ),
                             ),

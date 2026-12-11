@@ -1,6 +1,8 @@
 //! A task state's shape: one 14px glyph per state, so a state reads without its colour. Each is
 //! one SVG that `svg()` tints; the dark marks inside (?, !, ×, the check, the stop square) are
-//! cut out of the shape, so what shows through is the row behind it.
+//! cut out of the shape, so what shows through is the row behind it. The shapes, words and
+//! colours are the task-state tokens (the TaskStates board): every surface draws a status with
+//! these and says the same word.
 
 use gpui::Hsla;
 use loomfox_core::task_state::TaskState;
@@ -22,6 +24,10 @@ pub(crate) enum Glyph {
     Failed,
     Review,
     Done,
+    /// Waiting on other work: Queued's hollow circle, a word of its own.
+    WaitingOn,
+    Paused,
+    Idle,
 }
 
 impl Glyph {
@@ -38,18 +44,36 @@ impl Glyph {
             TaskState::Failed { .. } => Glyph::Failed,
             TaskState::Review => Glyph::Review,
             TaskState::Done => Glyph::Done,
+            TaskState::WaitingOnYou { .. } => Glyph::NeedsYou,
+            TaskState::WaitingOn { .. } => Glyph::WaitingOn,
+            TaskState::Paused { .. } => Glyph::Paused,
+            TaskState::Idle => Glyph::Idle,
         }
     }
 
-    /// A session's status as a task state's shape (an idle one has none).
-    pub(crate) fn of_status(status: loomfox_agents::SessionStatus) -> Option<Glyph> {
+    /// A session's status as a task state's shape.
+    pub(crate) fn of_status(status: loomfox_agents::SessionStatus) -> Glyph {
         use loomfox_agents::SessionStatus;
         match status {
-            SessionStatus::Working => Some(Glyph::Working),
-            SessionStatus::NeedsYou => Some(Glyph::NeedsYou),
-            SessionStatus::Failed => Some(Glyph::Failed),
-            SessionStatus::Ready => Some(Glyph::Done),
-            SessionStatus::Idle => None,
+            SessionStatus::Working => Glyph::Working,
+            SessionStatus::NeedsYou => Glyph::NeedsYou,
+            SessionStatus::Failed => Glyph::Failed,
+            SessionStatus::Ready => Glyph::Done,
+            SessionStatus::Idle => Glyph::Idle,
+        }
+    }
+
+    /// A workflow run's status as a task state's shape: running works, waiting for you needs
+    /// you, and its word is the shape's.
+    pub(crate) fn of_run(status: loomfox_core::workflow_run::Status) -> Glyph {
+        use loomfox_core::workflow_run::Status;
+        match status {
+            Status::Running => Glyph::Working,
+            Status::WaitingYou => Glyph::NeedsYou,
+            Status::Paused => Glyph::Paused,
+            Status::Failed => Glyph::Failed,
+            Status::Stopped => Glyph::Stopped,
+            Status::Done => Glyph::Done,
         }
     }
 
@@ -65,31 +89,47 @@ impl Glyph {
         }
     }
 
-    /// The word a row's pill says beside the shape.
+    /// The word a pill says beside the shape: the state's name (Stopped short for Stopped
+    /// without reporting), capitalised as on every badge.
     pub(crate) fn word(self) -> &'static str {
         match self {
-            Glyph::Queued => "queued",
-            Glyph::Working => "working",
-            Glyph::Monitoring => "monitoring",
-            Glyph::NoUpdate => "no update",
-            Glyph::AfterRestart => "after restart",
-            Glyph::NeedsYou | Glyph::Stopped => "needs you",
-            Glyph::Interrupted => "interrupted",
-            Glyph::Failed => "failed",
-            Glyph::Review => "in review",
-            Glyph::Done => "done",
+            Glyph::Queued => "Queued",
+            Glyph::Working => "Working",
+            Glyph::Monitoring => "Monitoring",
+            Glyph::NoUpdate => "No update",
+            Glyph::AfterRestart => "After restart",
+            Glyph::NeedsYou => "Needs you",
+            Glyph::Stopped => "Stopped",
+            Glyph::Interrupted => "Interrupted",
+            Glyph::Failed => "Failed",
+            Glyph::Review => "In review",
+            Glyph::Done => "Done",
+            Glyph::WaitingOn => "Waiting on",
+            Glyph::Paused => "Paused",
+            Glyph::Idle => "Idle",
         }
     }
 
-    /// Amber at work, orange waiting on you, red failed, blue in review, cream done, grey quiet.
-    pub(crate) fn color(self, theme: &Theme) -> Hsla {
+    /// Nothing happens and nothing is wrong: grey shape, muted words.
+    pub(crate) fn quiet(self) -> bool {
+        matches!(self, Glyph::Queued | Glyph::NoUpdate | Glyph::AfterRestart | Glyph::WaitingOn | Glyph::Paused | Glyph::Idle)
+    }
+
+    /// Amber at work, orange waiting on you, red failed, blue in review, warm white done, grey
+    /// quiet.
+    pub(crate) fn color(self, _theme: &Theme) -> Hsla {
+        self.tint()
+    }
+
+    /// [`color`](Self::color), where no theme is to hand: the tokens are the same in both.
+    pub(crate) fn tint(self) -> Hsla {
         match self {
-            Glyph::Queued | Glyph::NoUpdate | Glyph::AfterRestart => theme.muted_foreground,
+            glyph if glyph.quiet() => brand::quiet(),
             Glyph::Working | Glyph::Monitoring => brand::working(),
             Glyph::NeedsYou | Glyph::Stopped | Glyph::Interrupted => brand::fox_orange(),
             Glyph::Failed => brand::failed(),
-            Glyph::Review => gpui::rgb(0x8AB4FF).into(),
-            Glyph::Done => brand::cream(),
+            Glyph::Review => brand::review(),
+            _ => brand::done(),
         }
     }
 
@@ -107,6 +147,9 @@ impl Glyph {
             Glyph::Failed => FAILED,
             Glyph::Review => REVIEW,
             Glyph::Done => DONE,
+            Glyph::WaitingOn => QUEUED,
+            Glyph::Paused => PAUSED,
+            Glyph::Idle => IDLE,
         }
     }
 
@@ -123,6 +166,9 @@ impl Glyph {
             Glyph::Failed => "failed",
             Glyph::Review => "review",
             Glyph::Done => "done",
+            Glyph::WaitingOn => "waiting-on",
+            Glyph::Paused => "paused",
+            Glyph::Idle => "idle",
         }
     }
 }
@@ -178,6 +224,10 @@ const FAILED: &[u8] = cut!(
 const REVIEW: &[u8] = glyph!(
     r##"<circle cx="7" cy="7" r="5.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="M7 3.2a3.8 3.8 0 0 1 0 7.6z" fill="#fff"/>"##
 );
+const PAUSED: &[u8] = glyph!(
+    r##"<rect x="3.8" y="3" width="2.2" height="8" rx=".7" fill="#fff"/><rect x="8" y="3" width="2.2" height="8" rx=".7" fill="#fff"/>"##
+);
+const IDLE: &[u8] = glyph!(r##"<path d="M3.5 7h7" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>"##);
 const DONE: &[u8] = cut!(
     r##"<circle cx="7" cy="7" r="6" fill="#fff"/>"##,
     r##"<path d="M4.4 7.2l1.8 1.8 3.5-3.6" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"##
@@ -205,13 +255,28 @@ mod tests {
             TaskState::Unverified { since: 0, after_restart: true },
             TaskState::Review,
             TaskState::Done,
+            TaskState::WaitingOnYou { reason: String::new() },
+            TaskState::WaitingOn { on: "KTS-4".into() },
+            TaskState::Paused { reason: None },
+            TaskState::Idle,
         ];
         for kind in Kind::ALL {
             assert!(examples.iter().any(|state| state.kind() == kind), "no example of {kind:?}");
         }
         let glyphs: std::collections::HashSet<Glyph> = examples.iter().map(Glyph::of).collect();
-        // Queued and no agent on it share the hollow circle; every other state has its own.
-        assert_eq!(glyphs.len(), examples.len() - 1);
+        // Queued and no agent on it share the hollow circle, and a task waiting on you takes
+        // the question; every other state has its own.
+        assert_eq!(glyphs.len(), examples.len() - 2);
+        assert_eq!(Glyph::of(&examples[12]), Glyph::NeedsYou);
+        // Each glyph's word is its state's name.
+        for state in &examples {
+            let glyph = Glyph::of(state);
+            match state {
+                TaskState::NoSession => assert_eq!(glyph.word(), "Queued"),
+                TaskState::StoppedNoReport { .. } => assert_eq!(glyph.word(), "Stopped"),
+                state => assert_eq!(glyph.word(), state.name(), "{state:?}"),
+            }
+        }
         for glyph in glyphs {
             let svg = std::str::from_utf8(glyph.svg()).unwrap();
             assert!(svg.contains("<svg") || glyph == Glyph::Working, "{glyph:?}");

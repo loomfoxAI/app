@@ -8,87 +8,120 @@ use loomfox_core::activity::{Event, verb};
 use loomfox_core::approval::{Kind, Status};
 use loomfox_core::fox::GOD;
 use loomfox_core::task::TaskStatus;
-use loomfox_core::task_state::{Badge, Tone};
+use loomfox_core::task_state::Badge;
 
 use crate::shell::templates::companies::{Need, NeedAction, Page, WorkerState, dollars, limit_usd, month_name, probed_wide, quiet};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::Shell;
+use crate::shell::atoms::glyphs::Glyph;
 use crate::tokens::brand;
 use crate::data::{CompanyView, FoxView, RunView, TaskRow, WorktreeRow};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 
-const IN_PROGRESS: u32 = 0xFF9A4B;
-const IN_REVIEW: u32 = 0x8AB4FF;
-const BLOCKED: u32 = 0xF07A6A;
-
-/// Where a task stands on Home. Backlog, held and blocked aren't stored: backlog is To do with
-/// no one on it, held is a task whose session needs you, failed or was cut off (its word comes
-/// from the task state's face), blocked is the task's own `blocked` flag or an open dependency.
+/// Where a task stands on Home: its [`TaskState`](loomfox_core::task_state::TaskState) sorted
+/// into the status bar's groups. Backlog is Queued with no one on it; held is a state that needs
+/// you, failed or was cut off (its word is its badge's); waiting is a task waiting on other work;
+/// paused, its bot's pause. Every word and colour is a task-state token's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::shell) enum Flow {
     Held(Badge),
-    Blocked,
     Review,
     Doing,
+    Waiting,
+    Paused,
     Todo,
     Backlog,
     Done,
 }
 
 impl Flow {
+    /// The status bar's groups, in order. Backlog counts with Todo: both are Queued.
     pub(in crate::shell) const BAR: [Flow; 9] = [
-        Flow::Backlog,
         Flow::Todo,
         Flow::Doing,
         Flow::Review,
         Flow::Held(Badge::NeedsYou),
         Flow::Held(Badge::Interrupted),
         Flow::Held(Badge::Failed),
-        Flow::Blocked,
+        Flow::Waiting,
+        Flow::Paused,
         Flow::Done,
     ];
 
+    /// Where a state goes, for a task in `status`; `assigned`: a bot is on it.
+    pub(in crate::shell) fn of(state: &loomfox_core::task_state::TaskState, status: TaskStatus, assigned: bool, now: u64) -> Flow {
+        use loomfox_core::task_state::TaskState;
+        if let Some(badge) = state.face(now).badge {
+            return Flow::Held(badge);
+        }
+        match state {
+            TaskState::Done => Flow::Done,
+            TaskState::Review => Flow::Review,
+            TaskState::WaitingOn { .. } => Flow::Waiting,
+            TaskState::Paused { .. } => Flow::Paused,
+            _ => match status {
+                TaskStatus::Done | TaskStatus::Discarded => Flow::Done,
+                TaskStatus::Review => Flow::Review,
+                TaskStatus::Doing => Flow::Doing,
+                TaskStatus::Todo if assigned => Flow::Todo,
+                TaskStatus::Todo => Flow::Backlog,
+            },
+        }
+    }
+
+    /// Its group in the status bar.
+    pub(in crate::shell) fn in_bar(self) -> Flow {
+        if self == Flow::Backlog { Flow::Todo } else { self }
+    }
+
+    /// Its task-state shape.
+    pub(in crate::shell) fn glyph(self) -> Glyph {
+        match self {
+            Flow::Backlog | Flow::Todo => Glyph::Queued,
+            Flow::Doing => Glyph::Working,
+            Flow::Review => Glyph::Review,
+            Flow::Held(Badge::NeedsYou) => Glyph::NeedsYou,
+            Flow::Held(Badge::Interrupted) => Glyph::Interrupted,
+            Flow::Held(Badge::Failed) => Glyph::Failed,
+            Flow::Waiting => Glyph::WaitingOn,
+            Flow::Paused => Glyph::Paused,
+            Flow::Done => Glyph::Done,
+        }
+    }
+
+    /// Its word: the task-state token's ("Queued", "Working", "Needs you").
     pub(in crate::shell) fn label(self) -> &'static str {
         match self {
-            Flow::Backlog => "backlog",
-            Flow::Todo => "todo",
-            Flow::Doing => "in progress",
-            Flow::Review => "in review",
             Flow::Held(badge) => badge.word(),
-            Flow::Blocked => "blocked",
-            Flow::Done => "done",
+            other => other.glyph().word(),
         }
     }
 
+    /// Its colour in the bar: its shape's. The quiet groups share the grey, each a shade
+    /// lighter, so they still part.
     pub(in crate::shell) fn color(self) -> Hsla {
         match self {
-            Flow::Backlog => gpui::rgb(0x3a3a3d).into(),
-            Flow::Todo => gpui::rgb(0x6f6e72).into(),
-            Flow::Doing => gpui::rgb(IN_PROGRESS).into(),
-            Flow::Review => gpui::rgb(IN_REVIEW).into(),
-            Flow::Held(badge) => match badge.tone() {
-                Tone::Failed => brand::failed(),
-                _ => brand::fox_orange(),
-            },
-            Flow::Blocked => gpui::rgb(BLOCKED).into(),
-            Flow::Done => brand::cream(),
+            Flow::Waiting => brand::quiet().opacity(0.75),
+            Flow::Paused => brand::quiet().opacity(0.5),
+            other => other.glyph().tint(),
         }
     }
 
-    /// "3 todo", "2 need you".
+    /// "3 queued", "2 need you", "1 waiting": lower case, as it runs on in a line.
     pub(in crate::shell) fn counted(self, n: usize) -> String {
         match self {
             Flow::Held(badge) => badge.counted(n),
-            other => format!("{n} {}", other.label()),
+            Flow::Waiting => format!("{n} waiting"),
+            other => format!("{n} {}", other.label().to_lowercase()),
         }
     }
 
     /// The legend's text colour: the quiet ones stay muted.
     fn text(self, theme: &Theme) -> Hsla {
         match self {
-            Flow::Backlog | Flow::Todo => theme.muted_foreground,
             Flow::Done => theme.foreground,
+            other if other.glyph().quiet() => theme.muted_foreground,
             other => other.color(),
         }
     }
@@ -125,24 +158,10 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
                 return None;
             }
             let project = company.projects.get(row.project).map(|project| project.id.as_str()).unwrap_or_default();
-            let run = company
-                .home
-                .runs
-                .iter()
-                .find(|run| run.project == project && run.task_key.as_deref() == Some(task.key.as_str()));
+            let run = task_run(company, project, &task.key);
             let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0).max(run.map_or(0, |run| run.last));
-            let flow = match (task.status, held(company, task, run, now)) {
-                (TaskStatus::Done | TaskStatus::Discarded, _) => Flow::Done,
-                (TaskStatus::Review, _) => Flow::Review,
-                (_, Some(held)) => held,
-                (TaskStatus::Doing, None) => Flow::Doing,
-                (TaskStatus::Todo, None) if row.fox.is_none() => Flow::Backlog,
-                (TaskStatus::Todo, None) => Flow::Todo,
-            };
-            let state = match run {
-                Some(run) if task.status != TaskStatus::Done => run.state.clone(),
-                _ => loomfox_core::task_state::for_task(task.status, &[], updated, 0, now),
-            };
+            let state = task_state(company, task, row.fox.as_deref(), run, now);
+            let flow = Flow::of(&state, task.status, row.fox.is_some(), now);
             Some(HomeTask { row, task, flow, run, updated, state })
         })
         .collect();
@@ -151,17 +170,72 @@ pub(in crate::shell) fn home_tasks(company: &CompanyView, now: u64) -> Vec<HomeT
     out
 }
 
-/// What holds an open task up, if anything: its session's badge (needs you, interrupted,
-/// failed) before its own blocked flag or dependencies.
-pub(in crate::shell) fn held(company: &CompanyView, task: &TaskRow, run: Option<&RunView>, now: u64) -> Option<Flow> {
-    if let Some(badge) = run.filter(|run| run.needs_you).and_then(|run| run.state.face(now).badge) {
-        return Some(Flow::Held(badge));
+/// A task's live session on `project` (a project's id), if one is running or asking.
+pub(in crate::shell) fn task_run<'a>(company: &'a CompanyView, project: &str, key: &str) -> Option<&'a RunView> {
+    company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(key))
+}
+
+/// What holds a task up besides its session: its `blocked` (a bot by its name), its
+/// dependencies not yet done, and its bot's pause (a budget stop is one too).
+pub(in crate::shell) fn holds(company: &CompanyView, task: &TaskRow, fox: Option<&str>) -> loomfox_core::task_state::Holds {
+    let blocked = task.blocked.clone().map(|mut blocked| {
+        if !loomfox_core::task_state::by_you(&blocked.by)
+            && let Some(bot) = company.profile(&blocked.by)
+        {
+            blocked.by = bot.name.clone();
+        }
+        blocked
+    });
+    let open_deps = task
+        .deps
+        .iter()
+        .filter(|dep| {
+            !company.rows.iter().filter_map(|row| row.task.as_ref()).any(|other| {
+                other.id.as_ref() == Some(*dep) && matches!(other.status, TaskStatus::Done | TaskStatus::Discarded)
+            })
+        })
+        .cloned()
+        .collect();
+    let paused = fox.and_then(|id| company.profile(id)).and_then(|fox| {
+        fox.paused_reason.clone().or_else(|| crate::shell::templates::companies::over_budget(fox).then(|| "budget".to_string()))
+    });
+    loomfox_core::task_state::Holds { blocked, open_deps, paused }
+}
+
+/// Where a task stands, the one answer every Company surface shows: its live session's state
+/// (`run`), else what its status, dates and [`holds`] say. `fox`: the bot on it.
+pub(in crate::shell) fn task_state(
+    company: &CompanyView,
+    task: &TaskRow,
+    fox: Option<&str>,
+    run: Option<&RunView>,
+    now: u64,
+) -> loomfox_core::task_state::TaskState {
+    let holds = holds(company, task, fox);
+    match run {
+        Some(run) if task.status != TaskStatus::Done => run.state.clone().held_by(&holds),
+        _ => {
+            let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0);
+            loomfox_core::task_state::for_task(task.status, &[], &holds, updated, 0, now)
+        },
     }
-    waits_on(company, task, run).is_some().then_some(Flow::Blocked)
+}
+
+/// [`task_state`] of a task by its short id ("KTS-4"), wherever it is in the company.
+pub(in crate::shell) fn state_of_id(company: &CompanyView, id: &str, now: u64) -> Option<loomfox_core::task_state::TaskState> {
+    let row = company.rows.iter().find(|row| row.task.as_ref().is_some_and(|task| task.id.as_deref() == Some(id)))?;
+    state_of_row(company, row, now)
+}
+
+/// [`task_state`] of a row's task.
+pub(in crate::shell) fn state_of_row(company: &CompanyView, row: &WorktreeRow, now: u64) -> Option<loomfox_core::task_state::TaskState> {
+    let task = row.task.as_ref()?;
+    let project = company.projects.get(row.project).map(|project| project.id.as_str()).unwrap_or_default();
+    Some(task_state(company, task, row.fox.as_deref(), task_run(company, project, &task.key), now))
 }
 
 /// What an open task waits on, in words, or None when nothing holds it: its session asking
-/// you, the blocked flag in its front matter, or a task it depends on that isn't done.
+/// you, the task marked waiting on someone, or a task it depends on that isn't done.
 pub(in crate::shell) fn waits_on(company: &CompanyView, task: &TaskRow, run: Option<&RunView>) -> Option<String> {
     if matches!(task.status, TaskStatus::Done | TaskStatus::Discarded | TaskStatus::Review) {
         return None;
@@ -174,26 +248,15 @@ pub(in crate::shell) fn waits_on(company: &CompanyView, task: &TaskRow, run: Opt
             state => state.face(now).label,
         });
     }
-    if let Some(blocked) = &task.blocked {
+    let holds = holds(company, task, None);
+    if let Some(blocked) = &holds.blocked {
         if !blocked.reason.is_empty() {
             return Some(blocked.reason.clone());
         }
-        let who = match blocked.by.as_str() {
-            "you" | GOD => "you".to_string(),
-            other => company.profile(other).map(|fox| fox.name.clone()).unwrap_or_else(|| other.to_string()),
-        };
+        let who = if loomfox_core::task_state::by_you(&blocked.by) { "you" } else { blocked.by.as_str() };
         return Some(format!("waiting on {who}"));
     }
-    let open: Vec<&String> = task
-        .deps
-        .iter()
-        .filter(|dep| {
-            !company.rows.iter().filter_map(|row| row.task.as_ref()).any(|other| {
-                other.id.as_ref() == Some(*dep) && matches!(other.status, TaskStatus::Done | TaskStatus::Discarded)
-            })
-        })
-        .collect();
-    (!open.is_empty()).then(|| format!("waits for {}", open.iter().map(|dep| dep.as_str()).collect::<Vec<_>>().join(", ")))
+    (!holds.open_deps.is_empty()).then(|| format!("waiting on {}", holds.open_deps.join(", ")))
 }
 
 /// "1 hire · 1 post · +2": the first two kinds there are, then how many more items.
@@ -403,7 +466,7 @@ impl Shell {
     pub(in crate::shell) fn tasks_card(&self, company: &CompanyView, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let tasks = home_tasks(company, now);
-        let count = |flow: Flow| tasks.iter().filter(|item| item.flow == flow).count();
+        let count = |flow: Flow| tasks.iter().filter(|item| item.flow.in_bar() == flow).count();
         let bar = div().flex().h(px(8.0)).rounded(px(8.0)).overflow_hidden().gap(px(2.0)).children(
             Flow::BAR.into_iter().filter(|flow| count(*flow) > 0).map(|flow| {
                 div().flex_grow(count(flow) as f32).flex_basis(px(0.0)).bg(flow.color())
@@ -479,7 +542,10 @@ impl Shell {
                         let usd = (run.usd > 0.0).then(|| dollars(run.usd));
                         join(&[worker.clone(), run.detail.clone(), Some(crate::shell::templates::companies::elapsed(run.started, now)), usd])
                     }),
-                    (_, Flow::Blocked) => Some(join(&[worker.clone(), waits_on(company, item.task, item.run)])),
+                    // Waiting on you, on other work, or paused: who, then what it waits for.
+                    (TaskState::WaitingOnYou { .. } | TaskState::WaitingOn { .. } | TaskState::Paused { .. }, _) => {
+                        Some(join(&[worker.clone(), Some(item.state.face(now).label)]))
+                    },
                     (TaskState::Review, _) => Some(join(&[worker.clone(), Some("waiting for your review".into())])),
                     (TaskState::Queued, Flow::Todo) => Some(join(&[worker.clone(), Some("not started".into())])),
                     (TaskState::Queued, _) => Some("No one on it yet".to_string()),
@@ -488,9 +554,11 @@ impl Shell {
                 };
                 // Its one button, from the state: only what Loomfox can do for that state.
                 let run = item.run.cloned();
+                let bot = item.row.fox.clone();
                 let action: Option<(&'static str, TaskAction)> = item.state.row_action(now).and_then(|act| {
                     let word = crate::shell::molecules::task_state::action_label(act);
                     Some(match (act, run) {
+                        (Action::Resume, _) => (word, TaskAction::Resume(bot?)),
                         (Action::Stop, Some(run)) if run.reachable => (word, TaskAction::Stop(run)),
                         (Action::Stop, _) => return None,
                         // Reply while its program can read it, else its terminal.
@@ -585,6 +653,7 @@ impl Shell {
         match action {
             TaskAction::Open => self.open_task_at(&path, window, cx),
             TaskAction::Answer(run) => self.need_action(NeedAction::Answer(run), window, cx),
+            TaskAction::Resume(bot) => self.resume(&bot, cx),
             TaskAction::Stop(run) => {
                 self.co.stop = Some(run);
                 cx.notify();
@@ -620,9 +689,9 @@ impl Shell {
         let open = tasks.iter().filter(|item| item.flow != Flow::Done).count();
         let doing = tasks.iter().filter(|item| item.flow == Flow::Doing).count();
         let flows = |flow: Flow| tasks.iter().filter(|item| item.flow == flow).count();
-        // "2 in progress · 2 need you · 1 failed": the badge words, counted.
-        let tasks_line = std::iter::once(format!("{doing} in progress"))
-            .chain(Flow::BAR.into_iter().filter(|flow| matches!(flow, Flow::Held(_) | Flow::Blocked)).filter_map(|flow| {
+        // "2 working · 2 need you · 1 failed · 1 waiting": the badge words, counted.
+        let tasks_line = std::iter::once(Flow::Doing.counted(doing))
+            .chain(Flow::BAR.into_iter().filter(|flow| matches!(flow, Flow::Held(_) | Flow::Waiting | Flow::Paused)).filter_map(|flow| {
                 let n = flows(flow);
                 (n > 0).then(|| flow.counted(n))
             }))
@@ -1105,6 +1174,8 @@ enum TaskAction {
     Open,
     Answer(RunView),
     Stop(RunView),
+    /// Resume the paused bot on it.
+    Resume(String),
 }
 
 /// The parts that are there, joined with " · ".

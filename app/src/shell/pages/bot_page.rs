@@ -12,7 +12,7 @@ use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, SharedString, Win
 use loomfox_core::activity::{self, verb};
 use loomfox_core::Level;
 use loomfox_core::task::TaskStatus;
-use loomfox_core::task_state::{Kind, TaskState, Tone};
+use loomfox_core::task_state::TaskState;
 use loomfox_core::usage::{self, FoxCosts};
 use loomfox_core::worker::{self, ASK_BEFORE, Connector};
 
@@ -266,21 +266,6 @@ pub(in crate::shell) fn pace_day(spent: f64, limit: f64, today: u32, days: u32) 
     (day <= days).then_some(day.max(today))
 }
 
-/// The Tasks tab's word for where a task stands.
-pub(in crate::shell) fn state_word(state: &TaskState, now: u64) -> &'static str {
-    if let Some(badge) = state.face(now).badge {
-        return badge.word();
-    }
-    match state.kind() {
-        Kind::Queued => "todo",
-        Kind::Review => "in review",
-        Kind::Done => "done",
-        Kind::StoppedNoReport => "stopped",
-        Kind::Unverified => "no update",
-        _ => "in progress",
-    }
-}
-
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// "Dec 9" for a `2026-12-09` date.
@@ -412,18 +397,6 @@ fn cell(width: f32) -> Div {
 
 fn mono_text(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div().text_xs().font_family("Menlo").text_color(theme.muted_foreground).truncate().child(text.into())
-}
-
-/// A task state's word in a rounded outline, in its tone's color.
-fn state_pill(word: &'static str, tone: Tone, theme: &Theme) -> Div {
-    let color = match tone {
-        Tone::Attention => brand::fox_orange(),
-        Tone::Failed => brand::failed(),
-        Tone::Live => brand::fox_orange(),
-        Tone::Finished => brand::success(),
-        _ => theme.muted_foreground,
-    };
-    div().flex_none().px_2().h(px(20.0)).flex().items_center().rounded_full().border_1().border_color(color.opacity(0.6)).text_xs().text_color(color).child(word)
 }
 
 fn link(id: &'static str, label: impl Into<SharedString>) -> Button {
@@ -587,20 +560,11 @@ impl Shell {
                 let key = run.task_key.as_deref()?;
                 company.rows.iter().filter_map(|row| row.task.as_ref()).find(|task| task.key == key).and_then(|task| task.id.clone())
             });
-        let word = {
-            let label = state.label();
-            let mut chars = label.chars();
-            let capital: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-            match on {
-                Some(task) if state == WorkerState::Working => format!("{capital} on {task}"),
-                _ => capital,
-            }
+        let word = match on {
+            Some(task) if state == WorkerState::Working => format!("{} on {task}", state.label()),
+            _ => state.label().to_string(),
         };
-        let glyph = match state {
-            WorkerState::Working => Some(Glyph::Working),
-            WorkerState::NeedsYou => Some(Glyph::NeedsYou),
-            _ => None,
-        };
+        let glyph = state.glyph();
         let agent = if fox.agent.is_empty() { "Default agent".to_string() } else { self.agent_label(&fox.agent) };
         let tools = std::iter::once(agent).chain(connectors.iter().map(|c| c.name.clone())).collect::<Vec<_>>().join(" + ");
         let role = fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "No role".into());
@@ -627,7 +591,7 @@ impl Shell {
                             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
                             .child(probed(
                                 "worker-status",
-                                mark_label(glyph, state.color(theme), &word, format!("profile-{}", fox.id), theme, cx),
+                                mark_label(glyph, state.text_color(theme), &word, format!("profile-{}", fox.id), theme, cx),
                             )),
                     )
                     .child(
@@ -1152,7 +1116,7 @@ impl Shell {
                     .runs
                     .iter()
                     .find(|run| run.task_key.as_deref() == Some(&task.key) && run.project == project_id);
-                let state = run.map(|run| run.state.clone()).unwrap_or_else(|| loomfox_core::task_state::derive(task.status, &[], 0, now));
+                let state = crate::shell::organisms::home_work::task_state(company, task, row.fox.as_deref(), run, now);
                 let face = state.face(now);
                 let glyph = Glyph::of(&state);
                 let line = match &state {
@@ -1205,12 +1169,12 @@ impl Shell {
                                     .items_center()
                                     .gap_1p5()
                                     .text_xs()
-                                    .text_color(glyph.color(theme))
+                                    .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
                                     .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-task-{ix}"), theme, cx))
                                     .child(div().truncate().child(line)),
                             ),
                     )
-                    .child(cell(110.0).flex().child(state_pill(state_word(&state, now), face.tone, theme)))
+                    .child(cell(110.0).flex().child(crate::shell::molecules::task_state::state_badge(&state, format!("worker-task-{ix}"), theme, cx)))
                     .child(cell(120.0).flex_shrink(1.0).text_sm().text_color(theme.muted_foreground).truncate().child(project.map(|p| p.name.clone()).unwrap_or_default()))
                     .child(cell(200.0).flex_shrink(1.0).child(mono_text(task.branch.clone().unwrap_or_default(), theme)))
                     .child(cell(112.0).flex().justify_end().children(action))
@@ -1267,18 +1231,7 @@ impl Shell {
                 let live = company.home.runs.iter().find(|live| live.file == session.file);
                 let (glyph, word): (Glyph, String) = match live {
                     Some(live) => (Glyph::of(&live.state), live.state.face(now).label),
-                    None => {
-                        let outcome = session.outcome();
-                        let glyph = match outcome.as_str() {
-                            "completed" => Glyph::Done,
-                            "stopped" => Glyph::Stopped,
-                            "blocked" => Glyph::NeedsYou,
-                            "ended" => Glyph::NoUpdate,
-                            _ => Glyph::Failed,
-                        };
-                        let mut chars = outcome.chars();
-                        (glyph, chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default())
-                    },
+                    None => crate::shell::molecules::task_state::run_outcome(session),
                 };
                 let task = session.task.as_ref().map(|key| {
                     match titles.get(&(session.project.clone(), key.clone())) {
@@ -1308,7 +1261,7 @@ impl Shell {
                             .items_center()
                             .gap_1p5()
                             .text_xs()
-                            .text_color(glyph.color(theme))
+                            .text_color(if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) })
                             .child(crate::shell::glyph_mark(glyph, 12.0, format!("worker-run-{ix}"), theme, cx))
                             .child(div().truncate().child(word)),
                     )
@@ -1820,11 +1773,6 @@ mod tests {
     #[test]
     fn tabs_parse_by_first_word_and_states_have_words() {
         assert_eq!(BotTab::ALL.map(BotTab::label)[1], "Skills & memories");
-        assert_eq!(state_word(&TaskState::Queued, 0), "todo");
-        assert_eq!(state_word(&TaskState::Working { detail: None }, 0), "in progress");
-        assert_eq!(state_word(&TaskState::Review, 0), "in review");
-        assert_eq!(state_word(&TaskState::NeedsYou { question: String::new(), since: 0 }, 0), "needs you");
-        assert_eq!(state_word(&TaskState::Done, 0), "done");
         assert_eq!(took(724), "12m 04s");
         assert_eq!(took(3960), "1h 06m");
         assert_eq!(tokens(2_100_000), "2.1M");

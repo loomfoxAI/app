@@ -45,25 +45,44 @@ pub(in crate::shell) enum WorkerState {
 }
 
 impl WorkerState {
+    /// Its word, the task-state token's where it has one, capitalised as on every badge.
     pub(in crate::shell) fn label(self) -> &'static str {
         match self {
-            Self::NeedsYou => "needs you",
-            Self::Working => "working",
-            Self::Browsing => "browsing",
-            Self::Idle => "idle",
-            Self::Paused => "paused",
-            Self::OverBudget => "over budget",
-            Self::Pending => "waiting for approval",
-            Self::NoManager => "no manager",
+            Self::Browsing => "Browsing",
+            Self::OverBudget => "Over budget",
+            Self::Pending => "Waiting for approval",
+            Self::NoManager => "No manager",
+            other => other.glyph().map_or("", |glyph| glyph.word()),
         }
     }
 
+    /// Its task-state shape: the spinner, the question, the pause, the idle dash. A hire
+    /// waiting and a broken reporting line have none (a dot).
+    pub(in crate::shell) fn glyph(self) -> Option<crate::shell::atoms::glyphs::Glyph> {
+        use crate::shell::atoms::glyphs::Glyph;
+        match self {
+            Self::Working | Self::Browsing => Some(Glyph::Working),
+            Self::NeedsYou => Some(Glyph::NeedsYou),
+            Self::Paused | Self::OverBudget => Some(Glyph::Paused),
+            Self::Idle => Some(Glyph::Idle),
+            Self::Pending | Self::NoManager => None,
+        }
+    }
+
+    /// Its shape's colour; stopped on its budget is orange (it needs you to raise it).
     pub(in crate::shell) fn color(self, theme: &Theme) -> Hsla {
         match self {
-            Self::NeedsYou | Self::OverBudget | Self::NoManager => brand::fox_orange(),
-            Self::Working | Self::Browsing => brand::working(),
-            Self::Paused | Self::Pending => brand::apricot(),
-            Self::Idle => theme.muted_foreground,
+            Self::OverBudget | Self::NoManager => brand::fox_orange(),
+            Self::Pending => brand::apricot(),
+            other => other.glyph().map_or(theme.muted_foreground, |glyph| glyph.color(theme)),
+        }
+    }
+
+    /// The colour its words take: muted for the quiet ones (paused, idle), as on a badge.
+    pub(in crate::shell) fn text_color(self, theme: &Theme) -> Hsla {
+        match self {
+            Self::Paused | Self::Idle => theme.muted_foreground,
+            other => other.color(theme),
         }
     }
 }
@@ -107,16 +126,11 @@ pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
     fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
 }
 
-/// The status component: a mark and its word, in the state's color. Working and needs you take
-/// the task states' shapes (the spinner, the question); the rest a dot. `id` names the spinner.
+/// The status component: a mark and its word. The mark is the task-state token's shape
+/// (the spinner, the question, the pause, the idle dash; a dot for the rest), the word the
+/// token's, muted for the quiet ones. `id` names the spinner.
 pub(in crate::shell) fn status_label(state: WorkerState, id: impl Into<SharedString>, theme: &Theme, cx: &App) -> AnyElement {
-    use crate::shell::atoms::glyphs::Glyph;
-    let glyph = match state {
-        WorkerState::Working => Some(Glyph::Working),
-        WorkerState::NeedsYou => Some(Glyph::NeedsYou),
-        _ => None,
-    };
-    mark_label(glyph, state.color(theme), state.label(), id, theme, cx)
+    mark_label(state.glyph(), state.text_color(theme), state.label(), id, theme, cx)
 }
 
 /// A mark (a task state's [`Glyph`](crate::shell::atoms::glyphs::Glyph), else a dot in `color`)
@@ -1567,7 +1581,7 @@ pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'stat
                 Action::MarkDone => return None,
                 Action::OpenTerminal => ("Open terminal", NeedAction::Answer(run)),
                 // Row buttons only: no state that needs you offers them.
-                Action::Stop | Action::CheckIn => return None,
+                Action::Stop | Action::CheckIn | Action::Resume => return None,
             })
         })
         .collect()

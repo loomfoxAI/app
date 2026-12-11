@@ -13,7 +13,7 @@
 //! restarting) is [`TaskState::Interrupted`]; working evidence older than [`STALE_AFTER`] says
 //! only when it last heard ("No update in 1h"), never that it still works.
 
-use crate::task::TaskStatus;
+use crate::task::{Blocked, TaskStatus};
 use crate::usage::Session;
 
 /// Working evidence older than this no longer says the agent works.
@@ -71,6 +71,33 @@ pub enum TaskState {
     Review,
     /// Done or discarded.
     Done,
+    /// Marked as waiting on you (`blocked.by` is you): it needs you, though no agent asks.
+    /// `reason`: what it waits for, if said.
+    WaitingOnYou { reason: String },
+    /// It waits on other work: open tasks it depends on, or a bot it was marked waiting on
+    /// (`on`: "KTS-4", "KTS-4, KTS-7" or the bot's name).
+    WaitingOn { on: String },
+    /// Its bot is paused (`paused_reason` in its `fox.toml`).
+    Paused { reason: Option<String> },
+    /// A bot with nothing to do: no task, no session.
+    Idle,
+}
+
+/// What holds an open task up besides its own session: the task's `blocked` and `deps`, and
+/// its bot's pause. [`TaskState::held_by`] reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Holds {
+    /// The task's own flag: who it waits on (`you`, GOD, a bot's name or a task's short id).
+    pub blocked: Option<Blocked>,
+    /// The tasks it depends on that aren't done, by short id.
+    pub open_deps: Vec<String>,
+    /// Its bot's `paused_reason`, when the bot is paused.
+    pub paused: Option<String>,
+}
+
+/// `by` in a task's `blocked`: you.
+pub fn by_you(by: &str) -> bool {
+    matches!(by, "you" | crate::fox::GOD)
 }
 
 /// The kinds of [`TaskState`], so tests can hold every one to a label and a classification.
@@ -87,10 +114,14 @@ pub enum Kind {
     Unverified,
     Review,
     Done,
+    WaitingOnYou,
+    WaitingOn,
+    Paused,
+    Idle,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 11] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Queued,
         Kind::NoSession,
         Kind::Working,
@@ -102,6 +133,10 @@ impl Kind {
         Kind::Unverified,
         Kind::Review,
         Kind::Done,
+        Kind::WaitingOnYou,
+        Kind::WaitingOn,
+        Kind::Paused,
+        Kind::Idle,
     ];
 }
 
@@ -139,10 +174,13 @@ pub enum Action {
     Stop,
     /// Look in on a task that went quiet: its terminal, else its page.
     CheckIn,
+    /// Let a paused bot's sessions run again.
+    Resume,
 }
 
 /// The word on a task's badge and in the Tasks counts, for a state that holds the task up.
-/// "blocked" is not one of them: that is the task's own front matter (`blocked`, `deps`).
+/// "blocked" is not one of them: a task marked waiting on you needs you, and one waiting on
+/// other work is [`TaskState::WaitingOn`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Badge {
     NeedsYou,
@@ -153,17 +191,17 @@ pub enum Badge {
 impl Badge {
     pub fn word(self) -> &'static str {
         match self {
-            Badge::NeedsYou => "needs you",
-            Badge::Interrupted => "interrupted",
-            Badge::Failed => "failed",
+            Badge::NeedsYou => "Needs you",
+            Badge::Interrupted => "Interrupted",
+            Badge::Failed => "Failed",
         }
     }
 
-    /// "1 needs you", "2 need you", "2 failed".
+    /// "1 needs you", "2 need you", "2 failed": lower case, as it runs on in a line.
     pub fn counted(self, n: usize) -> String {
         match self {
             Badge::NeedsYou if n != 1 => format!("{n} need you"),
-            badge => format!("{n} {}", badge.word()),
+            badge => format!("{n} {}", badge.word().to_lowercase()),
         }
     }
 
@@ -204,10 +242,15 @@ impl TaskState {
             TaskState::Unverified { .. } => Kind::Unverified,
             TaskState::Review => Kind::Review,
             TaskState::Done => Kind::Done,
+            TaskState::WaitingOnYou { .. } => Kind::WaitingOnYou,
+            TaskState::WaitingOn { .. } => Kind::WaitingOn,
+            TaskState::Paused { .. } => Kind::Paused,
+            TaskState::Idle => Kind::Idle,
         }
     }
 
-    /// The state's name, as its badge says it: one of the eleven every surface shows.
+    /// The state's name, as its badge says it, the same on every surface. A task waiting on
+    /// you says Needs you, as a question from its agent does.
     pub fn name(&self) -> &'static str {
         match self {
             TaskState::Queued => "Queued",
@@ -222,7 +265,48 @@ impl TaskState {
             TaskState::Failed { .. } => "Failed",
             TaskState::Review => "In review",
             TaskState::Done => "Done",
+            TaskState::WaitingOnYou { .. } => "Needs you",
+            TaskState::WaitingOn { .. } => "Waiting on",
+            TaskState::Paused { .. } => "Paused",
+            TaskState::Idle => "Idle",
         }
+    }
+
+    /// What its badge says: its [`name`](Self::name), and for one waiting on other work, what
+    /// ("Waiting on KTS-4").
+    pub fn badge_word(&self) -> String {
+        match self {
+            TaskState::WaitingOn { on } => format!("Waiting on {on}"),
+            state => state.name().to_string(),
+        }
+    }
+
+    /// The state with what else holds its task up: a session that runs, asks, failed or was
+    /// cut off speaks first (and Review and Done are settled); then the task marked waiting on
+    /// you (Needs you), its bot paused, its open dependencies, and a bot it was marked waiting
+    /// on.
+    pub fn held_by(self, holds: &Holds) -> TaskState {
+        if matches!(self, TaskState::Review | TaskState::Done) {
+            return self;
+        }
+        let face = self.face(0);
+        if face.running || face.badge.is_some() {
+            return self;
+        }
+        let blocked = holds.blocked.as_ref().filter(|blocked| !blocked.by.trim().is_empty());
+        if let Some(blocked) = blocked.filter(|blocked| by_you(&blocked.by)) {
+            return TaskState::WaitingOnYou { reason: blocked.reason.clone() };
+        }
+        if let Some(reason) = &holds.paused {
+            return TaskState::Paused { reason: Some(reason.clone()).filter(|reason| !reason.is_empty()) };
+        }
+        if !holds.open_deps.is_empty() {
+            return TaskState::WaitingOn { on: holds.open_deps.join(", ") };
+        }
+        if let Some(blocked) = blocked {
+            return TaskState::WaitingOn { on: blocked.by.clone() };
+        }
+        self
     }
 
     /// The one button a task's row shows: Stop while its agent works, Check in once it went
@@ -240,7 +324,7 @@ impl TaskState {
         use Action::*;
         let face = |label: String, tone, needs_you, running, actions| Face { label, tone, needs_you, running, actions, badge: None };
         let badge = match self {
-            TaskState::NeedsYou { .. } | TaskState::StoppedNoReport { .. } => Some(Badge::NeedsYou),
+            TaskState::NeedsYou { .. } | TaskState::StoppedNoReport { .. } | TaskState::WaitingOnYou { .. } => Some(Badge::NeedsYou),
             TaskState::Interrupted { .. } => Some(Badge::Interrupted),
             TaskState::Failed { .. } => Some(Badge::Failed),
             _ => None,
@@ -283,8 +367,26 @@ impl TaskState {
             ),
             TaskState::Review => face("In review".into(), Tone::Review, false, false, &[Review]),
             TaskState::Done => face("Done".into(), Tone::Finished, false, false, &[]),
+            TaskState::WaitingOnYou { reason } => {
+                let label = if reason.is_empty() { "Needs you".to_string() } else { format!("Needs you: {reason}") };
+                face(label, Tone::Attention, true, false, &[Answer])
+            },
+            TaskState::WaitingOn { on } => face(format!("Waiting on {on}"), Tone::Quiet, false, false, &[]),
+            TaskState::Paused { reason } => face(paused_line(reason.as_deref()), Tone::Quiet, false, false, &[Resume]),
+            TaskState::Idle => face("Idle · no task".into(), Tone::Quiet, false, false, &[]),
         };
         Face { badge, ..face }
+    }
+}
+
+/// A paused bot's line: "Paused by you" (`manual`), "Paused · over budget" (`budget`), else
+/// its reason as written.
+pub fn paused_line(reason: Option<&str>) -> String {
+    match reason.map(str::trim) {
+        Some("manual") => "Paused by you".into(),
+        Some("budget") => "Paused · over budget".into(),
+        Some(reason) if !reason.is_empty() => format!("Paused · {reason}"),
+        _ => "Paused".into(),
     }
 }
 
@@ -309,14 +411,30 @@ pub fn derive(status: TaskStatus, sessions: &[SessionFacts], app_started: u64, n
 }
 
 /// [`derive`] for a task as listed: `updated` is when the task itself last changed (Unix
-/// seconds, 0 if unknown). One in progress with no session on it that hasn't changed for
-/// [`QUIET_TASK_AFTER`] says only when it was last heard of.
-pub fn for_task(status: TaskStatus, sessions: &[SessionFacts], updated: u64, app_started: u64, now: u64) -> TaskState {
-    match derive(status, sessions, app_started, now) {
+/// seconds, 0 if unknown), `holds` what else holds it up ([`TaskState::held_by`]). One in
+/// progress with no session on it that hasn't changed for [`QUIET_TASK_AFTER`] says only when
+/// it was last heard of.
+pub fn for_task(
+    status: TaskStatus,
+    sessions: &[SessionFacts],
+    holds: &Holds,
+    updated: u64,
+    app_started: u64,
+    now: u64,
+) -> TaskState {
+    let state = match derive(status, sessions, app_started, now) {
         TaskState::NoSession if updated > 0 && now.saturating_sub(updated) >= QUIET_TASK_AFTER => {
             TaskState::Unverified { since: updated, after_restart: false }
         },
         state => state,
+    };
+    // Quiet for hours is no update; quiet because it waits is the wait.
+    match state {
+        TaskState::Unverified { .. } if sessions.is_empty() => {
+            let held = TaskState::NoSession.held_by(holds);
+            if held == TaskState::NoSession { state } else { held }
+        },
+        state => state.held_by(holds),
     }
 }
 
@@ -411,6 +529,10 @@ mod tests {
             TaskState::Unverified { since: NOW - HOUR, after_restart: false },
             TaskState::Review,
             TaskState::Done,
+            TaskState::WaitingOnYou { reason: "the final logo".into() },
+            TaskState::WaitingOn { on: "KTS-4".into() },
+            TaskState::Paused { reason: Some("manual".into()) },
+            TaskState::Idle,
         ];
         for kind in Kind::ALL {
             assert!(examples.iter().any(|state| state.kind() == kind), "no example of {kind:?}");
@@ -428,7 +550,7 @@ mod tests {
             assert_eq!(face.needs_you, face.badge.is_some(), "{state:?}");
             if let Some(badge) = face.badge {
                 assert_eq!(badge.tone(), face.tone, "{state:?}");
-                assert_ne!(badge.word(), "blocked");
+                assert_ne!(badge.word().to_lowercase(), "blocked");
             }
         }
         let badge = |state: &TaskState| state.face(NOW).badge;
@@ -436,6 +558,9 @@ mod tests {
         assert_eq!(badge(&examples[4]), Some(Badge::NeedsYou));
         assert_eq!(badge(&examples[6]), Some(Badge::Failed));
         assert_eq!(badge(&examples[7]), Some(Badge::Interrupted));
+        assert_eq!(badge(&examples[11]), Some(Badge::NeedsYou));
+        assert_eq!(badge(&examples[12]), None);
+        assert_eq!(Badge::NeedsYou.word(), "Needs you");
         assert_eq!(Badge::NeedsYou.counted(1), "1 needs you");
         assert_eq!(Badge::NeedsYou.counted(2), "2 need you");
         assert_eq!(Badge::Failed.counted(2), "2 failed");
@@ -481,6 +606,9 @@ mod tests {
             (TaskState::Failed { why: "exit 1".into(), since: NOW }, "Failed", Some(Action::Reply)),
             (TaskState::Review, "In review", Some(Action::Review)),
             (TaskState::Done, "Done", None),
+            (TaskState::WaitingOn { on: "KTS-4".into() }, "Waiting on", None),
+            (TaskState::Paused { reason: Some("budget".into()) }, "Paused", Some(Action::Resume)),
+            (TaskState::Idle, "Idle", None),
         ];
         for (state, name, action) in &names {
             assert_eq!(state.name(), *name);
@@ -493,20 +621,26 @@ mod tests {
         }
         let distinct: std::collections::HashSet<&str> = names.iter().map(|(state, _, _)| state.name()).collect();
         assert_eq!(distinct.len(), names.len());
+        // A task marked waiting on you says the same word as an agent's question.
+        let on_you = TaskState::WaitingOnYou { reason: String::new() };
+        assert_eq!(on_you.name(), "Needs you");
+        assert_eq!(on_you.row_action(NOW), Some(Action::Answer));
+        assert_eq!(TaskState::WaitingOn { on: "KTS-4".into() }.badge_word(), "Waiting on KTS-4");
+        assert_eq!(TaskState::Queued.badge_word(), "Queued");
         assert_eq!(TaskState::Review.face(NOW).tone, Tone::Review);
     }
 
     #[test]
     fn a_task_in_progress_with_no_session_and_no_change_has_no_update() {
-        let quiet = for_task(TaskStatus::Doing, &[], NOW - 3 * HOUR, 0, NOW);
+        let quiet = for_task(TaskStatus::Doing, &[], &Holds::default(), NOW - 3 * HOUR, 0, NOW);
         assert_eq!(quiet, TaskState::Unverified { since: NOW - 3 * HOUR, after_restart: false });
         assert_eq!(quiet.face(NOW).label, "No update in 3h");
-        assert_eq!(for_task(TaskStatus::Doing, &[], NOW - 10 * 60, 0, NOW), TaskState::NoSession);
-        assert_eq!(for_task(TaskStatus::Doing, &[], 0, 0, NOW), TaskState::NoSession);
-        assert_eq!(for_task(TaskStatus::Todo, &[], NOW - 3 * HOUR, 0, NOW), TaskState::Queued);
+        assert_eq!(for_task(TaskStatus::Doing, &[], &Holds::default(), NOW - 10 * 60, 0, NOW), TaskState::NoSession);
+        assert_eq!(for_task(TaskStatus::Doing, &[], &Holds::default(), 0, 0, NOW), TaskState::NoSession);
+        assert_eq!(for_task(TaskStatus::Todo, &[], &Holds::default(), NOW - 3 * HOUR, 0, NOW), TaskState::Queued);
         // A session speaks for the task, however old the task's own change.
         let working = session(Some("working"), 60);
-        assert_eq!(for_task(TaskStatus::Doing, &[facts(&working, Liveness::Alive)], NOW - 5 * HOUR, 0, NOW).kind(), Kind::Working);
+        assert_eq!(for_task(TaskStatus::Doing, &[facts(&working, Liveness::Alive)], &Holds::default(), NOW - 5 * HOUR, 0, NOW).kind(), Kind::Working);
     }
 
     #[test]
@@ -588,5 +722,72 @@ mod tests {
         let mut starting = session(Some("idle"), 30);
         starting.started = NOW - 30;
         assert_eq!(derive(TaskStatus::Doing, &[facts(&starting, Liveness::Alive)], 0, NOW).face(NOW).label, "Working");
+    }
+    fn held(blocked: Option<(&str, &str)>, open_deps: &[&str], paused: Option<&str>) -> Holds {
+        Holds {
+            blocked: blocked.map(|(by, reason)| Blocked { by: by.into(), reason: reason.into() }),
+            open_deps: open_deps.iter().map(|dep| dep.to_string()).collect(),
+            paused: paused.map(str::to_string),
+        }
+    }
+
+    /// A task waiting on you needs you; one waiting on another task waits on it, quietly.
+    /// Neither is ever "blocked".
+    #[test]
+    fn a_task_marked_waiting_on_you_needs_you_and_one_waiting_on_a_task_waits() {
+        let on_you = for_task(TaskStatus::Doing, &[], &held(Some(("you", "Which tone?")), &[], None), 0, 0, NOW);
+        assert_eq!(on_you, TaskState::WaitingOnYou { reason: "Which tone?".into() });
+        let face = on_you.face(NOW);
+        assert_eq!(face.label, "Needs you: Which tone?");
+        assert!(face.needs_you && !face.running, "no agent is on it");
+        assert_eq!(face.tone, Tone::Attention);
+        assert_eq!(face.badge, Some(Badge::NeedsYou));
+        assert_eq!(for_task(TaskStatus::Todo, &[], &held(Some(("GOD", "")), &[], None), 0, 0, NOW).face(NOW).label, "Needs you");
+
+        let on_task = for_task(TaskStatus::Todo, &[], &held(None, &["KTS-4"], None), 0, 0, NOW);
+        assert_eq!(on_task, TaskState::WaitingOn { on: "KTS-4".into() });
+        let face = on_task.face(NOW);
+        assert_eq!(face.label, "Waiting on KTS-4");
+        assert_eq!(face.tone, Tone::Quiet);
+        assert!(!face.needs_you && !face.running && face.badge.is_none());
+        assert_eq!(for_task(TaskStatus::Doing, &[], &held(Some(("KTS-2", "")), &[], None), 0, 0, NOW).badge_word(), "Waiting on KTS-2");
+        assert_eq!(
+            for_task(TaskStatus::Doing, &[], &held(None, &["KTS-4", "KTS-7"], None), 0, 0, NOW),
+            TaskState::WaitingOn { on: "KTS-4, KTS-7".into() }
+        );
+        // Waiting on you comes before its dependencies; quiet for hours, it still waits.
+        assert_eq!(for_task(TaskStatus::Doing, &[], &held(Some(("you", "")), &["KTS-4"], None), 0, 0, NOW).kind(), Kind::WaitingOnYou);
+        assert_eq!(for_task(TaskStatus::Doing, &[], &held(None, &["KTS-4"], None), NOW - 5 * HOUR, 0, NOW).kind(), Kind::WaitingOn);
+
+        // Its session speaks first, and Review and Done are settled.
+        let working = session(Some("working"), 60);
+        let holds = held(Some(("you", "")), &["KTS-4"], Some("manual"));
+        assert_eq!(for_task(TaskStatus::Doing, &[facts(&working, Liveness::Alive)], &holds, 0, 0, NOW).kind(), Kind::Working);
+        let mut failed = session(Some("failed"), 60);
+        failed.detail = Some("rate limit".into());
+        assert_eq!(for_task(TaskStatus::Doing, &[facts(&failed, Liveness::Alive)], &holds, 0, 0, NOW).kind(), Kind::Failed);
+        assert_eq!(for_task(TaskStatus::Review, &[], &holds, 0, 0, NOW), TaskState::Review);
+        assert_eq!(for_task(TaskStatus::Done, &[], &holds, 0, 0, NOW), TaskState::Done);
+    }
+
+    #[test]
+    fn a_paused_bots_task_is_paused_and_offers_resume() {
+        let paused = for_task(TaskStatus::Todo, &[], &held(None, &["KTS-4"], Some("manual")), 0, 0, NOW);
+        assert_eq!(paused, TaskState::Paused { reason: Some("manual".into()) });
+        let face = paused.face(NOW);
+        assert_eq!(face.label, "Paused by you");
+        assert_eq!(face.tone, Tone::Quiet);
+        assert_eq!(face.actions, &[Action::Resume]);
+        assert!(!face.needs_you && !face.running);
+        assert_eq!(paused_line(Some("budget")), "Paused · over budget");
+        assert_eq!(paused_line(Some("vacation")), "Paused · vacation");
+        assert_eq!(paused_line(None), "Paused");
+        assert_eq!(for_task(TaskStatus::Todo, &[], &held(None, &[], Some("")), 0, 0, NOW), TaskState::Paused { reason: None });
+        // Idle: a bot with nothing on it.
+        let idle = TaskState::Idle.face(NOW);
+        assert_eq!(idle.label, "Idle · no task");
+        assert!(idle.actions.is_empty() && idle.tone == Tone::Quiet);
+        // Nothing holding it: as before.
+        assert_eq!(for_task(TaskStatus::Todo, &[], &Holds::default(), 0, 0, NOW), TaskState::Queued);
     }
 }

@@ -53,6 +53,21 @@ pub fn failed() -> Hsla {
     hex(0xf26d6d)
 }
 
+/// The task-state tokens' done: a check in warm white. Not [`cream`], the illustrations' paper.
+pub fn done() -> Hsla {
+    hex(0xfff5df)
+}
+
+/// The task-state tokens' quiet grey: queued, no update, waiting on, paused, idle.
+pub fn quiet() -> Hsla {
+    hex(0x8e8d91)
+}
+
+/// The task-state tokens' blue: in review.
+pub fn review() -> Hsla {
+    hex(0x8ab4ff)
+}
+
 pub fn idle() -> Hsla {
     hex(0x6b6a70)
 }
