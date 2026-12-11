@@ -926,7 +926,10 @@ impl Shell {
                 (Page::Worker(fox.id.clone()), NeedAction::Allow(fox.id.clone()))
             },
             Need::Budget(fox) => {
-                (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), limit_usd(fox).unwrap_or_default()))
+                (Page::Worker(fox.id.clone()), NeedAction::Raise(
+                    fox.id.clone(),
+                    fox.budget.map_or(0.0, |budget| loomfox_core::usage::raise_past(budget.limit as f64 / 100.0, budget.used as f64 / 100.0)),
+                ))
             },
         };
         NeedParts { who, portrait, title, line, action, open, act }
@@ -1042,7 +1045,7 @@ impl Shell {
                     }
                 }
             },
-            NeedAction::Raise(id, limit) => self.raise_and_resume(&id, loomfox_core::usage::suggested_raise(limit), cx),
+            NeedAction::Raise(id, usd) => self.raise_and_resume(&id, usd, cx),
             NeedAction::Allow(id) => {
                 let name = self.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone());
                 let refused = format!("{name} is still over budget; raise the budget on its Budget tab.");
@@ -1535,6 +1538,7 @@ pub(in crate::shell) struct NeedParts {
 pub(in crate::shell) enum NeedAction {
     Approve(u32),
     Answer(RunView),
+    /// Raise the worker's monthly budget to these dollars and resume it.
     Raise(String, f64),
     /// Ask me first's Allow once: more spend this month, the limit unchanged.
     Allow(String),

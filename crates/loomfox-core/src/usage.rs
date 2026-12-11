@@ -1042,11 +1042,17 @@ pub fn set_company_budget(company: &Path, monthly_usd: f64, soft_alert_pct: u64)
     crate::fox::set_table_value(&path, "budget", "soft_alert_pct", toml::Value::Integer(soft_alert_pct as i64))
 }
 
-/// The "Raise to X" a hard stop suggests: half again the limit, rounded to whole dollars (to
-/// tens above $100).
+/// The "Raise to X" a hard stop suggests: half again the limit, in whole dollars rounded up
+/// (to tens above $100), so it is always above the limit, however small.
 pub fn suggested_raise(limit: f64) -> f64 {
     let raised = limit * 1.5;
-    if raised >= 100.0 { (raised / 10.0).round() * 10.0 } else { raised.round() }
+    if raised >= 100.0 { (raised / 10.0).round() * 10.0 } else { raised.ceil() }
+}
+
+/// [`suggested_raise`] of the limit or of `spent` past it, whichever is more: a raise that
+/// lifts the stop.
+pub fn raise_past(limit: f64, spent: f64) -> f64 {
+    suggested_raise(limit.max(spent))
 }
 
 #[cfg(test)]
@@ -1239,6 +1245,16 @@ mod tests {
         assert_eq!(suggested_raise(60.0), 90.0);
         assert_eq!(suggested_raise(300.0), 450.0);
         assert_eq!(suggested_raise(75.0), 110.0);
+        assert_eq!(suggested_raise(41.0), 62.0);
+        // A small limit's raise is still above it, and above the spend past it.
+        assert_eq!(suggested_raise(0.25), 1.0);
+        assert_eq!(raise_past(0.25, 0.28), 1.0);
+        assert_eq!(raise_past(60.0, 95.0), 140.0);
+        assert_eq!(raise_past(60.0, 20.0), 90.0);
+        for limit in [0.01, 0.25, 0.66, 1.0, 9.99, 66.0, 66.7, 99.0, 1000.0] {
+            assert!(suggested_raise(limit) > limit, "{limit}");
+            assert!(raise_past(limit, limit * 1.3) > limit * 1.3, "{limit}");
+        }
     }
 
     #[test]
@@ -1308,7 +1324,7 @@ mod tests {
         assert!(over_budget(company, "sora"));
         allow_once(company, "sora").unwrap();
         assert!(!over_budget(company, "sora"));
-        assert_eq!(allow_step(0.25), 0.125);
+        assert_eq!(allow_step(0.25), 0.75);
         assert_eq!(allow_step(60.0), 30.0);
     }
 

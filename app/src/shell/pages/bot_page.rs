@@ -1694,7 +1694,7 @@ impl Shell {
         };
         let label = |text: &'static str| div().w(px(140.0)).flex_none().text_sm().text_color(theme.muted_foreground).child(text);
         let line = || div().flex().items_center().gap_3().px_4().py_2p5();
-        let raise = fox.budget.map(|budget| usage::suggested_raise(budget.limit as f64 / 100.0));
+        let raise = fox.budget.map(|budget| usage::raise_past(budget.limit as f64 / 100.0, budget.used as f64 / 100.0));
         let raise_id = fox.id.clone();
         let monthly = line()
             .child(label("Monthly limit"))
