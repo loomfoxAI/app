@@ -160,8 +160,13 @@ pub fn stamped() -> String {
 
 /// The text written to disk: the skill with the stamp after the front matter.
 pub fn stamped_of(skill: Skill) -> String {
-    let stamp = format!("{STAMP}version={} sha={} -->\n", env!("CARGO_PKG_VERSION"), hash(skill.source));
-    let (head, body) = split_front_matter(skill.source);
+    stamped_text(skill.source)
+}
+
+/// Any skill text with the stamp after its front matter.
+pub(crate) fn stamped_text(source: &str) -> String {
+    let stamp = format!("{STAMP}version={} sha={} -->\n", env!("CARGO_PKG_VERSION"), hash(source));
+    let (head, body) = split_front_matter(source);
     format!("{head}{stamp}{body}")
 }
 

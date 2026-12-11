@@ -1,4 +1,4 @@
-//! Fox portraits: seven sample foxes to pick from (the brand's own hand-inked foxes, bundled), or
+//! Fox portraits: fifteen sample foxes to pick from (the brand's own hand-inked foxes, bundled), or
 //! an uploaded PNG, JPEG or WebP of up to 5 MB. Used by the New fox dialog and by the Edit
 //! profile dialog (name, role, portrait), opened from a fox's avatar or name in the sidebar and
 //! from its avatar in the header.
@@ -220,7 +220,7 @@ impl Shell {
             div()
                 .id(("portrait-sample", ix))
                 .flex_none()
-                .size(px(36.0))
+                .size(px(32.0))
                 .rounded(px(8.0))
                 .overflow_hidden()
                 .cursor_pointer()

@@ -79,8 +79,11 @@ pub struct Process {
 }
 
 impl Process {
+    /// SIGHUP, then SIGCONT, as a shell does for a stopped job: a paused program gets to handle
+    /// the hangup instead of waiting, stopped, for the kill.
     pub fn hang_up(&self) {
         signal_group(self.pid, libc::SIGHUP);
+        signal_group(self.pid, libc::SIGCONT);
     }
 
     pub fn kill(&self) {
@@ -116,5 +119,41 @@ impl Exit {
                 break None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    use super::Process;
+
+    #[test]
+    fn a_paused_program_handles_the_hangup() {
+        let mark = std::env::temp_dir().join(format!("loomfox-hup-{}", std::process::id()));
+        let _ = std::fs::remove_file(&mark);
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "trap 'touch \"$0\"; exit 0' HUP; while :; do sleep 0.1; done"])
+            .arg(&mark)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        // SAFETY: kill only sends a signal.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGSTOP) };
+
+        Process { pid: child.id() }.hang_up();
+
+        let until = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let handled = mark.exists();
+        Process { pid: child.id() }.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&mark);
+        assert!(handled, "the hangup was handled once the program went on");
     }
 }

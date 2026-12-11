@@ -6,7 +6,8 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(unix)]
 mod unix;
@@ -46,6 +47,47 @@ pub fn file_id(path: &Path) -> Option<i64> {
 /// Starts `command` in a process group of its own, so [`kill_group`] ends what it starts too.
 pub fn own_group(command: &mut Command) -> &mut Command {
     sys::own_group(command)
+}
+
+/// Starts `command` apart from this process's group and terminal job, so it outlives the
+/// terminal closing (a Stop cleanup request). Falls back to [`own_group`] if an outer job on
+/// Windows disallows breakaway.
+pub fn spawn_detached(command: &mut Command) -> io::Result<Child> {
+    sys::spawn_detached(command)
+}
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static STOP_DONE: AtomicBool = AtomicBool::new(false);
+
+/// From now on, Stop doesn't end this program: closing its terminal (SIGHUP; on Windows the
+/// console's close event), SIGTERM and Ctrl-C only set [`stop_requested`], and the program tidies
+/// up, calls [`stop_done`] and exits.
+pub fn catch_stop() {
+    sys::catch_stop()
+}
+
+/// Whether Stop came since [`catch_stop`].
+pub fn stop_requested() -> bool {
+    STOP.load(Ordering::SeqCst)
+}
+
+/// The program has tidied up after Stop (Windows ends it as soon as this is said, or after a few
+/// seconds).
+pub fn stop_done() {
+    STOP_DONE.store(true, Ordering::SeqCst)
+}
+
+/// Puts standard input into noncanonical mode (no kernel line-length cap, so long pastes arrive
+/// whole) and restores its previous mode on drop. Does nothing when standard input isn't a
+/// terminal.
+pub struct RawStdin {
+    _guard: sys::RawStdin,
+}
+
+impl RawStdin {
+    pub fn enter() -> Self {
+        Self { _guard: sys::RawStdin::enter() }
+    }
 }
 
 /// Kills the process group led by `pid` (started with [`own_group`]); on Windows the process
@@ -305,5 +347,20 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "the group outlived kill_group");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    #[test]
+    fn a_detached_command_runs_and_exits() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/c", "exit 0"]);
+            command
+        } else {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", "exit 0"]);
+            command
+        };
+        let status = spawn_detached(&mut command).unwrap().wait().unwrap();
+        assert!(status.success());
     }
 }

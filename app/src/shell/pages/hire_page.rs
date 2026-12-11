@@ -42,18 +42,8 @@ const TRIES: [&str; 3] = [
     "A researcher who reads competitors' launches every week",
 ];
 
-/// "Or start from a role": the role, and the instructions it starts with.
-const ROLES: [(&str, &str); 6] = [
-    ("Backend engineer", "Owns the server code: APIs, data and jobs.\n\n- Write a test before the fix.\n- Run the tests before handing work back.\n- Never change a migration that has shipped."),
-    ("Frontend engineer", "Owns the screens people use.\n\n- Match the design system.\n- Check every change in the browser, light and dark.\n- Keep pages fast."),
-    ("Designer", "Owns how the product looks and feels.\n\n- Start from the design system.\n- Show two directions before polishing one.\n- Note what changed and why."),
-    ("Writer", "Owns the words: docs, changelog, posts.\n\n- Plain words, short sentences.\n- Check every claim against the code.\n- Ask before publishing."),
-    ("Researcher", "Finds out and reports back.\n\n- Cite every source.\n- Say what is known and what is guessed.\n- End with what to do next."),
-    ("Blank", ""),
-];
-
 /// Names "Suggest" offers, in order, skipping taken ones.
-const NAMES: [&str; 16] =
+pub(in crate::shell) const NAMES: [&str; 16] =
     ["Fern", "Juniper", "Wren", "Ash", "Hazel", "Rowan", "Sage", "Bram", "Ivy", "Linden", "Moss", "Quill", "Reed", "Sorrel", "Tansy", "Yarrow"];
 
 /// The Hire page's state beyond the shared New worker form (`Shell::new_fox`).
@@ -85,6 +75,12 @@ pub(in crate::shell) struct HireUi {
     pub next_name: usize,
     /// The mode the page was opened from (Settings lives in Code), returned to on close.
     pub back: Option<usize>,
+    /// The template the form was filled from, by id.
+    pub template: Option<String>,
+    /// Its preset skills to link (all of them unless turned off).
+    pub presets: BTreeSet<String>,
+    /// What's your goal? and Make it yours, over the page.
+    pub onboard: super::hire_onboard::OnboardUi,
 }
 
 impl HireUi {
@@ -112,6 +108,9 @@ impl HireUi {
             error: None,
             next_name: 0,
             back: None,
+            template: None,
+            presets: BTreeSet::new(),
+            onboard: super::hire_onboard::OnboardUi::new(cx),
         }
     }
 }
@@ -129,7 +128,7 @@ fn dollars(text: &str) -> Result<Option<u32>, String> {
 }
 
 /// The skills in the library (`~/.agents/skills`).
-fn library() -> Vec<LevelSkill> {
+pub(in crate::shell) fn library() -> Vec<LevelSkill> {
     skills::home().map(|home| skills::level_skills(&skills::store(&home))).unwrap_or_default()
 }
 
@@ -169,6 +168,9 @@ impl Shell {
         hire.busy = None;
         hire.error = None;
         hire.library.clear();
+        hire.template = None;
+        hire.presets.clear();
+        hire.onboard.step = None;
         hire.connectors.clear();
         hire.read_only.clear();
         hire.ask_before = vec!["merge".into(), "spend".into()];
@@ -182,8 +184,14 @@ impl Shell {
         }
         self.open_settings_section(SettingsSection::Hire, window, cx);
         self.new_fox.open = true;
-        let handle = gpui::Focusable::focus_handle(self.hire.brief.read(cx), cx);
-        window.focus(&handle, cx);
+        // A company's first hire starts from a goal; later ones from the page, with the
+        // templates a click away.
+        if self.first_hire() && !loomfox_core::bots::templates().is_empty() {
+            self.open_onboard(window, cx);
+        } else {
+            let handle = gpui::Focusable::focus_handle(self.hire.brief.read(cx), cx);
+            window.focus(&handle, cx);
+        }
         cx.notify();
     }
 
@@ -386,15 +394,25 @@ impl Shell {
         }
     }
 
-    /// A role chip: its role, instructions and the library skills it usually wants.
-    fn hire_start_from(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (role, instructions) = ROLES[ix];
-        let role = if role == "Blank" { "" } else { role };
-        self.new_fox.role.update(cx, |input, cx| input.set_text(role.to_lowercase(), window, cx));
+    /// Fills the form from template `id` (None: a blank bot): its role, instructions, preset
+    /// skills, the library skills it suits that are installed, the connectors it suits that the
+    /// company has, and what it asks before. The brief, name, manager and face stay.
+    pub(in crate::shell) fn hire_apply_template(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        let template = id.and_then(loomfox_core::bots::template);
+        let role = template.map(|t| t.role.clone()).unwrap_or_default();
+        let instructions = template.map(|t| t.instructions.trim_end().to_string()).unwrap_or_default();
+        self.new_fox.role.update(cx, |input, cx| input.set_text(role, window, cx));
         self.hire.instructions.update(cx, |input, cx| input.set_text(instructions, window, cx));
         let names: Vec<String> = library().into_iter().map(|skill| skill.name).collect();
-        self.hire.library = suggested(role).iter().filter(|name| names.iter().any(|n| n == *name)).map(|name| name.to_string()).collect();
-        self.hire.error = None;
+        let have: Vec<String> =
+            self.current_company().map(|c| worker::connectors(&c.path).into_iter().map(|c| c.id).collect()).unwrap_or_default();
+        let hire = &mut self.hire;
+        hire.template = template.map(|t| t.id.clone());
+        hire.presets = template.map(|t| t.skills.iter().cloned().collect()).unwrap_or_default();
+        hire.library = template.map(|t| t.library.iter().filter(|name| names.contains(name)).cloned().collect()).unwrap_or_default();
+        hire.connectors = template.map(|t| t.connectors.iter().filter(|id| have.contains(id)).cloned().collect()).unwrap_or_default();
+        hire.ask_before = template.map(|t| t.ask_before.clone()).unwrap_or_else(|| vec!["merge".into(), "spend".into()]);
+        hire.error = None;
         cx.notify();
     }
 
@@ -417,6 +435,19 @@ impl Shell {
         new.model = self.hire.model.clone();
         // Connectors from the list that the company hasn't added yet: added on hire.
         let company = self.current_company().map(|c| c.path.clone()).unwrap_or_default();
+        // The template's presets, written once for the company and linked (last, so a bad
+        // budget above writes nothing). One someone edited stays as it is, unlinked.
+        let presets: Vec<String> = self
+            .hire
+            .template
+            .as_deref()
+            .and_then(loomfox_core::bots::template)
+            .map(|t| t.skills.iter().filter(|name| self.hire.presets.contains(*name)).cloned().collect())
+            .unwrap_or_default();
+        if !presets.is_empty() {
+            let installed = loomfox_core::bots::install_presets(&company, &presets)?;
+            new.linked_skills.extend(installed.paths);
+        }
         let have: Vec<String> = worker::connectors(&company).into_iter().map(|c| c.id).collect();
         Ok(self.hire.connectors.iter().filter(|id| !have.contains(id)).cloned().collect())
     }
@@ -483,16 +514,24 @@ impl Shell {
                     )),
             )
             .children(self.hire.error.clone().map(|error| probed("hire-error", div().text_xs().text_color(theme.destructive).child(error))));
+        let current = self.hire.template.as_deref().and_then(loomfox_core::bots::template);
         let roles = field(
-            "Or start from a role",
+            "Or start from a template",
             None,
-            div().flex().flex_wrap().gap_2().children(ROLES.iter().enumerate().map(|(ix, (role, _))| {
-                probed(
-                    format!("hire-role-{ix}"),
-                    pill_chip(("hire-role", ix), *role, false, theme)
-                        .on_click(cx.listener(move |this, _, window, cx| this.hire_start_from(ix, window, cx))),
-                )
-            })),
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .when_some(current, |this, t| {
+                    this.child(super::hire_onboard::template_tile(t, 28.0))
+                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t.name.clone()))
+                        .child(div().text_sm().text_color(theme.muted_foreground).child(t.tagline.clone()))
+                })
+                .child(probed(
+                    "hire-templates",
+                    pill_chip("hire-templates", if current.is_some() { "Change template" } else { "Browse templates" }, false, theme)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_onboard(window, cx))),
+                )),
             theme,
         );
         // While it generates, each section is a placeholder shaped like it; the filled form
@@ -595,13 +634,13 @@ impl Shell {
                     .child(field(
                         "Instructions · written to AGENTS.md",
                         Some(write.into_any_element()),
-                        div().h(px(96.0)).child(probed("hire-instructions", self.hire.instructions.clone())),
+                        div().min_h(px(96.0)).child(probed("hire-instructions", self.hire.instructions.clone())),
                         theme,
                     ))
                     .child(field(
                         "Soul · written to SOUL.md",
                         None,
-                        div().h(px(96.0)).child(probed("hire-soul", self.hire.soul.clone())),
+                        div().min_h(px(96.0)).child(probed("hire-soul", self.hire.soul.clone())),
                         theme,
                     )),
             )
@@ -691,6 +730,37 @@ impl Shell {
                 theme,
             )
         });
+        // The template's presets: Loomfox's own skills, written for the company and linked.
+        let company = self.current_company().map(|c| c.path.clone()).unwrap_or_default();
+        let template = self.hire.template.as_deref().and_then(loomfox_core::bots::template);
+        let presets = template.into_iter().flat_map(|t| t.skills.iter()).filter_map(|name| loomfox_core::bots::preset(name)).enumerate().map(|(ix, preset)| {
+            let edited = loomfox_core::bots::preset_edited(&company, &preset.name);
+            let on = self.hire.presets.contains(&preset.name) && !edited;
+            let name = preset.name.clone();
+            text_row(
+                initials_tile(&preset.name, theme),
+                div().flex().items_center().gap_2().child(div().text_sm().child(preset.name.clone())).child(tag("Loomfox preset", theme)),
+                if edited {
+                    "The company's copy in presets/ was edited, so it stays as it is and isn't linked.".into()
+                } else {
+                    preset.description.clone()
+                },
+                probed(
+                    format!("hire-preset-{ix}"),
+                    Switch::new(("hire-preset", ix), on).disabled(edited).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
+                        if *on {
+                            this.hire.presets.insert(name.clone());
+                        } else {
+                            this.hire.presets.remove(&name);
+                        }
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+                theme,
+            )
+        });
+        let preset_count = template.map(|t| t.skills.iter().filter(|name| self.hire.presets.contains(*name)).count()).unwrap_or(0);
         let rows = library.iter().filter(|skill| !loomfox_core::agent_skill::is_bundled(&skill.name)).enumerate().map(|(ix, skill)| {
             let on = self.hire.library.contains(&skill.name);
             let name = skill.name.clone();
@@ -699,7 +769,10 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .child(div().text_sm().child(skill.name.clone()))
-                .when(wanted.contains(&skill.name.as_str()), |this| this.child(tag("suggested", theme)));
+                .when(
+                    wanted.contains(&skill.name.as_str()) || template.is_some_and(|t| t.library.contains(&skill.name)),
+                    |this| this.child(tag("suggested", theme)),
+                );
             text_row(
                 initials_tile(&skill.name, theme),
                 title,
@@ -719,8 +792,9 @@ impl Shell {
                 theme,
             )
         });
-        section("Skills", Some(loomfox_core::agent_skill::SKILLS.len() + self.hire.library.len()), theme)
+        section("Skills", Some(loomfox_core::agent_skill::SKILLS.len() + preset_count + self.hire.library.len()), theme)
             .children(required)
+            .children(presets)
             .children(rows)
             .when(library.is_empty(), |this| {
                 this.child(div().text_xs().text_color(theme.muted_foreground).child("The skills library is empty. Skills installed with skills.sh show here."))
@@ -828,7 +902,14 @@ impl Shell {
         };
         let agent = self.agent_label(self.new_fox.agent.as_deref().unwrap_or("claude"));
         // As many as the Skills list shows: Loomfox's own, then the ones linked from the library.
-        let skills = loomfox_core::agent_skill::SKILLS.len() + self.hire.library.len();
+        let presets = self
+            .hire
+            .template
+            .as_deref()
+            .and_then(loomfox_core::bots::template)
+            .map(|t| t.skills.iter().filter(|name| self.hire.presets.contains(*name)).count())
+            .unwrap_or(0);
+        let skills = loomfox_core::agent_skill::SKILLS.len() + presets + self.hire.library.len();
         let connectors = self.hire.connectors.len();
         let mut summary = format!(
             "{shown} joins {team} · {agent} · {skills} skill{} · {connectors} connector{}",

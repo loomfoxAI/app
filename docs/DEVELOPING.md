@@ -112,10 +112,32 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `approval`, `note`) to `foxes/{id}/browser.jsonl`, and `steps(company, fox, task)` reads them.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
+    A company or globe skill named in the fox's `fox.toml` `skills_off = [...]` is left out; the
+    fox's own skill of that name never is.
   - `memories()`: every memory file at every level, fox first. Memories are all loaded; they don't
     shadow each other.
 
   Both list files only. Reading them is the agent's job.
+- `skill_library` is a company's skill library, for Companies › Skills:
+  - `library(company, globe, home)`: every company and globe skill (the company's wins a name),
+    with its description and version (`version:` in `SKILL.md`'s front matter, at the top or
+    under `metadata:`), and its `Source`. **skills.sh**: the entry links into the skills.sh
+    library (`~/.agents/skills/{name}`) and `~/.agents/.skill-lock.json` names it (`skills::LockEntry`
+    now also reads `sourceType`, `sourceUrl`, `skillPath`, `commit` and `installedAt`).
+    **Git**: the skill's folder is the top of a git checkout (shown as GitHub for github.com).
+    **Local**: anything else.
+  - `check(skill)`: skills.sh clones the repository's tip (shallow, no checkout, hooks off) and
+    compares the skill's folder there with the installed files by git blob id; git fetches
+    `origin` and counts the commits the branch is behind. Either reports the new `version:` when
+    it has one. Local has nothing to check. `update` runs `npx skills add {source} --skill {name}`
+    again, or fast-forwards the checkout.
+  - `find(home, query, path)` runs `npx skills find` and parses its lines (`owner/repo@skill N
+    installs`). `add_found` installs one skill with the skills CLI and links it into the company,
+    `add_git` clones a URL into `skills/{name}` (it must have `SKILL.md` at its top), and
+    `add_folder` copies a folder.
+  - `give(company, fox, name, on)` edits `skills_off`; `remove(company, name)` removes the
+    company's skill (a link, or the company's own folder) and forgets it in every `skills_off`.
+  - `files(skill)` lists a skill's files (hidden ones and `.git` skipped, at most 500).
 - `globe_new::create(root, &NewGlobe)` makes `globes/{slug}/` for a new globe: `globe.toml`
   (`name`, `account`, `[avatar] hue`) and `companies/`. `slug(name, taken)` lowercases the name,
   turns anything else into `-`, and adds `-2`, `-3` when taken. What goes inside is `Contents`:
@@ -136,6 +158,20 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `globes/{account}/` into the Trash under a free name and never deletes. It refuses the active
   globe, the last globe, an account with a slash or dots, and a folder that is a link or lies
   outside `globes/`.
+- `channel` reads and writes `companies/{company}/channels/{name}/` (`channel.toml` and
+  `messages.jsonl`):
+  - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
+    `unmentioned`: `"lead"` (the default, left out of the file) sends a post that @-mentions no
+    one to the company's lead; `"nobody"` leaves it alone, so bots act only when called.
+  - A post in a thread has `thread`; `also_in_channel = true` (from "Also send to #channel")
+    shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
+  - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
+  - `invite(company, channel, bot)` adds a hired bot to `members` once.
+  - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
+    shows a card for each one the company has.
+- `workflow_chat::edit_step(company, fox, StepEdit)` edits the workflow draft a Direct chat with
+  the lead keeps (`direct/{fox}/draft.toml`): rename a step, give it to a bot or to you, remove
+  it, or add one (given to you). The next prompt to the lead carries the edited draft.
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
 - `git` runs the `git` command (no libgit2):
   - `list_worktrees` parses `git worktree list --porcelain`.
@@ -145,6 +181,22 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
+- `waitlist` is the Market waitlist behind Storefront's paywall. `joined(globe)` reads
+  `globes/{account}/waitlist.toml` and `remember(globe, sent)` writes it:
+
+  ```toml
+  [market]
+  joined = "2026-12-11T04:00:00Z"   # when Join was pressed
+  sent = true                       # false: kept on this Mac only, no email sent
+  ```
+
+  The email is never written to disk. `send(base, email)` posts
+  `{"email", "modes": ["market"], "source": "app-storefront", "website": ""}` to
+  `{base}/api/waitlist` (the `loomfoxAI/waitlist` service) with `curl`, the body on its stdin.
+  `base_url()` is `LOOMFOX_WAITLIST_URL`, used only when it is `https://` (or `http://` to
+  `localhost`, `127.0.0.1` or `[::1]`; any other address makes Join show an error and save
+  nothing); there is no built-in address. The email box takes
+  Return as Join.
 
 ### Session records (loomfox-agents)
 
@@ -279,9 +331,31 @@ Integration tests run `/bin/sh` and check:
   globe brings nothing from the others, and Start a company / Open a code project
   (`empty-start-company`, `empty-open-project`). At launch it selects
   the first company that has a code project. Under the switcher, a search button (⌥⌘F, View ›
-  Find Company…) opens a 360px popover that filters the globe's companies by name (any case):
-  ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
+  Find Company…) opens a 360px popover that lists every company of the globe with its tile, the
+  current one lit, and a count line ("8 companies", "2 of 8 companies"); typing filters them by
+  name (any case). Each row's second line is the mode's count ("5 bots · 1 working" in
+  Companies, code projects and agents in Code). ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
   search button and `+` stay put. See "Globes" below.
+- **Search inside a company** (⌘K in Companies mode; in Code, ⌘K still opens the + menu and its
+  search): an 880px panel over the window, scoped to the company shown (its name is a chip in
+  the field). `loomfox_core::find::find` reads the company's tasks (title, short id, description,
+  labels), bots (name, id, role), messages (channel posts and task chats) and task reports
+  (`tasks/{stem}.report.md`, by name or text), off the UI thread on each change, nothing indexed.
+  Each kind is ranked (title starts with the query, a word in it does, the title contains it,
+  only the rest does), then newest first, 30 at most. Pages (the company's own, its channels and
+  its visible projects) match by name at once; an empty query lists them. Filters: All, Tasks,
+  Bots, Messages, Files, Pages, with counts (Tab / ⇧Tab cycle them). Rows are grouped, the
+  query is marked in orange. States follow the Task states design, as on every other screen: a
+  task shows its row badge (todo, in progress, needs you, interrupted, failed, in review, done,
+  in the task page's pill), a bot its session's shape and word. The selected row's preview on
+  the right has the badge, then the line under it (the state's shape and `TaskState::face`
+  words in its colour, "Interrupted 5m ago"), its details and Open task / Open bot / Open channel, Reply (the task's reply box,
+  the channel, or a bot's conversation as Message) and Open in Code (a task's folder, or a
+  report in a tab; off for a task with no folder). ↑/↓ move, ↵ opens, ⌘↵ opens in Code, Esc or
+  a click outside closes. When nothing matches: "Nothing in {company} matches", Give someone a
+  task (Home with the query in its composer, to pick who gets it and send; also ↵), who it
+  would go to and in which project, and Go to Needs you, Home, Bots. A Give someone a task row
+  also ends every non-empty result list.
 - **Sidebar** (260px): the company name and a "N code projects · N bots" line, then two
   sections.
   - **Bots ⌄** (foldable; sliders for Show idle bots, Sort by status or name, Show budget;
@@ -388,6 +462,18 @@ Integration tests run `/bin/sh` and check:
   real company folder tree; folders open and close on click, and clicking a file opens it in a
   tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
   are placeholders.
+- **Skills** (Companies sidebar, `pages/skills_library.rs`): a table of the company's and the
+  globe's skills (Loomfox's own are left out, with a note): Skill and description, Source with
+  its key or folder, Version (else the commit, else when it was last edited) and any update,
+  Used by (the bots that get it from that level) and Level. Search matches the name and
+  description; chips filter by source (All, skills.sh, GitHub, Local) and level. **Check for
+  updates** checks every skills.sh and git skill at once; a banner then says which have updates
+  with an **Update** button for all of them. A row opens the skill's page: its files, the
+  chosen file (`SKILL.md` first, front matter apart, Preview or Source), Source (from, key,
+  version and commit, installed, folder and what it links to, update state), a switch per
+  bot (off writes `skills_off`; a bot with its own copy can't be switched), and Remove,
+  Open folder and Update. **Add skill** opens a dialog: search skills.sh, a git URL, or a
+  folder; the bots that get it (unticked ones get it in `skills_off`); and where it is saved.
 
 ## Globes
 
@@ -444,6 +530,12 @@ bots, memories and sign-ins. The window shows one globe at a time.
   `gs-rename-field`, `gs-rename-save`, `gs-rename-cancel`, `gs-trash-confirm`, `gs-trash-cancel`,
   `gs-launch-last`, `gs-launch-always`, `gs-launch-pick`, `gs-launch-ask`, and `globe-manage` in
   the switcher. The state line has `gs=(renaming, trash, globe count)`.
+- **Approvals waiting in other globes**: `data::globes` counts each globe's waiting approvals
+  (`Approval::waiting`, every company) on each refresh. The switcher shows "N approvals waiting"
+  under a globe's counts, the rail's globe button gets an orange dot (its tooltip says how many)
+  when another globe has some, and Needs you lists each such globe above its tabs. Clicking one (or
+  its Switch, a Tab stop) switches to that globe and opens Needs you on its All tab, on the first
+  company with an approval waiting. Probes: `inbox-globe-N` (the Nth listed).
 - **The command line** sees every globe's companies. `LOOMFOX_GLOBE=<folder or name>` keeps it to
   one globe.
 
@@ -593,6 +685,56 @@ enabled = true       # optional, defaults to true
 
 The format is defined in `crates/loomfox-core/src/agents.rs`.
 
+### Devin cloud
+
+"Devin (cloud)" (`devin-cloud`) is a built-in agent that runs a task as a session in Devin's
+cloud instead of a local terminal. Its command is `loomfox devin run`, so it starts, takes a
+prompt and shows in a tab like any agent. The code is in `crates/loomfox-agents/src/devin_cloud.rs`
+(the API client, over `curl`), `crates/loomfox-cli/src/devin.rs` (the commands) and
+`crates/loomfox-core/src/devin_cloud.rs` (the key).
+
+- **Key:** a Devin API key (a service user's key or a personal access token). Agent settings →
+  "Devin cloud" saves it in the Keychain (service "Loomfox Devin cloud"), and Check asks Devin
+  which organization it belongs to. `loomfox devin login` (reads the key from a pipe, never from a
+  terminal, which would show it), `status` and `logout` do the same from a terminal.
+  `DEVIN_API_KEY` in the environment wins over the Keychain. The organization comes from `GET /v3/self`, or from `DEVIN_ORG_ID` when set. The key goes to
+  `curl` on its stdin, never on a command line, and is never printed.
+- **Run:** `loomfox devin run [prompt]` creates a session (`POST /v3/organizations/{org}/sessions`,
+  tagged `loomfox`) with the prompt plus the folder's `origin` and its branch when `origin` has it,
+  prints its link, then checks it every 10 seconds. Devin's messages are printed as they arrive; a
+  line typed in the tab is sent to Devin, and a bracketed paste (an answer from the task page) is sent as one message.
+  `LOOMFOX_DEVIN_API` points it at another server.
+- **Stop:** closing the tab (SIGHUP), SIGTERM or Ctrl-C archives the session
+  (`POST …/sessions/{id}/archive`): Devin stops working and nothing is lost, and a message wakes
+  it. Stop is watched on its own thread, so a slow poll doesn't delay it, and each `curl` runs in
+  a process group of its own, so the call finishes after the host's 2-second kill. Stop waits
+  (up to 1.5 seconds) for a message being sent or a finished run being reported, so it doesn't
+  archive under a message (which would wake the session) or exit halfway through the report.
+  Pause stays
+  local: SIGSTOP can't be caught, so the session keeps working while the tab is paused. Closing
+  a paused tab still archives it: the host follows SIGHUP with SIGCONT, as a shell does.
+- **Status:** `running` is Working; `waiting_for_user` and `waiting_for_approval` are Needs You,
+  with the session link (Loomfox never approves anything in Devin); `finished` and `exit` are
+  Ready; `suspended` for inactivity or on request is Idle (a message wakes it); `error` and any
+  other suspension are Failed.
+- **Tasks:** on a task in a GitHub repository it needs `gh`, signed in (it says so and doesn't
+  start otherwise): the task merges on GitHub, and only `gh` shows its pull request and sees it
+  merge. When started for a dispatch, a pull request Devin opens on the project's GitHub repo
+  is attached to the task (if it has none) and marked `merges_on_github`, and when the session finishes, Devin's last message,
+  its pull requests and the link are the report, handed to the same step as `loomfox done`.
+  Devin's commits are on its pull request's branch, not the task's, so such a task merges on
+  GitHub: the task page hides Review changes and Merge… (the PR button opens the PR),
+  `task::merge` and `loomfox task merge` refuse it, and the PR check marks it Done when GitHub
+  merges it.
+
+Devin's MCP server is offered on the company's Connectors page as "Devin". Adding it writes a
+`connectors.toml` entry with `url = "https://mcp.devin.ai/mcp"`, `bearer_env = "DEVIN_API_KEY"`
+and `header_env = { X-Org-Id = "DEVIN_ORG_ID" }`: Claude Code gets an
+`Authorization: Bearer ${DEVIN_API_KEY}` header and an `X-Org-Id: ${DEVIN_ORG_ID:-}` header, and
+Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key and the
+organization from its own environment and the key never lands in a file. A key in more than one
+organization needs `DEVIN_ORG_ID` set.
+
 ### Keyboard
 
 - ⌘T: a new terminal for the selected row (you or a fox).
@@ -601,6 +743,7 @@ The format is defined in `crates/loomfox-core/src/agents.rs`.
 - ⌘W: close the current tab.
 - ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
 - ⌥⌘F: find a company in the rail.
+- ⌘K: in Companies mode, search inside the company; in Code, the + menu's search.
 - ⌥⌘N: New globe. ⌥⌘1–⌥⌘9: switch to that globe (in folder order). ⇧⌘N is already New project
   and ⌃⌘1–3 switch modes, so globes use ⌥⌘. The bindings are in `app_menu.rs`.
 
@@ -645,13 +788,25 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
   prints the tab list.
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
+- `LOOMFOX_SCREENSHOT_FIND_COMPANY=1` opens Find a company in the rail. Any other value is typed
+  into it.
+- `LOOMFOX_SCREENSHOT_COMPANY_FIND=<text>` switches to Companies and opens ⌘K's search with that
+  text typed (`1`: empty).
   `LOOMFOX_SCREENSHOT_SUBMENU=<agent id>` also opens that agent's submenu.
 - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
   `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
-  project's page).
+  project's page). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
+  and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  hire); `hire-goal:<template id>` opens the dialog with that template picked,
+  `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
+  page from the template. `skills:check` runs Check for updates, `skill:<name>` opens a skill's
+  page, and `skill-add:<query>` opens Add skill searching skills.sh for the query (`skill-add`
+  without one). The skills.sh search runs `npx` from the login shell's PATH, so point `SHELL` at
+  a stub that runs its command with a PATH holding a stub `npx`, and `LOOMFOX_SKILLS_HOME` at a
+  scratch home with a made-up `.agents/skills` and `.skill-lock.json`.
 - `LOOMFOX_SCREENSHOT_NEW_TAB=browser|markdown|mobile` opens that tab kind.
 - `LOOMFOX_SCREENSHOT_DEVICE=<text>` picks the first simulator whose name contains `text` in the
   Mobile tab, then waits `LOOMFOX_SCREENSHOT_DEVICE_WAIT` ms (30000) for it to boot.
@@ -673,7 +828,11 @@ The screenshot run also understands these variables:
   `ng-name`, `ng-hue-N`, `ng-contents-N`, `ng-continue`, `ng-create`, `ng-back`, `ng-cancel`,
   `ng-start-company`, `ng-open-project` and `ng-done` in New globe; `setup-you-hue-N` and
   `setup-globe-name` in setup's first step; `company-search` and `company-find-row-N` for the
-  rail's company search (`state` prints `company_search=` as `row:"query"`, or `closed`). `state` prints `globe=`, `globe_menu=` and
+  rail's company search (`state` prints `company_search=` as `row:"query"`, or `closed`). `co-search`,
+  `co-search-row-N`, `co-search-filter-{all|tasks|bots|messages|files|pages}`, `co-search-open`,
+  `co-search-reply`, `co-search-code`, `co-search-give`, `co-search-give-row` and
+  `co-search-go-{inbox|home|bots}` for ⌘K's search inside a company (`state` prints
+  `company_find=` as `Filter:row:"query":rows`, or `closed`). `state` prints `globe=`, `globe_menu=` and
   `new_globe=` (the step, or None).
 - `LOOMFOX_SCREENSHOT_NEW_GLOBE=<name>` opens New globe with that name typed in.
 
@@ -702,6 +861,23 @@ address and title).
   version with the dark palette edited.
 
 ## Stubbed and known gaps
+
+- **Find a company**: the design's rows show a line about each company ("Design studio");
+  companies have no such field, so the rows show their counts instead.
+- **Search inside a company**: it reads files on every change of the query (no index), so a
+  company with many long chats searches more slowly. File results are task reports only, not
+  project files (Code's Files panel and ⌘F/⇧⌘F search those). Workflows, approvals, mail and
+  notes aren't searched yet, and a channel result opens the channel, not the post.
+- **Devin cloud**:
+  - A session is followed only while its tab is open; closing the tab archives it. Reopening
+    doesn't pick it up again, and pausing the tab doesn't pause Devin.
+  - Devin's commits aren't fetched into the task's branch, so they can't be reviewed in Loomfox;
+    they are reviewed and merged on GitHub.
+  - The transcript is the tab's text; there is no separate Devin transcript pane.
+  - Bots using the Devin connector need `DEVIN_API_KEY` in their shell; the saved Keychain key
+    isn't passed to them.
+  - Only Devin's v3 organization API is used; a key with no organization of its own (for
+    example an enterprise-wide one) needs `DEVIN_ORG_ID`.
 
 - **Agent state**:
   - Claude Code doesn't report the moment you answer a permission prompt; the next
@@ -733,7 +909,7 @@ address and title).
     have a folder) are not shown.
   - A fox with a `{fox}/…` branch can't get a `{fox}` branch. Git's message is shown, and no
     other name is picked automatically.
-  - **Portraits**: New fox starts with a Portrait row: a large preview, seven sample foxes
+  - **Portraits**: New fox starts with a Portrait row: a large preview, fifteen sample foxes
     (bundled from `crates/loomfox-core/assets/portraits/`, the brand's own art), **Upload…** (PNG, JPEG or
     WebP, checked by content and decoded, up to 5 MB) and Shuffle. A random sample is
     preselected, preferring one no other fox in the company wears. The image is saved as
@@ -770,24 +946,69 @@ address and title).
 - **Fonts**: IBM Plex Mono is not bundled. The app uses it when it is installed and falls back to
   the bundled JetBrains Mono.
 - **Globes**:
-  - Budgets, Needs you, notifications and Activity cover only the active globe; usage still scans
-    every globe.
+  - Budgets, notifications and Activity cover only the active globe; usage still scans every
+    globe. Needs you lists only the active globe's items; other globes show only how many
+    approvals wait there (not questions, mail or budgets).
   - Show globes in Finder and the folder picker in New globe were not run in the screenshot
     build (it has no Finder or open panel).
   - The spec asked for ⇧⌘N and ⌃⌘1–9; those were taken, so globes use ⌥⌘N and ⌥⌘1–9.
-  - Renaming or deleting a globe is not in the UI yet.
 - **Companies pages**:
+  - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
+    from your own sessions count only in the total; they have no row. Connectors shows no usage.
   - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
     and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not
     "connected". Pricing for buyers and hosting are not shown: the app has no data for them.
-  - Storefront has no data model yet (no packages, orders or releases, and Market isn't open), so
-    it shows empty cards, the company's workflows as "not listed" and what a release would carry.
-    No button there publishes or opens Market.
+  - Storefront is only the Pro paywall (design board 25) with the Market waitlist in place of
+    Upgrade to Pro: Market isn't open, so there are no packages, orders, releases, payments or
+    accounts, and the cards behind the paywall are empty. Publish and New package are disabled.
+    Join sends the email only when you press it, and only when `LOOMFOX_WAITLIST_URL` is set
+    (no release build sets it yet). Without it, the join is kept on this Mac (`sent = false`) and
+    nobody is told. A failed send shows the service's error and isn't remembered. The waitlist is
+    per globe, not per company, and there is no way to leave it from the app (delete
+    `waitlist.toml`).
   - Spend per project comes from each usage line's `project`; lines written before lines named
     their project count toward the company only. A task's spend in the tasks table is over every
     month, as on its page.
+  - Workflows: the On switch writes `paused = true` to `workflow.toml` (left out when on), and a
+    paused workflow's schedule starts no runs; Run now still works. "Next" is worked out from the
+    schedule only while Loomfox is open, so a day it was closed is not caught up. A step's cost
+    is its dispatch's spend this month, so a run whose steps haven't dispatched (or ran in an
+    earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
+    (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
+    the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
+    until you save it. The run panel shows the latest run only.
+  - Channels: Files opens the channel's folder (or its project's) rather than a list of files
+    posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
+    posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
+    is not added to the channel by itself. A bot's status in the picker is its worker state,
+    not what it is doing.
+  - Direct: notes have no "skills in this note" pinning beyond Pin on a skill's answer. The
+    workflow draft's steps can be renamed, reassigned, removed and added by hand, but not
+    reordered, and a step's rule is edited only in the editor.
+  - Skills: Review changes and See the diff are not built (an update shows only the new version
+    or the commits behind). skills.sh results show the name, repository and installs; `npx
+    skills find` gives no description or version. Used by doesn't say how often a bot used a
+    skill: nothing records skill use. Check for updates runs when you click it, not on a
+    schedule. A git skill nested inside a bigger checkout counts as Local, and a skill copied
+    from a folder doesn't remember where it came from. Open folder was not run in the screenshot
+    build.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+  - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
+    {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
+    may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
+    without an "Ask before"); a switch there only turns a rule off. Turning one on is in Settings.
+  - The bot page has no soul history and no line numbers in the soul editor. Joined is its
+    `hired` event, so bots made before the activity log have none. "This month" counts its
+    `done` events; the share approved first time isn't recorded.
+  - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+  - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
+    runs. A workflow's step strip isn't shown.
+  - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
+    recorded. A session that started last month counts its spend on the 1st. Export CSV writes
+    the tool and task lines to a file you pick.
+  - Budget has no per-tool caps and no "Ask me first" when it runs out: `fox.toml` has neither.
+    Past months show the spend only, not that month's limit.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
   rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
   finds none saved, so the user signs in. Page reading covers the main frame only

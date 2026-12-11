@@ -32,6 +32,8 @@ pub struct CompanyView {
     /// Skills a new fox can start with: the company's and the globe's, the company's winning
     /// on a shared name.
     pub skills: Vec<SkillEntry>,
+    /// Companies › Skills: the company's and the globe's skills with their sources.
+    pub library: Vec<loomfox_core::skill_library::LibrarySkill>,
     pub projects: Vec<ProjectView>,
     /// Every code project's rows, project by project: "You" (`repo/`) first, then each fox
     /// that has a folder in the project.
@@ -49,8 +51,12 @@ pub struct CompanyView {
     pub workflows: Vec<loomfox_core::workflow::Workflow>,
     /// Each workflow's runs, newest first, by its id.
     pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
+    /// What each workflow step's dispatch spent this month, by dispatch number.
+    pub dispatch_usd: HashMap<u32, f64>,
     /// What arrived for you, by unread key (see [`loomfox_core::unread`]).
     pub arrivals: std::collections::BTreeMap<String, Vec<u64>>,
+    /// The globe joined the Market waitlist (Storefront's paywall).
+    pub waitlist: Option<loomfox_core::waitlist::Joined>,
 }
 
 /// Whose run a session is and what it is on.
@@ -288,6 +294,9 @@ pub struct FoxView {
     pub paused_reason: Option<String>,
     /// The agent its tasks start with (an agent id), or empty: the default.
     pub agent: String,
+    /// `[permissions]` in its `fox.toml`.
+    pub may_propose_foxes: bool,
+    pub may_publish_without_asking: bool,
 }
 
 #[derive(Clone)]
@@ -358,6 +367,8 @@ pub struct TaskRow {
     pub updated: String,
     /// Its pull request on GitHub, by number.
     pub pr: Option<u32>,
+    /// Its work is only on its pull request's branch: it merges on GitHub, not here.
+    pub merges_on_github: bool,
     /// Archived: off the board (shown with the project's "Show archived"), its folder gone.
     pub archived: bool,
 }
@@ -444,6 +455,8 @@ pub struct GlobeView {
     pub companies: usize,
     /// Workers in all its companies.
     pub workers: usize,
+    /// Approvals waiting on you in all its companies.
+    pub waiting: usize,
 }
 
 impl GlobeView {
@@ -459,11 +472,21 @@ impl GlobeView {
             workers => format!("{companies} · {workers} bots"),
         }
     }
+
+    /// "1 approval waiting", "3 approvals waiting", or None.
+    pub fn waiting_text(&self) -> Option<String> {
+        match self.waiting {
+            0 => None,
+            1 => Some("1 approval waiting".into()),
+            n => Some(format!("{n} approvals waiting")),
+        }
+    }
 }
 
 /// Every globe under `root`, with its name, hue and counts. Reads folders only (no git).
 pub fn globes(root: Option<&std::path::Path>) -> Vec<GlobeView> {
     let Some(loomfox) = root.and_then(|root| Loomfox::open(root).ok()) else { return Vec::new() };
+    let now = loomfox_core::time::now_secs();
     loomfox
         .globes()
         .into_iter()
@@ -473,11 +496,16 @@ pub fn globes(root: Option<&std::path::Path>) -> Vec<GlobeView> {
                 .iter()
                 .map(|company| loomfox_core::list_dir(&company.path.join("foxes")).iter().filter(|e| e.is_dir).count())
                 .sum();
+            let waiting = companies
+                .iter()
+                .map(|company| approval::list(&company.path).iter().filter(|item| item.waiting(now)).count())
+                .sum();
             GlobeView {
                 name: globe.name(),
                 hue: globe.hue(),
                 companies: companies.len(),
                 workers,
+                waiting,
                 account: globe.account,
                 path: globe.path,
             }
@@ -525,6 +553,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 connectors: fox.connectors.clone(),
                 paused_reason: fox.paused_reason.clone(),
                 agent: fox.agent.clone(),
+                may_propose_foxes: fox.may_propose_foxes,
+                may_publish_without_asking: fox.may_publish_without_asking,
                 // Exactly what its sessions get (see loomfox_core::session_skills).
                 skills: loomfox_core::session_skills::usable(scope.skills()).into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
@@ -539,6 +569,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         .collect();
     let foxes: Vec<String> = profiles.iter().map(|fox| fox.id.clone()).collect();
     let skills = Scope::new(globe, Some(&company), None).skills();
+    let library = loomfox_core::skill_library::library(&company.path, &globe.path, loomfox_core::skills::home().as_deref());
     let mut projects = Vec::new();
     let mut rows = Vec::new();
     for (ix, project) in company.projects().into_iter().enumerate() {
@@ -598,6 +629,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                         legacy: item.legacy,
                         updated: item.updated,
                         pr: item.pr,
+                        merges_on_github: item.merges_on_github,
                         archived: item.archived,
                     }),
                 });
@@ -658,9 +690,15 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             (run.session_file.clone(), RunFace { worker: run.worker.clone(), title })
         })
         .collect();
+    let workflow_runs: HashMap<String, Vec<loomfox_core::workflow_run::Run>> = loomfox_core::workflow::list(&company.path)
+        .into_iter()
+        .map(|workflow| (workflow.id.clone(), loomfox_core::workflow_run::list(&company.path, &workflow.id)))
+        .collect();
+    let dispatch_usd = workflow_dispatch_usd(&company, &workflow_runs);
     // `globes/{account}/companies/{company}`
     let globe = company.path.parent().and_then(|companies| companies.parent()).map(PathBuf::from).unwrap_or_default();
     let company_path = company.path.clone();
+    let waitlist = loomfox_core::waitlist::joined(&globe);
     CompanyView {
         initials: company.initials(),
         icon: company.icon(),
@@ -670,6 +708,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         foxes,
         profiles,
         skills,
+        library,
         home,
         projects,
         rows,
@@ -677,12 +716,25 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         arrivals,
         origins,
         runs,
-        workflow_runs: loomfox_core::workflow::list(&company_path)
-            .into_iter()
-            .map(|workflow| (workflow.id.clone(), loomfox_core::workflow_run::list(&company_path, &workflow.id)))
-            .collect(),
+        workflow_runs,
+        dispatch_usd,
         workflows: loomfox_core::workflow::list(&company_path),
+        waitlist,
     }
+}
+
+/// What each dispatch a workflow step ran as spent this month (read only when a run has one).
+fn workflow_dispatch_usd(company: &loomfox_core::Company, runs: &HashMap<String, Vec<loomfox_core::workflow_run::Run>>) -> HashMap<u32, f64> {
+    let wanted: std::collections::HashSet<u32> = runs.values().flatten().flat_map(|run| run.steps.iter().filter_map(|step| step.dispatch)).collect();
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    let by_session = usage::spend_by_session(&company.path, &usage::this_month());
+    loomfox_core::dispatch::list(company)
+        .into_iter()
+        .filter(|run| wanted.contains(&run.n))
+        .filter_map(|run| Some((run.n, *by_session.get(&run.session_id)?)))
+        .collect()
 }
 
 /// A session without a task asks you for at most this long (the host may have gone away
@@ -968,6 +1020,35 @@ mod tests {
         let metas: Vec<String> = globes.iter().map(super::GlobeView::meta).collect();
         assert_eq!(metas, ["1 company · 1 bot", "1 company · 1 bot"]);
         assert_eq!(super::GlobeView::default().meta(), "Empty");
+        assert_eq!(globes.iter().map(|globe| globe.waiting).collect::<Vec<_>>(), [0, 0]);
+    }
+
+    #[test]
+    fn a_globe_counts_the_approvals_waiting_in_every_company() {
+        use loomfox_core::approval::{self, Kind, NewApproval, Status};
+        let dir = tempfile::tempdir().unwrap();
+        let company = |globe: &str, name: &str| {
+            let path = dir.path().join("globes").join(globe).join("companies").join(name);
+            std::fs::create_dir_all(path.join("foxes")).unwrap();
+            std::fs::write(path.join("company.toml"), format!("name = \"{name}\"\n")).unwrap();
+            path
+        };
+        let ask = |path: &Path, title: &str| {
+            let new = NewApproval { kind: Kind::Publish, title: title.into(), requested_by: "ren".into(), ..NewApproval::default() };
+            approval::create(path, &new).unwrap()
+        };
+        let acme = company("client-work", "acme");
+        let kiln = company("client-work", "kiln");
+        company("personal", "kitsune");
+        ask(&acme, "Post the launch note");
+        let done = ask(&acme, "Send the invoice");
+        approval::decide(&acme, &done, Status::Approved, None, None).unwrap();
+        ask(&kiln, "Open the booking page");
+        let globes = super::globes(Some(dir.path()));
+        let waiting: Vec<Option<String>> = globes.iter().map(super::GlobeView::waiting_text).collect();
+        assert_eq!(waiting, [Some("2 approvals waiting".to_string()), None]);
+        let one = super::GlobeView { waiting: 1, ..super::GlobeView::default() };
+        assert_eq!(one.waiting_text().as_deref(), Some("1 approval waiting"));
     }
 
     #[test]

@@ -16,6 +16,7 @@ mod cleanup;
 mod cli;
 mod context;
 mod data;
+mod devin;
 mod orchestrate;
 mod schema;
 
@@ -133,6 +134,7 @@ fn run(cli: Cli) -> Result<Out> {
         Command::Browser { command } => browser::browser(&global, command),
         Command::Agent { command } => agent::agent(&global, command),
         Command::Skills { command } => context::skills(command),
+        Command::Devin { command } => devin::devin(&global, command),
         Command::Setup { command } => context::setup(command),
         Command::Cleanup { command } => cleanup::cleanup(command),
         Command::Goal { command } => orchestrate::goal(&global, command),

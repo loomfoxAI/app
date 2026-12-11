@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE};
 
@@ -125,9 +125,11 @@ impl Job {
         if job.0.is_null() {
             return None;
         }
-        // SAFETY: zeroed is a valid JOBOBJECT_EXTENDED_LIMIT_INFORMATION; one flag is set.
+        // SAFETY: zeroed is a valid JOBOBJECT_EXTENDED_LIMIT_INFORMATION; two flags are set.
+        // BREAKAWAY_OK lets a child explicitly started with CREATE_BREAKAWAY_FROM_JOB (a Stop
+        // cleanup request) finish after the session ends; ordinary children still die with the job.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
         let size = size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
         // SAFETY: `limits` is the structure this information class takes, `size` bytes long.
         let limited = unsafe {
@@ -392,6 +394,78 @@ mod tests {
         unsafe { CloseHandle(handle) };
         let _ = std::fs::remove_file(&marker);
         assert!(ended, "the program's child outlived the session");
+    }
+
+    /// Helper for [`a_detached_child_outlives_a_killed_session`]: starts a child with
+    /// `CREATE_BREAKAWAY_FROM_JOB`, writes its PID to `LOOMFOX_BREAKAWAY_MARKER`, then waits to
+    /// be killed with the session.
+    #[test]
+    #[ignore]
+    fn breakaway_helper() {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        let Some(marker) = std::env::var_os("LOOMFOX_BREAKAWAY_MARKER") else { return };
+        let mut child = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB)
+            .spawn()
+            .expect("CREATE_BREAKAWAY_FROM_JOB should be allowed by the terminal job");
+        std::fs::write(&marker, child.id().to_string()).unwrap();
+        let _ = child.wait();
+    }
+
+    /// A child explicitly started with `CREATE_BREAKAWAY_FROM_JOB` (such as a Stop archive
+    /// request) survives both `Process::kill` and `Job::drop`.
+    #[test]
+    fn a_detached_child_outlives_a_killed_session() {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        };
+        let marker = std::env::temp_dir().join(format!("loomfox-breakaway-test-{}.pid", std::process::id()));
+        let _ = std::fs::remove_file(&marker);
+        let exe = std::env::current_exe().unwrap();
+        let spec = SpawnSpec {
+            program: exe.to_string_lossy().into_owned(),
+            args: vec![
+                "--exact".into(),
+                "host_pty::windows::tests::breakaway_helper".into(),
+                "--ignored".into(),
+                "--nocapture".into(),
+            ],
+            cwd: std::env::temp_dir(),
+            env: [("LOOMFOX_BREAKAWAY_MARKER".into(), marker.to_string_lossy().into_owned())].into_iter().collect(),
+            ..Default::default()
+        };
+        let mut pty = HostPty::spawn(&spec, GridSize::default()).unwrap();
+        let mut output = pty.output().unwrap();
+        std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+        let exit = pty.take_exit().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let child = loop {
+            if let Some(pid) = std::fs::read_to_string(&marker).ok().and_then(|text| text.trim().parse::<u32>().ok()) {
+                break pid;
+            }
+            assert!(Instant::now() < deadline, "the detached grandchild never started");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        // SAFETY: a handle opened to check and then clean up the detached grandchild; closed below.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, child) };
+        assert!(!handle.is_null());
+        pty.process().kill();
+        drop(pty);
+        let _ = exit.wait();
+        // SAFETY: `handle` is open.
+        let still_running = unsafe { WaitForSingleObject(handle, 500) } == WAIT_TIMEOUT;
+        // SAFETY: clean up the ping process we spawned.
+        unsafe {
+            TerminateProcess(handle, 0);
+            CloseHandle(handle);
+        }
+        let _ = std::fs::remove_file(&marker);
+        assert!(still_running, "the detached child was killed with the session");
     }
 
     /// `%SystemRoot%\System32\name` (loomfox-term doesn't depend on loomfox-core).

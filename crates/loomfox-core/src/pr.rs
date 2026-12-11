@@ -207,10 +207,10 @@ fn run_gh(gh: &Path, repo: Option<&Path>, args: &[&str]) -> Result<String, Strin
     Err(format!("gh {}: {why}", args.first().copied().unwrap_or_default()))
 }
 
-/// The `gh` to use, signed in: [`SET_UP`] otherwise.
+/// The `gh` to use, signed in on github.com: [`SET_UP`] otherwise.
 pub fn ready() -> Result<PathBuf, String> {
     let gh = gh().ok_or(SET_UP)?;
-    run_gh(&gh, None, &["auth", "status"]).map_err(|_| SET_UP.to_string())?;
+    run_gh(&gh, None, &["auth", "status", "--hostname", "github.com", "--active"]).map_err(|_| SET_UP.to_string())?;
     Ok(gh)
 }
 
@@ -473,6 +473,7 @@ esac
         assert!(git::tests::run(&origin, &["branch", "--list"]).contains("task/1-add-terms-page"));
         assert!(!ran.exists(), "the repository's pre-push hook ran");
         let calls = std::fs::read_to_string(stub.path().join("calls")).unwrap();
+        assert!(calls.contains("auth status --hostname github.com --active"), "{calls}");
         assert!(
             calls.contains("pr create --repo=kitsune/booking --head=task/1-add-terms-page --base=main --title=Add terms page --body="),
             "{calls}"

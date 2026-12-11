@@ -166,7 +166,7 @@ pub fn done(global: &Global, report: Option<PathBuf>) -> Result<Out> {
     }
     // Whoever handed the work out may be sitting idle, waiting for exactly this.
     if let Some(dir) = loomfox_host::dir() {
-        loomfox_host::wake::deliver_all(&dir, &here.company.path, false);
+        loomfox_host::wake::deliver_all_except(&dir, &here.company.path, false, Some(run.n));
     }
     let memory = match &done.memory {
         Merge::Nothing => "",

@@ -435,7 +435,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                             .parse::<usize>()
                             .ok()
                             .and_then(|n| SAMPLES.get(n))
-                            .ok_or("Sample portraits are sample:0 to sample:6.")?;
+                            .ok_or("Sample portraits are sample:0 to sample:14.")?;
                         fox::Portrait::from_bytes(bytes.to_vec())?
                     },
                     None => fox::Portrait::from_file(&absolute(Path::new(spec))?)?,

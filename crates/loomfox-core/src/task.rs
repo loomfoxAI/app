@@ -112,6 +112,10 @@ struct Meta {
     /// Its pull request on GitHub, by number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pr: Option<u32>,
+    /// Its work is only on its pull request's branch (a cloud worker pushed it there), so it
+    /// merges on GitHub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    merges_on_github: bool,
     /// The only folders its worktree checks out (a sparse checkout); empty for all of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sparse: Vec<String>,
@@ -185,6 +189,9 @@ pub struct Task {
     pub merged_commit: Option<String>,
     /// Its pull request on GitHub, by number ([`crate::pr`]).
     pub pr: Option<u32>,
+    /// Its work is only on its pull request's branch, not the task's (a cloud worker pushed it
+    /// there): [`merge`] refuses it, and [`crate::pr::sync`] marks it Done when GitHub merges it.
+    pub merges_on_github: bool,
     /// The description.
     pub body: String,
     /// The folder the task runs in (it may not exist yet, or any more).
@@ -328,6 +335,7 @@ fn task_from(project: &Project, n: u32, stem: String, meta: Meta, body: String, 
         updated: meta.updated,
         merged_commit: meta.merged_commit,
         pr: meta.pr,
+        merges_on_github: meta.merges_on_github,
         archived: meta.archived.is_some(),
         body,
         dir,
@@ -388,6 +396,7 @@ pub fn list(project: &Project, foxes: &[String], fox_name: &dyn Fn(&str) -> Stri
             updated: String::new(),
             merged_commit: None,
             pr: None,
+            merges_on_github: false,
             body: String::new(),
             dir: tree.path.clone(),
             file: None,
@@ -645,6 +654,15 @@ pub fn set_pr(project: &Project, task: &Task, pr: u32) -> Result<Task, String> {
     update(project, task, |meta| meta.pr = Some(pr))
 }
 
+/// Records the task's pull request when its work is only on that pull request's branch (a cloud
+/// worker pushed it to GitHub, not to the task's branch): the task then merges on GitHub.
+pub fn set_pr_on_github(project: &Project, task: &Task, pr: u32) -> Result<Task, String> {
+    update(project, task, |meta| {
+        meta.pr = Some(pr);
+        meta.merges_on_github = true;
+    })
+}
+
 /// Marks the task Done because its pull request was merged on GitHub as `commit`. Its folder
 /// and branch stay: the cleanup rules clear the folder as for any merged task.
 pub fn merged_on_github(project: &Project, task: &Task, commit: Option<&str>) -> Result<Task, String> {
@@ -853,6 +871,12 @@ pub(crate) fn git_parts(project: &Project, task: &Task) -> Result<(PathBuf, Stri
 pub fn merge(project: &Project, task: &Task, commit_all: bool) -> Result<Task, TaskError> {
     if project.kind != ProjectKind::Code {
         return Ok(set_status(project, task, TaskStatus::Done)?);
+    }
+    if let Some(pr) = task.pr.filter(|_| task.merges_on_github) {
+        return Err(TaskError::Message(format!(
+            "Task {}'s work is on GitHub, in pull request #{pr}, not on its branch here. Merge it on GitHub; the task is Done once it merges.",
+            task.key
+        )));
     }
     let (repo, base, branch) = git_parts(project, task)?;
     if task.started() {
@@ -1176,6 +1200,20 @@ pub(crate) mod tests {
         assert!(log.starts_with("Merge task 1: Add terms page "), "{log}");
         assert_eq!(log.split_whitespace().count(), 8, "a merge commit with two parents: {log}");
         assert_eq!(done.merged_commit.as_deref(), Some(git::tests::run(&repo, &["rev-parse", "HEAD"]).trim()));
+    }
+
+    #[test]
+    fn a_task_whose_work_is_on_github_merges_there() {
+        let (_dir, project) = setup();
+        let task = create(&project, &NewTask { title: "Fix login".into(), ..NewTask::default() }).unwrap();
+        let task = start(&project, &task).unwrap();
+        let task = set_pr_on_github(&project, &task, 12).unwrap();
+        assert!(task.merges_on_github);
+        let refused = merge(&project, &task, false).unwrap_err().to_string();
+        assert!(refused.contains("pull request #12") && refused.contains("Merge it on GitHub"), "{refused}");
+        assert!(task.dir.exists() && git::has_branch(&project.path.join("repo"), "task/1-fix-login"));
+        let task = get(&project, &[], &task.key).unwrap();
+        assert!(task.merges_on_github && task.pr == Some(12), "it is kept in the task file");
     }
 
     #[test]

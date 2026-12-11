@@ -86,6 +86,11 @@ pub enum Command {
         #[command(subcommand)]
         command: SkillsCommand,
     },
+    /// Devin cloud: the API key Devin cloud bots sign in with, and the bot itself.
+    Devin {
+        #[command(subcommand)]
+        command: DevinCommand,
+    },
     /// The `loomfox` command on the PATH, and the setup the app's onboarding does.
     Setup {
         #[command(subcommand)]
@@ -281,7 +286,7 @@ pub enum FoxCommand {
         /// A bot id, or GOD (you).
         #[arg(long, value_name = "WORKER", default_value = "GOD")]
         reports_to: String,
-        /// `sample:0` to `sample:6`, or a PNG, JPEG or WebP file.
+        /// `sample:0` to `sample:14`, or a PNG, JPEG or WebP file.
         #[arg(long, value_name = "sample:N|PATH")]
         portrait: Option<String>,
         /// Why the company needs it. From a bot, `worker create` files a hire approval for the
@@ -740,6 +745,26 @@ pub enum AgentCommand {
     },
     /// End the session's program.
     Kill { session: u64 },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DevinCommand {
+    /// Saves a Devin API key (a service user's key or a personal access token, cog_…), read
+    /// from a pipe (never a terminal, which would show it), after checking it with Devin. It is
+    /// kept in the Keychain; DEVIN_API_KEY in the environment wins over it.
+    Login,
+    /// Forgets the saved Devin API key.
+    Logout,
+    /// Which Devin API key is in use, and its organization.
+    Status,
+    /// Starts a Devin cloud session on PROMPT and follows it: what Devin says, its pull requests
+    /// and its state go to the tab and the session record. A line typed here is sent to Devin.
+    /// When Devin finishes a task's run, its last message is the run's report. The Devin cloud
+    /// bot runs this.
+    Run {
+        /// What Devin should do; asked for when left out.
+        prompt: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
