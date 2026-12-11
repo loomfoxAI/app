@@ -172,12 +172,42 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
     `unmentioned`: `"lead"` (the default, left out of the file) sends a post that @-mentions no
     one to the company's lead; `"nobody"` leaves it alone, so bots act only when called.
+    `task_updates = true` (New channel's "Post task updates here", left out when off) has
+    Loomfox post "ALX-11 is in review: <title>" there when a task starts, goes to review or is
+    done (`task_update`, called where `task` logs those to the activity feed), for tasks of the
+    channel's project and tasks its posts name. "Needs you" is not posted: it is read off a
+    session's state, not logged when it happens.
   - A post in a thread has `thread`; `also_in_channel = true` (from "Also send to #channel")
     shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
   - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
   - `invite(company, channel, bot)` adds a hired bot to `members` once.
+  - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
+    --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
+    whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps
+    its `run` (dispatch number). `asked_mail(waiting, channel, post)` finds the message a post
+    calling you left in your mailbox. Under such a post, while that message waits and you
+    haven't written in its thread since, the channel shows "Fern asks you", a button per
+    choice, Reply… (opens the thread's box) and "Also in Needs you · ALX-11 is waiting on this"
+    (a task the post or its thread names). A choice posts as your reply in the thread; any
+    reply of yours in the thread also answers each such message there (`orchestrate::reply`,
+    then delivered to the live run), which takes it out of Needs you.
+  - A channel counts the sessions that worked in it: the runs that posted there (`run` on
+    their posts) and the runs a mention there woke (`dispatch` runs with `channel`). The header
+    says "N sessions", a run's post says "session N" (its run's place among them, oldest
+    first) and each member in the panel says how many were its own. A word in a post that
+    reads like a file name (`script-ep15.md`, `docs/plan.md`) becomes a chip when that file is
+    in the channel's folder or its project's; a click shows it in its folder. A workflow that
+    works in the channel lists its steps in the panel with where each stands in its latest run
+    (Done, Working, waiting, …; nothing for a step not reached).
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
-    shows a card for each one the company has.
+    shows a card for each one the company has, under the first post in view that names it
+    (a later "depends on ALX-11" shows no second card; `card_owners`). While the task's state
+    (its badge) is Working or Monitoring, the card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
+    Home's Stop). Once it is in review or done, it says how many files its branch changed and
+    what its runs cost (`usage::task_runs`), each left out when unknown, with Diff, which opens
+    the task's page on its Files tab: the diff stays in Companies. Nothing records test
+    results, so the card never says whether tests pass. The counts are read off the UI thread
+    with the posts, again when a task finishes.
 - `workflow_chat::edit_step(company, fox, StepEdit)` edits the workflow draft a Direct chat with
   the lead keeps (`direct/{fox}/draft.toml`): rename a step, give it to a bot or to you, remove
   it, or add one (given to you). The next prompt to the lead carries the edited draft.
@@ -215,10 +245,19 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `#8AB4FF` in review, `#FFF5DF` done, grey `#8E8D91` quiet). In Company mode every status
   uses them: Home's rows, bar and tiles, the task page (header, Status, sub-tasks, Related, runs),
   the bot page (header, Tasks, Runs), the project page, channels, discovery, workflows, the org
-  chart's strip and panel, Spend and every bot's status (`WorkerState`, `status_label`).
+  chart's strip and panel, Spend and every bot's status (`WorkerState`, `status_label`). A
+  task's state comes from `home_work::task_state` (its live session's, else its status's,
+  dates' and `holds`), so Home, the task page, the project page, a bot's Tasks tab, channels
+  and ⌘K search all show the same badge.
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
+- `cleanup` is Settings › Storage's automatic cleanup (`cleanup.toml` in the Loomfox folder).
+  The inactive rule's "Then:" menu stores `inactive_then`: `"archive"` (the default, also for
+  files written before it) clears a matching worktree like any other rule, the folder going and
+  the task and its branch staying; `"list"` only lists it under the rule's matches, so `run`
+  (the hourly check and Run now) leaves it and only Clear on the match (`clear_one`) removes it.
+  A project's own rules follow the Loomfox-wide choice.
 - `waitlist` is the Market waitlist behind Storefront's paywall. `joined(globe)` reads
   `globes/{account}/waitlist.toml` and `remember(globe, sent)` writes it:
 
@@ -321,7 +360,10 @@ Unit tests build a tempdir fixture of a small `~/loomfox`.
 PTY. It uses `alacritty_terminal` (Apache-2.0) for the PTY, the parser and the screen. None of
 its code comes from Zed's GPL `terminal` or `terminal_view` crates. The handle offers:
 
-- `write`, and `paste`, which uses bracketed paste when the program asks for it.
+- `write`, and `paste`, which uses bracketed paste when the program asks for it. Pasted text
+  goes through `sanitize_paste` first (control characters, ESC and 8-bit CSI among them, are
+  dropped but tabs and line breaks), so it can't end the paste early; an answer typed in from
+  the task page uses the same rule.
 - `resize(GridSize)` and `scroll(lines)` through the scrollback (10,000 lines).
 - `snapshot()`: the visible cells (char, fg, bg, bold, italic, underline, strikeout,
   wide-character halves), the cursor's position and shape, and app-cursor mode.
@@ -384,8 +426,8 @@ Integration tests run `/bin/sh` and check:
   its visible projects) match by name at once; an empty query lists them. Filters: All, Tasks,
   Bots, Messages, Files, Pages, with counts (Tab / ⇧Tab cycle them). Rows are grouped, the
   query is marked in orange. States follow the Task states design, as on every other screen: a
-  task shows its state badge (the same as on its own page and Home), a bot its session's shape
-  and word. The selected row's preview on
+  task shows its state badge (as on Home and the task page), a bot its session's shape and
+  word. The selected row's preview on
   the right has the badge, then the line under it (the state's shape and `TaskState::face`
   words in its colour, "Interrupted 5m ago"), its details and Open task / Open bot / Open channel, Reply (the task's reply box,
   the channel, or a bot's conversation as Message) and Open in Code (a task's folder, or a
@@ -529,8 +571,8 @@ bots, memories and sign-ins. The window shows one globe at a time.
 - **Switching** (a switcher row, View › Globes, ⌥⌘1–9) saves the globe, loads its companies,
   selects the first and opens its Home page. Sessions of the other globe keep running; their tabs
   are kept by folder and come back when you switch back.
-- **The switcher** is the GOD's light at the top of the rail. It opens "Globes on this Mac": one
-  row per globe with its light, name, "N companies · M bots" (or "Empty"), its shortcut and a
+- **The switcher** is the GOD's light at the top of the rail. It opens a menu of the globes on this
+  Mac (no caption over them): one row per globe with its light, name, "N companies · M bots" (or "Empty"), its shortcut and a
   check on the active one; then New globe… (⌥⌘N), Manage globes… (Settings › Globes), Show
   globes in Finder, and the globes folder.
   File has New Globe… and Show Globes in Finder too.
@@ -802,6 +844,10 @@ and an Add MCP server button (the month's tokens are on Spend):
 - **Hosting** reads `finance/subscription/plan.toml`: `runs_on` (`"this-mac"`, the default, or
   `"loomfox"` for Loomfox servers), `plan` and `billing`. A missing or broken file reads as this
   Mac and no plan.
+- The page never reads a file while drawing: `Shell::load_connectors` reads the connectors,
+  pricing and plan files off the UI thread when the page opens (also on switching to Companies
+  or to another company) and on every refresh while it is shown, which follows each change made
+  on it. Until the first read lands the cards say Loading….
 
 ### Keyboard
 
@@ -865,9 +911,14 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `task:<id>`, or `project:<n>` (the
+  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `activity`, `task:<id>`, `task-activity:<id>` (its Activity tab), or `project:<n>` (the
   nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
-  `runs` and `spend`). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
+  `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>`, `new-channel` (Home
+  with the New channel dialog open) or `new-company[:<name>]` (New company, the name typed in;
+  its steps' names are `nc-…`, Create is `nc-next` on the Review step). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's,
+  your notes' or a DM's box first, so `@` or `/` opens its picker. `skills:check` opens Skills and runs
+  Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill
+  (`skill-add:<query>` searches skills.sh for the query). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
   and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
@@ -1041,7 +1092,8 @@ address and title).
     month, as on its page.
   - Spend (board 40) shows one month from `usage::month_report`: a month picker (the months with
     a usage file), Export CSV (asks where, then writes `month_csv`), Budgets (the company budget
-    dialog), Home's pause banners, the tiles, the daily chart with the even-pace line (the
+    dialog), Home's pause banners (Keep paused hides a bot's banner across restarts by writing
+    `kept_paused = true` to its `fox.toml`; Raise and resume and Resume remove it), the tiles, the daily chart with the even-pace line (the
     company budget, else the bots' budgets added up, over the month's days), a row per bot with
     its budget bar, runs and state (a removed bot's spend keeps a row, marked removed), and By
     project, By model and Most expensive runs. A past
@@ -1051,22 +1103,46 @@ address and title).
     By model covers what usage records: Claude Code transcripts, so Codex and other agents'
     runs have no dollars there. A run is an agent session; a session that runs on another day
     shows in both days' bars.
-  - Workflows: the On switch writes `paused = true` to `workflow.toml` (left out when on), and a
+  - Workflows: a schedule is weekly, daily, monthly (`kind = "monthly"`, `day` 1 to 31; a month
+    without that day runs on its last, so the 31st runs on Feb 28) or only when you run it. A
+    monthly slot missed by up to a month shows as missed by its date ("Jan 1 08:00"). There are
+    no event triggers. The On switch writes `paused = true` to `workflow.toml` (left out when on), and a
     paused workflow's schedule starts no runs; Run now still works. "Next" is worked out from the
     schedule only while Loomfox is open, so a day it was closed is not caught up. A step's cost
     is its dispatch's spend this month, so a run whose steps haven't dispatched (or ran in an
     earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
     (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
     the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
-    until you save it. The run panel shows the latest run only.
-  - Channels: Files opens the channel's folder (or its project's) rather than a list of files
-    posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
-    posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
+    until you save it. The run panel shows the latest run only. A saved workflow's page colours
+    each step number on the chart by how it stands in the latest run (the one still going, else the
+    newest), on the bot that took it, and a card whose step is under way says so; Past runs lists
+    five, and All lists every run. In the editor a step's Then lists the steps after it and "End the run here":
+    runs go in order, so picking one moves it up to come next, and ending here moves the step last.
+    Reset to org chart turns Show whole company back on and fits the chart again; cards can't be
+    dragged to new places, and steps have no Effort setting (nothing passes one to an agent).
+    Stop on a working step stops the run (`workflow_run::stop`: stopped at that step, an
+    approval it waited on declined) and ends that step's live session through the session host
+    (`summon::stop`); only a working step has Stop, so a run waiting on you is stopped by
+    declining its approval. In a stopped or failed run, the steps after it read "Not reached",
+    not "Queued · will land in Needs you".
+  - Channels: the header's Tasks N and Files each open their own view at the right (only the
+    tasks, or only the folders); the faces and ⋯ › Show details open everything. Files lists the
+    channel's folder (and its project's) rather than files posted there; posts carry no
+    attachments. Tasks N counts the tasks named in the channel's posts. `/` in a channel's box
+    offers your own skills, as in your notes: sending `/name …` saves it in your notes and runs
+    it there (its answer is kept in your notes, never posted to the channel), and an unknown
+    `/name` is refused rather than posted. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
     is not added to the channel by itself. A bot's status in the picker is its worker state,
     not what it is doing.
-  - Direct: notes have no "skills in this note" pinning beyond Pin on a skill's answer. The
+  - Direct: every note and every skill's answer in your notes has Pin and Make a task. Make a
+    task makes a To do task for you (no bot) in the first listed project at once, titled by the
+    note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
+    from this note" in the note's thread, which shows the task's card under the note. The
     workflow draft's steps can be renamed, reassigned, removed and added by hand, but not
-    reordered, and a step's rule is edited only in the editor.
+    reordered, and a step's rule is edited only in the editor. `/` in a DM's box (the lead's
+    or any bot's, and beside a channel) offers your skills as in a channel: sending `/name …`
+    saves it in your notes and runs it there, never to the bot, and an unknown `/name` is
+    refused.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
     or the commits behind). skills.sh results show the name, repository and installs; `npx
     skills find` gives no description or version. Used by doesn't say how often a bot used a
@@ -1074,8 +1150,13 @@ address and title).
     schedule. A git skill nested inside a bigger checkout counts as Local, and a skill copied
     from a folder doesn't remember where it came from. Open folder was not run in the screenshot
     build.
-  - Needs you shows one Answer per question: an agent's question records only its text, not its
-    choices, so there are no per-choice buttons.
+  - Needs you shows one Answer per question, except on a project's page: there a question on a
+    task shows its quick replies, a button per choice its agent offered, and Reply…, which opens
+    a box. Either answer goes into the task's chat (taking a block on you off) and is typed into
+    the session, as the org chart's Answer does (`Shell::answer_session`). The choices are read
+    back from the question's text, `Question? (A / B)` as the hook writes it
+    (`task_page::quick_replies`); a question cut short or asking more (`+N more`) gets only
+    Reply….
   - A project's bots are the bots with an unfinished task or a run there; there is no project
     membership list, so a bot with nothing open on the project isn't listed. The Bots tab's
     Agent column shows a bot's agent only when its profile names one. "+ Add" on Bots on
@@ -1088,43 +1169,80 @@ address and title).
   - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
     task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
-    the one that needs you most); Open profile opens its page. The panel's Answer works only
+    the one that needs you most); Open profile opens its page, and the panel's ⋯ has the same items as a
+    card's ⋯. New workflow in the header opens New workflow. The panel's Answer works only
     for a session on a task: the answer goes into the task's chat and is typed into the
     session, as on the task page. Today counts tasks moved to Done today, sessions started
     today (time to their last report) and their spend; there is no daily budget, so the
     month's spend shows against the monthly one. The strip under the chart follows the newest
     workflow run still going (else the newest); a running step shows its bot's live session on
-    the run's project. The design's per-node current-task line, monitoring detail ("Dev server
+    the run's project. Its name opens the workflow's page and Edit opens it in the editor. The design's per-node current-task line, monitoring detail ("Dev server
     for KTS-12") and credits are not shown: nodes keep role and state, and spend is dollars.
   - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
     the task box, then Tasks on the left (the status bar and a row per open task with its state
     badge and one button) and the four tiles, Needs you and Recent activity on the right. Live
-    runs show in their task's row; there is no separate Working now card. Left out: Reconnect
-    (Loomfox can't tell that a connector's sign-in ran out), the connectors count in Waiting on
-    you, and Recent activity's Full log link (there is no full log page). A hire waiting for
+    runs show in their task's row; there is no separate Working now card. Recent activity's
+    Full log → opens Activity (`Page::Activity`, Home stays lit in the sidebar): every event in
+    the company's `activity.jsonl`, newest first, read off the UI thread on opening and on each
+    refresh, in Home's row style. Left out: Reconnect (Loomfox can't tell that a connector's
+    sign-in ran out) and the connectors count in Waiting on you. A hire waiting for
     you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
     design shows one Review button.
+  - Code's activity list still draws its own status pills; Companies mode uses the shared
+    task-state badge everywhere.
   - Screenshot runs have no session host, so they never show Interrupted or After restart, and
     Monitoring needs a transcript with a background job.
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
     {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
     may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
-    without an "Ask before"); a switch there only turns a rule off. Turning one on is in Settings.
+    without an "Ask before"); a switch there turns a rule off and back on. A connector switched
+    off leaves the list (the bot no longer has it); Connectors' Give access brings it back.
+  - Skills & memories lists the notes of the bot's, the company's and the globe's `MEMORY.md`.
+    Clicking a bot or company note opens it in place: Share with {company} saves it into the
+    company's `memories/MEMORY.md`, Keep it {name}'s into the bot's, moving it when it lived in
+    the other (added there first, then removed here); an empty note is removed. Only that note's
+    lines change. Globe notes are read only here. There is no "saved from #channel" line or
+    pending-note card: where a note came from isn't recorded.
   - The bot page has no soul history and no line numbers in the soul editor. Joined is its
     `hired` event, so bots made before the activity log have none. "This month" counts its
     `done` events; the share approved first time isn't recorded.
+  - Connectors' access is Read and write, Ask first or Read only (`[connector_access]` = `write`,
+    `ask` or `read`). Like Read only, Ask first is a rule in the bot's instructions, not enforced
+    by the server: it asks you with `loomfox send --to GOD` (Needs you) before changing anything
+    through the connector; the server is told `LOOMFOX_ACCESS=write`.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
-    runs. A workflow's step strip isn't shown.
+    runs. A workflow's step strip isn't shown. Clicking a run opens its task's page, or its
+    project's page for a session on no task (rows are `worker-run-row-N`).
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
     the tool and task lines to a file you pick.
-  - Budget has no per-tool caps and no "Ask me first" when it runs out: `fox.toml` has neither.
+  - Budget's "When it runs out" is Pause {name} and tell me, Ask me first or Keep going
+    (`[budget] hard_stop` = `true`, `"ask"` or `false`; an older Loomfox reads `"ask"` as a
+    pause). Ask me first stops the bot at its limit as Pause does (its sessions pause, its next
+    run waits, the pause banner shows), and Needs you asks "Allow {name} more spend?": Allow once
+    lets it spend a raise's worth more this month (`extra_month` / `extra_usd`, the limit
+    unchanged), the row opens Budget to raise the limit, and the banner's Keep paused keeps it
+    paused. Every Raise a stopped bot is offered (the pause banner's "Raise to X and resume",
+    the Needs you row, the Budget tab) is half again the limit or this month's spend, whichever
+    is more (`usage::raise_past`), so it always lifts the stop. There are no per-tool caps.
     Past months show the spend only, not that month's limit.
 - **Task page**: the design's plan steps, file attachments and per-step sub-agent progress have
   no data; Plan reads only a checklist written in the description, and Files lists the branch's
   changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage
   show none. Activity and Related keep their earlier data (runs, history, mentions, overlaps).
+- **Task page, live run**: the card of the run working now counts its steps and shows its
+  latest three ("read  shop/notes/studio.md", "edit  shop/about.md  +18", paths inside the
+  worktree), then what the agent last said if it came after its last step. They come from the
+  Claude Code transcripts its session file names (`usage::session_steps`: each tool call once,
+  side chains left out), read off the UI thread when the page opens and on every refresh
+  (`Shell::load_task_steps`). Agents without such a transcript (Codex, Devin) keep the one line
+  their hooks report and no count. There is no Open terminal button: Code is reached from the
+  top bar.
+- **Task page, Activity › History**: All and Changes also list the files the task changed:
+  each file of the branch's diff ("Sam changed shop/home.md +42 −3", timed by the last edit to
+  it in a run's transcript, else the latest run's last report), then files an agent edited
+  that the diff doesn't show (no repository, or the edit was undone), without counts.
 - **Task Browser tab**: offscreen screenshots can't embed a web view, so the page area there is
   blank or names the last page. Always on this site can't be undone from the app yet; remove the
   line from `always` in the bot's `fox.toml`. Live cost per browser step isn't recorded, only the
@@ -1247,10 +1365,16 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   `browser::last_steps`).
 - **Task page.** Tabs Chat, Activity, Related and Browser. Chat starts with run cards (worker,
   duration, tokens, cost, outcome, transcript); a live run shows its detail, its cost so far and
-  how many sub-tasks are done, with Stop. The Waiting on you banner says what the bot needs:
+  how many sub-tasks are done, with Stop. The badge, the Waiting on you banner and the live
+  card read one state (`home_work::task_state`, `task_page::live_shown`): the banner shows
+  only for Needs you (a question in a session that still runs), the live card only for Working
+  or Monitoring, so a session that stopped without reporting, failed, was interrupted or has
+  gone quiet shows its badge and an ordinary run card. The banner says what the bot needs:
   the task's blocked reason when it is blocked on you, else the session's last detail. The
   Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
-  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about),
+  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about;
+  Approver and Limit come from the bot's `[approvals] ask_before` and `[budget] per_task_usd`
+  and are left out when it has none; Limit is shown, not enforced),
   Plan (the description's `- [ ]` / `- [x]` checklist, `task::checklist`), Files (what its
   branch changed) and Tasks (parent, sub-tasks, what it waits for, what it blocks).
 - **Task Browser tab.** Shows the assigned bot's Browser tab (the same native page, over the

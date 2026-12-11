@@ -235,6 +235,26 @@ impl Shell {
         .detach();
     }
 
+    /// Stop on a run's working step: the run reads as stopped and that step's session ends.
+    pub(in crate::shell) fn wf_stop_run(&mut self, workflow: String, run: String, cx: &mut Context<Self>) {
+        let Some(path) = self.current_company().map(|company| company.path.clone()) else { return };
+        let job = cx.background_executor().spawn(async move {
+            let view = loomfox_core::Company::open(&path).ok_or("The company can't be read.")?;
+            let mut found = workflow_run::get(&path, &workflow, &run).ok_or("That run is gone.")?;
+            crate::host::summon::stop(crate::host::shared().as_ref(), &view, &mut found)?;
+            Ok::<_, String>(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.wf.run_note = result.err().map(|why| format!("Couldn't stop it: {}", why.trim_end_matches('.')));
+                this.reload(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A saved workflow's runs, newest first, with Run now's outcome above them.
     pub(in crate::shell) fn wf_runs_card(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = &self.wf.draft.id;

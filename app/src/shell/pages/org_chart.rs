@@ -19,7 +19,7 @@ use crate::tokens::brand;
 use crate::data::{CompanyView, FoxView, RunView};
 use crate::tokens::icons::{ELLIPSIS, MINUS, PLUS, icon};
 use crate::tokens::theme::Theme;
-use crate::ui::button::{Button, ButtonVariant};
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
 use crate::ui::dialog::Dialog;
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
@@ -452,7 +452,7 @@ impl Shell {
                                 .child(div().flex_none().child(status)),
                         ),
                 )
-                .when(hired, |this| this.child(self.org_menu(ix, company, fox, scale, cx)))
+                .when(hired, |this| this.child(self.org_menu(Some(ix), company, fox, scale, cx)))
                 .when(hired, |this| {
                     let drag = OrgDrag { id: fox.id.clone(), name: fox.name.clone() };
                     this.on_drag(drag, |drag: &OrgDrag, _, _, cx| cx.new(|_| drag.clone()))
@@ -809,6 +809,14 @@ impl Shell {
                 )
             }))
             .child(probed(
+                "org-new-workflow",
+                Button::new("org-new-workflow", "New workflow")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(|this, _, window, cx| this.new_workflow(window, cx))),
+            ))
+            .child(probed(
                 "org-new-worker",
                 crate::shell::pages::onboarding::pill_button(
                     "org-new-worker",
@@ -1001,23 +1009,42 @@ impl Shell {
 // The chart's actions: each card's ⋯ menu, hiring under a worker, and changing who a worker
 // reports to or taking it out of the company.
 impl Shell {
-    /// A card's ⋯ menu: its page, role and title, Reports to ›, hiring under it, Pause or Resume,
-    /// and Remove from the company.
-    fn org_menu(&self, ix: usize, company: &CompanyView, fox: &FoxView, scale: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// A ⋯ menu for a bot: its page, role and title, Reports to ›, hiring under it, Pause or
+    /// Resume, and Remove from the company. On the chart's card `ix` (Some), or on the side
+    /// panel (None), each opening on its own.
+    pub(in crate::shell) fn org_menu(&self, ix: Option<usize>, company: &CompanyView, fox: &FoxView, scale: f32, cx: &mut Context<Self>) -> AnyElement {
         let k = move |value: f32| px(value * scale);
-        let open = self.co.org_menu.as_deref() == Some(fox.id.as_str());
-        let trigger = div()
-            .id(("org-more", ix))
-            .flex_none()
-            .size(k(26.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(k(6.0))
-            .bg(hex(0x232326))
-            .cursor_pointer()
-            .hover(|this| this.bg(hex(0x2c2c30)))
-            .child(icon(ELLIPSIS).size(k(14.0)).text_color(brand::apricot()));
+        // The panel's menu is kept apart from the card's, so only the one clicked opens.
+        let key = match ix {
+            Some(_) => fox.id.clone(),
+            None => format!("panel:{}", fox.id),
+        };
+        let open = self.co.org_menu.as_deref() == Some(key.as_str());
+        let trigger = match ix {
+            Some(ix) => probed(
+                format!("org-more-{ix}"),
+                div()
+                    .id(("org-more", ix))
+                    .flex_none()
+                    .size(k(26.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(k(6.0))
+                    .bg(hex(0x232326))
+                    .cursor_pointer()
+                    .hover(|this| this.bg(hex(0x2c2c30)))
+                    .child(icon(ELLIPSIS).size(k(14.0)).text_color(brand::apricot())),
+            ),
+            None => probed(
+                "org-panel-more",
+                Button::new("org-panel-more", "")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Sm)
+                    .icon_only()
+                    .leading(icon(ELLIPSIS).size(px(14.0)).text_color(cream())),
+            ),
+        };
         let name = fox.name.clone();
         let id = fox.id.clone();
         // You, then every worker that isn't this one or under it.
@@ -1047,17 +1074,14 @@ impl Shell {
             })));
         }
         let paused = fox.paused_reason.is_some();
-        let menu = DropdownMenu::new(("org-menu", ix), open)
+        let menu = DropdownMenu::new(("org-menu", ix.unwrap_or(usize::MAX)), open)
             .side(Side::Bottom)
-            .align(Align::Start)
+            .align(if ix.is_some() { Align::Start } else { Align::End })
             .width(px(250.0))
-            .trigger(probed(format!("org-more-{ix}"), trigger))
-            .on_open_change(cx.listener({
-                let id = id.clone();
-                move |this, open: &bool, _, cx| {
-                    this.co.org_menu = open.then(|| id.clone());
-                    cx.notify();
-                }
+            .trigger(trigger)
+            .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
+                this.co.org_menu = open.then(|| key.clone());
+                cx.notify();
             }))
             .item(MenuItem::new(format!("Open {name}’s page")).on_select(cx.listener({
                 let id = id.clone();
@@ -1101,7 +1125,7 @@ impl Shell {
             )));
         // The card opens the worker's page on a click; the menu keeps its clicks.
         div()
-            .ml_auto()
+            .when(ix.is_some(), |this| this.ml_auto())
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(menu)
             .into_any_element()

@@ -17,7 +17,7 @@
 //! ask_before = ["merge", "hire", "spend", "publish", "email"]
 //!
 //! [connector_access]
-//! linear = "read"                      # else read and write
+//! linear = "read"                      # "ask": asks you before changing anything; else read and write
 //! ```
 //!
 //! The company's connectors are MCP servers, in `companies/{co}/connectors.toml`. Most come from
@@ -54,7 +54,8 @@
 //!
 //! A session started for the worker gets its instructions and its connectors' servers
 //! ([`session_args`]). A connector's access level is asked of the worker (in its instructions)
-//! and passed to the server as `LOOMFOX_ACCESS=read|write`; a server isn't made to enforce it.
+//! and passed to the server as `LOOMFOX_ACCESS=read|write` (Ask first is `write`: the worker
+//! asks you, then changes it); a server isn't made to enforce it.
 
 use crate::platform::RealPath;
 use std::collections::BTreeMap;
@@ -616,13 +617,30 @@ pub fn set_connector(company: &Path, id: &str, connector: &str, on: bool) -> Res
 
 /// `read` or `write` access to a connector.
 pub fn set_access(company: &Path, id: &str, connector: &str, read_only: bool) -> Result<(), String> {
-    let value = toml::Value::String(if read_only { "read" } else { "write" }.into());
-    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "connector_access", connector, value)
+    set_access_level(company, id, connector, if read_only { "read" } else { "write" })
+}
+
+/// A connector's access level: `read`, `ask` (asks you before changing anything) or `write`.
+pub fn set_access_level(company: &Path, id: &str, connector: &str, level: &str) -> Result<(), String> {
+    if !matches!(level, "read" | "ask" | "write") {
+        return Err(format!("No access level \"{level}\"."));
+    }
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "connector_access", connector, toml::Value::String(level.into()))
+}
+
+/// The access level a `[connector_access]` value means: `read`, `ask`, or else `write`.
+pub fn access_level(value: Option<&str>) -> &'static str {
+    match value {
+        Some("read") => "read",
+        Some("ask") => "ask",
+        _ => "write",
+    }
 }
 
 /// The worker's connectors that the company can give (names it lists that the company doesn't
-/// have or hasn't switched on are skipped: they have no server to start).
-pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
+/// have or hasn't switched on are skipped: they have no server to start), with each one's
+/// [`access_level`].
+pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, &'static str)> {
     let Ok(dir) = fox_dir(company, id) else { return Vec::new() };
     let fox = table(&dir.join("fox.toml"));
     let names: Vec<String> = fox
@@ -635,19 +653,27 @@ pub fn worker_connectors(company: &Path, id: &str) -> Vec<(Connector, bool)> {
         .into_iter()
         .filter(|connector| names.contains(&connector.id))
         .map(|connector| {
-            let read_only = access.get(&connector.id).is_some_and(|level| level == "read");
-            (connector, read_only)
+            let level = access_level(access.get(&connector.id).map(String::as_str));
+            (connector, level)
         })
         .collect()
 }
 
 /// What a worker's agent is told besides its task, the same for every agent: its soul (who it
-/// is, [`soul_text`]), its instructions, then which connectors it may only read, then (for an
-/// agent with no plugin of skills) the index of its skills. Empty parts are left out.
-pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], skills_index: &str) -> String {
+/// is, [`soul_text`]), its instructions, then which connectors it may only read and which it
+/// asks you before changing anything through, then (for an agent with no plugin of skills) the
+/// index of its skills. Empty parts are left out.
+pub fn system_prompt(soul: &str, instructions: &str, read_only: &[&str], ask_first: &[&str], skills_index: &str) -> String {
     let connectors = (!read_only.is_empty())
         .then(|| format!("Use these connectors to read only, never to change anything: {}.", read_only.join(", ")));
-    [Some(soul_text(soul)), Some(instructions.trim().to_string()), connectors, Some(skills_index.trim_end().to_string())]
+    let ask = (!ask_first.is_empty()).then(|| {
+        format!(
+            "Before changing anything through these connectors, ask the user with `loomfox send --to GOD` (it shows in their \
+Needs you) and change nothing until they answer; reading needs no asking: {}.",
+            ask_first.join(", ")
+        )
+    });
+    [Some(soul_text(soul)), Some(instructions.trim().to_string()), connectors, ask, Some(skills_index.trim_end().to_string())]
         .into_iter()
         .flatten()
         .filter(|part| !part.is_empty())
@@ -788,9 +814,12 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
     let preamble = preamble(&name, opened.as_ref().map(|co| co.name.as_str()).unwrap_or("your company"));
     let with_preamble = |prompt: String| if prompt.is_empty() { preamble.clone() } else { format!("{preamble}\n\n{prompt}") };
     let connectors = worker_connectors(company, id);
-    let read_only: Vec<&str> =
-        connectors.iter().filter(|(_, read_only)| *read_only).map(|(c, _)| c.name.as_str()).collect();
-    let access = |read_only: bool| if read_only { "read" } else { "write" }.to_string();
+    let named = |want: &str| -> Vec<&str> {
+        connectors.iter().filter(|(_, level)| *level == want).map(|(c, _)| c.name.as_str()).collect()
+    };
+    let (read_only, ask_first) = (named("read"), named("ask"));
+    // The server hears read or write: Ask first changes things once you say so.
+    let access = |level: &str| if level == "read" { "read" } else { "write" }.to_string();
     let model = table(&fox_dir(company, id)?.join("fox.toml"))
         .get("model")
         .and_then(|v| v.as_str())
@@ -818,12 +847,12 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                 args.extend(["--settings".to_string(), carried.settings.to_string()]);
             }
             // Claude Code loads the skills as a plugin (below), so its prompt has no index.
-            let prompt = with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, ""));
+            let prompt = with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, &ask_first, ""));
             args.push("--append-system-prompt".into());
             args.push(prompt);
             let servers: serde_json::Map<String, serde_json::Value> = connectors
                 .iter()
-                .filter_map(|(connector, read_only)| {
+                .filter_map(|(connector, level)| {
                     let server = match connector.server()? {
                         // Claude Code fills `${NAME}` in headers from its own environment too.
                         Server::Http { url, bearer_env, header_env } => {
@@ -840,7 +869,7 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                             }
                         },
                         Server::Stdio { command, args, mut env, secrets } => {
-                            env.insert("LOOMFOX_ACCESS".into(), access(*read_only));
+                            env.insert("LOOMFOX_ACCESS".into(), access(level));
                             // Claude Code fills `${NAME}` from its own environment: the secret
                             // never lands in this file.
                             for secret in secrets {
@@ -877,9 +906,15 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
             // Codex has no flag for a system prompt or for skills: both go in as its
             // developer instructions.
             let instructions =
-                with_preamble(system_prompt(&settings.soul, &settings.instructions, &read_only, &crate::session_skills::index(&skills)));
+                with_preamble(system_prompt(
+                    &settings.soul,
+                    &settings.instructions,
+                    &read_only,
+                    &ask_first,
+                    &crate::session_skills::index(&skills),
+                ));
             args.extend(["-c".to_string(), format!("developer_instructions={}", quote(&instructions))]);
-            for (connector, read_only) in &connectors {
+            for (connector, level) in &connectors {
                 let key = format!("mcp_servers.{}", connector.id);
                 match connector.server() {
                     Some(Server::Http { url, bearer_env, header_env }) => {
@@ -894,7 +929,7 @@ pub fn session_args(company: &Path, id: &str, agent: &str, dir: &Path, session: 
                         }
                     },
                     Some(Server::Stdio { command, args: server_args, mut env, secrets }) => {
-                        env.insert("LOOMFOX_ACCESS".into(), access(*read_only));
+                        env.insert("LOOMFOX_ACCESS".into(), access(level));
                         let list: Vec<String> = server_args.iter().map(|arg| quote(arg)).collect();
                         let env: Vec<String> = env.iter().map(|(k, v)| format!("{k}={}", quote(v))).collect();
                         args.extend(["-c".to_string(), format!("{key}.command={}", quote(&command))]);
@@ -1078,11 +1113,28 @@ mod tests {
         set_model(&co, "fern", "").unwrap();
         let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
         assert!(prompt.contains("read only") && prompt.contains("Linear"), "{prompt}");
+        assert!(!prompt.contains("loomfox send --to GOD"), "{prompt}");
         let file = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
         let mcp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         assert_eq!(mcp["mcpServers"]["github"]["command"], "npx");
         assert_eq!(mcp["mcpServers"]["github"]["env"]["LOOMFOX_ACCESS"], "write");
         assert_eq!(mcp["mcpServers"]["linear"]["type"], "http");
+        // Ask first: the bot is told to ask before changing anything; the server hears write.
+        set_access_level(&co, "fern", "github", "ask").unwrap();
+        assert_eq!(settings(&co, "fern").unwrap().access.get("github").map(String::as_str), Some("ask"));
+        let args = session_args(&co, "fern", "claude", &out, None).unwrap();
+        let prompt = &args[args.iter().position(|a| a == "--append-system-prompt").unwrap() + 1];
+        assert!(prompt.contains("change nothing until they answer; reading needs no asking: GitHub."), "{prompt}");
+        let file = &args[args.iter().position(|a| a == "--mcp-config").unwrap() + 1];
+        let mcp: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(mcp["mcpServers"]["github"]["env"]["LOOMFOX_ACCESS"], "write");
+        assert!(set_access_level(&co, "fern", "github", "maybe").is_err());
+        // An old file without ask reads as before; an unknown word is read and write.
+        assert_eq!(access_level(None), "write");
+        assert_eq!(access_level(Some("read")), "read");
+        assert_eq!(access_level(Some("ask")), "ask");
+        assert_eq!(access_level(Some("write")), "write");
+        assert_eq!(access_level(Some("later")), "write");
 
         let codex = session_args(&co, "fern", "codex", &out, None).unwrap();
         assert!(codex.contains(&"mcp_servers.github.command=\"npx\"".to_string()), "{codex:?}");
@@ -1107,7 +1159,7 @@ mod tests {
     #[test]
     fn the_soul_comes_first_and_an_untouched_starter_says_nothing() {
         assert_eq!(
-            system_prompt("# Fern\n\nDry, exact, kind.\n", "Write tests first.", &["Linear"], "Your skills."),
+            system_prompt("# Fern\n\nDry, exact, kind.\n", "Write tests first.", &["Linear"], &[], "Your skills."),
             "# Fern\n\nDry, exact, kind.\n\nWrite tests first.\n\nUse these connectors to read only, never to change anything: Linear.\n\nYour skills."
         );
         assert_eq!(soul_text(&crate::fox::soul_starter("Fern")), "");
@@ -1246,10 +1298,16 @@ mod tests {
 
     #[test]
     fn every_agent_is_told_the_same_and_codex_gets_it_quoted() {
-        assert_eq!(system_prompt("", "  ", &[], ""), "");
+        assert_eq!(system_prompt("", "  ", &[], &[], ""), "");
         assert_eq!(
-            system_prompt("", "Be kind.\n", &["Linear", "Stripe"], "Your skills.\n- a (/x)\n"),
+            system_prompt("", "Be kind.\n", &["Linear", "Stripe"], &[], "Your skills.\n- a (/x)\n"),
             "Be kind.\n\nUse these connectors to read only, never to change anything: Linear, Stripe.\n\nYour skills.\n- a (/x)"
+        );
+        assert_eq!(
+            system_prompt("", "", &["Linear"], &["YouTube"], ""),
+            "Use these connectors to read only, never to change anything: Linear.\n\nBefore changing anything through these \
+connectors, ask the user with `loomfox send --to GOD` (it shows in their Needs you) and change nothing until they answer; \
+reading needs no asking: YouTube."
         );
         let (dir, co) = company();
         let tricky = "Say \"hi\" twice.\nPaths look like C:\\tmp\\new and 'single' too.\n\"\"\" and ''' as well.";
@@ -1257,7 +1315,7 @@ mod tests {
         add_connector(&co, Connector { name: "Linear".into(), url: "https://mcp.linear.app/sse".into(), ..Connector::default() }).unwrap();
         set_connector(&co, "fern", "linear", true).unwrap();
         set_access(&co, "fern", "linear", true).unwrap();
-        let want = format!("{}\n\n{}", preamble("fern", "your company"), system_prompt("", tricky, &["Linear"], ""));
+        let want = format!("{}\n\n{}", preamble("fern", "your company"), system_prompt("", tricky, &["Linear"], &[], ""));
         assert!(want.contains("C:\\tmp\\new") && want.contains("\"\"\""), "{want}");
         let claude = session_args(&co, "fern", "claude", &dir.path().join("s"), None).unwrap();
         assert_eq!(claude[claude.iter().position(|a| a == "--append-system-prompt").unwrap() + 1], want);

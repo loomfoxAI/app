@@ -794,7 +794,7 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(label.to_uppercase()))
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label))
                 .when(empty, |this| {
                     this.child(div().text_xs().text_color(theme.muted_foreground).child(if !needle.is_empty() {
                         "No match."
@@ -918,7 +918,7 @@ fn section(label: &str, blurb: &str, theme: &Theme) -> gpui::Div {
             .items_baseline()
             .gap_2()
             .pb_1()
-            .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(label.to_uppercase()))
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(label.to_string()))
             .child(div().text_xs().text_color(theme.muted_foreground).child(blurb.to_string())),
     )
 }

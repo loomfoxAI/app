@@ -3,6 +3,7 @@
 //! and Pause or Remove. Every change saves as it is made. Also Settings › Connectors (the
 //! company's MCP servers), Settings › Skills library and Settings › You.
 
+use crate::shell::pages::bot_page::ACCESS_LEVELS;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -941,7 +942,7 @@ impl Shell {
         let on = all.iter().filter(|c| fox.connectors.contains(&c.id)).count();
         let list = all.into_iter().enumerate().map(|(ix, connector)| {
             let enabled = fox.connectors.contains(&connector.id);
-            let read_only = self.ws.settings.access.get(&connector.id).is_some_and(|level| level == "read");
+            let level = worker::access_level(self.ws.settings.access.get(&connector.id).map(String::as_str));
             let open = self.ws.access_open.as_deref() == Some(connector.id.as_str());
             let trigger = div()
                 .id(("ws-access", ix))
@@ -955,7 +956,7 @@ impl Shell {
                 .border_color(theme.border)
                 .text_xs()
                 .cursor_pointer()
-                .child(if read_only { "Read only" } else { "Read and write" })
+                .child(ACCESS_LEVELS.iter().find(|(key, _)| *key == level).map_or("Read and write", |(_, label)| *label))
                 .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
             let id = connector.id.clone();
             let mut access = DropdownMenu::new(("ws-access-menu", ix), open)
@@ -969,12 +970,12 @@ impl Shell {
                         cx.notify();
                     }
                 }));
-            for (label, read) in [("Read and write", false), ("Read only", true)] {
+            for (key, label) in ACCESS_LEVELS {
                 let id = id.clone();
-                access = access.item(MenuItem::new(label).checked(read_only == read).on_select(cx.listener(move |this, _, _, cx| {
+                access = access.item(MenuItem::new(label).checked(level == key).on_select(cx.listener(move |this, _, _, cx| {
                     this.ws.access_open = None;
                     let id = id.clone();
-                    this.ws_save("the access", cx, move |co, worker| worker::set_access(co, worker, &id, read));
+                    this.ws_save("the access", cx, move |co, worker| worker::set_access_level(co, worker, &id, key));
                 })));
             }
             let toggle = Switch::new(("ws-connector", ix), enabled).on_toggle(cx.listener({

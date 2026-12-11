@@ -121,9 +121,9 @@ pub(in crate::shell) fn browser_asks(fox: &FoxView, home: &HomeView) -> bool {
     })
 }
 
-/// At its limit with a hard stop.
+/// At its limit (and this month's allowed extra) with a stop: Pause or Ask me first.
 pub(in crate::shell) fn over_budget(fox: &FoxView) -> bool {
-    fox.budget.is_some_and(|budget| budget.hard_stop && budget.over())
+    fox.budget.is_some_and(|budget| budget.stops())
 }
 
 /// The status component: a mark and its word. The mark is the task-state token's shape
@@ -166,6 +166,12 @@ pub(in crate::shell) fn limit_usd(fox: &FoxView) -> Option<f64> {
     fox.budget.map(|budget| budget.limit as f64 / 100.0)
 }
 
+/// What Raise offers a stopped bot: past both its limit and this month's spend, so raising
+/// to it always lifts the stop.
+fn budget_raise(budget: Option<loomfox_core::Budget>) -> f64 {
+    budget.map_or(0.0, |budget| loomfox_core::usage::raise_past(budget.limit as f64 / 100.0, budget.used as f64 / 100.0))
+}
+
 /// "2026-12" → "December".
 pub(in crate::shell) fn month_name(month: &str) -> &'static str {
     const NAMES: [&str; 12] = [
@@ -203,9 +209,28 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
 /// The Companies sidebar's line under the company name: "2 bots · 1 working", leaving out
 /// the zeros (None for a company with no workers).
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
-    let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
-    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou)).count();
-    counts(&[(states.len(), "bot", "bots"), (working, "working", "working")])
+    let now = loomfox_core::time::now_secs();
+    let working = company
+        .profiles
+        .iter()
+        .filter(|fox| {
+            let runs: Vec<&loomfox_core::task_state::TaskState> =
+                company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).map(|run| &run.state).collect();
+            counts_as_working(worker_state(fox, &company.home), &runs, now)
+        })
+        .count();
+    counts(&[(company.profiles.len(), "bot", "bots"), (working, "working", "working")])
+}
+
+/// Whether a bot counts in "N working": browsing, or one of its sessions running by the same
+/// task state its badges show (a question still asked counts; stopped without reporting,
+/// failed or interrupted doesn't).
+fn counts_as_working(state: WorkerState, runs: &[&loomfox_core::task_state::TaskState], now: u64) -> bool {
+    match state {
+        WorkerState::Browsing => true,
+        WorkerState::Working | WorkerState::NeedsYou => runs.iter().any(|run| run.face(now).running),
+        _ => false,
+    }
 }
 
 /// Counts joined with " · ", leaving out the zero ones: "2 bots · 1 working", never
@@ -259,6 +284,8 @@ pub(in crate::shell) enum Page {
     Project(String),
     /// A new company's first plan: the lead's problem statement and proposed team.
     Discovery,
+    /// Every event in the company's activity log (Home's Full log →).
+    Activity,
 }
 
 /// What the Needs you inbox lists.
@@ -294,8 +321,6 @@ impl InboxFilter {
 pub(in crate::shell) struct CompaniesUi {
     pub page: Page,
     pub inbox: InboxFilter,
-    /// Workers whose budget banner you answered with Keep paused (this run only).
-    pub kept_paused: HashSet<String>,
     /// A live run waiting for you to confirm Stop.
     pub stop: Option<RunView>,
     /// Request changes: the approval and its note.
@@ -357,6 +382,14 @@ pub(in crate::shell) struct CompaniesUi {
     pub spend_month_open: bool,
     /// Where Export CSV last saved.
     pub spend_saved: Option<String>,
+    /// Connectors & finance's files, as last read.
+    pub connectors: Option<crate::shell::pages::connectors::ConnectorsData>,
+    /// Reply… on the Project page's Needs you: the waiting session's file and the answer.
+    pub project_answer: Option<(PathBuf, Entity<TextInput>)>,
+    /// What happened to the last answer sent from the Project page.
+    pub project_notice: Option<String>,
+    /// The Activity page's events, as last read: (company, newest first).
+    pub activity_log: Option<(PathBuf, Vec<loomfox_core::activity::Event>)>,
 }
 
 /// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
@@ -527,6 +560,7 @@ impl Shell {
             Page::Direct(fox) => self.direct_page(company, fox, theme, cx),
             Page::Project(id) => self.company_project_page(company, id, theme, cx),
             Page::Discovery => self.discovery_page(company, theme, cx),
+            Page::Activity => self.activity_page(company, theme, cx),
         };
         div()
             .flex_1()
@@ -561,7 +595,22 @@ impl Shell {
         self.co.page = page;
         self.co.error = None;
         self.co.reports_menu = None;
+        self.load_page_data(cx);
         cx.notify();
+    }
+
+    /// Reads what the shown page draws from files off the UI thread: when it opens, and on every
+    /// refresh while it is shown.
+    pub(in crate::shell) fn load_page_data(&mut self, cx: &mut Context<Self>) {
+        if self.mode != crate::shell::COMPANIES_MODE {
+            return;
+        }
+        match self.co.page {
+            Page::Connectors => self.load_connectors(cx),
+            Page::Activity => self.load_activity_log(cx),
+            Page::Task => self.load_task_steps(cx),
+            _ => {},
+        }
     }
 
     fn companies_sidebar(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -575,7 +624,8 @@ impl Shell {
                 || (target == Page::Inbox && matches!(page, Page::Approval(_)))
                 || (target == Page::Workers && matches!(page, Page::Worker(_)))
                 || (target == Page::Skills && matches!(page, Page::Skill(_)))
-                || (target == Page::Workflows && page == Page::Workflow);
+                || (target == Page::Workflows && page == Page::Workflow)
+                || (target == Page::Home && page == Page::Activity);
             probed(
                 format!("co-nav-{id}"),
                 div()
@@ -752,7 +802,7 @@ impl Shell {
     pub(in crate::shell) fn pause_banner(&self, ix: usize, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let budget_stop = over_budget(fox) || fox.paused_reason.as_deref() == Some("budget");
         let limit = limit_usd(fox).unwrap_or_default();
-        let raise = loomfox_core::usage::suggested_raise(limit);
+        let raise = budget_raise(fox.budget);
         let line = if budget_stop {
             format!("It reached its {} monthly budget, so its sessions are paused.", dollars(limit))
         } else {
@@ -765,10 +815,7 @@ impl Shell {
         let keep =
             Button::new(("banner-keep", ix), "Keep paused").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener({
                 let id = id.clone();
-                move |this, _, _, cx| {
-                    this.co.kept_paused.insert(id.clone());
-                    cx.notify();
-                }
+                move |this, _, _, cx| this.keep_paused(&id, cx)
             }));
         let act = if budget_stop {
             // The same size as the budget alert's Raise.
@@ -871,7 +918,7 @@ impl Shell {
                     MailKind::Reply => format!("{who} replied: {about}"),
                     MailKind::Message => format!("{who}: {about}"),
                 };
-                let mut line = vec![first_line(&mail.body)];
+                let mut line = vec![mail_excerpt(&mail.body)];
                 if let Some(task) = &mail.task {
                     line.push(task.clone());
                 }
@@ -898,17 +945,28 @@ impl Shell {
             },
             Need::Budget(fox) => {
                 let limit = limit_usd(fox).unwrap_or_default();
-                (
-                    fox.name.clone(),
-                    fox.portrait.clone(),
-                    format!("Raise {}'s budget", fox.name),
-                    self.co
-                        .pause_failed
-                        .get(&(company.path.clone(), fox.id.clone()))
-                        .cloned()
-                        .unwrap_or_else(|| format!("paused at its {} monthly budget", dollars(limit))),
-                    "Raise budget",
-                )
+                let failed = self.co.pause_failed.get(&(company.path.clone(), fox.id.clone())).cloned();
+                // Ask me first asks to allow more spend; the row opens Budget to raise the limit.
+                if fox.budget.is_some_and(|budget| budget.on_limit == loomfox_core::usage::OnLimit::Ask) {
+                    let more = loomfox_core::usage::allow_step(limit);
+                    (
+                        fox.name.clone(),
+                        fox.portrait.clone(),
+                        format!("Allow {} more spend?", fox.name),
+                        failed.unwrap_or_else(|| {
+                            format!("at its {} budget · once adds {} this month", dollars(limit), dollars(more))
+                        }),
+                        "Allow once",
+                    )
+                } else {
+                    (
+                        fox.name.clone(),
+                        fox.portrait.clone(),
+                        format!("Raise {}'s budget", fox.name),
+                        failed.unwrap_or_else(|| format!("paused at its {} monthly budget", dollars(limit))),
+                        "Raise budget",
+                    )
+                }
             },
         };
         // What the row and its button do.
@@ -925,8 +983,11 @@ impl Shell {
                 (Page::Worker(worker.clone()), NeedAction::Settle(worker))
             },
             Need::Setup(failed) => (Page::Home, NeedAction::OpenTab(failed.path.clone(), failed.pane, failed.ix)),
+            Need::Budget(fox) if fox.budget.is_some_and(|budget| budget.on_limit == loomfox_core::usage::OnLimit::Ask) => {
+                (Page::Worker(fox.id.clone()), NeedAction::Allow(fox.id.clone()))
+            },
             Need::Budget(fox) => {
-                (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), limit_usd(fox).unwrap_or_default()))
+                (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), budget_raise(fox.budget)))
             },
         };
         NeedParts { who, portrait, title, line, action, open, act }
@@ -1042,7 +1103,12 @@ impl Shell {
                     }
                 }
             },
-            NeedAction::Raise(id, limit) => self.raise_and_resume(&id, loomfox_core::usage::suggested_raise(limit), cx),
+            NeedAction::Raise(id, usd) => self.raise_and_resume(&id, usd, cx),
+            NeedAction::Allow(id) => {
+                let name = self.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone());
+                let refused = format!("{name} is still over budget; raise the budget on its Budget tab.");
+                self.change_budget_and_resume(&id, refused, cx, loomfox_core::usage::allow_once)
+            },
             NeedAction::Reply(mail) => {
                 let input = cx.new(|cx| TextInput::new(cx).placeholder("Your answer"));
                 window.focus(&input.focus_handle(cx), cx);
@@ -1296,8 +1362,7 @@ impl Shell {
         self.co.pause_failed.remove(&(company.clone(), id.to_string()));
         match result {
             Ok(()) => {
-                self.co.kept_paused.remove(id);
-                self.co.error = None;
+                self.co.error = fox::set_kept_paused(&company, id, false).err();
                 if !manual {
                     self.set_worker_paused(id, false, cx);
                 }
@@ -1316,10 +1381,19 @@ impl Shell {
             cx.notify();
             return;
         }
-        match fox::set_paused_reason(&company, id, None) {
+        match fox::set_paused_reason(&company, id, None).and_then(|()| fox::set_kept_paused(&company, id, false)) {
             Ok(()) => self.set_worker_paused(id, false, cx),
             Err(error) => self.co.error = Some(error),
         }
+        self.reload(cx);
+        cx.notify();
+    }
+
+    /// Keep paused on a pause banner: hides the banner until the worker is resumed, across
+    /// restarts (`kept_paused` in its `fox.toml`).
+    fn keep_paused(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        self.co.error = fox::set_kept_paused(&company, id, true).err();
         self.reload(cx);
         cx.notify();
     }
@@ -1530,7 +1604,10 @@ pub(in crate::shell) struct NeedParts {
 pub(in crate::shell) enum NeedAction {
     Approve(u32),
     Answer(RunView),
+    /// Raise the worker's monthly budget to these dollars and resume it.
     Raise(String, f64),
+    /// Ask me first's Allow once: more spend this month, the limit unchanged.
+    Allow(String),
     /// Answer a message to you.
     Reply(loomfox_core::mail::Mail),
     /// Mark a done report read.
@@ -1601,6 +1678,16 @@ pub(in crate::shell) fn mail_about(mail: &loomfox_core::mail::Mail) -> String {
 }
 
 /// The first line of `text`, cut to a row's length.
+/// What a mail says, for its Needs you row: its first line, or the line after it when that is
+/// only a heading ("Fern in #shop-launch (thread):"), so the row shows the words themselves.
+fn mail_excerpt(body: &str) -> String {
+    let mut lines = body.lines().map(str::trim).filter(|line| !line.is_empty());
+    match (lines.next(), lines.next()) {
+        (Some(heading), Some(next)) if heading.ends_with(':') => first_line(next),
+        _ => first_line(body),
+    }
+}
+
 pub(in crate::shell) fn first_line(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
     let mut cut: String = line.chars().take(120).collect();
@@ -1788,7 +1875,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
+    use super::{and_list, budget_raise, budget_stops, counts, counts_as_working, dollars, elapsed, mail_excerpt, month_name, write_budget_stops};
 
     #[test]
     fn counts_leave_out_zeros() {
@@ -1799,6 +1886,43 @@ mod tests {
             counts(&[(1, "project", "projects"), (3, "bot", "bots")]).as_deref(),
             Some("1 project · 3 bots")
         );
+    }
+
+    #[test]
+    fn only_a_running_session_counts_a_bot_as_working() {
+        use super::WorkerState;
+        use loomfox_core::task_state::TaskState;
+        let now = 1_800_000_000;
+        let stopped = TaskState::StoppedNoReport { since: now - 60, last_message: None };
+        let asking = TaskState::NeedsYou { question: "Which plan?".into(), since: now - 60 };
+        let working = TaskState::Working { detail: None };
+        // Its only task stopped without reporting: it needs you, but it isn't working.
+        assert!(!counts_as_working(WorkerState::NeedsYou, &[&stopped], now));
+        assert!(counts_as_working(WorkerState::NeedsYou, &[&asking], now));
+        assert!(counts_as_working(WorkerState::Working, &[&stopped, &working], now));
+        assert!(counts_as_working(WorkerState::Browsing, &[], now));
+        assert!(!counts_as_working(WorkerState::Idle, &[], now));
+        assert!(!counts_as_working(WorkerState::Paused, &[&working], now));
+    }
+
+    #[test]
+    fn a_mails_row_shows_its_words_not_its_heading() {
+        let body = "Fern in #shop-launch (thread):\n\nNeed your OK since it changes the terms page.\n\nAnswer in the channel: …";
+        assert_eq!(mail_excerpt(body), "Need your OK since it changes the terms page.");
+        assert_eq!(mail_excerpt("Ship it today?"), "Ship it today?");
+        assert_eq!(mail_excerpt("Heading only:"), "Heading only:");
+    }
+
+    #[test]
+    fn the_pause_banners_raise_clears_what_was_spent() {
+        let budget = |limit, used| Some(loomfox_core::Budget { limit, used, soft_pct: 80, ..Default::default() });
+        // At the limit: half again.
+        assert_eq!(budget_raise(budget(4_000, 4_000)), 60.0);
+        // Spent well past the limit (it kept going, then was paused): raised past the spend.
+        let raise = budget_raise(budget(4_000, 9_000));
+        assert!(raise > 90.0, "{raise}");
+        assert_eq!(raise, 140.0);
+        assert_eq!(budget_raise(None), 0.0);
     }
 
     #[test]
@@ -1927,6 +2051,27 @@ mod tests {
         // Another reason gives way to the budget's.
         assert_eq!(reason(root.path(), "beta", "ren"), "\"budget\"");
         assert!(failed.is_empty());
+    }
+
+    #[test]
+    fn an_ask_me_first_bot_waits_at_its_limit_until_you_allow_once() {
+        let root = two_companies("");
+        let beta = root.path().join("globes/demo/companies/beta");
+        std::fs::write(
+            beta.join("foxes/ren/fox.toml"),
+            "name = \"Ren\"\nreports_to = \"GOD\"\n\n[budget]\nmonthly_usd = 60\nhard_stop = \"ask\"\n",
+        )
+        .unwrap();
+        let month = loomfox_core::usage::this_month();
+        let asks = |companies: &[crate::data::CompanyView]| {
+            let beta = companies.iter().find(|company| company.path == beta).unwrap();
+            let need = super::needs(beta, 0).iter().any(|need| matches!(need, super::Need::Budget(fox) if fox.id == "ren"));
+            let stop = budget_stops(companies, &HashSet::new(), &month).iter().any(|stop| stop.id == "ren");
+            (need, stop)
+        };
+        assert_eq!(asks(&crate::data::load(Some(root.path().to_path_buf()))), (true, true), "a Needs you item, and its runs wait");
+        loomfox_core::usage::allow_once(&beta, "ren").unwrap();
+        assert_eq!(asks(&crate::data::load(Some(root.path().to_path_buf()))), (false, false), "allowed once, it goes on");
     }
 
     #[test]

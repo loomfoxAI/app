@@ -31,12 +31,36 @@ pub const DAYS: [&str; 7] = ["monday", "tuesday", "wednesday", "thursday", "frid
 pub enum When {
     Weekly { day: String, time: String },
     Daily { time: String },
+    /// On day `day` (1 to 31) of each month; a month too short for it runs on its last day.
+    Monthly { day: u8, time: String },
     #[default]
     Manual,
 }
 
+/// "1st", "2nd", "3rd", "11th", "22nd".
+pub fn ordinal(n: u8) -> String {
+    let suffix = match (n % 10, n % 100) {
+        (_, 11..=13) => "th",
+        (1, _) => "st",
+        (2, _) => "nd",
+        (3, _) => "rd",
+        _ => "th",
+    };
+    format!("{n}{suffix}")
+}
+
+/// Days in `month` (1 to 12) of `year`.
+pub fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 impl When {
-    /// "Mondays 09:00", "Daily 09:00", "Only when you run it".
+    /// "Mondays 09:00", "Daily 09:00", "1st of the month 08:00", "Only when you run it".
     pub fn label(&self) -> String {
         match self {
             When::Weekly { day, time } => {
@@ -47,14 +71,17 @@ impl When {
                 format!("{day}s {time}")
             },
             When::Daily { time } => format!("Daily {time}"),
+            When::Monthly { day, time } => format!("{} of the month {time}", ordinal(*day)),
             When::Manual => "Only when you run it".into(),
         }
     }
 
-    /// The Workflows list's "Runs when": "Mondays, 09:00", "Every day, 02:00", "When you run it".
+    /// The Workflows list's "Runs when": "Mondays, 09:00", "Every day, 02:00", "1st of the
+    /// month, 08:00", "When you run it".
     pub fn runs_when(&self) -> String {
         match self {
             When::Weekly { .. } => self.label().replacen(' ', ", ", 1),
+            When::Monthly { day, time } => format!("{} of the month, {time}", ordinal(*day)),
             When::Daily { time } => format!("Every day, {time}"),
             When::Manual => "When you run it".into(),
         }
@@ -230,6 +257,14 @@ pub fn validate(workflow: &Workflow, offer: &Offer) -> Result<(), String> {
             }
         },
         When::Daily { time } if !valid_time(time) => return Err(format!("\"{time}\" isn't a time like 09:00.")),
+        When::Monthly { day, time } => {
+            if !(1..=31).contains(day) {
+                return Err(format!("\"{day}\" isn't a day of the month."));
+            }
+            if !valid_time(time) {
+                return Err(format!("\"{time}\" isn't a time like 09:00."));
+            }
+        },
         _ => {},
     }
     if workflow.steps.is_empty() {
@@ -385,7 +420,7 @@ pub fn draft_prompt(description: &str, files: &str, offer: &Offer) -> String {
          The user described it:\n\n<description>\n{description}\n</description>\n\n{files}\
          Reply with one JSON object and nothing else, with these keys:\n\
          - \"name\": a short name, a few words\n\
-         - \"when\": {{\"kind\": \"weekly\", \"day\": one of {days}, \"time\": \"HH:MM\"}}, or {{\"kind\": \"daily\", \"time\": \"HH:MM\"}}, or {{\"kind\": \"manual\"}}\n\
+         - \"when\": {{\"kind\": \"weekly\", \"day\": one of {days}, \"time\": \"HH:MM\"}}, or {{\"kind\": \"daily\", \"time\": \"HH:MM\"}}, or {{\"kind\": \"monthly\", \"day\": a day of the month 1 to 31, \"time\": \"HH:MM\"}}, or {{\"kind\": \"manual\"}}\n\
          - \"budget_per_run\": dollars one run may spend, a whole number\n\
          - \"steps\": a list, in order, of {{\"title\": a few words, \"rule\": what to do and when to stop, \"who\": ...}} where \"who\" is \
            {{\"kind\": \"worker\", \"id\": a worker id}}, or {{\"kind\": \"by_where\", \"options\": [two or more worker ids], \"rule\": how the step before picks one}}, \
@@ -439,6 +474,7 @@ pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Workflow, String> {
     let when = match when {
         When::Weekly { day, time } => When::Weekly { day: day.trim().to_lowercase(), time: time.trim().to_string() },
         When::Daily { time } => When::Daily { time: time.trim().to_string() },
+        When::Monthly { day, time } => When::Monthly { day, time: time.trim().to_string() },
         When::Manual => When::Manual,
     };
     let mut steps = Vec::new();
@@ -651,6 +687,31 @@ mod tests {
         assert_eq!(weekly().when.runs_when(), "Mondays, 09:00");
         assert_eq!(When::Daily { time: "02:00".into() }.runs_when(), "Every day, 02:00");
         assert_eq!(When::Manual.runs_when(), "When you run it");
+    }
+
+    #[test]
+    fn a_monthly_workflow_is_stored_read_and_checked() {
+        let monthly = Workflow { when: When::Monthly { day: 1, time: "08:00".into() }, ..weekly() };
+        let text = to_toml(&monthly).unwrap();
+        assert!(text.contains("[when]\nkind = \"monthly\"\nday = 1\ntime = \"08:00\""), "{text}");
+        assert_eq!(toml::from_str::<Workflow>(&text).unwrap(), monthly);
+        assert_eq!(monthly.when.label(), "1st of the month 08:00");
+        assert_eq!(monthly.when.runs_when(), "1st of the month, 08:00");
+        let names: Vec<String> = [1, 2, 3, 4, 11, 12, 13, 21, 22, 23, 31].into_iter().map(ordinal).collect();
+        assert_eq!(names, ["1st", "2nd", "3rd", "4th", "11th", "12th", "13th", "21st", "22nd", "23rd", "31st"]);
+        assert_eq!((days_in_month(2026, 2), days_in_month(2028, 2), days_in_month(2100, 2), days_in_month(2000, 2)), (28, 29, 28, 29));
+        assert_eq!((days_in_month(2026, 4), days_in_month(2026, 12)), (30, 31));
+        let offer = offer();
+        assert_eq!(validate(&monthly, &offer), Ok(()));
+        assert_eq!(validate(&Workflow { when: When::Monthly { day: 31, time: "23:59".into() }, ..weekly() }, &offer), Ok(()));
+        assert_eq!(validate(&Workflow { when: When::Monthly { day: 0, time: "08:00".into() }, ..weekly() }, &offer).unwrap_err(), "\"0\" isn't a day of the month.");
+        assert_eq!(validate(&Workflow { when: When::Monthly { day: 32, time: "08:00".into() }, ..weekly() }, &offer).unwrap_err(), "\"32\" isn't a day of the month.");
+        assert_eq!(validate(&Workflow { when: When::Monthly { day: 1, time: "8am".into() }, ..weekly() }, &offer).unwrap_err(), "\"8am\" isn't a time like 09:00.");
+        let reply = r#"{"name": "Monthly report", "when": {"kind": "monthly", "day": 15, "time": " 08:00 "}, "budget_per_run": 4,
+            "steps": [{"title": "Write it", "who": {"kind": "worker", "id": "reed"}}]}"#;
+        assert_eq!(parse_draft(reply, &offer).unwrap().when, When::Monthly { day: 15, time: "08:00".into() });
+        assert_eq!(parse_draft(&reply.replace("15", "40"), &offer).unwrap_err(), "\"40\" isn't a day of the month");
+        assert!(draft_prompt("x", "", &offer).contains("\"kind\": \"monthly\""));
     }
 
     #[test]

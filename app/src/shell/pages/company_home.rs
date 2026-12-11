@@ -97,7 +97,7 @@ impl Shell {
         let banners: Vec<AnyElement> = states
             .iter()
             .filter(|(fox, state)| {
-                matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !self.co.kept_paused.contains(&fox.id)
+                matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !fox.kept_paused
             })
             .enumerate()
             .map(|(ix, (fox, _))| self.pause_banner(ix, fox, theme, cx))

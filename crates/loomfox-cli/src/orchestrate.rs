@@ -240,12 +240,16 @@ pub fn channel(global: &Global, command: crate::cli::ChannelCommand) -> Result<O
             let text = if lines.is_empty() { format!("Nothing in #{} yet.", item.name) } else { lines.join("\n") };
             Ok(Out::new(text, json!({ "channel": item.name, "posts": shown })))
         },
-        ChannelCommand::Post { name, body, body_file, thread } => {
+        ChannelCommand::Post { name, body, body_file, thread, choices } => {
             let item = find(&name)?;
             let sender = sender(&here)?;
             let text = body_of(body, body_file)?;
             let live = crate::agent::live_session_files();
-            let posted = channel::post(&here.company, &item, &sender, &text, thread.as_deref(), &live)?;
+            let posted = if choices.is_empty() {
+                channel::post(&here.company, &item, &sender, &text, thread.as_deref(), &live)?
+            } else {
+                channel::ask(&here.company, &item, &sender, &text, thread.as_deref(), &choices, &live)?
+            };
             let mut lines = vec![format!("Posted to #{} as {}.", item.name, posted.post.id)];
             let mut calls = Vec::new();
             for call in posted.calls {
