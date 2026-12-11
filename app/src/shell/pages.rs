@@ -15,6 +15,7 @@ pub(super) mod onboarding;
 pub(super) mod org_chart;
 pub(super) mod project_page;
 pub(super) mod settings_page;
+pub(super) mod spend;
 pub(super) mod storefront;
 pub(super) mod task_page;
 pub(super) mod workflows;

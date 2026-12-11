@@ -137,6 +137,14 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   globe, the last globe, an account with a slash or dots, and a folder that is a link or lies
   outside `globes/`.
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
+- `usage` keeps `usage/{yyyy-mm}.jsonl`, one line per session, model and day of the month (UTC,
+  like the month; lines written before lines named their day have no `day`).
+  `month_report(company, month, sessions)` splits a month into dollars by day, bot (with runs),
+  your own sessions, project, model (its `pricing.toml` name) and run (most first, with the
+  run's task id, title and outcome from its session and task files), plus tokens, cached tokens
+  and the tokens of models `pricing.toml` doesn't price. `months(company)` lists the months with
+  a file, newest first; `month_csv(company, month)` writes a month's lines as CSV (quoted, and
+  with a leading `'` on a cell a spreadsheet would read as a formula).
 - `git` runs the `git` command (no libgit2):
   - `list_worktrees` parses `git worktree list --porcelain`.
   - `status` parses `git status --porcelain=v1 -b` into ahead, behind and a changed-file count.
@@ -855,6 +863,17 @@ address and title).
   - Spend per project comes from each usage line's `project`; lines written before lines named
     their project count toward the company only. A task's spend in the tasks table is over every
     month, as on its page.
+  - Spend (board 40) shows one month from `usage::month_report`: a month picker (the months with
+    a usage file), Export CSV (asks where, then writes `month_csv`), Budgets (the company budget
+    dialog), the budget-stop banners, the tiles, the daily chart with the even-pace line (the
+    company budget, else the bots' budgets added up, over the month's days), a row per bot with
+    its budget bar, runs and state, and By project, By model and Most expensive runs. A past
+    month swaps At this pace and Today for Daily average and Busiest day, and has no State
+    column (state is now, not then); its budget bars use today's budgets. Days are UTC days.
+    Lines written before lines named their day are left out of the chart and counted under it.
+    By model covers what usage records: Claude Code transcripts, so Codex and other agents'
+    runs have no dollars there. A run is an agent session; a session that runs on another day
+    shows in both days' bars.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their

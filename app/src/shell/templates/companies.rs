@@ -322,6 +322,12 @@ pub(in crate::shell) struct CompaniesUi {
     pub task_paused: HashSet<PathBuf>,
     /// The Project page's tab.
     pub project_tab: crate::shell::pages::project_page::ProjectTab,
+    /// Spend's month when it isn't this month: (company, `yyyy-mm`, its report once read).
+    pub spend_month: Option<(PathBuf, String, Option<loomfox_core::usage::MonthReport>)>,
+    /// Spend's month picker is open.
+    pub spend_month_open: bool,
+    /// Where Export CSV last saved.
+    pub spend_saved: Option<String>,
 }
 
 /// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become

@@ -122,6 +122,10 @@ pub struct HomeView {
     pub tokens_by_fox: HashMap<Option<String>, u64>,
     /// `company.toml` `[budget]`.
     pub budget: Option<BudgetSettings>,
+    /// This month's spend split by day, bot, project, model and run (the Spend page), and the
+    /// months that have a usage file, newest first.
+    pub spend_report: usage::MonthReport,
+    pub spend_months: Vec<String>,
     /// Every approval, newest first ([`Approval::waiting`] for those waiting on you).
     pub approvals: Vec<Approval>,
     /// Live agent sessions: working, or asking you something.
@@ -783,8 +787,11 @@ fn home(
     for line in &lines {
         *tokens_by_fox.entry(line.fox.clone()).or_insert(0) += line.tokens();
     }
+    let spend_report = usage::month_report(company, &month, &sessions);
     HomeView {
         spend: lines.iter().filter_map(|line| line.usd).sum(),
+        spend_report,
+        spend_months: usage::months(company),
         tokens_by_fox,
         budget: usage::budget_settings(&company.join("company.toml")),
         approvals: approval::list(company).into_iter().rev().collect(),

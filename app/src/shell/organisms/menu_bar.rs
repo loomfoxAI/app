@@ -235,7 +235,7 @@ impl Shell {
         }
     }
 
-    fn open_company_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_company_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let budget = self.current_company().and_then(|company| company.home.budget);
         let usd = budget.map(|budget| format!("{}", budget.monthly_usd)).unwrap_or_default();
         let pct = budget.map(|budget| budget.soft_alert_pct).unwrap_or(80).to_string();

@@ -1,7 +1,7 @@
 //! Companies mode's pages besides Home: the Needs you inbox, an approval's card (a hire's
 //! card for a proposed worker, and either once decided), the Workers list, a worker's page
 //! (Overview and Budget), the org chart with each worker's live task and a reporting-line
-//! picker, Spend, Skills, and Workflows.
+//! picker, Skills, and Workflows. Spend is in `spend.rs`.
 
 use gpui::{AnyElement, Context, Div, FontWeight, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Kind, Status};
@@ -773,81 +773,6 @@ impl Shell {
                     cx.listener(move |this, _, _, cx| this.raise_and_resume(&id, raise, cx)),
                 ),
             )))
-    }
-
-    pub(in crate::shell) fn spend_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let home = &company.home;
-        let mut rows: Vec<(&FoxView, f64)> =
-            company.profiles.iter().map(|fox| (fox, home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0))).collect();
-        rows.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let rows: Vec<AnyElement> = rows
-            .into_iter()
-            .enumerate()
-            .map(|(ix, (fox, spent))| {
-                let (line, value) = match limit_usd(fox) {
-                    Some(limit) => (
-                        format!(
-                            "{} of {} · {}%",
-                            dollars(spent),
-                            dollars(limit),
-                            (spent / limit * 100.0).round() as u64
-                        ),
-                        (spent / limit * 100.0) as f32,
-                    ),
-                    None => (format!("{} · no budget", dollars(spent)), 0.0),
-                };
-                let id = fox.id.clone();
-                probed_wide(
-                    format!("spend-row-{ix}"),
-                    div()
-                        .id(("spend-row", ix))
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme.accent))
-                        .child(
-                            list_row(fox_badge(&fox.name, fox.portrait.as_ref(), 28.0), &fox.name, &line, theme)
-                                .child(div().w(px(160.0)).child(Progress::new(value.min(100.0)))),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.co.worker_tab = 1;
-                            this.go(Page::Worker(id.clone()), cx)
-                        })),
-                )
-            })
-            .collect();
-        let total = match home.budget {
-            Some(budget) => format!(
-                "{} of the company's {} budget · {}%",
-                dollars(home.spend),
-                dollars(budget.monthly_usd),
-                (home.spend / budget.monthly_usd * 100.0).round() as u64
-            ),
-            None => format!("{} · no company budget set", dollars(home.spend)),
-        };
-        page_scroll(
-            "spend-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .max_w(px(960.0))
-                .child(title(format!("{} spend", month_name(&home.month))))
-                .child(div().text_color(theme.muted_foreground).child(total))
-                .child(if rows.is_empty() {
-                    self.hire_line(
-                        "spend",
-                        "No spend yet",
-                        "A bot's spend and budget show here once it runs.",
-                        theme,
-                        cx,
-                    )
-                } else {
-                    card(rows, theme)
-                })
-                .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "API-equivalent dollars, from the bots' session transcripts. Plan usage (your Claude or Codex \
-                     subscription) is separate.",
-                )),
-        )
     }
 
     pub(in crate::shell) fn skills_page(&self, company: &CompanyView, theme: &Theme) -> AnyElement {
