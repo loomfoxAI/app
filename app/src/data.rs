@@ -32,6 +32,8 @@ pub struct CompanyView {
     /// Skills a new fox can start with: the company's and the globe's, the company's winning
     /// on a shared name.
     pub skills: Vec<SkillEntry>,
+    /// Companies › Skills: the company's and the globe's skills with their sources.
+    pub library: Vec<loomfox_core::skill_library::LibrarySkill>,
     pub projects: Vec<ProjectView>,
     /// Every code project's rows, project by project: "You" (`repo/`) first, then each fox
     /// that has a folder in the project.
@@ -558,6 +560,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         .collect();
     let foxes: Vec<String> = profiles.iter().map(|fox| fox.id.clone()).collect();
     let skills = Scope::new(globe, Some(&company), None).skills();
+    let library = loomfox_core::skill_library::library(&company.path, &globe.path, loomfox_core::skills::home().as_deref());
     let mut projects = Vec::new();
     let mut rows = Vec::new();
     for (ix, project) in company.projects().into_iter().enumerate() {
@@ -690,6 +693,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         foxes,
         profiles,
         skills,
+        library,
         home,
         projects,
         rows,

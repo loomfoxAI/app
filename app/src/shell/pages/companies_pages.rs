@@ -849,33 +849,4 @@ impl Shell {
                 )),
         )
     }
-
-    pub(in crate::shell) fn skills_page(&self, company: &CompanyView, theme: &Theme) -> AnyElement {
-        // Loomfox's own first: every worker has them, through the consent in Settings › Setup.
-        let bundled = loomfox_core::agent_skill::SKILLS
-            .iter()
-            .map(|skill| list_row(div().into_any_element(), skill.name, "installed by Loomfox · every bot", theme).into_any_element());
-        let skills: Vec<AnyElement> = bundled
-            .chain(company.skills.iter().filter(|skill| !loomfox_core::agent_skill::is_bundled(&skill.name)).map(|skill| {
-                let users: Vec<String> = company
-                    .profiles
-                    .iter()
-                    .filter(|fox| fox.skills.iter().any(|(name, _)| name == &skill.name))
-                    .map(|fox| fox.name.clone())
-                    .collect();
-                let line = if users.is_empty() { "no bot uses it".to_string() } else { users.join(", ") };
-                list_row(div().into_any_element(), &skill.name, &line, theme).into_any_element()
-            }))
-            .collect();
-        page_scroll(
-            "skills-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .max_w(px(960.0))
-                .child(title("Skills"))
-                .child(card(skills, theme)),
-        )
-    }
 }
