@@ -442,6 +442,20 @@ pub fn set_monthly_budget(company: &Path, id: &str, usd: f64) -> Result<(), Stri
     set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "monthly_usd", toml::Value::Float(usd))
 }
 
+/// Sets `[budget] soft_alert_pct`: the share of the monthly budget that writes an alert.
+pub fn set_budget_alert(company: &Path, id: &str, pct: u64) -> Result<(), String> {
+    if !(1..=100).contains(&pct) {
+        return Err("The alert is a percentage from 1 to 100.".into());
+    }
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "soft_alert_pct", toml::Value::Integer(pct as i64))
+}
+
+/// Sets `[budget] hard_stop`: on, the worker's sessions pause when the budget runs out; off, it
+/// keeps working.
+pub fn set_hard_stop(company: &Path, id: &str, on: bool) -> Result<(), String> {
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "hard_stop", toml::Value::Boolean(on))
+}
+
 /// Sets a `[permissions]` switch.
 pub fn set_permission(company: &Path, id: &str, key: &str, on: bool) -> Result<(), String> {
     if !matches!(key, "may_propose_foxes" | "may_publish_without_asking") {
@@ -949,5 +963,23 @@ mod tests {
         assert!(created.join("skills").is_dir());
         let table: toml::Table = std::fs::read_to_string(created.join("fox.toml")).unwrap().parse().unwrap();
         assert_eq!(table["reports_to"].as_str(), Some(GOD));
+    }
+
+    #[test]
+    fn the_budget_alert_and_hard_stop_are_set_in_the_budget_table() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = tmp.path();
+        std::fs::create_dir_all(company.join("foxes/wren")).unwrap();
+        let toml = company.join("foxes/wren/fox.toml");
+        std::fs::write(&toml, "name = \"Wren\"\n\n[budget]\nmonthly_usd = 60\n").unwrap();
+        set_budget_alert(company, "wren", 70).unwrap();
+        set_hard_stop(company, "wren", false).unwrap();
+        assert_eq!(
+            crate::usage::budget_settings(&toml),
+            Some(crate::usage::BudgetSettings { monthly_usd: 60.0, soft_alert_pct: 70, hard_stop: false })
+        );
+        assert!(set_budget_alert(company, "wren", 0).is_err());
+        assert!(set_budget_alert(company, "wren", 101).is_err());
+        assert!(set_hard_stop(company, "nobody", true).is_err());
     }
 }
