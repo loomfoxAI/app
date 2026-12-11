@@ -115,6 +115,29 @@ impl Shell {
             None if step.who == Who::You => "the run ends once you approve".into(),
             None => "the run ends here".into(),
         };
+        // Then: which step comes next. Runs go in order, so picking a later step moves it up to
+        // come next, and ending here moves this step last.
+        let last = ix + 1 == draft.steps.len();
+        let mut then_menu = DropdownMenu::new("wf-then-menu", self.wf.menu == Some("then"))
+            .align(Align::Start)
+            .width(px(280.0))
+            .trigger(trigger(then, theme).font_family(mono.clone()).text_xs().text_color(brand::apricot()))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.wf.menu = open.then_some("then");
+                cx.notify();
+            }));
+        for (next, step) in draft.steps.iter().enumerate().skip(ix + 1) {
+            then_menu = then_menu.item(
+                MenuItem::new(format!("Hand off to step {} · {}", next + 1, step.title))
+                    .radio(next == ix + 1)
+                    .on_select(cx.listener(move |this, _, window, cx| this.wf_set_then(ix, Some(next), window, cx))),
+            );
+        }
+        then_menu = then_menu.item(
+            MenuItem::new(if step.who == Who::You { "End the run once you approve" } else { "End the run here" })
+                .radio(last)
+                .on_select(cx.listener(move |this, _, window, cx| this.wf_set_then(ix, None, window, cx))),
+        );
         panel(theme)
             .child(
                 div()
@@ -154,7 +177,7 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(44.0)).text_sm().text_color(theme.muted_foreground).child("Then"))
-                    .child(probed("wf-then", div().font_family(mono).text_xs().text_color(brand::apricot()).child(then))),
+                    .child(probed("wf-then", then_menu)),
             )
             .into_any_element()
     }

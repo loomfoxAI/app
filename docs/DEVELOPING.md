@@ -1057,7 +1057,10 @@ address and title).
     until you save it. The run panel shows the latest run only. A saved workflow's page colours
     each step number on the chart by how it stands in the latest run (the one still going, else the
     newest), on the bot that took it, and a card whose step is under way says so; Past runs lists
-    five, and All lists every run.
+    five, and All lists every run. In the editor a step's Then lists the steps after it and "End the run here":
+    runs go in order, so picking one moves it up to come next, and ending here moves the step last.
+    Reset to org chart turns Show whole company back on and fits the chart again; cards can't be
+    dragged to new places, and steps have no Effort setting (nothing passes one to an agent).
   - Channels: Files opens the channel's folder (or its project's) rather than a list of files
     posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
     posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot

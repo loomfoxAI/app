@@ -134,6 +134,25 @@ pub(in crate::shell) fn budget_text(usd: f64) -> String {
     }
 }
 
+/// Reorders `steps` so step `next` comes right after step `ix`, or (None) step `ix` comes last.
+/// Where step `ix` is then, or None when nothing moved.
+fn set_then<T>(steps: &mut Vec<T>, ix: usize, next: Option<usize>) -> Option<usize> {
+    let len = steps.len();
+    match next {
+        Some(next) if ix < next && next < len => {
+            let step = steps.remove(next);
+            steps.insert(ix + 1, step);
+            Some(ix)
+        },
+        None if ix + 1 < len => {
+            let step = steps.remove(ix);
+            steps.push(step);
+            Some(len - 1)
+        },
+        _ => None,
+    }
+}
+
 /// Who does a step, in words: a worker's name, "Fern or Wren", or "you".
 pub(in crate::shell) fn who_label(who: &Who, company: &CompanyView) -> String {
     let name = |id: &str| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
@@ -327,6 +346,17 @@ impl Shell {
         let step = steps.remove(from);
         steps.insert(to, step);
         self.wf.selected = Some(to);
+        self.wf_fill_step(window, cx);
+        cx.notify();
+    }
+
+    /// Then for step `ix`: step `next` comes right after it (moved up), or (None) it ends the
+    /// run (moved last). The selection follows step `ix`.
+    pub(in crate::shell) fn wf_set_then(&mut self, ix: usize, next: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.wf.menu = None;
+        if let Some(selected) = set_then(&mut self.wf.draft.steps, ix, next) {
+            self.wf.selected = Some(selected);
+        }
         self.wf_fill_step(window, cx);
         cx.notify();
     }
@@ -776,6 +806,20 @@ pub(in crate::shell) fn panel(theme: &Theme) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn then_moves_the_chosen_step_up_or_this_one_last() {
+        let mut steps = vec!['a', 'b', 'c', 'd'];
+        assert_eq!(set_then(&mut steps, 0, Some(2)), Some(0));
+        assert_eq!(steps, ['a', 'c', 'b', 'd']);
+        assert_eq!(set_then(&mut steps, 1, None), Some(3));
+        assert_eq!(steps, ['a', 'b', 'd', 'c']);
+        // Already so, or out of range: nothing moves.
+        assert_eq!(set_then(&mut steps, 3, None), None);
+        assert_eq!(set_then(&mut steps, 2, Some(1)), None);
+        assert_eq!(set_then(&mut steps, 0, Some(9)), None);
+        assert_eq!(steps, ['a', 'b', 'd', 'c']);
+    }
 
     #[test]
     fn budgets_read_as_dollars() {

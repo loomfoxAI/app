@@ -17,8 +17,9 @@ use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::org_chart::{GAP_X, Item, NODE_H, NODE_W, grid, hex, layout, line_color, node_bg, org_badge, waiting_color};
 use crate::shell::pages::workflows::who_label;
 use crate::tokens::brand;
-use crate::tokens::icons::{MINUS, PLUS, icon};
+use crate::tokens::icons::{MINUS, PLUS, ROTATE_CCW, icon};
 use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::popover::Align;
@@ -136,14 +137,30 @@ impl Shell {
                     .child(toggle("wf-view-chart", "Org chart", !self.wf.list_view, false, cx))
                     .child(toggle("wf-view-list", "Step list", self.wf.list_view, true, cx)),
             )
-            .child(div().flex_1().min_w_0().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).child(if reading {
+            .child(div().flex_1().min_w_0().font_family(mono.clone()).text_xs().text_color(theme.muted_foreground).truncate().child(if reading {
                 self.wf_run_label(company)
             } else if self.wf.list_view {
                 "Draft · drag a step to reorder".to_string()
             } else {
                 "Draft · click a bot to give them a step".to_string()
             }))
-            .when(!self.wf.list_view, |this| this.child(div().flex_none().child(whole)));
+            .when(!self.wf.list_view, |this| this.child(div().flex_none().child(whole)))
+            .when(!self.wf.list_view && !reading, |this| {
+                // Back to the whole org chart, fitted and centred on the steps.
+                this.child(probed(
+                    "wf-reset-chart",
+                    Button::new("wf-reset-chart", "Reset to org chart")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .rounded_full()
+                        .leading(icon(ROTATE_CCW).size(px(14.0)).text_color(theme.foreground))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.wf.whole_company = true;
+                            this.wf.fit.set(true);
+                            cx.notify();
+                        })),
+                ))
+            });
         let body = match (self.wf.list_view, reading) {
             (true, true) => self.wf_view_step_list(company, theme, cx),
             (true, false) => self.wf_step_list(company, theme, cx),
