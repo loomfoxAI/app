@@ -152,6 +152,12 @@ pub(in crate::shell) fn limit_usd(fox: &FoxView) -> Option<f64> {
     fox.budget.map(|budget| budget.limit as f64 / 100.0)
 }
 
+/// What Raise offers a stopped bot: past both its limit and this month's spend, so raising
+/// to it always lifts the stop.
+fn budget_raise(budget: Option<loomfox_core::Budget>) -> f64 {
+    budget.map_or(0.0, |budget| loomfox_core::usage::raise_past(budget.limit as f64 / 100.0, budget.used as f64 / 100.0))
+}
+
 /// "2026-12" → "December".
 pub(in crate::shell) fn month_name(month: &str) -> &'static str {
     const NAMES: [&str; 12] = [
@@ -763,7 +769,7 @@ impl Shell {
     pub(in crate::shell) fn pause_banner(&self, ix: usize, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let budget_stop = over_budget(fox) || fox.paused_reason.as_deref() == Some("budget");
         let limit = limit_usd(fox).unwrap_or_default();
-        let raise = loomfox_core::usage::suggested_raise(limit);
+        let raise = budget_raise(fox.budget);
         let line = if budget_stop {
             format!("It reached its {} monthly budget, so its sessions are paused.", dollars(limit))
         } else {
@@ -948,10 +954,7 @@ impl Shell {
                 (Page::Worker(fox.id.clone()), NeedAction::Allow(fox.id.clone()))
             },
             Need::Budget(fox) => {
-                (Page::Worker(fox.id.clone()), NeedAction::Raise(
-                    fox.id.clone(),
-                    fox.budget.map_or(0.0, |budget| loomfox_core::usage::raise_past(budget.limit as f64 / 100.0, budget.used as f64 / 100.0)),
-                ))
+                (Page::Worker(fox.id.clone()), NeedAction::Raise(fox.id.clone(), budget_raise(fox.budget)))
             },
         };
         NeedParts { who, portrait, title, line, action, open, act }
@@ -1829,7 +1832,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
+    use super::{and_list, budget_raise, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
 
     #[test]
     fn counts_leave_out_zeros() {
@@ -1840,6 +1843,18 @@ mod tests {
             counts(&[(1, "project", "projects"), (3, "bot", "bots")]).as_deref(),
             Some("1 project · 3 bots")
         );
+    }
+
+    #[test]
+    fn the_pause_banners_raise_clears_what_was_spent() {
+        let budget = |limit, used| Some(loomfox_core::Budget { limit, used, soft_pct: 80, ..Default::default() });
+        // At the limit: half again.
+        assert_eq!(budget_raise(budget(4_000, 4_000)), 60.0);
+        // Spent well past the limit (it kept going, then was paused): raised past the spend.
+        let raise = budget_raise(budget(4_000, 9_000));
+        assert!(raise > 90.0, "{raise}");
+        assert_eq!(raise, 140.0);
+        assert_eq!(budget_raise(None), 0.0);
     }
 
     #[test]

@@ -1205,7 +1205,10 @@ address and title).
     run waits, the pause banner shows), and Needs you asks "Allow {name} more spend?": Allow once
     lets it spend a raise's worth more this month (`extra_month` / `extra_usd`, the limit
     unchanged), the row opens Budget to raise the limit, and the banner's Keep paused keeps it
-    paused. There are no per-tool caps. Past months show the spend only, not that month's limit.
+    paused. Every Raise a stopped bot is offered (the pause banner's "Raise to X and resume",
+    the Needs you row, the Budget tab) is half again the limit or this month's spend, whichever
+    is more (`usage::raise_past`), so it always lifts the stop. There are no per-tool caps.
+    Past months show the spend only, not that month's limit.
 - **Task page**: the design's plan steps, file attachments and per-step sub-agent progress have
   no data; Plan reads only a checklist written in the description, and Files lists the branch's
   changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage
