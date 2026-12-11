@@ -92,13 +92,18 @@ pub fn plan_path(company: &Path) -> PathBuf {
     company.join(PLAN)
 }
 
-/// The company's prices and packages. A price that isn't a number 0 or above reads as unset.
+/// The company's prices and packages, each read on its own: a price that isn't a number 0 or
+/// above reads as unset, and a package that doesn't read is skipped, leaving the rest.
 pub fn pricing(company: &Path) -> Pricing {
-    let mut pricing: Pricing =
-        crate::read_regular(&pricing_path(company)).and_then(|text| toml::from_str(&text).ok()).unwrap_or_default();
-    pricing.input_per_m = pricing.input_per_m.filter(|n| valid(*n));
-    pricing.output_per_m = pricing.output_per_m.filter(|n| valid(*n));
-    pricing
+    let table: toml::Table = crate::read_regular(&pricing_path(company)).and_then(|text| text.parse().ok()).unwrap_or_default();
+    let price = |key: &str| {
+        table.get(key).and_then(|value| value.as_float().or_else(|| value.as_integer().map(|n| n as f64))).filter(|n| valid(*n))
+    };
+    let packages = match table.get("package") {
+        Some(toml::Value::Array(list)) => list.iter().filter_map(|value| value.clone().try_into::<Package>().ok()).collect(),
+        _ => Vec::new(),
+    };
+    Pricing { input_per_m: price("input_per_m"), output_per_m: price("output_per_m"), packages }
 }
 
 fn valid(n: f64) -> bool {
@@ -168,6 +173,16 @@ mod tests {
         .unwrap();
         let read = pricing(co);
         assert_eq!(read.input_per_m, None, "a negative price reads as unset");
+        std::fs::write(pricing_path(co), "input_per_m = \"cheap\"\noutput_per_m = 10\n\n[[package]]\nname = \"Launch kit\"\ncredits = 400\n\n[[package]]\ncredits = \"lots\"\n").unwrap();
+        let odd = pricing(co);
+        assert_eq!((odd.input_per_m, odd.output_per_m), (None, Some(10.0)), "one bad price leaves the other");
+        assert_eq!(odd.packages.len(), 1, "a package that doesn't read is skipped");
+        std::fs::write(
+            pricing_path(co),
+            "input_per_m = -1\n\n[[package]]\nname = \"Launch kit\"\ncredits = 400\nwhat = \"A video\"\n\n[[package]]\nname = \"Thumbs\"\ncredits = 120\n",
+        )
+        .unwrap();
+        let read = pricing(co);
         assert_eq!(read.packages.len(), 2);
         assert_eq!(read.packages[0].what, "A video");
 
