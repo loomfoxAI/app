@@ -70,6 +70,8 @@ pub(in crate::shell) struct TaskPageData {
     pub steps: Vec<(String, loomfox_core::browser::Step)>,
     /// Its worker's browser rules, for "What it may do here".
     pub rules: Option<loomfox_core::browser::Browser>,
+    /// The company the task is in.
+    pub company: PathBuf,
 }
 
 pub(in crate::shell) struct TaskPageUi {
@@ -367,6 +369,7 @@ impl Shell {
                 mentions: mentions_found,
                 steps,
                 rules,
+                company: company_path.clone(),
             })
         });
         cx.spawn(async move |this, cx| {
@@ -2197,8 +2200,12 @@ impl Shell {
         if self.co.page != Page::Task || self.tp.tab != TaskTab::Browser {
             return None;
         }
-        let fox = self.tp.data.as_ref()?.task.fox.clone()?;
+        let data = self.tp.data.as_ref()?;
+        let fox = data.task.fox.clone()?;
         let company = self.current_company()?.path.clone();
+        if data.company != company {
+            return None;
+        }
         self.tab_sets
             .values()
             .flat_map(|set| set.tabs())
@@ -2292,7 +2299,11 @@ impl Shell {
                         "tp-browser-open",
                         Button::new("tp-browser-open", "Open its browser").size(ButtonSize::Sm).on_click(cx.listener(move |this, _, window, cx| {
                             match this.bot_browser(driver.clone(), window, cx) {
-                                Ok(view) => view.update(cx, |view, cx| view.navigate(url.clone(), window, cx)),
+                                // The user asked for this page, as if typed in its address bar.
+                                Ok(view) => view.update(cx, |view, cx| {
+                                    view.pass_host(loomfox_core::browser::host_of(&url).ok());
+                                    view.navigate(url.clone(), window, cx);
+                                }),
                                 Err(why) => this.co.error = Some(why),
                             }
                             cx.notify();
@@ -2550,6 +2561,9 @@ fn browser_tab_label(asks: usize, steps: usize) -> String {
 
 /// The task's browser approvals waiting for you, oldest first.
 fn browser_asks<'a>(company: &'a CompanyView, data: &TaskPageData, now: u64) -> Vec<&'a loomfox_core::approval::Approval> {
+    if company.path != data.company {
+        return Vec::new();
+    }
     let mut asks: Vec<_> = company
         .home
         .approvals
