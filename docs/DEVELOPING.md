@@ -1177,10 +1177,21 @@ address and title).
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
     {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
     may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
-    without an "Ask before"); a switch there only turns a rule off. Turning one on is in Settings.
+    without an "Ask before"); a switch there turns a rule off and back on. A connector switched
+    off leaves the list (the bot no longer has it); Connectors' Give access brings it back.
+  - Skills & memories lists the notes of the bot's, the company's and the globe's `MEMORY.md`.
+    Clicking a bot or company note opens it in place: Share with {company} saves it into the
+    company's `memories/MEMORY.md`, Keep it {name}'s into the bot's, moving it when it lived in
+    the other (added there first, then removed here); an empty note is removed. Only that note's
+    lines change. Globe notes are read only here. There is no "saved from #channel" line or
+    pending-note card: where a note came from isn't recorded.
   - The bot page has no soul history and no line numbers in the soul editor. Joined is its
     `hired` event, so bots made before the activity log have none. "This month" counts its
     `done` events; the share approved first time isn't recorded.
+  - Connectors' access is Read and write, Ask first or Read only (`[connector_access]` = `write`,
+    `ask` or `read`). Like Read only, Ask first is a rule in the bot's instructions, not enforced
+    by the server: it asks you with `loomfox send --to GOD` (Needs you) before changing anything
+    through the connector; the server is told `LOOMFOX_ACCESS=write`.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
     runs. A workflow's step strip isn't shown. Clicking a run opens its task's page, or its
@@ -1188,8 +1199,13 @@ address and title).
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
     the tool and task lines to a file you pick.
-  - Budget has no per-tool caps and no "Ask me first" when it runs out: `fox.toml` has neither.
-    Past months show the spend only, not that month's limit.
+  - Budget's "When it runs out" is Pause {name} and tell me, Ask me first or Keep going
+    (`[budget] hard_stop` = `true`, `"ask"` or `false`; an older Loomfox reads `"ask"` as a
+    pause). Ask me first stops the bot at its limit as Pause does (its sessions pause, its next
+    run waits, the pause banner shows), and Needs you asks "Allow {name} more spend?": Allow once
+    lets it spend a raise's worth more this month (`extra_month` / `extra_usd`, the limit
+    unchanged), the row opens Budget to raise the limit, and the banner's Keep paused keeps it
+    paused. There are no per-tool caps. Past months show the spend only, not that month's limit.
 - **Task page**: the design's plan steps, file attachments and per-step sub-agent progress have
   no data; Plan reads only a checklist written in the description, and Files lists the branch's
   changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage

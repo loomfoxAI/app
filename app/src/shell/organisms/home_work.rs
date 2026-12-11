@@ -363,10 +363,10 @@ impl Shell {
             .map(|(ix, (fox, budget, pct))| {
                 let limit = budget.limit as f64 / 100.0;
                 let raise = loomfox_core::usage::suggested_raise(limit);
-                let then = if budget.hard_stop {
-                    format!("{} pauses at 100% until you raise it.", fox.name)
-                } else {
-                    format!("{} keeps working past it; you’ll see the spend.", fox.name)
+                let then = match budget.on_limit {
+                    loomfox_core::usage::OnLimit::Pause => format!("{} pauses at 100% until you raise it.", fox.name),
+                    loomfox_core::usage::OnLimit::Ask => format!("{} waits at 100% and asks you for more.", fox.name),
+                    loomfox_core::usage::OnLimit::KeepGoing => format!("{} keeps working past it; you’ll see the spend.", fox.name),
                 };
                 let id = fox.id.clone();
                 let see = Button::new(("alert-spend", ix), "See spend")

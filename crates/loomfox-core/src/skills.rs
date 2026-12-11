@@ -287,33 +287,85 @@ pub fn add_memory(level: &Path, text: &str) -> Result<PathBuf, String> {
 /// The notes in a memory file, in order: each bullet, and each paragraph of plain text, on one
 /// line. Headings, rules and HTML comments are left out.
 pub fn memory_notes(text: &str) -> Vec<String> {
+    note_spans(text).into_iter().map(|note| note.text).collect()
+}
+
+/// A note in a memory file ([`memory_notes`]), with the file's lines it came from.
+#[derive(Clone, Debug, PartialEq)]
+struct NoteSpan {
+    text: String,
+    lines: std::ops::Range<usize>,
+    /// A bullet's leading space and mark (`"- "`), kept when it is edited.
+    bullet: Option<String>,
+}
+
+fn note_spans(text: &str) -> Vec<NoteSpan> {
     let mut notes = Vec::new();
-    let mut paragraph: Vec<&str> = Vec::new();
-    let flush = |paragraph: &mut Vec<&str>, notes: &mut Vec<String>| {
-        if !paragraph.is_empty() {
-            notes.push(paragraph.join(" "));
-            paragraph.clear();
+    let mut paragraph: Option<(usize, Vec<&str>)> = None;
+    let flush = |paragraph: &mut Option<(usize, Vec<&str>)>, notes: &mut Vec<NoteSpan>, end: usize| {
+        if let Some((start, lines)) = paragraph.take() {
+            notes.push(NoteSpan { text: lines.join(" "), lines: start..end, bullet: None });
         }
     };
     let mut comment = false;
-    for line in text.lines().map(str::trim) {
+    for (ix, raw) in text.lines().enumerate() {
+        let line = raw.trim();
         if comment || line.starts_with("<!--") {
+            flush(&mut paragraph, &mut notes, ix);
             comment = !line.contains("-->");
             continue;
         }
-        let bullet = ["- ", "* ", "+ "].iter().find_map(|mark| line.strip_prefix(mark));
+        let bullet = ["- ", "* ", "+ "].iter().find_map(|mark| line.strip_prefix(mark).map(|rest| (*mark, rest)));
         if line.is_empty() || line.starts_with('#') || line == "---" || bullet.is_some() {
-            flush(&mut paragraph, &mut notes);
+            flush(&mut paragraph, &mut notes, ix);
         }
         match bullet {
-            Some(note) if !note.trim().is_empty() => notes.push(note.trim().to_string()),
+            Some((mark, note)) if !note.trim().is_empty() => {
+                let indent = &raw[..raw.len() - raw.trim_start().len()];
+                notes.push(NoteSpan { text: note.trim().to_string(), lines: ix..ix + 1, bullet: Some(format!("{indent}{mark}")) });
+            },
             Some(_) => {},
-            None if !line.is_empty() && !line.starts_with('#') && line != "---" => paragraph.push(line),
+            None if !line.is_empty() && !line.starts_with('#') && line != "---" => {
+                paragraph.get_or_insert_with(|| (ix, Vec::new())).1.push(line);
+            },
             None => {},
         }
     }
-    flush(&mut paragraph, &mut notes);
+    flush(&mut paragraph, &mut notes, text.lines().count());
     notes
+}
+
+/// Rewrites note `ix` of memory file `path` as `new` (on one line; empty removes it), leaving
+/// every other line as it was. `was` is the note as you saw it: when the file has changed under
+/// it since, nothing is written.
+pub fn edit_note(path: &Path, ix: usize, was: &str, new: &str) -> Result<(), String> {
+    let text = crate::read_regular(path).ok_or_else(|| format!("{} can't be read.", path.display()))?;
+    let note = note_spans(&text).into_iter().nth(ix).filter(|note| note.text == was).ok_or("The note changed since; look again.")?;
+    let new = new.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let with: Vec<String> = match (&note.bullet, new.is_empty()) {
+        (_, true) => Vec::new(),
+        (Some(mark), false) => vec![format!("{mark}{new}")],
+        (None, false) => vec![new],
+    };
+    lines.splice(note.lines, with);
+    let mut out = lines.join("\n");
+    if text.ends_with('\n') {
+        out.push('\n');
+    }
+    crate::write_atomic(path, out.as_bytes()).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Moves note `ix` of memory file `path` (as `was`; written as `new`) to the `MEMORY.md` of
+/// level folder `to`: the bot's own memory or its company's. It is added there before it leaves
+/// here, so a failed write never loses it.
+pub fn move_note(path: &Path, ix: usize, was: &str, new: &str, to: &Path) -> Result<(), String> {
+    let text = crate::read_regular(path).ok_or_else(|| format!("{} can't be read.", path.display()))?;
+    if note_spans(&text).into_iter().nth(ix).is_none_or(|note| note.text != was) {
+        return Err("The note changed since; look again.".into());
+    }
+    add_memory(to, &format!("- {}", new.split_whitespace().collect::<Vec<_>>().join(" ")))?;
+    edit_note(path, ix, was, "")
 }
 
 /// A level's memory files, `MEMORY.md` first, with the first line of text in each.
@@ -625,5 +677,46 @@ mod tests {
             ]
         );
         assert!(memory_notes("# Memory\n").is_empty());
+    }
+
+    #[test]
+    fn a_note_is_edited_in_place_and_nothing_else_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("MEMORY.md");
+        let text = "# Memory\n\n  - Prefers warm palettes.\n- Same.\n- Same.\n\nEpisodes go out\non Fridays.\n<!-- a hint -->\nAfter the hint.\n";
+        std::fs::write(&path, text).unwrap();
+        // A bullet keeps its mark and indent.
+        edit_note(&path, 0, "Prefers warm palettes.", "Prefers  warm\npalettes, at night cool.").unwrap();
+        // The second of two equal notes, by place.
+        edit_note(&path, 2, "Same.", "Different.").unwrap();
+        // A paragraph over two lines becomes one.
+        edit_note(&path, 3, "Episodes go out on Fridays.", "Episodes go out on Fridays at 9:00.").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "# Memory\n\n  - Prefers warm palettes, at night cool.\n- Same.\n- Different.\n\nEpisodes go out on Fridays at 9:00.\n<!-- a hint -->\nAfter the hint.\n"
+        );
+        // The paragraph next to a comment is its own note; empty removes it.
+        edit_note(&path, 4, "After the hint.", " ").unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().ends_with("<!-- a hint -->\n"));
+        // A note that changed since is left alone.
+        assert!(edit_note(&path, 1, "Prefers warm palettes.", "x").is_err());
+        assert!(edit_note(&path, 9, "Same.", "x").is_err());
+    }
+
+    #[test]
+    fn a_note_moves_between_the_bot_and_its_company() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fox, company) = (dir.path().join("foxes/wren"), dir.path().to_path_buf());
+        add_memory(&fox, "- Never put text over a face.\n- Piper picks from three.").unwrap();
+        let fox_file = fox.join("memories/MEMORY.md");
+        move_note(&fox_file, 0, "Never put text over a face.", "Never put text over a face.", &company).unwrap();
+        let notes = |level: &Path| memory_notes(&std::fs::read_to_string(level.join("memories/MEMORY.md")).unwrap());
+        assert_eq!(notes(&fox), ["Piper picks from three."]);
+        assert_eq!(notes(&company), ["Never put text over a face."]);
+        // And back, edited on the way.
+        move_note(&company.join("memories/MEMORY.md"), 0, "Never put text over a face.", "No text over faces.", &fox).unwrap();
+        assert_eq!(notes(&fox), ["Piper picks from three.", "No text over faces."]);
+        assert!(notes(&company).is_empty());
+        assert!(move_note(&fox_file, 5, "Gone.", "Gone.", &company).is_err());
     }
 }

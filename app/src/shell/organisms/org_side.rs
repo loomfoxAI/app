@@ -1029,7 +1029,13 @@ mod tests {
         company.home.runs_today.insert("fern".into(), DayRuns { runs: 5, secs: 72 * 60, usd: 0.75 });
         company.home.spend_by_fox.insert("fern".into(), 2.4);
         let mut fern = company.profile("fern").unwrap().clone();
-        fern.budget = Some(loomfox_core::Budget { limit: 1000, used: 240, soft_pct: 80, hard_stop: false });
+        fern.budget = Some(loomfox_core::Budget {
+            limit: 1000,
+            used: 240,
+            soft_pct: 80,
+            on_limit: loomfox_core::usage::OnLimit::KeepGoing,
+            extra: 0,
+        });
         let day = today(&fern, &company, now);
         assert_eq!((day.done, day.runs, day.secs, day.spend, day.month), (1, 5, 72 * 60, 0.75, 2.4));
         assert_eq!(day.limit, Some(10.0));
