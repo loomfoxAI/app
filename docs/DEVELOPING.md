@@ -967,6 +967,7 @@ The screenshot run also understands these variables:
     from its top left);
   - `@x:y` for a window position;
   - `wait:ms`;
+  - `key:enter` presses a key where focus is (`shift-enter`, `escape`, gpui's syntax);
   - `list:prefix` prints the element names;
   - `state` prints what is open;
   - `expect:text` fails the run (exit code 2) unless the state contains `text`.

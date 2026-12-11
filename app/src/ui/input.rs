@@ -78,6 +78,9 @@ pub struct TextInput {
     undo: Vec<(SharedString, Range<usize>)>,
     redo: Vec<(SharedString, Range<usize>)>,
     typing: bool,
+    /// Ranges of the text drawn in another color on a tinted background (a chat box's
+    /// @-mentions), as (range, text color, background).
+    highlights: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)>,
 }
 
 /// Undo steps kept per field.
@@ -109,6 +112,7 @@ impl TextInput {
             undo: Vec::new(),
             redo: Vec::new(),
             typing: false,
+            highlights: Vec::new(),
         }
     }
 
@@ -235,6 +239,20 @@ impl TextInput {
         self.password = true;
         self.multi_line = false;
         self
+    }
+
+    /// Draws these byte ranges of the text in `color` on `background` (a chat box's
+    /// @-mentions). Ranges past the text or off a character boundary are skipped.
+    pub fn set_highlights(&mut self, highlights: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)>, cx: &mut Context<Self>) {
+        if self.highlights != highlights {
+            self.highlights = highlights;
+            cx.notify();
+        }
+    }
+
+    /// True while an IME is composing (Korean, Japanese…): Enter then belongs to the IME.
+    pub fn is_composing(&self) -> bool {
+        self.marked_range.is_some()
     }
 
     pub fn text(&self) -> SharedString {
@@ -1176,6 +1194,20 @@ fn display_text_and_runs(input: &TextInput, window: &Window, cx: &App) -> (Share
     };
     let marked = input.display_range(&input.marked_range.clone().unwrap_or(0..0));
     let mut cuts = vec![0, len, selection.start, selection.end, marked.start, marked.end];
+    let highlights: Vec<_> = if input.password {
+        Vec::new()
+    } else {
+        input
+            .highlights
+            .iter()
+            .filter(|(range, ..)| range.start < range.end && range.end <= len && text.is_char_boundary(range.start) && text.is_char_boundary(range.end))
+            .cloned()
+            .collect()
+    };
+    for (range, ..) in &highlights {
+        cuts.push(range.start);
+        cuts.push(range.end);
+    }
     cuts.sort_unstable();
     cuts.dedup();
 
@@ -1188,6 +1220,10 @@ fn display_text_and_runs(input: &TextInput, window: &Window, cx: &App) -> (Share
                 pair[1] - start,
                 if selected { theme.primary_foreground } else { style.color },
             );
+            if !selected && let Some((_, color, background)) = highlights.iter().find(|(range, ..)| range.contains(&start)) {
+                text_run.color = *color;
+                text_run.background_color = Some(*background);
+            }
             if marked.contains(&start) {
                 text_run.underline = Some(UnderlineStyle {
                     color: Some(style.color),
