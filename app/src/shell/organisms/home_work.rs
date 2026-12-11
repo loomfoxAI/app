@@ -936,14 +936,20 @@ impl Shell {
                         })
                         .and_then(|(_, task)| task.id.clone());
                     let line = join(&[Some(who.clone()), id, (since > 0).then(|| loomfox_core::time::ago(since, now))]);
-                    let button = crate::shell::templates::companies::run_need_actions(run, now).into_iter().next().map(|(label, act)| {
-                        let probe = format!("home-need-{ix}-{}", label.to_lowercase().replace(' ', "-"));
-                        let button = Button::new(SharedString::from(probe.clone()), label)
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Xs)
-                            .on_click(cx.listener(move |this, _, window, cx| this.need_action(act.clone(), window, cx)));
-                        probed(probe, button).into_any_element()
-                    });
+                    // Every action its state offers (Review and Mark done for a run that stopped
+                    // without reporting); the first stands out.
+                    let buttons: Vec<AnyElement> = crate::shell::templates::companies::run_need_actions(run, now)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(n, (label, act))| {
+                            let probe = format!("home-need-{ix}-{}", label.to_lowercase().replace(' ', "-"));
+                            let button = Button::new(SharedString::from(probe.clone()), label)
+                                .variant(if n == 0 { ButtonVariant::Outline } else { ButtonVariant::Ghost })
+                                .size(ButtonSize::Xs)
+                                .on_click(cx.listener(move |this, _, window, cx| this.need_action(act.clone(), window, cx)));
+                            probed(probe, button).into_any_element()
+                        })
+                        .collect();
                     div()
                         .flex()
                         .items_center()
@@ -973,7 +979,7 @@ impl Shell {
                                 )
                                 .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
                         )
-                        .children(button)
+                        .child(div().flex().flex_none().gap_2().children(buttons))
                         .into_any_element()
                 },
                 other => div().border_t_1().border_color(theme.border).child(self.need_row("home", ix, company, other, now, theme, cx)).into_any_element(),
