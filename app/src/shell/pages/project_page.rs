@@ -14,13 +14,14 @@ use crate::shell::organisms::home_work::{Flow, HomeTask, home_tasks};
 use crate::shell::pages::onboarding::{chalk_button, probed};
 use crate::shell::pages::settings_page::SettingsSection;
 use crate::shell::templates::companies::{
-    Need, NeedAction, NeedParts, Page, dollars, elapsed, month_name, page_scroll, plural, quiet, status_label, unread_badge, worker_state,
+    Need, NeedAction, NeedParts, Page, dollars, elapsed, mark_label, month_name, page_scroll, plural, quiet, status_label, worker_state,
 };
 use crate::shell::Shell;
 use crate::tokens::brand;
 use crate::tokens::icons::{FOLDER, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::tabs::Tabs;
 
 /// The page's tabs. The Overview shows a bit of each of the others.
@@ -29,16 +30,28 @@ pub(in crate::shell) enum ProjectTab {
     #[default]
     Overview,
     Tasks,
-    Agents,
+    Bots,
     Runs,
     Spend,
 }
 
 impl ProjectTab {
-    const ALL: [ProjectTab; 5] = [Self::Overview, Self::Tasks, Self::Agents, Self::Runs, Self::Spend];
+    const ALL: [ProjectTab; 5] = [Self::Overview, Self::Tasks, Self::Bots, Self::Runs, Self::Spend];
 
     fn from_index(ix: usize) -> Self {
         Self::ALL.get(ix).copied().unwrap_or_default()
+    }
+
+    /// The tab a screenshot spec names (`bots`); Overview for anything else.
+    #[cfg(any(test, feature = "screenshot"))]
+    pub(in crate::shell) fn named(name: &str) -> Self {
+        match name {
+            "tasks" => Self::Tasks,
+            "bots" => Self::Bots,
+            "runs" => Self::Runs,
+            "spend" => Self::Spend,
+            _ => Self::Overview,
+        }
     }
 }
 
@@ -51,6 +64,9 @@ const AGENT_W: f32 = 100.0;
 const RUNTIME_W: f32 = 112.0;
 const STATUS_W: f32 = 92.0;
 const SPEND_W: f32 = 56.0;
+/// The Bots tab's count columns and its status column.
+const COUNT_W: f32 = 56.0;
+const BOT_STATUS_W: f32 = 112.0;
 /// The right-hand column.
 const SIDE_W: f32 = 340.0;
 /// The left column's width before the right one drops below it.
@@ -116,6 +132,16 @@ fn stat(ix: usize, value: String, label: &'static str, color: Option<Hsla>, them
             .child(div().text_sm().text_color(theme.muted_foreground).child(label))
             .child(div().text_size(px(22.0)).font_weight(FontWeight::SEMIBOLD).text_color(color.unwrap_or(theme.foreground)).child(value)),
     )
+}
+
+/// What a bot on the project says beside its name: asking you, else how many of its runs there
+/// are going. None when neither (its own state then shows: idle, paused…).
+pub(in crate::shell) fn bot_activity(running: usize, asking: usize) -> Option<String> {
+    match (asking, running) {
+        (0, 0) => None,
+        (0, n) => Some(format!("{n} running")),
+        _ => Some("needs you".into()),
+    }
 }
 
 /// What one task row of the table shows.
@@ -201,7 +227,7 @@ impl Shell {
         // The cards a tab gives the whole left column; the right one keeps the rest.
         let table = self.tasks_table(company, project, lines, tab == ProjectTab::Overview, theme, cx);
         let runs = self.project_runs(company, project, now, tab == ProjectTab::Overview, theme, cx);
-        let agents_card = self.project_agents_card(company, project, &agents, theme, cx);
+        let agents_card = self.project_agents_card(company, project, ix, &agents, now, theme, cx);
         let needs_card = self.project_needs(company, &needs, now, theme, cx);
         let channels_card = self.project_channels(company, &channels, theme, cx);
         let spend_card = self.project_spend(company, project, tab == ProjectTab::Spend, theme);
@@ -215,8 +241,8 @@ impl Shell {
                 vec![stats.into_any_element(), table],
                 vec![needs_card.into_any_element(), agents_card.into_any_element(), channels_card.into_any_element(), spend_card.into_any_element()],
             ),
-            ProjectTab::Agents => (
-                vec![agents_card.into_any_element()],
+            ProjectTab::Bots => (
+                vec![self.project_bots_table(company, project, &agents, &tasks, now, theme, cx)],
                 vec![needs_card.into_any_element(), channels_card.into_any_element(), spend_card.into_any_element()],
             ),
             ProjectTab::Runs => (
@@ -566,7 +592,9 @@ impl Shell {
                         .hover(|this| this.text_color(theme.foreground))
                         .child(div().flex_none().child("#"))
                         .child(div().flex_1().min_w_0().truncate().child(channel.name.clone()))
-                        .children(unread_badge(unread, format!("project-unread-{ix}"), cx))
+                        .when(unread > 0, |this| {
+                            this.child(probed(format!("project-unread-{ix}"), div().flex_none().text_xs().text_color(theme.muted_foreground).child(format!("{unread} new"))))
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| this.open_channel(&name, cx))),
                 )
             })
@@ -575,16 +603,33 @@ impl Shell {
         panel(heading("Channels"), body, theme)
     }
 
-    fn project_agents_card(&self, company: &CompanyView, project: &ProjectView, agents: &[String], theme: &Theme, cx: &App) -> Div {
+    /// A bot's runs in the project: going, and asking you.
+    fn bot_runs(company: &CompanyView, project: &ProjectView, fox: &str, now: u64) -> (usize, usize) {
+        let runs = || company.home.runs.iter().filter(|run| run.project == project.id && run.fox.as_deref() == Some(fox));
+        (runs().filter(|run| run.running(now)).count(), runs().filter(|run| run.needs_you).count())
+    }
+
+    /// A bot's word on this project: [`bot_activity`], else its state.
+    fn bot_status(company: &CompanyView, project: &ProjectView, fox: &crate::data::FoxView, now: u64, id: String, theme: &Theme, cx: &App) -> AnyElement {
+        use crate::shell::atoms::glyphs::Glyph;
+        let (running, asking) = Self::bot_runs(company, project, &fox.id, now);
+        match bot_activity(running, asking) {
+            Some(word) if asking > 0 => mark_label(Some(Glyph::NeedsYou), brand::apricot(), &word, id, theme, cx),
+            Some(word) => mark_label(Some(Glyph::Working), brand::fox_orange(), &word, id, theme, cx),
+            None => status_label(worker_state(fox, &company.home), id, theme, cx),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_agents_card(&self, company: &CompanyView, project: &ProjectView, ix: usize, agents: &[String], now: u64, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let rows: Vec<AnyElement> = agents
             .iter()
             .filter_map(|id| company.profile(id))
             .enumerate()
-            .map(|(ix, fox)| {
-                let state = worker_state(fox, &company.home);
+            .map(|(row, fox)| {
                 let role = fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label);
                 probed(
-                    format!("project-agent-{ix}"),
+                    format!("project-agent-{row}"),
                     div()
                         .w_full()
                         .flex()
@@ -598,15 +643,135 @@ impl Shell {
                                 .flex()
                                 .items_baseline()
                                 .gap_2()
-                                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
-                                .children(role.map(|role| div().truncate().text_sm().text_color(theme.muted_foreground).child(role))),
+                                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
+                                .children(role.map(|role| div().min_w_0().truncate().text_sm().text_color(theme.muted_foreground).child(role))),
                         )
-                        .child(status_label(state, format!("project-agent-state-{ix}"), theme, cx)),
+                        .child(div().flex_none().child(Self::bot_status(company, project, fox, now, format!("project-agent-state-{row}"), theme, cx))),
                 )
             })
             .collect();
         let body = if rows.is_empty() { vec![quiet("No bot is on it yet.", theme)] } else { rows };
-        panel(heading(format!("Bots on {}", project.name)), body, theme)
+        // + Add: a new task here for a bot that isn't on the project yet.
+        let others: Vec<(String, String)> = company
+            .profiles
+            .iter()
+            .filter(|fox| fox.id != GOD && !fox.pending && fox.blocked.is_none() && !agents.contains(&fox.id))
+            .map(|fox| (fox.id.clone(), fox.name.clone()))
+            .collect();
+        let add = (!others.is_empty()).then(|| {
+            let mut menu = DropdownMenu::new("project-add-menu", self.co.project_add)
+                .width(px(200.0))
+                .trigger(probed(
+                    "project-add-bot",
+                    Button::new("project-add-bot", "+ Add").variant(ButtonVariant::Ghost).size(ButtonSize::Xs),
+                ))
+                .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                    this.co.project_add = *open;
+                    cx.notify();
+                }));
+            for (id, name) in others {
+                menu = menu.item(MenuItem::new(name).on_select(cx.listener(move |this, _, window, cx| {
+                    this.co.project_add = false;
+                    this.open_new_task(ix, window, cx);
+                    this.assign_new_worktree(Some(id.clone()), cx);
+                })));
+            }
+            div().ml_auto().child(menu)
+        });
+        panel(heading(format!("Bots on {}", project.name)).children(add), body, theme)
+    }
+
+    /// The Bots tab: each bot on the project with its agent, its open tasks and runs here, and
+    /// what it spent here this month.
+    #[allow(clippy::too_many_arguments)]
+    fn project_bots_table(&self, company: &CompanyView, project: &ProjectView, agents: &[String], tasks: &[HomeTask], now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mono: SharedString = crate::tokens::fonts::mono(cx);
+        let head = |text: &'static str| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let number = |text: String| div().w(px(COUNT_W)).flex_none().flex().justify_end().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let spend = company.home.spend_by_project.get(&project.id);
+        let header = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_4()
+            .py_2()
+            .child(head("BOT").flex_1().min_w_0())
+            .child(head("AGENT").w(px(RUNTIME_W)).flex_none())
+            .child(head("OPEN").w(px(COUNT_W)).flex_none().flex().justify_end())
+            .child(head("RUNS").w(px(COUNT_W)).flex_none().flex().justify_end())
+            .child(head("SPEND").w(px(COUNT_W)).flex_none().flex().justify_end())
+            .child(head("STATUS").w(px(BOT_STATUS_W)).pl_4().flex_none());
+        let rows: Vec<AnyElement> = agents
+            .iter()
+            .filter_map(|id| company.profile(id))
+            .enumerate()
+            .map(|(row, fox)| {
+                let open = tasks.iter().filter(|item| item.flow != Flow::Done && item.row.fox.as_deref() == Some(fox.id.as_str())).count();
+                let runs = company.home.runs.iter().filter(|run| run.project == project.id && run.fox.as_deref() == Some(fox.id.as_str())).count();
+                let spent = spend.and_then(|spend| spend.by_fox.get(&Some(fox.id.clone())).copied());
+                let role = fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_default();
+                let name = self.agent_label(&fox.agent);
+                let id = fox.id.clone();
+                probed(
+                    format!("project-bot-{row}"),
+                    div()
+                        .id(("project-bot", row))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_4()
+                        .py(px(10.0))
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.accent))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(fox_badge(&fox.name, fox.portrait.as_ref(), 22.0))
+                                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(fox.name.clone()))
+                                .child(div().min_w_0().truncate().text_sm().text_color(theme.muted_foreground).child(role)),
+                        )
+                        .child(
+                            div()
+                                .w(px(RUNTIME_W))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .when(!fox.agent.is_empty(), |this| this.child(agent_mark(&fox.agent, &name, 18.0)).child(div().truncate().text_color(theme.muted_foreground).child(name))),
+                        )
+                        .child(number(open.to_string()))
+                        .child(number(runs.to_string()))
+                        .child(number(spent.map(dollars).unwrap_or_else(|| "–".into())))
+                        .child(div().w(px(BOT_STATUS_W)).pl_4().flex_none().child(Self::bot_status(company, project, fox, now, format!("project-bot-state-{row}"), theme, cx)))
+                        // The bot's own page.
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Worker(id.clone()), cx))),
+                )
+            })
+            .collect();
+        let empty = rows.is_empty();
+        div()
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(brand::panel_raised())
+            .overflow_hidden()
+            .child(div().flex().items_center().gap_2().px_4().pt_3().pb_1().child(heading(format!("Bots on {}", project.name))))
+            .child(header)
+            .children(rows)
+            .when(empty, |this| {
+                this.child(div().px_4().py_4().border_t_1().border_color(theme.border).text_color(theme.muted_foreground).child("No bot is on it yet. Give one a task here to add it."))
+            })
+            .into_any_element()
     }
 
     /// Each ask with its answer beside it: the action (Approve, Answer…) runs from here, and an
@@ -687,7 +852,8 @@ impl Shell {
             .overflow_hidden()
             .bg(gpui::rgb(0x232326))
             .child(div().h_full().bg(brand::fox_orange()).w(gpui::relative(share as f32)));
-        let title = div().child(heading(format!("Spend · {}", month_name(&home.month)))).child(div().ml_auto().text_xs().text_color(theme.muted_foreground).child(used));
+        let name = if full { format!("Spend · {}", month_name(&home.month)) } else { "Spend".to_string() };
+        let title = div().child(heading(name)).child(div().ml_auto().text_xs().text_color(theme.muted_foreground).child(used));
         let note = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text).into_any_element();
         let mut body = vec![bar.into_any_element()];
         if full {
@@ -718,5 +884,25 @@ impl Shell {
         }
         body.push(note("To see the code, switch to Code in the top bar.".into()));
         panel(title, body, theme)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bot_on_the_project_says_what_it_is_doing_there() {
+        assert_eq!(bot_activity(0, 0), None);
+        assert_eq!(bot_activity(2, 0).as_deref(), Some("2 running"));
+        assert_eq!(bot_activity(1, 1).as_deref(), Some("needs you"));
+    }
+
+    #[test]
+    fn the_bots_tab_is_the_third() {
+        assert_eq!(ProjectTab::from_index(2), ProjectTab::Bots);
+        assert_eq!(ProjectTab::from_index(9), ProjectTab::Overview);
+        assert_eq!(ProjectTab::named("bots"), ProjectTab::Bots);
+        assert_eq!(ProjectTab::named(""), ProjectTab::Overview);
     }
 }

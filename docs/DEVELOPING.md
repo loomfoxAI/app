@@ -136,6 +136,12 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `globes/{account}/` into the Trash under a free name and never deletes. It refuses the active
   globe, the last globe, an account with a slash or dots, and a folder that is a link or lies
   outside `globes/`.
+- `problem` keeps a company's problem statement in `problem-statement.md`: a `+++` header with
+  `status = "draft"|"approved"` and `lead = "<bot id>"`, then `## Goal`, `## In scope`,
+  `## Out of scope` and `## Done looks like` (600 characters each at most; other headings are
+  ignored). The CEO's kickoff reply may carry a `problem` object (`goal`, `in_scope`,
+  `out_of_scope`, `done`); `file_kickoff` writes it as a draft, never over an approved
+  statement. `approve` marks it approved.
 - `list_dir(path)` lists a folder with directories first. The Files panel uses it.
 - `git` runs the `git` command (no libgit2):
   - `list_worktrees` parses `git worktree list --porcelain`.
@@ -705,8 +711,9 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
-  project's page). `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `task:<id>`, or `project:<n>` (the
+  nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
+  `runs` and `spend`). `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
   page from the template.
@@ -857,6 +864,15 @@ address and title).
     month, as on its page.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+  - A project's bots are the bots with an unfinished task or a run there; there is no project
+    membership list, so a bot with nothing open on the project isn't listed. The Bots tab's
+    Agent column shows a bot's agent only when its profile names one. "+ Add" on Bots on
+    `<project>` opens New task for the bot on that project.
+  - Discovery (in the sidebar while the CEO's plan waits: hires, a draft problem statement, or
+    no other bots yet) shows your brief and the CEO's one-line answer; earlier chat with the CEO
+    isn't kept. First project names the first project, its channels and the workflow that works
+    in it; the design's per-project budget isn't shown (no such data). Approve team approves
+    each proposed hire, then the statement, and stops at the first that fails.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
   rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
   finds none saved, so the user signs in. Page reading covers the main frame only

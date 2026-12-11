@@ -1267,7 +1267,7 @@ impl Shell {
 
     /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
     /// `workflows`, `workflow`, `spend`, `skills`, `task:{short id}`, `channel:{name}`, `notes`,
-    /// `direct:{worker id}` or `project:{n}` (the nth project, 0 first).
+    /// `direct:{worker id}`, `discovery` or `project:{n}[:{tab}]` (the nth project, 0 first).
     pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         use templates::companies::Page;
         self.set_mode(COMPANIES_MODE, window, cx);
@@ -1299,11 +1299,13 @@ impl Shell {
                 }
             },
             "project" => {
+                let (n, tab) = arg.split_once(':').unwrap_or((arg, ""));
                 let id = self.current_company().and_then(|company| {
-                    company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())
+                    company.projects.iter().filter(|project| !project.hidden).nth(n.parse().unwrap_or(0)).map(|p| p.id.clone())
                 });
                 if let Some(id) = id {
                     self.open_project_page(&id, cx);
+                    self.co.project_tab = crate::shell::pages::project_page::ProjectTab::named(tab);
                 }
             },
             _ => {
@@ -1321,6 +1323,7 @@ impl Shell {
                     "channel" => Page::Channel(arg.to_string()),
                     "notes" => Page::Notes,
                     "direct" => Page::Direct(arg.to_string()),
+                    "discovery" => Page::Discovery,
                     _ => Page::Home,
                 };
                 self.go(page, cx);

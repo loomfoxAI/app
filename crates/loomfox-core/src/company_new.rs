@@ -242,6 +242,8 @@ pub const KICKOFF_MAX: usize = 3;
 pub struct Kickoff {
     pub hires: Vec<KickoffHire>,
     pub tasks: Vec<KickoffTask>,
+    /// The problem statement the CEO drafted, if it gave one.
+    pub problem: Option<crate::problem::Problem>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
@@ -271,6 +273,20 @@ struct RawKickoff {
     hires: Vec<KickoffHire>,
     #[serde(default)]
     tasks: Vec<KickoffTask>,
+    #[serde(default)]
+    problem: RawProblem,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct RawProblem {
+    #[serde(default)]
+    goal: String,
+    #[serde(default)]
+    in_scope: String,
+    #[serde(default)]
+    out_of_scope: String,
+    #[serde(default)]
+    done: String,
 }
 
 /// The CEO's one question after a company is made: the team and first tasks for its goal.
@@ -280,9 +296,11 @@ pub fn kickoff_prompt(company: &str, goal: &str, taken: &[String]) -> String {
     format!(
         "You are the CEO of {company}, a new company of AI bots. Its goal:\n<goal>\n{goal}\n</goal>\n{taken}\n\
          Propose the first team (at most {KICKOFF_MAX} bots, each a first name and a role) and the first tasks \
-         (at most {KICKOFF_MAX}, each one line, small enough for one bot). The user approves each before \
-         anything happens. Reply with JSON only:\n\
-         {{\"hires\": [{{\"name\": \"…\", \"role\": \"…\", \"why\": \"one sentence\"}}], \
+         (at most {KICKOFF_MAX}, each one line, small enough for one bot), with a short problem statement: \
+         the goal in your words, what is in scope, what is out of scope and what done looks like (one line \
+         each). The user approves each before anything happens. Reply with JSON only:\n\
+         {{\"problem\": {{\"goal\": \"…\", \"in_scope\": \"…\", \"out_of_scope\": \"…\", \"done\": \"…\"}}, \
+         \"hires\": [{{\"name\": \"…\", \"role\": \"…\", \"why\": \"one sentence\"}}], \
          \"tasks\": [{{\"title\": \"…\", \"who\": \"a hire's name\", \"why\": \"one sentence\"}}]}}"
     )
 }
@@ -314,20 +332,30 @@ pub fn parse_kickoff(reply: &str) -> Result<Kickoff, String> {
     if hires.is_empty() && tasks.is_empty() {
         return Err(UNREADABLE.into());
     }
-    Ok(Kickoff { hires, tasks })
+    let mut problem = crate::problem::Problem::default();
+    for (ix, part) in [&raw.problem.goal, &raw.problem.in_scope, &raw.problem.out_of_scope, &raw.problem.done].into_iter().enumerate() {
+        problem.set_part(ix, &line(part, 300));
+    }
+    Ok(Kickoff { hires, tasks, problem: (!problem.is_empty()).then_some(problem) })
 }
 
 /// Files the kickoff as approvals asked by the CEO `ceo`: each hire as a pending worker with its
 /// hire approval, each task as a decision ("Start: …") naming the goal's channel. A hire whose
 /// name is taken is skipped. Nothing it files names anything that doesn't exist: hires run on the
 /// CEO's own agent with no skills or connectors, and a task's worker is kept only when it is an
-/// existing worker or a hire filed here. Returns how many were filed.
+/// existing worker or a hire filed here. Its problem statement becomes the company's draft, unless
+/// one was already approved. Returns how many were filed.
 ///
 /// The draft itself comes from a one-shot run today; once workers have mailboxes the CEO's wake
 /// produces the same [`Kickoff`] and files it here.
 pub fn file_kickoff(company: &Path, ceo: &str, kickoff: &Kickoff, channel: Option<&str>, trash: Option<&Path>) -> Result<usize, String> {
     let ceo_toml = company.join("foxes").join(ceo).join("fox.toml");
     let agent = crate::read_toml_str(&ceo_toml, "agent").unwrap_or_default();
+    if let Some(problem) = &kickoff.problem
+        && !crate::problem::read(company).is_some_and(|old| old.approved)
+    {
+        crate::problem::write(company, &crate::problem::Problem { lead: ceo.to_string(), approved: false, ..problem.clone() })?;
+    }
     let mut filed = 0;
     let mut workers: Vec<String> = crate::subdirs(&company.join("foxes"))
         .into_iter()
@@ -560,8 +588,10 @@ mod tests {
                      \"tasks\": [{\"title\": \"Pick a shop platform\", \"who\": \"Fern\", \"why\": \"Everything waits on it.\"}]}";
         let kickoff = parse_kickoff(reply).unwrap();
         assert_eq!(kickoff.hires.len(), 2, "the blank name is dropped");
+        assert_eq!(kickoff.problem, None, "no problem statement in the reply");
         let ceo = made.ceo.unwrap();
         let filed = file_kickoff(&made.dir, &ceo, &kickoff, first_channel(&made.dir).as_deref(), None).unwrap();
+        assert_eq!(crate::problem::read(&made.dir), None);
         assert_eq!(filed, 2, "Reed's name is taken, so that hire is skipped");
         let approvals = crate::approval::list(&made.dir);
         let hire = approvals.iter().find(|item| item.kind == crate::approval::Kind::Hire).unwrap();
@@ -580,5 +610,37 @@ mod tests {
         let agent = crate::read_toml_str(&made.dir.join("foxes").join(&ceo).join("fox.toml"), "agent").unwrap_or_default();
         assert_eq!(crate::read_toml_str(&fern.join("fox.toml"), "agent").unwrap_or_default(), agent, "hires run on the CEO's agent");
         assert!(crate::subdirs(&made.dir.join("projects")).is_empty(), "no task was started");
+    }
+
+    #[test]
+    fn a_kickoff_drafts_the_problem_statement() {
+        let (_dir, globe) = globe();
+        let made = create(
+            &globe,
+            &NewCompany {
+                name: "Clayworks".into(),
+                goal: "Launch the mug shop".into(),
+                team: Team::Ceo { name: "Reed".into(), agent: "claude".into(), portrait: None },
+                ..NewCompany::default()
+            },
+        )
+        .unwrap();
+        let prompt = kickoff_prompt("Clayworks", "Launch the mug shop", &[]);
+        assert!(prompt.contains("\"out_of_scope\"") && prompt.contains("what done looks like"), "{prompt}");
+        let reply = "{\"problem\": {\"goal\": \"Sell mugs online\\nsecond line\", \"in_scope\": \"Shop, photos\", \
+                     \"out_of_scope\": \"Wholesale\", \"done\": \"First order paid\"}, \
+                     \"hires\": [{\"name\": \"Fern\", \"role\": \"frontend\"}]}";
+        let kickoff = parse_kickoff(reply).unwrap();
+        let problem = kickoff.problem.clone().unwrap();
+        assert_eq!(problem.goal, "Sell mugs online", "one line each");
+        assert_eq!(problem.out_of_scope, "Wholesale");
+        let ceo = made.ceo.unwrap();
+        file_kickoff(&made.dir, &ceo, &kickoff, None, None).unwrap();
+        let draft = crate::problem::read(&made.dir).unwrap();
+        assert_eq!((draft.lead.as_str(), draft.approved, draft.done.as_str()), (ceo.as_str(), false, "First order paid"));
+        crate::problem::approve(&made.dir).unwrap();
+        let again = Kickoff { problem: Some(crate::problem::Problem { goal: "Something else".into(), ..Default::default() }), ..Kickoff::default() };
+        file_kickoff(&made.dir, &ceo, &again, None, None).unwrap();
+        assert_eq!(crate::problem::read(&made.dir).unwrap().goal, "Sell mugs online", "an approved statement is kept");
     }
 }
