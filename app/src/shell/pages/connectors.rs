@@ -1,25 +1,20 @@
 //! A company's Connectors & finance page in Companies mode: the connectors its bots can be given
-//! (the company's own, and its globe's with a switch for this company), this month's tokens by
-//! bot, what buyers would pay (`finance/pricing.toml`) and where it runs
-//! (`finance/subscription/plan.toml`). Add MCP server opens the custom server form and the
-//! built-in list ([`Shell::connector_parts`]).
+//! (the company's own, and its globe's with a switch for this company), what buyers would pay
+//! (`finance/pricing.toml`) and where it runs (`finance/subscription/plan.toml`). Tokens are on
+//! Spend. Add MCP server opens the custom server form and the built-in list
+//! ([`Shell::connector_parts`]).
 
-use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px, relative};
+use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
 use loomfox_core::finance::{self, RunsOn};
 use loomfox_core::worker::{self, Connector};
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
-use crate::shell::templates::companies::{month_name, page_scroll, plural, quiet};
+use crate::shell::templates::companies::{page_scroll, plural, quiet};
 use crate::tokens::brand;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-
-/// "18.4M", "118k", "950".
-fn tokens(n: u64) -> String {
-    if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1_000_000.0) } else { crate::shell::pages::task_page::tokens(n) }
-}
 
 /// A price line: "2.5 credits / 1M tokens", or "Not set".
 fn price_line(price: Option<f64>) -> String {
@@ -164,12 +159,7 @@ impl Shell {
             None
         };
 
-        let top = div()
-            .flex()
-            .items_start()
-            .gap_4()
-            .child(self.connectors_card(company, &mono, theme, cx).flex_1().min_w_0())
-            .child(usage_card(company, &mono, theme).w(px(380.0)).flex_none());
+        let top = self.connectors_card(company, &mono, theme, cx);
         let bottom = div()
             .flex()
             .items_start()
@@ -368,46 +358,6 @@ impl Shell {
     }
 }
 
-/// This month's model tokens, by bot.
-fn usage_card(company: &CompanyView, mono: &SharedString, theme: &Theme) -> Div {
-    let mut by_fox: Vec<(&Option<String>, u64)> = company.home.tokens_by_fox.iter().map(|(fox, n)| (fox, *n)).filter(|(_, n)| *n > 0).collect();
-    by_fox.sort_by_key(|a| std::cmp::Reverse(a.1));
-    let total: u64 = by_fox.iter().map(|(_, n)| n).sum();
-    let names: Vec<(String, u64)> = by_fox
-        .into_iter()
-        .map(|(fox, n)| {
-            let name = match fox.as_deref() {
-                Some(id) => company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string()),
-                None => "You".to_string(),
-            };
-            (name, n)
-        })
-        .collect();
-    // One segment per bot, each a share of the month's total.
-    let bar = div().flex().h(px(4.0)).w_full().rounded_full().overflow_hidden().bg(theme.border).children(names.iter().enumerate().map(|(ix, (_, n))| {
-        div().h_full().w(relative(*n as f32 / total.max(1) as f32)).bg(brand::fox_orange().opacity(1.0 - ix as f32 * 0.18).max_opacity())
-    }));
-    card("Usage this month", Some("Model tokens, from the bots' session transcripts".into()), None, theme)
-        .child(
-            div()
-                .flex()
-                .items_baseline()
-                .gap_2()
-                .child(div().text_size(px(26.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(tokens(total)))
-                .child(div().text_sm().text_color(theme.muted_foreground).child(format!("tokens in {}", month_name(&company.home.month)))),
-        )
-        .when(total > 0, |this| this.child(bar))
-        .child(div().flex().flex_col().gap_1().children(names.into_iter().map(|(name, n)| {
-            div()
-                .flex()
-                .items_center()
-                .text_sm()
-                .child(div().w(px(150.0)).flex_none().truncate().text_color(theme.muted_foreground).child(name))
-                .child(div().flex_1().font_family(mono.clone()).child(tokens(n)))
-        })))
-        .when(total == 0, |this| this.child(quiet("No tokens yet this month.", theme)))
-}
-
 /// Where the company runs, from its plan file.
 fn hosting_card(company: &CompanyView, mono: &SharedString, theme: &Theme) -> Div {
     let hosting = finance::hosting(&company.path);
@@ -426,18 +376,6 @@ fn hosting_card(company: &CompanyView, mono: &SharedString, theme: &Theme) -> Di
                 .child(field("Plan", plan, theme)),
         )
         .child(file_chip(finance::PLAN, mono, theme))
-}
-
-trait MaxOpacity {
-    fn max_opacity(self) -> Self;
-}
-
-impl MaxOpacity for Hsla {
-    /// Keeps a faded segment visible.
-    fn max_opacity(mut self) -> Self {
-        self.a = self.a.max(0.25);
-        self
-    }
 }
 
 #[cfg(test)]

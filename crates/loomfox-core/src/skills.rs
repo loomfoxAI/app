@@ -36,6 +36,15 @@ pub struct LockEntry {
     /// `owner/repo`, a URL or a local path, as given to `skills add`.
     pub source: String,
     pub updated_at: String,
+    /// `github`, `local`, ...
+    pub source_type: String,
+    /// The repository's URL, when the CLI recorded it.
+    pub source_url: String,
+    /// The skill's `SKILL.md` in its repository (`skills/{name}/SKILL.md`).
+    pub skill_path: String,
+    /// The repository's commit it was installed from.
+    pub commit: String,
+    pub installed_at: String,
 }
 
 /// `.skill-lock.json` of the store: the agents last installed for, and each skill's entry.
@@ -60,7 +69,18 @@ pub fn read_lock(home: &Path) -> Lock {
                 .iter()
                 .map(|(name, entry)| {
                     let text = |key: &str| entry[key].as_str().unwrap_or_default().to_string();
-                    (name.clone(), LockEntry { source: text("source"), updated_at: text("updatedAt") })
+                    (
+                        name.clone(),
+                        LockEntry {
+                            source: text("source"),
+                            updated_at: text("updatedAt"),
+                            source_type: text("sourceType"),
+                            source_url: text("sourceUrl"),
+                            skill_path: text("skillPath"),
+                            commit: text("commit"),
+                            installed_at: text("installedAt"),
+                        },
+                    )
                 })
                 .collect()
         })
@@ -167,7 +187,7 @@ pub fn validate_skill_name(name: &str) -> Result<(), String> {
 }
 
 /// `level/skills/`, made if missing; refused if it is a link, so nothing is written elsewhere.
-fn skills_dir(level: &Path) -> Result<PathBuf, String> {
+pub(crate) fn skills_dir(level: &Path) -> Result<PathBuf, String> {
     let dir = level.join("skills");
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) if meta.file_type().is_dir() => Ok(dir),
@@ -179,7 +199,7 @@ fn skills_dir(level: &Path) -> Result<PathBuf, String> {
 }
 
 /// The name a skill shows as at `level` (taken one entry at a time).
-fn taken(level: &Path, name: &str) -> bool {
+pub(crate) fn taken(level: &Path, name: &str) -> bool {
     level_skills(level).iter().any(|skill| skill.name == name)
 }
 
@@ -264,6 +284,38 @@ pub fn add_memory(level: &Path, text: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// The notes in a memory file, in order: each bullet, and each paragraph of plain text, on one
+/// line. Headings, rules and HTML comments are left out.
+pub fn memory_notes(text: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut paragraph: Vec<&str> = Vec::new();
+    let flush = |paragraph: &mut Vec<&str>, notes: &mut Vec<String>| {
+        if !paragraph.is_empty() {
+            notes.push(paragraph.join(" "));
+            paragraph.clear();
+        }
+    };
+    let mut comment = false;
+    for line in text.lines().map(str::trim) {
+        if comment || line.starts_with("<!--") {
+            comment = !line.contains("-->");
+            continue;
+        }
+        let bullet = ["- ", "* ", "+ "].iter().find_map(|mark| line.strip_prefix(mark));
+        if line.is_empty() || line.starts_with('#') || line == "---" || bullet.is_some() {
+            flush(&mut paragraph, &mut notes);
+        }
+        match bullet {
+            Some(note) if !note.trim().is_empty() => notes.push(note.trim().to_string()),
+            Some(_) => {},
+            None if !line.is_empty() && !line.starts_with('#') && line != "---" => paragraph.push(line),
+            None => {},
+        }
+    }
+    flush(&mut paragraph, &mut notes);
+    notes
+}
+
 /// A level's memory files, `MEMORY.md` first, with the first line of text in each.
 pub fn level_memories(level: &Path) -> Vec<(String, PathBuf, String)> {
     let mut files: Vec<(String, PathBuf, String)> = crate::list_dir(&level.join("memories"))
@@ -305,9 +357,8 @@ fn check_source(source: &str) -> Result<&str, String> {
     Ok(source)
 }
 
-/// The skills CLI's message without its colours and box drawing: its last lines.
-fn cli_error(stderr: &[u8], stdout: &[u8]) -> String {
-    let text = format!("{}\n{}", String::from_utf8_lossy(stdout), String::from_utf8_lossy(stderr));
+/// `text` without ANSI colour sequences.
+pub(crate) fn plain(text: &str) -> String {
     let mut plain = String::new();
     let mut chars = text.chars();
     while let Some(ch) = chars.next() {
@@ -322,6 +373,13 @@ fn cli_error(stderr: &[u8], stdout: &[u8]) -> String {
             plain.push(ch);
         }
     }
+    plain
+}
+
+/// The skills CLI's message without its colours and box drawing: its last lines.
+pub(crate) fn cli_error(stderr: &[u8], stdout: &[u8]) -> String {
+    let text = format!("{}\n{}", String::from_utf8_lossy(stdout), String::from_utf8_lossy(stderr));
+    let plain = plain(&text);
     let lines: Vec<&str> = plain
         .lines()
         .map(|line| line.trim_matches(|c: char| c.is_whitespace() || "│┌└◇◆●■▲×✖⚠".contains(c)))
@@ -336,11 +394,19 @@ fn cli_error(stderr: &[u8], stdout: &[u8]) -> String {
 /// `PATH` (the login shell's: an app opened from the Finder has a bare one). Then links each
 /// added skill into `~/.loomfox/skills/`. Returns the skills whose lock entry is new or changed.
 pub fn install(home: &Path, source: &str, path: Option<&str>) -> Result<Installed, String> {
+    install_skills(home, source, "*", path)
+}
+
+/// [`install`] for the skills of `source` named `skill` (a name or a glob, `*` for all).
+pub fn install_skills(home: &Path, source: &str, skill: &str, path: Option<&str>) -> Result<Installed, String> {
     let source = check_source(source)?;
+    if skill.is_empty() || skill.starts_with('-') {
+        return Err("Name the skill to install.".into());
+    }
     let before = read_lock(home);
     let agents = if before.agents.is_empty() { vec!["codex".to_string()] } else { before.agents.clone() };
     let mut command = std::process::Command::new("npx");
-    command.args(["-y", "skills", "add", source, "-g", "-y", "--skill", "*", "--agent"]).args(&agents);
+    command.args(["-y", "skills", "add", source, "-g", "-y", "--skill", skill, "--agent"]).args(&agents);
     command.env("HOME", home).env("NO_COLOR", "1").stdin(std::process::Stdio::null());
     if let Some(path) = path {
         command.env("PATH", path);
@@ -544,5 +610,20 @@ mod tests {
             assert!(dir.path().join(".agents/skills").join(name).join("SKILL.md").is_file(), "{name}");
             assert!(dir.path().join(".loomfox/skills").join(name).join("SKILL.md").is_file(), "{name}");
         }
+    }
+
+    #[test]
+    fn memory_notes_are_bullets_and_paragraphs() {
+        let text = "# Memory\n\n- Prefers warm palettes.\n- Piper picks from three options.\n\nEpisodes go out\non Fridays.\n\n<!-- a hint\nover lines -->\n---\n## Later\n* Never post without approval.\n";
+        assert_eq!(
+            memory_notes(text),
+            [
+                "Prefers warm palettes.",
+                "Piper picks from three options.",
+                "Episodes go out on Fridays.",
+                "Never post without approval.",
+            ]
+        );
+        assert!(memory_notes("# Memory\n").is_empty());
     }
 }

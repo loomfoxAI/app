@@ -6,19 +6,19 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
 use loomfox_core::workflow::{self, Workflow};
 use loomfox_core::workflow_chat::{self, Turn};
 
 use crate::data::{CompanyView, FoxView};
 use crate::shell::Shell;
 use crate::shell::organisms::prompt_input::{PromptActions, PromptInput, prompt_input};
-use crate::shell::organisms::workflow_chart::step_number;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::workflows::{panel, who_label};
 use crate::tokens::brand;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::scroll_area::ScrollArea;
 
 /// The conversation with the lead, as shown.
@@ -44,12 +44,39 @@ pub(in crate::shell) struct DirectUi {
     pub dry: bool,
     /// Direct shows every worker's row, not only the first few.
     pub more: bool,
+    /// The draft's step being renamed in place, and its box.
+    pub editing: Option<usize>,
+    pub step_input: Entity<TextInput>,
+    /// The box under the steps that adds one.
+    pub add_input: Entity<TextInput>,
+    /// The step whose "who" menu is open.
+    pub who_menu: Option<usize>,
+    /// Why the last change by hand didn't take.
+    pub step_error: Option<String>,
 }
 
 impl DirectUi {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         let input = PromptInput::new("What should happen, and when?", cx);
         cx.subscribe(&input.text, |_, _, _: &crate::ui::input::InputEvent, cx| cx.notify()).detach();
+        let step_input = cx.new(TextInput::new);
+        cx.subscribe(&step_input, |this: &mut Shell, _, event: &InputEvent, cx| {
+            if let (InputEvent::Submit(text), Some(ix)) = (event, this.direct.editing) {
+                this.direct_step_edit(workflow_chat::StepEdit::Rename(ix, text.to_string()), cx);
+            }
+        })
+        .detach();
+        let add_input = cx.new(|cx| TextInput::new(cx).placeholder("Add a step"));
+        cx.subscribe(&add_input, |this: &mut Shell, input, event: &InputEvent, cx| {
+            if let InputEvent::Submit(text) = event {
+                let text = text.to_string();
+                this.direct_step_edit(workflow_chat::StepEdit::Add(text), cx);
+                if this.direct.step_error.is_none() {
+                    input.update(cx, |input, cx| input.prefill("", cx));
+                }
+            }
+        })
+        .detach();
         Self {
             fox: String::new(),
             turns: Vec::new(),
@@ -63,6 +90,11 @@ impl DirectUi {
             side: None,
             dry: false,
             more: false,
+            editing: None,
+            step_input,
+            add_input,
+            who_menu: None,
+            step_error: None,
         }
     }
 }
@@ -114,7 +146,10 @@ impl Shell {
     pub(in crate::shell) fn open_direct(&mut self, fox: String, cx: &mut Context<Self>) {
         self.direct_load(&fox);
         let hint = if self.direct_is_lead() {
-            "What should happen, and when?".to_string()
+            match (&self.direct.draft, self.current_company().and_then(|company| company.profile(&fox))) {
+                (Some(_), Some(lead)) => format!("Tell {} what to change, or edit the steps on the right", lead.name),
+                _ => "What should happen, and when?".to_string(),
+            }
         } else {
             let name = self.current_company().and_then(|company| company.profile(&fox)).map(|fox| fox.name.clone()).unwrap_or_default();
             format!("Message {name}")
@@ -483,18 +518,15 @@ impl Shell {
     pub(in crate::shell) fn direct_draft_panel(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let dm = &self.direct;
+        let note = match &dm.draft {
+            Some(draft) if !draft.id.is_empty() => "workflow draft · saved · updates as you talk; save again to keep them",
+            _ => "workflow draft · updates as you talk · not saved yet",
+        };
         let head = div()
             .flex()
             .flex_col()
             .gap_0p5()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Draft"))
-            .child(probed(
-                "dm-draft-note",
-                div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(match &dm.draft {
-                    Some(draft) if !draft.id.is_empty() => "saved · updates as you talk; Save again to keep them",
-                    _ => "not saved yet · updates as you talk",
-                }),
-            ));
+            .child(probed("dm-draft-note", div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(note.to_uppercase())));
         let Some(draft) = &dm.draft else {
             return panel(theme)
                 .w_full()
@@ -502,44 +534,154 @@ impl Shell {
                 .child(div().text_sm().text_color(theme.muted_foreground).child("Nothing drafted yet. It appears here once there is enough to go on."))
                 .into_any_element();
         };
-        let steps = draft.steps.iter().enumerate().map(|(ix, step)| {
-            let changed = dm.changed.contains(&ix);
+        let boxed = || div().w_full().min_w_0().flex().items_center().gap_3().px_3().py_2().rounded_lg().border_1().border_color(theme.border);
+        let changed_pill = |id: String| {
             probed(
-                format!("dm-step-{ix}"),
+                id,
                 div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .gap_3()
-                    .p_1()
-                    .rounded(px(6.0))
+                    .flex_none()
+                    .px_2()
+                    .rounded_full()
                     .border_1()
-                    .when(changed, |this| this.border_dashed().border_color(brand::fox_orange()))
-                    .when(!changed, |this| this.border_color(gpui::transparent_black()))
-                    .child(step_number(ix + 1, false, 20.0, mono.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_baseline()
-                                    .gap_2()
-                                    .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::MEDIUM).child(step.title.clone()))
-                                    .when(changed, |this| {
-                                        this.child(probed(
-                                            format!("dm-changed-{ix}"),
-                                            div().flex_none().text_xs().font_family(mono.clone()).text_color(brand::fox_orange()).child("just changed"),
-                                        ))
-                                    }),
-                            )
-                            .child(div().w_full().text_xs().text_color(theme.muted_foreground).child(who_label(&step.who, company))),
-                    ),
+                    .border_color(theme.border)
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("changed"),
             )
+        };
+        let when = boxed()
+            .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("WHEN"))
+            .child(div().flex_1().min_w_0().text_sm().child(draft.when.label()))
+            .child(probed(
+                "dm-when-change",
+                Button::new("dm-when-change", "Change")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs)
+                    .on_click(cx.listener(|this, _, window, cx| this.direct_edit(window, cx))),
+            ));
+        let hired: Vec<&FoxView> = company.profiles.iter().filter(|fox| !fox.pending).collect();
+        let steps: Vec<AnyElement> = draft
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(ix, step)| {
+                let changed = dm.changed.contains(&ix);
+                let face = match &step.who {
+                    workflow::Who::Worker { id } => company
+                        .profile(id)
+                        .map(|fox| crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 20.0)),
+                    workflow::Who::You => Some(self.user_avatar(20.0, theme)),
+                    workflow::Who::ByWhere { .. } => None,
+                };
+                let title: AnyElement = if dm.editing == Some(ix) {
+                    probed(
+                        format!("dm-step-input-{ix}"),
+                        div().w_full().child(dm.step_input.clone()).on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                            if event.keystroke.key == "escape" {
+                                this.direct.editing = None;
+                                cx.notify();
+                            }
+                        })),
+                    )
+                    .into_any_element()
+                } else {
+                    probed(
+                        format!("dm-step-title-{ix}"),
+                        div()
+                            .id(("dm-step-title", ix))
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .cursor_text()
+                            .child(step.title.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| this.direct_rename_start(ix, window, cx))),
+                    )
+                    .into_any_element()
+                };
+                let mut who = crate::ui::dropdown_menu::DropdownMenu::new(("dm-who-menu", ix), dm.who_menu == Some(ix))
+                    .width(px(220.0))
+                    .trigger(probed(
+                        format!("dm-who-{ix}"),
+                        div()
+                            .id(("dm-who", ix))
+                            .text_xs()
+                            .cursor_pointer()
+                            .text_color(theme.muted_foreground)
+                            .hover(|this| this.text_color(theme.foreground))
+                            .child(who_label(&step.who, company)),
+                    ))
+                    .on_open_change(cx.listener(move |this, open: &bool, _, cx| {
+                        this.direct.who_menu = open.then_some(ix);
+                        cx.notify();
+                    }));
+                for fox in &hired {
+                    let id = fox.id.clone();
+                    let on = step.who == workflow::Who::Worker { id: fox.id.clone() };
+                    who = who.item(crate::ui::dropdown_menu::MenuItem::new(fox.name.clone()).checked(on).on_select(cx.listener(
+                        move |this, _, _, cx| this.direct_step_edit(workflow_chat::StepEdit::Assign(ix, workflow::Who::Worker { id: id.clone() }), cx),
+                    )));
+                }
+                who = who.item(
+                    crate::ui::dropdown_menu::MenuItem::new("You").checked(step.who == workflow::Who::You).on_select(
+                        cx.listener(move |this, _, _, cx| this.direct_step_edit(workflow_chat::StepEdit::Assign(ix, workflow::Who::You), cx)),
+                    ),
+                );
+                probed(
+                    format!("dm-step-{ix}"),
+                    div()
+                        .id(("dm-step", ix))
+                        .group("dm-step")
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .border_1()
+                        .when(changed, |this| this.border_dashed().border_color(brand::fox_orange()))
+                        .when(!changed, |this| this.border_color(theme.border))
+                        .child(div().flex_none().w(px(14.0)).pt_0p5().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child((ix + 1).to_string()))
+                        .children(face.map(|face| div().flex_none().child(face)))
+                        .child(div().flex_1().min_w_0().flex().flex_col().gap_0p5().child(title).child(div().flex().child(who)))
+                        .when(changed, |this| this.child(changed_pill(format!("dm-changed-{ix}"))))
+                        .child(probed(
+                            format!("dm-step-remove-{ix}"),
+                            div()
+                                .id(("dm-step-remove", ix))
+                                .flex_none()
+                                .px_1()
+                                .text_sm()
+                                .cursor_pointer()
+                                .text_color(theme.muted_foreground)
+                                .invisible()
+                                .group_hover("dm-step", |this| this.visible())
+                                .hover(|this| this.text_color(theme.foreground))
+                                .child("×")
+                                .on_click(cx.listener(move |this, _, _, cx| this.direct_step_edit(workflow_chat::StepEdit::Remove(ix), cx))),
+                        )),
+                )
+                .into_any_element()
+            })
+            .collect();
+        let add = probed(
+            "dm-step-add",
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_none().text_sm().text_color(theme.muted_foreground).child("+"))
+                .child(div().flex_1().min_w_0().child(dm.add_input.clone())),
+        );
+        let budget = (draft.budget_per_run > 0.0).then(|| {
+            boxed()
+                .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child("BUDGET"))
+                .child(div().flex_1().min_w_0().text_sm().child(format!(
+                    "{} a run · pauses and asks you if it goes over",
+                    crate::shell::templates::companies::dollars(draft.budget_per_run)
+                )))
         });
         let created = dm.created.clone().map(|created| match created {
             Ok(id) => probed(
@@ -566,41 +708,52 @@ impl Shell {
         let actions = div()
             .flex()
             .flex_wrap()
+            .items_center()
             .gap_2()
-            .child(probed(
-                "dm-edit",
-                Button::new("dm-edit", "Open in editor")
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, window, cx| this.direct_edit(window, cx))),
-            ))
             .child(probed(
                 "dm-dry",
                 Button::new("dm-dry", "Dry run")
                     .variant(ButtonVariant::Outline)
                     .size(ButtonSize::Sm)
+                    .rounded_full()
                     .disabled(busy || draft.steps.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.direct_dry_run(window, cx))),
             ))
             .child(probed(
-                "dm-create",
-                Button::new("dm-create", if draft.id.is_empty() { "Create" } else { "Save" })
+                "dm-edit",
+                Button::new("dm-edit", "Open in editor")
+                    .variant(ButtonVariant::Outline)
                     .size(ButtonSize::Sm)
+                    .rounded_full()
+                    .on_click(cx.listener(|this, _, window, cx| this.direct_edit(window, cx))),
+            ))
+            .child(div().flex_1())
+            .child(probed(
+                "dm-create",
+                Button::new("dm-create", if draft.id.is_empty() { "Create workflow" } else { "Save workflow" })
+                    .size(ButtonSize::Sm)
+                    .rounded_full()
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.direct_create(cx))),
             ));
-        let card = panel(theme)
+        let card = div()
             .w_full()
-            .child(head)
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if draft.name.is_empty() { "Untitled workflow".to_string() } else { draft.name.clone() }))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(draft.when.label())),
+                head.child(
+                    div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if draft.name.is_empty() { "Untitled workflow".to_string() } else { draft.name.clone() }),
+                ),
             )
+            .child(probed("dm-when", when))
             .children(steps)
+            .child(add)
+            .children(budget)
+            .children(dm.step_error.clone().map(|error| probed("dm-step-error", div().text_xs().text_color(brand::fox_orange()).child(error))))
+            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(
+                "Click a step to rename it or its bot to change who does it. Open in editor shows this draft on the New workflow page.",
+            ))
             .child(actions)
             .children(created);
         let dry = dm.dry.then(|| self.wf_dry_box(theme, cx)).flatten();
@@ -612,6 +765,37 @@ impl Shell {
             .child(probed("dm-draft", card))
             .children(dry.map(|dry| div().w_full().min_w_0().child(dry)))
             .into_any_element()
+    }
+
+    /// Starts renaming step `ix` of the draft in place (↵ keeps it, Esc or a click away drops it).
+    fn direct_rename_start(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(step) = self.direct.draft.as_ref().and_then(|draft| draft.steps.get(ix)) else { return };
+        let title = step.title.clone();
+        self.direct.editing = Some(ix);
+        self.direct.step_input.update(cx, |input, cx| input.set_text(title, window, cx));
+        let handle = self.direct.step_input.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Changes the draft's steps by hand; the lead reads the draft as it stands next time.
+    pub(in crate::shell) fn direct_step_edit(&mut self, edit: workflow_chat::StepEdit, cx: &mut Context<Self>) {
+        if self.direct.busy.is_some() {
+            return;
+        }
+        let Some(path) = self.current_company().map(|company| company.path.clone()) else { return };
+        self.direct.who_menu = None;
+        match workflow_chat::edit_step(&path, &self.direct.fox, edit) {
+            Ok(draft) => {
+                self.direct.draft = Some(draft);
+                self.direct.changed.clear();
+                self.direct.dry = false;
+                self.direct.editing = None;
+                self.direct.step_error = None;
+            },
+            Err(error) => self.direct.step_error = Some(error),
+        }
+        cx.notify();
     }
 }
 

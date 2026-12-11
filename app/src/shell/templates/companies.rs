@@ -147,6 +147,20 @@ pub(in crate::shell) fn dollars(usd: f64) -> String {
     if usd >= 10.0 { format!("${usd:.0}") } else { format!("${usd:.2}") }
 }
 
+/// "18.4M", "118k", "950" tokens.
+pub(in crate::shell) fn token_count(n: u64) -> String {
+    if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1_000_000.0) } else { crate::shell::pages::task_page::tokens(n) }
+}
+
+/// A bot's line on Spend: "$12 of $50 · 24% · 118k tokens", or "$0.38 · no budget · 950 tokens".
+pub(in crate::shell) fn spend_line(spent: f64, limit: Option<f64>, tokens: u64) -> String {
+    let money = match limit {
+        Some(limit) => format!("{} of {} · {}%", dollars(spent), dollars(limit), (spent / limit * 100.0).round() as u64),
+        None => format!("{} · no budget", dollars(spent)),
+    };
+    format!("{money} · {} tokens", token_count(tokens))
+}
+
 /// A worker's monthly limit in dollars.
 pub(in crate::shell) fn limit_usd(fox: &FoxView) -> Option<f64> {
     fox.budget.map(|budget| budget.limit as f64 / 100.0)
@@ -227,6 +241,8 @@ pub(in crate::shell) enum Page {
     Workflow,
     Spend,
     Skills,
+    /// A skill's page, by name.
+    Skill(String),
     Connectors,
     /// What the company would sell on Loomfox Market.
     Storefront,
@@ -292,8 +308,9 @@ pub(in crate::shell) struct CompaniesUi {
     pub ceo_off: HashSet<u32>,
     /// Home's reply box to the CEO is open over its proposal or brief.
     pub ceo_reply: bool,
-    /// The worker page's tab: 0 Overview, 1 Budget.
-    pub worker_tab: usize,
+    /// The bot page's open tab, and its editors and data.
+    pub worker_tab: crate::shell::pages::bot_page::BotTab,
+    pub bot: crate::shell::pages::bot_page::BotPage,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
     /// The org chart hides live tasks (Show live tasks unchecked).
@@ -479,10 +496,11 @@ impl Shell {
             Page::Workers => self.workers_page(company, theme, cx),
             Page::Worker(id) => self.worker_page(company, id, theme, window, cx),
             Page::Org => self.org_page(company, theme, cx),
-            Page::Workflows => self.workflows_page(company, theme, cx),
+            Page::Workflows => self.workflows_page(company, theme, window, cx),
             Page::Workflow => self.workflow_page(company, theme, window, cx),
             Page::Spend => self.spend_page(company, theme, cx),
-            Page::Skills => self.skills_page(company, theme),
+            Page::Skills => self.skills_page(company, theme, cx),
+            Page::Skill(name) => self.skill_page(company, name, theme, cx),
             Page::Connectors => self.company_connectors_page(company, theme, cx),
             Page::Storefront => self.storefront_page(company, theme, cx),
             Page::Task => self.task_page(company, theme, window, cx),
@@ -505,6 +523,8 @@ impl Shell {
             .child(self.new_worktree_dialog(theme, cx))
             .child(self.new_channel_dialog(theme, cx))
             .child(self.new_project_dialog(theme, cx))
+            .child(self.skill_add_dialog(theme, cx))
+            .child(self.skill_remove_dialog(theme, cx))
             .when(self.co.page == Page::Task, |this| this.child(self.discard_dialog(theme, cx)))
             .into_any_element()
     }
@@ -512,6 +532,9 @@ impl Shell {
     pub(in crate::shell) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         if let Page::Approval(n) = page {
             self.load_review(n, cx);
+        }
+        if let Page::Worker(id) = &page {
+            self.open_bot_page(id, cx);
         }
         // What arrived while the page was open, and the page opened, are read.
         let left = self.co.page.clone();
@@ -532,6 +555,7 @@ impl Shell {
             let selected = page == target
                 || (target == Page::Inbox && matches!(page, Page::Approval(_)))
                 || (target == Page::Workers && matches!(page, Page::Worker(_)))
+                || (target == Page::Skills && matches!(page, Page::Skill(_)))
                 || (target == Page::Workflows && page == Page::Workflow);
             probed(
                 format!("co-nav-{id}"),
@@ -570,6 +594,7 @@ impl Shell {
         };
         let spend =
             spend.map(|spend| div().flex_none().text_xs().text_color(theme.muted_foreground).child(spend).into_any_element());
+        let pro = crate::shell::pages::storefront::pro_tag(&crate::tokens::fonts::mono(cx)).into_any_element();
         let projects =
             company.projects.iter().enumerate().filter(|(_, project)| !project.hidden).map(|(ix, project)| {
                 let id = project.id.clone();
@@ -674,7 +699,7 @@ impl Shell {
                         .child(nav("skills", "Skills".into(), Page::Skills, None, cx))
                         .child(nav("connectors", "Connectors".into(), Page::Connectors, None, cx))
                         .child(nav("spend", "Spend".into(), Page::Spend, spend, cx))
-                        .child(nav("storefront", "Storefront".into(), Page::Storefront, None, cx)),
+                        .child(nav("storefront", "Storefront".into(), Page::Storefront, Some(pro), cx)),
                 ),
             )
     }
@@ -910,7 +935,7 @@ impl Shell {
                 },
                 _ => {
                     if matches!(open, Page::Worker(_)) {
-                        this.co.worker_tab = 1;
+                        this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
                     }
                     this.go(open.clone(), cx);
                 },
@@ -988,7 +1013,7 @@ impl Shell {
                 if self.mode == CODE_MODE {
                     self.open_worker_settings(worker, window, cx);
                 } else {
-                    self.co.worker_tab = 0;
+                    self.co.worker_tab = crate::shell::pages::bot_page::BotTab::Memory;
                     self.go(Page::Worker(worker), cx);
                 }
             },
@@ -1195,15 +1220,28 @@ impl Shell {
 
     /// Sets the worker's monthly budget to `usd`, clears its pause and resumes its agents.
     pub(in crate::shell) fn raise_and_resume(&mut self, id: &str, usd: f64, cx: &mut Context<Self>) {
+        let name = self.current_company().and_then(|c| c.profile(id)).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+        let refused = format!("{name} has spent {} or more; raise the budget above that.", dollars(usd));
+        self.change_budget_and_resume(id, refused, cx, move |company, id| fox::set_monthly_budget(company, id, usd));
+    }
+
+    /// Makes `change` to the worker's budget, then clears its budget pause and resumes its agents
+    /// when it is no longer over; `refused` says why when it still is.
+    pub(in crate::shell) fn change_budget_and_resume(
+        &mut self,
+        id: &str,
+        refused: String,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&std::path::Path, &str) -> Result<(), String>,
+    ) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
-        // Only a limit above the spend lifts the stop; a manual pause stays.
+        // Only a change that ends the overspend lifts the stop; a manual pause stays.
         let profile = self.current_company().and_then(|c| c.profile(id));
         let manual = profile.and_then(|fox| fox.paused_reason.as_deref()) == Some("manual");
-        let name = profile.map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
         let result =
-            fox::set_monthly_budget(&company, id, usd).and_then(|()| {
+            change(&company, id).and_then(|()| {
                 match loomfox_core::usage::launch_refusal(&company, id) {
-                    Some(_) => Err(format!("{name} has spent {} or more; raise the budget above that.", dollars(usd))),
+                    Some(_) => Err(refused),
                     None if manual => Ok(()),
                     None => fox::set_paused_reason(&company, id, None),
                 }
@@ -1703,7 +1741,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
+    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, spend_line, token_count, write_budget_stops};
 
     #[test]
     fn counts_leave_out_zeros() {
@@ -1727,6 +1765,15 @@ mod tests {
         assert_eq!(elapsed(0, 125 * 60), "2 h 5 min");
         assert_eq!(and_list(&["Piper".into(), "Reed".into()]), "Piper and Reed");
         assert_eq!(and_list(&["Kit".into(), "Mika".into(), "Ren".into()]), "Kit, Mika and Ren");
+    }
+
+    #[test]
+    fn spend_shows_tokens_beside_dollars() {
+        assert_eq!(token_count(18_420_000), "18.4M");
+        assert_eq!(token_count(118_200), "118k");
+        assert_eq!(token_count(950), "950");
+        assert_eq!(spend_line(12.0, Some(50.0), 118_200), "$12 of $50 · 24% · 118k tokens");
+        assert_eq!(spend_line(0.375, None, 950), "$0.38 · no budget · 950 tokens");
     }
 
     #[test]

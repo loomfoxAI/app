@@ -98,29 +98,13 @@ impl Shell {
             return self.worker_dm_page(company, fox, theme, cx);
         }
         let Some(lead) = lead_of(company) else { return quiet("This conversation is gone.", theme) };
-        let header = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .px_6()
-            .py_3()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(lead.name.clone()))
-                    .child(div().text_color(theme.muted_foreground).child(format!("· {}", lead.role.as_deref().map(role_label).unwrap_or_else(|| "lead".into())))),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Draft a workflow by talking it through. Nothing runs until you create it."),
-            );
+        let role = lead.role.as_deref().map(role_label).unwrap_or_else(|| "lead".into());
+        let header = dm_header(
+            crate::shell::molecules::foxes::fox_avatar(&lead.name, lead.portrait.as_ref(), 28.0),
+            lead.name.clone(),
+            format!("{role} · direct message · also works in any channel with @{}", lead.id),
+            theme,
+        );
         div()
             .flex_1()
             .min_w_0()
@@ -138,11 +122,12 @@ impl Shell {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(380.0))
+                            .w(px(440.0))
                             .h_full()
                             .border_l_1()
                             .border_color(theme.border)
-                            .child(ScrollArea::new("dm-draft-scroll").h_full().child(div().p_4().child(self.direct_draft_panel(company, theme, cx)))),
+                            .bg(brand::panel())
+                            .child(ScrollArea::new("dm-draft-scroll").h_full().child(div().p_5().child(self.direct_draft_panel(company, theme, cx)))),
                     ),
             )
             .into_any_element()
@@ -153,24 +138,9 @@ impl Shell {
         let Some(worker) = company.profile(fox).filter(|worker| !worker.pending) else {
             return quiet("This conversation is gone: the company has no bot by that name.", theme);
         };
-        let header = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .px_6()
-            .py_3()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap_2()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(worker.name.clone()))
-                    .children(worker.role.as_deref().map(|role| div().text_color(theme.muted_foreground).child(format!("· {}", role_label(role))))),
-            )
-            .child(div().text_xs().text_color(theme.muted_foreground).child("Just talk: each message gets one answer, with no tools. Work goes in a task."));
+        let mut line = worker.role.as_deref().map(|role| format!("{} · ", role_label(role))).unwrap_or_default();
+        line.push_str("direct message · each message gets one answer, with no tools; work goes in a task");
+        let header = dm_header(crate::shell::molecules::foxes::fox_avatar(&worker.name, worker.portrait.as_ref(), 28.0), worker.name.clone(), line, theme);
         div()
             .flex_1()
             .min_w_0()
@@ -234,4 +204,27 @@ impl Shell {
                 .child(self.direct_chat(lead, true, theme, cx)),
         ))
     }
+}
+
+/// A Direct page's header: a face, the name, and one line under it.
+pub(in crate::shell) fn dm_header(face: AnyElement, name: String, line: String, theme: &Theme) -> gpui::Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_6()
+        .py_3()
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().flex_none().child(face))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
+        )
 }
