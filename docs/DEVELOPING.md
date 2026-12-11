@@ -1084,13 +1084,14 @@ address and title).
   - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
     task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
-    the one that needs you most); Open profile opens its page. The panel's Answer works only
+    the one that needs you most); Open profile opens its page, and the panel's ⋯ has the same items as a
+    card's ⋯. New workflow in the header opens New workflow. The panel's Answer works only
     for a session on a task: the answer goes into the task's chat and is typed into the
     session, as on the task page. Today counts tasks moved to Done today, sessions started
     today (time to their last report) and their spend; there is no daily budget, so the
     month's spend shows against the monthly one. The strip under the chart follows the newest
     workflow run still going (else the newest); a running step shows its bot's live session on
-    the run's project. The design's per-node current-task line, monitoring detail ("Dev server
+    the run's project. Its name opens the workflow's page and Edit opens it in the editor. The design's per-node current-task line, monitoring detail ("Dev server
     for KTS-12") and credits are not shown: nodes keep role and state, and spend is dollars.
   - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
     the task box, then Tasks on the left (the status bar and a row per open task with its state
