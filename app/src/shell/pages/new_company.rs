@@ -301,13 +301,22 @@ impl Shell {
             .unwrap_or_default()
     }
 
+    /// The copied company's budget, if it has one.
+    fn new_company_copied_budget(&self) -> Option<&loomfox_core::usage::BudgetSettings> {
+        let from = self.new_co.as_ref()?.copy_from.as_ref()?;
+        self.companies.iter().find(|company| &company.path == from)?.home.budget.as_ref()
+    }
+
     /// The share of the budget that alerts: the copied company's, else the usual 80%.
     fn new_company_alert_pct(&self) -> u64 {
-        let copied = self.new_co.as_ref().and_then(|new| new.copy_from.as_ref());
-        copied
-            .and_then(|from| self.companies.iter().find(|company| &company.path == from))
-            .and_then(|company| company.home.budget.as_ref())
-            .map_or(company_new::SOFT_ALERT_PCT, |budget| budget.soft_alert_pct)
+        self.new_company_copied_budget().map_or(company_new::SOFT_ALERT_PCT, |budget| budget.soft_alert_pct)
+    }
+
+    /// The monthly limit the company will have: the one typed, else a copied one (an empty field
+    /// keeps it). Err while the field isn't a number.
+    fn new_company_limit(&self, cx: &gpui::App) -> Result<Option<f64>, ()> {
+        let typed = self.new_company_budget(cx)?;
+        Ok(effective_budget(typed, self.new_company_copied_budget().map(|budget| budget.monthly_usd)))
     }
 
     /// The names of the projects picked: shared ones, then folders. None when Work was skipped.
@@ -991,7 +1000,7 @@ impl Shell {
             .child(format!("After you create {company}, Hire opens with your goal filled in."))
             .into_any_element();
         let alert = self.new_company_alert_pct();
-        let budget_set = matches!(self.new_company_budget(cx), Ok(Some(_)));
+        let budget_set = matches!(self.new_company_limit(cx), Ok(Some(_)));
         div()
             .flex()
             .flex_col()
@@ -1220,7 +1229,7 @@ impl Shell {
             team: new.team,
             ceo: ceo.clone(),
             agent: self.agent_label(&new.agent),
-            budget: self.new_company_budget(cx).ok().flatten(),
+            budget: self.new_company_limit(cx).ok().flatten(),
             work_skipped: new.work_skipped,
             projects: self.new_company_projects(new),
             clone_url,
@@ -1388,7 +1397,7 @@ impl Shell {
             })
             .collect();
         // This month's spend against the budget, once the step that sets it is reached.
-        let spend = self.new_company_budget(cx).ok().filter(|_| new.step >= TEAM).map(|budget| {
+        let spend = self.new_company_limit(cx).ok().filter(|_| new.step >= TEAM).map(|budget| {
             outline(div().px_1().flex().flex_col().gap_1(), Spot::Team)
                 .child(div().h(px(4.0)).rounded(px(2.0)).bg(theme.card))
                 .child(div().text_size(px(11.0)).text_color(theme.muted_foreground).child(budget_line(budget)))
@@ -1500,6 +1509,11 @@ fn name_or<'a>(name: &'a str, fallback: &'a str) -> &'a str {
 /// Whole dollars without cents: `$100`, `$12.50`.
 fn dollars(amount: f64) -> String {
     if amount.fract() == 0.0 { format!("${amount:.0}") } else { format!("${amount:.2}") }
+}
+
+/// The limit the company gets: the one typed, else the copied company's.
+fn effective_budget(typed: Option<f64>, copied: Option<f64>) -> Option<f64> {
+    typed.or(copied)
 }
 
 /// The preview's spend line: nothing spent yet, against the budget.
@@ -1683,6 +1697,13 @@ mod tests {
         assert_eq!(rows[2].1, "Just you for now · no monthly limit");
         assert_eq!(rows[3].1, "https://github.com/you/repo.git");
         assert_eq!(rows[4].1, "None");
+    }
+
+    #[test]
+    fn an_empty_budget_keeps_a_copied_limit() {
+        assert_eq!(effective_budget(Some(100.0), Some(250.0)), Some(100.0));
+        assert_eq!(effective_budget(None, Some(250.0)), Some(250.0));
+        assert_eq!(effective_budget(None, None), None);
     }
 
     #[test]
