@@ -620,7 +620,7 @@ impl Shell {
                     .when_some(detail, |this, note| {
                         this.child(div().flex_none().text_xs().text_color(brand::apricot()).child(note))
                     })
-                    .child(div().flex_none().flex().gap_2().children(review).children(profile_button)),
+                    .child(div().flex_none().flex().gap_2().children(review.map(|pill| crate::shell::pages::onboarding::probed("wt-review", pill))).children(profile_button)),
             )
             .when_some(self.tasks.error.clone(), |this, error| {
                 this.child(div().px(px(22.0)).pb_2().child(crate::shell::organisms::tasks::error_box(error, theme)))
