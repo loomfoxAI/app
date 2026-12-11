@@ -59,6 +59,10 @@ pub struct Channel {
     /// Who answers your post that @-mentions nobody.
     #[serde(default, skip_serializing_if = "Unmentioned::is_lead")]
     pub unmentioned: Unmentioned,
+    /// Loomfox posts here when a task of its project, or one its posts name, starts, goes to
+    /// review or is done (see [`task_update`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub task_updates: bool,
     #[serde(default)]
     pub created: String,
     #[serde(skip)]
@@ -178,6 +182,7 @@ pub struct NewChannel {
     pub project: Option<String>,
     pub members: Vec<String>,
     pub unmentioned: Unmentioned,
+    pub task_updates: bool,
 }
 
 /// Makes a channel. Refuses an empty or taken name.
@@ -206,6 +211,7 @@ pub fn create(company: &Path, new: &NewChannel) -> Result<Channel, String> {
         project: new.project.clone().filter(|project| !project.is_empty()),
         members,
         unmentioned: new.unmentioned,
+        task_updates: new.task_updates,
         created: crate::time::rfc3339(std::time::SystemTime::now()),
         dir: dir.clone(),
     };
@@ -677,6 +683,37 @@ pub fn note(channel: &Channel, thread: &str, text: &str) -> Result<Post, String>
     Ok(post)
 }
 
+/// Posts a task's news in each channel set to take task updates that it concerns: one linked
+/// to the task's project (`project`, its folder name), or one whose posts name the task's id.
+/// `what` is `started`, `review` or `done` (the activity verbs); anything else posts nothing.
+/// The post is Loomfox's own and calls nobody.
+pub fn task_update(company: &Path, project: &str, id: Option<&str>, title: &str, what: &str) {
+    let said = match what {
+        crate::activity::verb::STARTED => "started",
+        crate::activity::verb::REVIEW => "is in review",
+        crate::activity::verb::DONE => "is done",
+        _ => return,
+    };
+    let text = match id {
+        Some(id) => format!("{id} {said}: {}", flat(title)),
+        None => format!("“{}” {said}", flat(title)),
+    };
+    for channel in list(company).into_iter().filter(|channel| channel.task_updates) {
+        let named = || id.is_some_and(|id| posts(&channel).iter().any(|post| post.by != LOOMFOX && task_ids(&post.text).iter().any(|named| named == id)));
+        if channel.project.as_deref() == Some(project) || named() {
+            let post = Post {
+                id: new_id(),
+                ts: crate::time::rfc3339(std::time::SystemTime::now()),
+                by: LOOMFOX.into(),
+                by_name: "Loomfox".into(),
+                text: text.clone(),
+                ..Post::default()
+            };
+            let _ = append(&channel, &post);
+        }
+    }
+}
+
 /// Who a note from Loomfox itself is by.
 pub const LOOMFOX: &str = "loomfox:note";
 
@@ -1066,6 +1103,28 @@ mod tests {
         let plain = post(&company, &channel, &fern, "On it.", Some(&first.id), &[]).unwrap().post;
         assert!(plain.choices.is_empty() && plain.run == Some(4) && first.run.is_none());
         assert_eq!(posts(&channel).iter().find(|p| p.id == asked.id).unwrap().choices.len(), 2);
+    }
+
+    #[test]
+    fn task_updates_go_to_channels_that_take_them() {
+        let (_dir, company) = company();
+        let on = |name: &str, project: Option<&str>| NewChannel { task_updates: true, project: project.map(str::to_string), ..new(name, &[]) };
+        let linked = create(&company.path, &on("shop", Some("shop"))).unwrap();
+        let naming = create(&company.path, &on("launch", None)).unwrap();
+        let quiet = create(&company.path, &NewChannel { project: Some("shop".into()), ..new("quiet", &[]) }).unwrap();
+        let elsewhere = create(&company.path, &on("blog", Some("blog"))).unwrap();
+        post(&company, &naming, &Sender::You, "ALX-11 first, please.", None, &[]).unwrap();
+        assert!(get(&company.path, "shop").unwrap().task_updates && !quiet.task_updates);
+        task_update(&company.path, "shop", Some("ALX-11"), "Add gift cards", crate::activity::verb::REVIEW);
+        task_update(&company.path, "shop", Some("ALX-11"), "Add gift cards", crate::activity::verb::ASSIGNED);
+        let texts = |channel: &Channel| posts(channel).into_iter().filter(|post| post.by == LOOMFOX).map(|post| post.text).collect::<Vec<_>>();
+        assert_eq!(texts(&linked), ["ALX-11 is in review: Add gift cards"]);
+        assert_eq!(texts(&naming), ["ALX-11 is in review: Add gift cards"]);
+        assert!(texts(&quiet).is_empty() && texts(&elsewhere).is_empty());
+        // Loomfox's own update doesn't make a channel "name" the task.
+        task_update(&company.path, "shop", Some("ALX-12"), "Gift card picker", crate::activity::verb::DONE);
+        assert_eq!(texts(&naming).len(), 1);
+        assert_eq!(texts(&linked).last().map(String::as_str), Some("ALX-12 is done: Gift card picker"));
     }
 
     #[test]

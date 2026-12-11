@@ -133,6 +133,8 @@ pub(in crate::shell) struct NewChannelForm {
     pub project_menu: bool,
     /// Who answers a post that @-mentions nobody.
     pub unmentioned: Unmentioned,
+    /// Loomfox posts here when a task starts, goes to review or is done.
+    pub task_updates: bool,
     pub error: Option<String>,
 }
 
@@ -868,6 +870,7 @@ impl Shell {
             goal_menu: false,
             project_menu: false,
             unmentioned: if channel_lead(company).is_some() { Unmentioned::Lead } else { Unmentioned::Nobody },
+            task_updates: false,
             error: None,
         });
         cx.notify();
@@ -884,6 +887,7 @@ impl Shell {
             project: form.project.clone(),
             members: form.members.iter().cloned().collect(),
             unmentioned: form.unmentioned,
+            task_updates: form.task_updates,
         };
         match channel::create(&path, &new) {
             Ok(made) => {
@@ -1164,6 +1168,21 @@ impl Shell {
                             .child(hint("Anyone can still be @-mentioned here; members get every @channel.".into())),
                     )
                     .child(unmentioned)
+                    .child(probed(
+                        "nch-updates",
+                        Checkbox::new("nch-updates", form.task_updates).label("Post task updates here: started, in review, done").on_toggle({
+                            let this = cx.entity().downgrade();
+                            move |on, _, cx| {
+                                let on = *on;
+                                let _ = this.update(cx, |this, cx| {
+                                    if let Some(form) = &mut this.ch.new {
+                                        form.task_updates = on;
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        }),
+                    ))
                     .children(form.error.clone().map(|error| div().text_sm().text_color(brand::fox_orange()).child(error))),
             )
             .footer(footer)

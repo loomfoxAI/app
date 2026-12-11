@@ -172,6 +172,11 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
     `unmentioned`: `"lead"` (the default, left out of the file) sends a post that @-mentions no
     one to the company's lead; `"nobody"` leaves it alone, so bots act only when called.
+    `task_updates = true` (New channel's "Post task updates here", left out when off) has
+    Loomfox post "ALX-11 is in review: <title>" there when a task starts, goes to review or is
+    done (`task_update`, called where `task` logs those to the activity feed), for tasks of the
+    channel's project and tasks its posts name. "Needs you" is not posted: it is read off a
+    session's state, not logged when it happens.
   - A post in a thread has `thread`; `also_in_channel = true` (from "Also send to #channel")
     shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
   - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
