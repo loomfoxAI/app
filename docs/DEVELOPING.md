@@ -1134,7 +1134,19 @@ address and title).
     it there (its answer is kept in your notes, never posted to the channel), and an unknown
     `/name` is refused rather than posted. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
     is not added to the channel by itself. A bot's status in the picker is its worker state,
-    not what it is doing.
+    not what it is doing. A task card's "started 12m ago" is when the task last moved to in
+    progress (its `started` activity event), shown while it is in progress; "Working for 2m"
+    under it is its live session's age. Your @-mention of a bot whose run is going goes to
+    that run, and the box it came from says "Fern will answer at the end of the current step"
+    (nothing says more exactly when). The header says "3 bots invited · 3 sessions": the
+    members, and the runs that worked here. Not built (no data): reactions, attachments and
+    "joined" system lines; a question card for a session that stops on a permission prompt
+    (only questions asked into the channel get one).
+  - Notes: a note that @-mentions a bot says "replies land in Needs you": the bot answers by
+    mail to you, which Needs you and the inbox show; the bot's DM shows only the DM's own
+    turns.
+  - Project page: a task waiting on open dependencies says "Queued · waits on ALX-11" under its
+    title (its badge says "Waiting on ALX-11").
   - Direct: every note and every skill's answer in your notes has Pin and Make a task. Make a
     task makes a To do task for you (no bot) in the first listed project at once, titled by the
     note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
