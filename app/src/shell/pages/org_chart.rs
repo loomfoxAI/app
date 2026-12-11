@@ -769,13 +769,14 @@ impl Shell {
             .bg(brand::panel())
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(16.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(cream())
                     .child("Org chart & workflows"),
             )
-            .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(summary))
-            .child(div().flex_1())
+            // The summary gives way (truncates) before the actions do.
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(summary))
             .child(probed(
                 "org-tasks",
                 Checkbox::new("org-tasks", !self.co.org_hide_tasks).label("Show live tasks").on_toggle(cx.listener(
@@ -790,6 +791,7 @@ impl Shell {
                     "org-ask-ceo",
                     div()
                         .id("org-ask-ceo")
+                        .flex_none()
                         .flex()
                         .items_center()
                         .gap_2()
@@ -812,6 +814,7 @@ impl Shell {
                 "org-new-workflow",
                 div()
                     .id("org-new-workflow")
+                        .flex_none()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -837,6 +840,7 @@ impl Shell {
                     false,
                     cx.listener(|this, _, window, cx| this.open_new_fox(window, cx)),
                 )
+                .flex_none()
                 .child(icon(PLUS).size(px(14.0)).text_color(hex(0x0b0b0c))),
             ))
     }

@@ -1058,7 +1058,19 @@ address and title).
     earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
     (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
     the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
-    until you save it. The run panel shows the latest run only.
+    until you save it. The run panel shows the latest run only. From five steps a run's pips fold
+    (done steps in one check, the step it is on, the next, "+N") over a bar of how far it got.
+    A saved workflow's chart, step list and This run show each step done / working / next
+    ("Queued · waits for Fern"); a working step whose bot has a live session on the run's
+    project gets Stop, which ends that session as Stop on a task page does. The run itself is
+    not stopped: it is marked Failed ("stopped without reporting") once its dispatch ends, by
+    the usual reconcile. On New workflow a bot dragged from the chart onto a step (Steps card or
+    Step list) does that step, or joins a one-of-several step's choices; dropped on Add a step it
+    gets a new step. Then picks which step follows: steps run in order, so it moves that step to
+    right after this one. Not built: moving cards around the chart and "Reset to org chart"
+    (the workflow keeps no card positions), branching or skipping in Then (a run only goes to
+    the next step), and event or monthly triggers (no back end; Runs when is weekly, daily or
+    when you run it).
   - Channels: Files opens the channel's folder (or its project's) rather than a list of files
     posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
     posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
@@ -1066,7 +1078,10 @@ address and title).
     not what it is doing.
   - Direct: notes have no "skills in this note" pinning beyond Pin on a skill's answer. The
     workflow draft's steps can be renamed, reassigned, removed and added by hand, but not
-    reordered, and a step's rule is edited only in the editor.
+    reordered, and a step's rule is edited only in the editor. Each step's line shows who does
+    it and its rule (a one-of-several step: how it picks, with each choice's face); there is no
+    per-step connector data, so connectors show only when the rule names them. The last reply's
+    changed steps and budget carry a "changed" pill.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
     or the commits behind). skills.sh results show the name, repository and installs; `npx
     skills find` gives no description or version. Used by doesn't say how often a bot used a
@@ -1085,7 +1100,8 @@ address and title).
     isn't kept. First project names the first project, its channels and the workflow that works
     in it; the design's per-project budget isn't shown (no such data). Approve team approves
     each proposed hire, then the statement, and stops at the first that fails.
-  - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
+  - Org chart: the header has New workflow, and the side panel's ⋯ has the same actions as a
+    bot's card. The strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
     task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
     the one that needs you most); Open profile opens its page. The panel's Answer works only

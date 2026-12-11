@@ -7,7 +7,7 @@ use loomfox_core::workflow::{DAYS, When, Who};
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
-use crate::shell::organisms::workflow_chart::{StepDrag, step_number};
+use crate::shell::organisms::workflow_chart::{BotDrag, StepDrag, step_number};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::templates::companies::probed_wide;
 use crate::shell::pages::org_chart::{hex, line_color};
@@ -110,11 +110,27 @@ impl Shell {
                 chip("wf-who-several", "One of several".into(), several, theme)
                     .on_click(cx.listener(|this, _, window, cx| this.wf_who_several(window, cx))),
             ));
-        let then = match draft.steps.get(ix + 1) {
+        let then_text = match draft.steps.get(ix + 1) {
             Some(next) => format!("hand off to step {} · {}", ix + 2, next.title),
             None if step.who == Who::You => "the run ends once you approve".into(),
             None => "the run ends here".into(),
         };
+        // Then: which step follows this one. Steps run in order, so picking one moves it here.
+        let mut then_menu = DropdownMenu::new("wf-then-menu", self.wf.menu == Some("then"))
+            .align(Align::Start)
+            .width(px(260.0))
+            .trigger(probed("wf-then", trigger(then_text.clone(), theme).font_family(mono.clone()).text_xs().text_color(brand::apricot())))
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                this.wf.menu = open.then_some("then");
+                cx.notify();
+            }));
+        for (other, next) in draft.steps.iter().enumerate().filter(|(other, _)| *other != ix) {
+            then_menu = then_menu.item(
+                MenuItem::new(format!("Step {} · {}", other + 1, next.title))
+                    .radio(other == ix + 1)
+                    .on_select(cx.listener(move |this, _, window, cx| this.wf_then(ix, other, window, cx))),
+            );
+        }
         panel(theme)
             .child(
                 div()
@@ -154,7 +170,11 @@ impl Shell {
                     .items_center()
                     .gap_2()
                     .child(div().w(px(44.0)).text_sm().text_color(theme.muted_foreground).child("Then"))
-                    .child(probed("wf-then", div().font_family(mono).text_xs().text_color(brand::apricot()).child(then))),
+                    .child(if draft.steps.len() > 1 {
+                        then_menu.into_any_element()
+                    } else {
+                        probed("wf-then", div().font_family(mono.clone()).text_xs().text_color(brand::apricot()).child(then_text)).into_any_element()
+                    }),
             )
             .into_any_element()
     }
@@ -184,6 +204,8 @@ impl Shell {
                     .on_drag(drag, |drag: &StepDrag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<StepDrag>(|style, _, _, _| style.bg(hex(0x2a1a10)))
                     .on_drop(cx.listener(move |this, drag: &StepDrag, window, cx| this.wf_move_step(drag.ix, ix, window, cx)))
+                    .drag_over::<BotDrag>(|style, _, _, _| style.bg(hex(0x2a1a10)))
+                    .on_drop(cx.listener(move |this, bot: &BotDrag, window, cx| this.wf_drop_bot(ix, &bot.id, window, cx)))
                     .child(
                         div()
                             .w(px(16.0))

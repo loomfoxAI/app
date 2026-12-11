@@ -62,6 +62,29 @@ impl Render for StepDrag {
     }
 }
 
+/// A bot being dragged from the chart onto a step (it does that step) or onto Add a step.
+#[derive(Clone)]
+pub(in crate::shell) struct BotDrag {
+    pub id: String,
+    pub name: String,
+}
+
+impl Render for BotDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(brand::fox_orange())
+            .bg(node_bg())
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(brand::cream())
+            .child(self.name.clone())
+    }
+}
+
 /// A step number in its circle; the selected step's is filled.
 pub(in crate::shell) fn step_number(n: usize, selected: bool, size: f32, mono: SharedString) -> Div {
     div()
@@ -141,7 +164,7 @@ impl Shell {
             } else if self.wf.list_view {
                 "Draft · drag a step to reorder".to_string()
             } else {
-                "Draft · click a bot to give them a step".to_string()
+                "Draft · click a bot, or drag one onto a step".to_string()
             }))
             .when(!self.wf.list_view, |this| this.child(div().flex_none().child(whole)));
         let body = match (self.wf.list_view, reading) {
@@ -351,6 +374,8 @@ impl Shell {
                 }
             };
             let id = fox.id.clone();
+            let editing = self.wf.editing;
+            let bot = BotDrag { id: fox.id.clone(), name: fox.name.clone() };
             let node = div()
                 .id(("wf-node", ix))
                 .relative()
@@ -396,6 +421,7 @@ impl Shell {
                     Some(states) => this.child(run_badges(&steps, states, mono.clone())),
                     None => this.child(badges(&steps, mono.clone())),
                 })
+                .when(editing, |this| this.on_drag(bot, |bot: &BotDrag, _, _, cx| cx.new(|_| bot.clone())))
                 .on_click(cx.listener(move |this, _, window, cx| this.wf_pick(Who::Worker { id: id.clone() }, window, cx)));
             nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed(format!("wf-node-{}", fox.id), node)).into_any_element());
         }
@@ -406,6 +432,9 @@ impl Shell {
             .width(px(220.0))
             .trigger(
                 div()
+                    .id("wf-add-drop")
+                    .drag_over::<BotDrag>(|style, _, _, _| style.border_color(brand::fox_orange()).bg(hex(0x2a1a10)))
+                    .on_drop(cx.listener(|this, bot: &BotDrag, window, cx| this.wf_add_step(Who::Worker { id: bot.id.clone() }, window, cx)))
                     .w(k(NODE_W))
                     .h(k(NODE_H - 10.0))
                     .flex()
@@ -618,6 +647,8 @@ impl Shell {
                     .on_drag(drag, |drag: &StepDrag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<StepDrag>(|style, _, _, _| style.border_color(brand::fox_orange()))
                     .on_drop(cx.listener(move |this, drag: &StepDrag, window, cx| this.wf_move_step(drag.ix, ix, window, cx)))
+                    .drag_over::<BotDrag>(|style, _, _, _| style.border_color(brand::fox_orange()))
+                    .on_drop(cx.listener(move |this, bot: &BotDrag, window, cx| this.wf_drop_bot(ix, &bot.id, window, cx)))
                     .child(step_number(ix + 1, selected, 24.0, mono.clone()))
                     .child(
                         div()

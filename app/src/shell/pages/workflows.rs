@@ -313,6 +313,32 @@ impl Shell {
         cx.notify();
     }
 
+    /// A bot dropped on step `ix` (from the chart): it does that step, or joins its choices.
+    pub(in crate::shell) fn wf_drop_bot(&mut self, ix: usize, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.wf.editing {
+            return;
+        }
+        let Some(step) = self.wf.draft.steps.get_mut(ix) else { return };
+        step.who = dropped_on(&step.who, id);
+        self.wf.selected = Some(ix);
+        self.wf_fill_step(window, cx);
+        cx.notify();
+    }
+
+    /// Then: step `next` follows step `ix`, moved to just after it; `ix` stays selected.
+    pub(in crate::shell) fn wf_then(&mut self, ix: usize, next: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.wf.menu = None;
+        let Some((from, to, keep)) = then_move(ix, next, self.wf.draft.steps.len()) else {
+            cx.notify();
+            return;
+        };
+        let step = self.wf.draft.steps.remove(from);
+        self.wf.draft.steps.insert(to, step);
+        self.wf.selected = Some(keep);
+        self.wf_fill_step(window, cx);
+        cx.notify();
+    }
+
     /// Who does the selected step.
     pub(in crate::shell) fn wf_set_who(&mut self, who: Who, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(step) = self.wf.selected.and_then(|ix| self.wf.draft.steps.get_mut(ix)) {
@@ -745,6 +771,31 @@ impl Shell {
     }
 }
 
+/// Who does a step once bot `id` is dropped on it: that bot, or (a one-of-several step) its
+/// choices with the bot added.
+fn dropped_on(who: &Who, id: &str) -> Who {
+    match who {
+        Who::ByWhere { options, rule } => {
+            let mut options = options.clone();
+            if !options.iter().any(|option| option == id) {
+                options.push(id.to_string());
+            }
+            Who::ByWhere { options, rule: rule.clone() }
+        },
+        _ => Who::Worker { id: id.to_string() },
+    }
+}
+
+/// Then on step `ix` picking step `next` of `len`: the move that puts `next` right after `ix`
+/// (from, to) and where `ix` ends up. None when `next` already follows it, or isn't a step.
+/// Steps run in order, so what follows a step is whichever step comes after it.
+fn then_move(ix: usize, next: usize, len: usize) -> Option<(usize, usize, usize)> {
+    if ix >= len || next >= len || next == ix || next == ix + 1 {
+        return None;
+    }
+    Some(if next > ix { (next, ix + 1, ix) } else { (next, ix, ix - 1) })
+}
+
 /// A right-hand card.
 pub(in crate::shell) fn panel(theme: &Theme) -> gpui::Div {
     div().flex().flex_col().gap_3().p_4().rounded_lg().border_1().border_color(theme.border).bg(brand::panel_raised())
@@ -753,6 +804,33 @@ pub(in crate::shell) fn panel(theme: &Theme) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_dropped_on_a_step_takes_it_or_joins_its_choices() {
+        let fern = Who::Worker { id: "fern".into() };
+        assert_eq!(dropped_on(&Who::You, "fern"), fern);
+        assert_eq!(dropped_on(&Who::Worker { id: "wren".into() }, "fern"), fern);
+        let by = Who::ByWhere { options: vec!["wren".into()], rule: "where the fix is".into() };
+        assert_eq!(dropped_on(&by, "fern"), Who::ByWhere { options: vec!["wren".into(), "fern".into()], rule: "where the fix is".into() });
+        assert_eq!(dropped_on(&dropped_on(&by, "fern"), "fern"), dropped_on(&by, "fern"), "once");
+    }
+
+    #[test]
+    fn then_moves_the_picked_step_right_after() {
+        // Steps a b c d e; then on b (1) picks d (3): a b d c e, b stays at 1.
+        assert_eq!(then_move(1, 3, 5), Some((3, 2, 1)));
+        // Then on d (3) picks a (0): b c d a e, d is now at 2.
+        assert_eq!(then_move(3, 0, 5), Some((0, 3, 2)));
+        assert_eq!(then_move(1, 2, 5), None, "already next");
+        assert_eq!(then_move(1, 1, 5), None);
+        assert_eq!(then_move(1, 9, 5), None);
+        let mut steps = vec!['a', 'b', 'c', 'd', 'e'];
+        let (from, to, keep) = then_move(3, 0, 5).unwrap();
+        let step = steps.remove(from);
+        steps.insert(to, step);
+        assert_eq!(steps, vec!['b', 'c', 'd', 'a', 'e']);
+        assert_eq!(steps[keep], 'd');
+    }
 
     #[test]
     fn budgets_read_as_dollars() {
