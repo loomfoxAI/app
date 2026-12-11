@@ -1446,7 +1446,7 @@ impl Shell {
 
     /// Open pull request: pushes the task's branch and opens its pull request with `gh`, off the
     /// UI thread; what went wrong (no gh, signed out, uncommitted work) shows in the header.
-    fn open_pull_request(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_pull_request(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let Some((project, row, _)) = self.task_parts(&path) else { return };
         let Some(info) = row.task.clone() else { return };
         let item = task_of(&row, &info);
@@ -1544,7 +1544,7 @@ impl Shell {
     }
 
     /// Merge…: what would be merged, in a confirm dialog.
-    fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::shell) fn open_merge(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, row, _)) = self.task_parts(&path) else { return };
         let Some(info) = row.task.clone() else { return };
         let item = task_of(&row, &info);

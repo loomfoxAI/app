@@ -1,0 +1,574 @@
+//! Code mode's right panel: a row of icon tabs (Files, Agents, Source control, Checks), the
+//! chosen one underlined, and what each shows for the selected worktree.
+//!
+//! - Files: the company folder's tree ([`FilesPanel`](super::files_panel::FilesPanel)).
+//! - Agents: every live agent session in the company, those that need you first.
+//! - Source control: the branch and how far ahead it is, a commit message, Commit (or ask the
+//!   bot to), the uncommitted files (each opens a diff tab), and the way into the base branch.
+//! - Checks: the project's `[checks]`, how each last went.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, rgb};
+
+use crate::data::RunView;
+use crate::shell::Shell;
+use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::organisms::review_changes::{CheckState, check_glyph, check_line};
+use crate::tokens::brand;
+use crate::tokens::icons::{FILE, GIT_BRANCH, LAYOUT_GRID, LIST_CHECKS, SEARCH, icon};
+use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
+use crate::ui::scroll_area::ScrollArea;
+use crate::ui::tooltip::Tooltip;
+
+/// The tabs: icon and name.
+const TABS: [(&[u8], &str); 4] = [(FILE, "Files"), (LAYOUT_GRID, "Agents"), (GIT_BRANCH, "Source control"), (LIST_CHECKS, "Checks")];
+
+/// The section headings' warm white, and the cards' border.
+fn heading() -> Hsla {
+    brand::done()
+}
+
+/// A heading row: the tab's name on the left, a figure on the right.
+fn section_head(title: &str, right: Option<String>, mono: &SharedString, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .px_4()
+        .pt_3()
+        .pb_2()
+        .child(div().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(heading()).child(title.to_string()))
+        .child(div().flex_1())
+        .when_some(right, |this, right| {
+            this.child(div().font_family(mono.clone()).text_size(px(12.0)).text_color(theme.muted_foreground).child(right))
+        })
+}
+
+/// A bordered card.
+fn card(theme: &Theme) -> Div {
+    div().p(px(12.0)).rounded(px(10.0)).border_1().border_color(theme.border).bg(rgb(0x121214))
+}
+
+/// A group's name inside a tab ("Needs you", "Changes · 3").
+fn group_name(text: String, theme: &Theme) -> Div {
+    div().pt_2().pb_1().px_1().text_size(px(14.0)).text_color(theme.foreground).child(text)
+}
+
+/// A paragraph of muted help.
+fn help(text: String, theme: &Theme) -> Div {
+    div().px_1().pt_1().text_size(px(12.0)).line_height(px(18.0)).text_color(theme.muted_foreground).child(text)
+}
+
+/// The panel's main action: a light pill, as the board's primary button.
+fn light_pill(id: &'static str, label: &'static str, disabled: bool, theme: &Theme) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .h(px(40.0))
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(if disabled { theme.secondary } else { theme.foreground })
+        .text_color(if disabled { theme.muted_foreground } else { theme.background })
+        .when(!disabled, |this| this.cursor_pointer().hover(|this| this.bg(brand::done())))
+        .child(label)
+}
+
+fn pill(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Compact).rounded_full()
+}
+
+impl Shell {
+    /// The right panel: tabs, then the chosen tab.
+    pub(in crate::shell) fn right_panel_view(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        if let Some(row) = self.selected_row() {
+            self.want_work(&row.path.clone(), cx);
+        }
+        let tabs = TABS.iter().enumerate().map(|(ix, (glyph, label))| {
+            let selected = ix == self.right_tab;
+            Tooltip::new(("right-tab-tip", ix), *label).trigger(
+                div()
+                    .id(("right-tab", ix))
+                    .h_full()
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .border_b_2()
+                    .border_color(if selected { brand::fox_orange() } else { gpui::transparent_black() })
+                    .cursor_pointer()
+                    .child(icon(glyph).size(px(16.0)).text_color(if selected { theme.foreground } else { theme.muted_foreground }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.right_tab = ix;
+                        cx.notify();
+                    })),
+            )
+        }).collect::<Vec<_>>();
+        let content = match self.right_tab {
+            1 => self.agents_tab(theme, cx),
+            2 => self.source_control_tab(theme, cx),
+            3 => self.checks_tab(theme, cx),
+            _ => self.files_tab(theme, cx),
+        };
+        div()
+            .flex_none()
+            .w(px(crate::shell::RIGHT_PANEL))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(brand::panel())
+            .border_l_1()
+            .border_color(theme.border)
+            .child(div().flex_none().h(px(44.0)).flex().px_2().border_b_1().border_color(theme.border).children(tabs))
+            .child(div().flex_1().min_h_0().flex().flex_col().child(content))
+    }
+
+    fn files_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let company = self.current_company().map(|company| company.path.clone());
+        let folder = company.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                section_head("Files", None, &self.mono, theme).child(
+                    div()
+                        .id("files-search")
+                        .cursor_pointer()
+                        .child(icon(SEARCH).size(px(15.0)).text_color(theme.muted_foreground))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.files.update(cx, |files, cx| files.search(false, window, cx));
+                        })),
+                ),
+            )
+            .child(div().flex_1().min_h_0().flex().flex_col().child(self.files_body(cx)))
+            .when_some(folder, |this, folder| {
+                this.child(help(format!("{folder}, the whole company folder. Click a file to open it in a tab."), theme).px_4().pb_3())
+            })
+            .into_any_element()
+    }
+
+    fn files_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let company = self.current_company().map(|company| company.path.clone());
+        let code = self.selected_row().filter(|row| row.exists).map(|row| row.path.clone());
+        let active = self.active_tab().and_then(|tab| match &tab.tab {
+            crate::tabs::Tab::Viewer(view) => Some(view.read(cx).path().to_path_buf()),
+            crate::tabs::Tab::Markdown(view) => Some(view.read(cx).path().to_path_buf()),
+            _ => None,
+        });
+        let known = self.current_company().map_or_else(Default::default, |company| {
+            let mut repos: Vec<PathBuf> = company.rows.iter().map(|row| row.path.clone()).collect();
+            let mains: Vec<PathBuf> = company.projects.iter().filter_map(|project| project.repo.clone()).collect();
+            repos.extend(mains.iter().cloned());
+            crate::shell::organisms::files_panel::Known { repos, managed: mains }
+        });
+        self.files.update(cx, |files, cx| files.sync(company, code, active, known, cx));
+        let old_git = self.selected_row().is_some_and(|row| self.hooks_off_on_old_git(row.project));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(old_git, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .px_3()
+                        .py_2()
+                        .text_xs()
+                        .text_color(brand::apricot())
+                        .child(format!("{}.", loomfox_core::git::OLD_GIT_STATUS)),
+                )
+            })
+            .child(div().flex_1().min_h_0().flex().flex_col().child(self.files.clone()))
+            .into_any_element()
+    }
+
+    // Agents.
+
+    /// The company's live sessions: needing you, then running.
+    fn live_runs(&self) -> (Vec<RunView>, Vec<RunView>) {
+        let now = loomfox_core::time::now_secs();
+        let Some(company) = self.current_company() else { return Default::default() };
+        let mut needs: Vec<RunView> = company.home.runs.iter().filter(|run| run.needs_you).cloned().collect();
+        let mut running: Vec<RunView> = company.home.runs.iter().filter(|run| !run.needs_you && run.running(now)).cloned().collect();
+        needs.sort_by_key(|run| std::cmp::Reverse(run.last));
+        running.sort_by_key(|run| std::cmp::Reverse(run.last));
+        (needs, running)
+    }
+
+    fn agents_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let (needs, running) = self.live_runs();
+        let sessions = needs.len() + running.len();
+        let bots = needs.iter().chain(&running).filter_map(|run| run.fox.clone()).collect::<std::collections::HashSet<_>>().len();
+        let right = (sessions > 0).then(|| {
+            let bots = if bots == 1 { "1 bot".to_string() } else { format!("{bots} bots") };
+            format!("{sessions} session{} · {bots}", if sessions == 1 { "" } else { "s" })
+        });
+        let mut body: Vec<AnyElement> = Vec::new();
+        if !needs.is_empty() {
+            body.push(group_name("Needs you".into(), theme).into_any_element());
+            body.extend(needs.iter().enumerate().map(|(ix, run)| self.run_card(ix, run, true, theme, cx)));
+        }
+        if !running.is_empty() {
+            body.push(group_name("Running".into(), theme).into_any_element());
+            body.extend(running.iter().enumerate().map(|(ix, run)| self.run_card(100 + ix, run, false, theme, cx)));
+        }
+        if sessions == 0 {
+            body.push(group_name("No agents running".into(), theme).into_any_element());
+        }
+        body.push(help("Open another session from + on the tab bar. A bot can run several at once.".into(), theme).into_any_element());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(section_head("Agents", right, &self.mono, theme))
+            .child(ScrollArea::new("agents-scroll").flex_1().min_h_0().child(div().px_3().pb_4().flex().flex_col().gap(px(8.0)).children(body)))
+            .into_any_element()
+    }
+
+    fn run_card(&self, ix: usize, run: &RunView, needs: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(company) = self.current_company() else { return div().into_any_element() };
+        let profile = run.fox.as_deref().and_then(|fox| company.profile(fox));
+        let name = run.fox.as_deref().map(|fox| crate::shell::molecules::foxes::display(profile, fox)).unwrap_or_else(|| self.user_label());
+        let who = run.fox.clone().unwrap_or_else(|| "you".into());
+        let agent = if run.agent.is_empty() { "agent".to_string() } else { run.agent.clone() };
+        let glyph = Glyph::of(&run.state);
+        let branch = run
+            .worktree
+            .as_ref()
+            .and_then(|path| company.rows.iter().find(|row| &row.path == path))
+            .map(|row| row.label.clone());
+        let place = [branch, run.task.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let detail = run.detail.clone().or_else(|| run.task.clone());
+        let spend = (run.usd > 0.0).then(|| format!("${:.2}", run.usd));
+        let open = run.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                card(theme)
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(crate::shell::molecules::foxes::fox_badge(&name, profile.and_then(|p| p.portrait.as_ref()), 22.0))
+                            .child(div().text_size(px(12.5)).font_weight(FontWeight::BOLD).text_color(theme.foreground).child(format!("{agent} · {who}")))
+                            .child(crate::shell::glyph_mark(glyph, 12.0, format!("agents-run-{ix}"), theme, cx))
+                            .child(div().flex_1())
+                            .when_some(spend, |this, spend| {
+                                this.child(div().font_family(self.mono.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(spend))
+                            }),
+                    )
+                    .when(!place.is_empty(), |this| {
+                        this.child(div().truncate().font_family(self.mono.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(place))
+                    })
+                    .when_some(detail, |this, detail| {
+                        this.child(div().text_size(px(12.5)).text_color(theme.foreground).line_clamp(2).child(detail))
+                    })
+                    .child(
+                        div()
+                            .pt_1()
+                            .flex()
+                            .gap(px(6.0))
+                            .when(needs, |this| {
+                                let run = open.clone();
+                                this.child(pill(("agents-answer", ix), "Answer").on_click(cx.listener(move |this, _, window, cx| this.open_run(&run, window, cx))))
+                            })
+                            .child({
+                                let run = open.clone();
+                                pill(("agents-open", ix), "Open").on_click(cx.listener(move |this, _, window, cx| this.open_run(&run, window, cx)))
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// A session's tab, shown: its worktree selected and its tab in front.
+    fn open_run(&mut self, run: &RunView, window: &mut Window, cx: &mut Context<Self>) {
+        let found = self.tab_sets.iter().find_map(|(path, layout)| {
+            layout.order().into_iter().find_map(|pane| {
+                let tabs = &layout.pane(pane)?.tabs;
+                tabs.iter()
+                    .position(|tab| tab.terminal().is_some_and(|view| view.read(cx).session_path() == Some(run.file.as_path())))
+                    .map(|ix| (path.clone(), pane, ix))
+            })
+        });
+        match found {
+            Some((path, pane, ix)) => {
+                self.select_worktree(Some(path), window, cx);
+                self.activate_in(pane, ix, window, cx);
+            },
+            None => {
+                if let Some(path) = run.worktree.clone().and_then(|dir| self.row_path(&dir)) {
+                    self.select_worktree(Some(path), window, cx);
+                }
+            },
+        }
+        cx.notify();
+    }
+
+    // Source control.
+
+    fn source_control_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.selected_row().cloned() else {
+            return help("Select a worktree to see its changes.".into(), theme).p_4().into_any_element();
+        };
+        let path = row.path.clone();
+        let work = self.right.work.get(&path).cloned().unwrap_or_default();
+        let is_main = row.task.is_none() && row.fox.is_none();
+        let totals = self.diff_totals(&path);
+        let mono = self.mono.clone();
+        let bot = row.fox.as_deref().map(|fox| {
+            let company = self.current_company();
+            crate::shell::molecules::foxes::display(company.and_then(|c| c.profile(fox)), fox).to_lowercase()
+        });
+        let ahead = work.ahead.unwrap_or(0);
+        let ahead_line = if is_main {
+            "your own checkout".to_string()
+        } else if work.base.is_empty() {
+            "…".to_string()
+        } else if ahead == 0 {
+            format!("even with {}", work.base)
+        } else {
+            format!("{ahead} commit{} ahead of {}", if ahead == 1 { "" } else { "s" }, work.base)
+        };
+        let branch = div()
+            .flex()
+            .items_start()
+            .gap(px(10.0))
+            .child(div().pt(px(2.0)).child(icon(GIT_BRANCH).size(px(15.0)).text_color(theme.muted_foreground)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(13.0))
+                    .line_height(px(20.0))
+                    .child(div().font_family(mono.clone()).font_weight(FontWeight::BOLD).text_color(theme.foreground).truncate().child(row.label.clone()))
+                    .child(div().text_color(theme.foreground).child(ahead_line)),
+            );
+        let changes = work.changes.clone();
+        let busy = self.right.busy;
+        let commit_path = path.clone();
+        let ask_path = path.clone();
+        let mut body = div()
+            .px_3()
+            .pb_4()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(card(theme).child(branch))
+            .child(div().px_1().pt_1().text_size(px(12.0)).text_color(theme.muted_foreground).child("Commit message"))
+            .child(self.right.commit_message.clone())
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(
+                        div().flex_1().child(
+                            light_pill("sc-commit", if busy { "Committing…" } else { "Commit" }, busy || changes.is_empty(), theme)
+                                .when(!(busy || changes.is_empty()), |this| {
+                                    this.on_click(cx.listener(move |this, _, _, cx| this.commit_work(commit_path.clone(), cx)))
+                                }),
+                        ),
+                    )
+                    .when_some(bot.clone().filter(|_| row.task.is_some()), |this, bot| {
+                        this.child(
+                            div().flex_1().child(
+                                Button::new("sc-ask", format!("Ask {bot} to commit"))
+                                    .variant(ButtonVariant::Outline)
+                                    .rounded_full()
+                                    .full_width()
+                                    .height(px(40.0))
+                                    .disabled(changes.is_empty())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let typed = this.right.commit_message.read(cx).text().trim().to_string();
+                                        let text = if typed.is_empty() {
+                                            "Please commit your work.".to_string()
+                                        } else {
+                                            format!("Please commit your work with the message: {typed}")
+                                        };
+                                        this.post_to_task(&ask_path, text, "Asked.", cx);
+                                    })),
+                            ),
+                        )
+                    }),
+            )
+            .when_some(self.right.error.clone(), |this, error| this.child(help(error, theme).text_color(brand::apricot())))
+            .when_some(self.right.notice.clone(), |this, notice| this.child(help(notice, theme)))
+            .child(group_name(format!("Changes · {}", changes.len()), theme));
+        if changes.is_empty() {
+            body = body.child(help("Nothing uncommitted.".into(), theme));
+        }
+        let shown_file = self.active_tab().and_then(|tab| match &tab.tab {
+            crate::tabs::Tab::Diff(view) => view.read(cx).files().first().map(|_| view.read(cx).title()),
+            _ => None,
+        });
+        for (ix, (letter, file)) in changes.iter().enumerate() {
+            let color = crate::shell::organisms::files_panel::letter_color(*letter).unwrap_or(theme.foreground);
+            let name = file.rsplit('/').next().unwrap_or(file);
+            let on = shown_file.as_deref() == Some(&format!("{name} · diff"));
+            let open = (path.clone(), file.clone());
+            body = body.child(
+                div()
+                    .id(("sc-change", ix))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .pl(px(28.0))
+                    .pr(px(6.0))
+                    .py(px(5.0))
+                    .rounded(px(6.0))
+                    .font_family(mono.clone())
+                    .text_size(px(12.5))
+                    .text_color(color)
+                    .when(on, |this| this.bg(rgb(0x232326)))
+                    .cursor_pointer()
+                    .hover(|this| this.bg(brand::panel_raised()))
+                    .child(icon(FILE).size(px(15.0)).text_color(theme.muted_foreground))
+                    .child(div().flex_1().min_w_0().truncate().child(file.clone()))
+                    .child(letter.to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| this.open_diff_tab(open.0.clone(), Some(open.1.clone()), window, cx))),
+            );
+        }
+        if !is_main {
+            let base = if work.base.is_empty() { "main".to_string() } else { work.base.clone() };
+            let (pr_path, merge_path) = (path.clone(), path.clone());
+            let pr = self.tasks.prs.get(&path).map(|pr| pr.summary());
+            body = body
+                .child(group_name(format!("Into {base}"), theme))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(6.0))
+                        .when(row.task.is_some(), |this| {
+                            this.child(
+                                div().flex_1().child(
+                                    Button::new("sc-pr", if pr.is_some() { "Pull request" } else { "Open pull request" })
+                                        .variant(ButtonVariant::Outline)
+                                        .rounded_full()
+                                        .full_width()
+                                        .height(px(40.0))
+                                        .disabled(pr.is_some() || self.tasks.pr_busy.is_some())
+                                        .on_click(cx.listener(move |this, _, _, cx| this.open_pull_request(pr_path.clone(), cx))),
+                                ),
+                            )
+                        })
+                        .when(row.task.is_some(), |this| {
+                            this.child(
+                                div().flex_1().child(
+                                    Button::new("sc-merge", "Merge")
+                                        .variant(ButtonVariant::Outline)
+                                        .rounded_full()
+                                        .full_width()
+                                        .height(px(40.0))
+                                        .on_click(cx.listener(move |this, _, window, cx| this.open_merge(merge_path.clone(), window, cx))),
+                                ),
+                            )
+                        }),
+                )
+                .when_some(pr, |this, pr| this.child(help(pr, theme)))
+                .child(help(format!("Merging moves the work into repo/ on {base}. The worktree can then be removed."), theme));
+        }
+        let right = totals.map(|(added, removed)| format!("+{added} −{removed}"));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(section_head("Source control", right, &mono, theme))
+            .child(ScrollArea::new("sc-scroll").flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    // Checks.
+
+    fn checks_tab(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(row) = self.selected_row().cloned() else {
+            return help("Select a worktree to see its checks.".into(), theme).p_4().into_any_element();
+        };
+        let path: PathBuf = row.path.clone();
+        let configured = self.configured_checks(&path);
+        let states = self.right.checks.get(&path).cloned().unwrap_or_default();
+        let state_of = |name: &str| states.iter().find(|(check, _)| check.name == name).map(|(_, state)| state.clone());
+        let passed = states.iter().filter(|(_, state)| matches!(state, CheckState::Done(outcome) if outcome.passed)).count();
+        let ran = states.iter().any(|(_, state)| matches!(state, CheckState::Done(_)));
+        let right = (ran && !configured.is_empty()).then(|| format!("{passed} of {} passed", configured.len()));
+        let running = states.iter().any(|(_, state)| *state == CheckState::Running);
+        let mut body = div().px_3().pb_4().flex().flex_col().gap(px(8.0));
+        if configured.is_empty() {
+            body = body
+                .child(group_name("No checks yet".into(), theme))
+                .child(help("Name the commands that check this project under [checks] in its project.toml, such as tests = \"pnpm test\".".into(), theme));
+        }
+        for (ix, check) in configured.iter().enumerate() {
+            let state = state_of(&check.name);
+            let line = match &state {
+                Some(state) => check_line(check, state),
+                None => check.command.clone(),
+            };
+            let badge = match &state {
+                Some(state) => {
+                    let (glyph, word) = check_glyph(state);
+                    crate::shell::molecules::task_state::glyph_badge(glyph, word, format!("check-{ix}"), theme, cx)
+                },
+                None => crate::shell::molecules::task_state::glyph_badge(Glyph::Queued, "Not run", format!("check-{ix}"), theme, cx),
+            };
+            body = body.child(
+                card(theme).flex().items_center().gap(px(10.0)).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_start()
+                        .gap(px(6.0))
+                        .text_size(px(12.5))
+                        .child(div().flex_none().line_height(px(17.0)).font_weight(FontWeight::BOLD).text_color(theme.foreground).child(check.title()))
+                        .child(div().flex_1().min_w_0().font_family(self.mono.clone()).text_size(px(11.5)).line_height(px(17.0)).text_color(theme.foreground).line_clamp(2).child(line)),
+                )
+                .child(badge),
+            );
+        }
+        if !configured.is_empty() {
+            let run_path = path.clone();
+            let trusted = self.work_trusted(&path);
+            body = body
+                .child(
+                    div().pt_1().flex().child(
+                        pill("checks-run", if running { "Running…" } else if ran { "Run again" } else { "Run checks" })
+                            .disabled(running)
+                            .on_click(cx.listener(move |this, _, _, cx| this.maybe_run_checks(&run_path, true, cx))),
+                    ),
+                )
+                .child(group_name("Run on every change".into(), theme))
+                .child(help(
+                    if trusted {
+                        "Set in project.toml under [checks]. They run again whenever the changes do.".to_string()
+                    } else {
+                        "Set in project.toml under [checks]. This repository isn't trusted, so they run only when you ask.".to_string()
+                    },
+                    theme,
+                ));
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(section_head("Checks", right, &self.mono, theme))
+            .child(ScrollArea::new("checks-scroll").flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn work_trusted(&self, path: &Path) -> bool {
+        let Some(company) = self.current_company() else { return false };
+        let Some(row) = company.rows.iter().find(|row| row.path == path) else { return false };
+        company.projects.get(row.project).and_then(|project| project.repo.as_ref()).is_some_and(|repo| loomfox_core::git::trusted(repo))
+    }
+}

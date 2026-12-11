@@ -1,87 +1,349 @@
-//! A read-only tab with a task's changes against its base: one unified diff per file, added
-//! lines in green and removed ones in red.
+//! A worktree's changes against its base, read for review. Two forms share it:
+//!
+//! - the "Form.tsx · diff" tab ([`Mode::Tab`]): a stepper bar (File ‹ 1 of 3 ›, Change ‹ 2 of 7 ›
+//!   and a strip of the files), then every file's hunks, the current change outlined; long files
+//!   fold to one line until expanded;
+//! - Review changes ([`Mode::Full`]), shown in the centre in place of the tabs: the bar with
+//!   Unified / Split and how many files are viewed, the bot's summary and checks, each file with
+//!   a Viewed box (only the current one open), comments on lines, and Request changes / Commit /
+//!   Merge into main at the bottom.
+//!
+//! Lines, hunks and changes come from [`loomfox_core::review`]; viewed files and comments are
+//! kept in the worktree's git folder by the same module.
 
-use gpui::{App, Context, FocusHandle, Focusable, Hsla, SharedString, Window, div, prelude::*, px, uniform_list};
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use gpui::{
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla, KeyDownEvent, ScrollHandle,
+    SharedString, Stateful, Window, div, prelude::*, px, rgb,
+};
 use loomfox_core::git::FileDiff;
+use loomfox_core::review::{self, Comment, DiffLine, LineKind, Notes, ReviewFile};
 
+use crate::shell::atoms::glyphs::Glyph;
 use crate::tokens::brand;
-use crate::tokens::theme::ActiveTheme;
+use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_LEFT, CHEVRON_RIGHT, CHEVRON_UP, icon};
+use crate::tokens::theme::{ActiveTheme, Theme};
+use crate::ui::button::{Button, ButtonVariant};
+use crate::ui::checkbox::Checkbox;
+use crate::ui::input::TextInput;
 
-/// What one line of the list is.
+/// Which form the view takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    /// A file's name, starting its section.
-    File,
-    /// `@@ … @@`.
-    Hunk,
-    Added,
-    Removed,
-    Context,
-    /// git's `diff --git`, `index`, `---`, `+++` lines: kept out of the way.
-    Meta,
+pub enum Mode {
+    Tab,
+    Full,
 }
+
+/// What the view asks of the shell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiffEvent {
+    /// Send the comments to the bot that made the changes.
+    RequestChanges(String),
+    Commit,
+    Merge,
+}
+
+/// The bot's own words on the work, with its checks, for the top of Review changes.
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    pub name: String,
+    pub portrait: Option<PathBuf>,
+    pub text: String,
+    /// Each check: its shape and words ("Tests 41/41").
+    pub checks: Vec<(Glyph, String)>,
+}
+
+/// A file this long or longer folds in the tab until it is expanded or current.
+const FOLD_LINES: usize = 40;
 
 pub struct DiffView {
+    mode: Mode,
     title: String,
-    summary: String,
-    lines: Vec<(Kind, SharedString)>,
+    /// The worktree, where notes are kept; none for a diff with nowhere to keep them.
+    dir: Option<PathBuf>,
+    base: String,
+    files: Vec<ReviewFile>,
+    notes: Notes,
+    /// The current file, and the current change across all files.
+    file: usize,
+    change: usize,
+    split: bool,
+    expanded: HashSet<usize>,
+    /// The line a comment is being written on: file, line, old side.
+    draft: Option<(String, u32, bool)>,
+    draft_input: gpui::Entity<TextInput>,
+    summary: Option<Summary>,
+    /// Who made the changes, for "Request changes from Fern".
+    who: Option<String>,
     focus: FocusHandle,
     mono: SharedString,
+    scroll: ScrollHandle,
 }
+
+impl EventEmitter<DiffEvent> for DiffView {}
 
 impl DiffView {
-    /// `title`: what the tab is called ("Changes · 3"); `files` from `task::diff`.
+    /// A tab with `files` (from `task::diff`) and nowhere to keep notes.
     pub fn new(title: String, files: &[FileDiff], mono: SharedString, cx: &mut Context<Self>) -> Self {
-        let mut lines = Vec::new();
-        let (mut added, mut removed) = (0, 0);
-        for file in files {
-            lines.push((Kind::File, SharedString::from(file.path.clone())));
-            let mut in_hunk = false;
-            for line in file.text.lines() {
-                let kind = classify(line, in_hunk);
-                in_hunk = match kind {
-                    Kind::Hunk => true,
-                    Kind::Meta => false,
-                    _ => in_hunk,
-                };
-                match kind {
-                    Kind::Added => added += 1,
-                    Kind::Removed => removed += 1,
-                    _ => {},
-                }
-                if kind != Kind::Meta {
-                    // Tabs as four spaces, so columns line up in the list.
-                    lines.push((kind, SharedString::from(line.replace('\t', "    "))));
-                }
-            }
-        }
-        let files_word = if files.len() == 1 { "file" } else { "files" };
-        let summary = format!("{} {files_word} changed · +{added} −{removed}", files.len());
-        Self { title, summary, lines, focus: cx.focus_handle(), mono }
+        let mut view = Self::empty(Mode::Tab, mono, cx);
+        view.title = title;
+        view.files = files.iter().map(review::read_file).collect();
+        view
     }
 
+    /// A view of the worktree `dir`'s changes against `base`, already read; its notes are
+    /// loaded from the worktree's git folder.
+    pub fn for_worktree(mode: Mode, dir: PathBuf, base: String, files: Vec<ReviewFile>, mono: SharedString, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::empty(mode, mono, cx);
+        view.notes = review::load_notes(&dir);
+        view.dir = Some(dir);
+        view.base = base;
+        view.files = files;
+        view
+    }
+
+    fn empty(mode: Mode, mono: SharedString, cx: &mut Context<Self>) -> Self {
+        Self {
+            mode,
+            title: String::new(),
+            dir: None,
+            base: String::new(),
+            files: Vec::new(),
+            notes: Notes::default(),
+            file: 0,
+            change: 0,
+            split: false,
+            expanded: HashSet::new(),
+            draft: None,
+            draft_input: cx.new(|cx| TextInput::new(cx).multi_line(2).placeholder("Leave a comment")),
+            summary: None,
+            who: None,
+            focus: cx.focus_handle(),
+            mono,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// "Form.tsx · diff" for a tab on a worktree, else the title it was made with.
     pub fn title(&self) -> String {
-        self.title.clone()
+        match (&self.dir, self.files.get(self.file)) {
+            (Some(_), Some(file)) => format!("{} · diff", file_name(&file.path)),
+            _ => self.title.clone(),
+        }
+    }
+
+    /// New contents for the same worktree (after a refresh): the current file stays current
+    /// when it is still there.
+    pub fn set_files(&mut self, files: Vec<ReviewFile>, cx: &mut Context<Self>) {
+        let current = self.files.get(self.file).map(|file| file.path.clone());
+        self.files = files;
+        self.file = current.and_then(|path| self.files.iter().position(|file| file.path == path)).unwrap_or(0);
+        self.change = self.change.min(self.change_count().saturating_sub(1));
+        if let Some(dir) = &self.dir {
+            self.notes = review::load_notes(dir);
+        }
+        cx.notify();
+    }
+
+    pub fn set_summary(&mut self, summary: Option<Summary>, who: Option<String>, cx: &mut Context<Self>) {
+        self.summary = summary;
+        self.who = who;
+        cx.notify();
+    }
+
+    /// Makes `path` the current file, its first change the current change.
+    pub fn show_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        if let Some(ix) = self.files.iter().position(|file| file.path == path) {
+            self.go_file(ix, cx);
+        }
+    }
+
+    pub fn files(&self) -> &[ReviewFile] {
+        &self.files
+    }
+
+    pub fn comment_count(&self) -> usize {
+        self.notes.comments.len()
+    }
+
+    fn change_count(&self) -> usize {
+        self.files.iter().map(|file| file.changes.len()).sum()
+    }
+
+    /// The file and its own change index of global change `n`.
+    fn locate_change(&self, n: usize) -> Option<(usize, usize)> {
+        let mut left = n;
+        for (ix, file) in self.files.iter().enumerate() {
+            if left < file.changes.len() {
+                return Some((ix, left));
+            }
+            left -= file.changes.len();
+        }
+        None
+    }
+
+    fn first_change_of(&self, file: usize) -> usize {
+        self.files.iter().take(file).map(|file| file.changes.len()).sum()
+    }
+
+    fn go_file(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.files.len() {
+            return;
+        }
+        self.file = ix;
+        self.change = self.first_change_of(ix).min(self.change_count().saturating_sub(1));
+        self.scroll.scroll_to_top_of_item(self.scroll_index(ix));
+        cx.notify();
+    }
+
+    fn go_change(&mut self, n: usize, cx: &mut Context<Self>) {
+        if let Some((file, _)) = self.locate_change(n) {
+            self.change = n;
+            self.file = file;
+            self.scroll.scroll_to_top_of_item(self.scroll_index(file));
+            cx.notify();
+        }
+    }
+
+    /// The scrolled column's child that holds file `ix`: the summary card comes first in Review
+    /// changes.
+    fn scroll_index(&self, ix: usize) -> usize {
+        ix + usize::from(self.mode == Mode::Full && self.summary.is_some())
+    }
+
+    fn viewed_count(&self) -> usize {
+        self.files.iter().filter(|file| self.notes.is_viewed(file)).count()
+    }
+
+    fn toggle_viewed(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(file) = self.files.get(ix) else { return };
+        let viewed = !self.notes.is_viewed(file);
+        self.notes.set_viewed(file, viewed);
+        self.save();
+        // Marking the current file viewed moves on to the next one not viewed yet.
+        if viewed && ix == self.file {
+            if let Some(next) = (0..self.files.len()).map(|step| (ix + 1 + step) % self.files.len()).find(|next| !self.notes.is_viewed(&self.files[*next])) {
+                self.go_file(next, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn save(&self) {
+        if let Some(dir) = &self.dir {
+            if let Err(error) = review::save_notes(dir, &self.notes) {
+                eprintln!("loomfox: review notes: {error}");
+            }
+        }
+    }
+
+    fn start_comment(&mut self, path: String, line: u32, old_side: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dir.is_none() {
+            return;
+        }
+        self.draft = Some((path, line, old_side));
+        self.draft_input.update(cx, |input, cx| input.prefill("", cx));
+        let focus = self.draft_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn add_comment(&mut self, cx: &mut Context<Self>) {
+        let text = self.draft_input.read(cx).text().trim().to_string();
+        let Some((path, line, old_side)) = self.draft.take() else { return };
+        if !text.is_empty() {
+            self.notes.comments.push(Comment { path, line, old_side, text, at: loomfox_core::time::now() });
+            self.save();
+        }
+        cx.notify();
+    }
+
+    fn remove_comment(&mut self, at: String, cx: &mut Context<Self>) {
+        self.notes.comments.retain(|comment| comment.at != at);
+        self.save();
+        cx.notify();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.draft.is_some() {
+            return;
+        }
+        let keys = &event.keystroke;
+        match (keys.key.as_str(), keys.modifiers.alt) {
+            ("[", false) => self.go_file(self.file.saturating_sub(1), cx),
+            ("]", false) => self.go_file(self.file + 1, cx),
+            ("up", true) => self.go_change(self.change.saturating_sub(1), cx),
+            ("down", true) => self.go_change(self.change + 1, cx),
+            _ => return,
+        }
+        cx.stop_propagation();
     }
 }
 
-/// What a line of `git diff` output is. Inside a hunk only a new `diff --git` is a header, so an
-/// added line reading `++ x` isn't mistaken for `+++ b/file`.
-fn classify(line: &str, in_hunk: bool) -> Kind {
-    const META: [&str; 8] =
-        ["diff --git", "index ", "--- ", "+++ ", "new file mode", "deleted file mode", "similarity index", "rename "];
-    let header = if in_hunk { line.starts_with("diff --git") } else { META.iter().any(|p| line.starts_with(p)) };
-    if header {
-        Kind::Meta
-    } else if line.starts_with("@@") {
-        Kind::Hunk
-    } else if line.starts_with('+') {
-        Kind::Added
-    } else if line.starts_with('-') {
-        Kind::Removed
-    } else {
-        Kind::Context
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+// Colours of the board's diff: green and red washes under light text, blue hunk headers.
+fn added_bg() -> Hsla {
+    Hsla { a: 0.09, ..brand::success() }
+}
+fn removed_bg() -> Hsla {
+    Hsla { a: 0.09, ..rgb(0xf07a6a).into() }
+}
+fn added_fg() -> Hsla {
+    rgb(0xb9f0cf).into()
+}
+fn removed_fg() -> Hsla {
+    rgb(0xf8b7ad).into()
+}
+fn number_fg() -> Hsla {
+    rgb(0x5c5b60).into()
+}
+fn minus_fg() -> Hsla {
+    rgb(0xf07a6a).into()
+}
+fn header_bg() -> Hsla {
+    rgb(0x161618).into()
+}
+
+/// `M`, `A`, `D` in the editors' colours.
+fn letter_color(letter: char) -> Hsla {
+    match letter {
+        'A' | 'U' => brand::success(),
+        'D' => minus_fg(),
+        _ => brand::apricot(),
     }
+}
+
+/// "+12 −2" in green and red.
+pub(in crate::shell) fn plus_minus(added: usize, removed: usize, size: f32) -> Div {
+    div()
+        .flex()
+        .gap(px(6.0))
+        .text_size(px(size))
+        .when(added > 0 || removed == 0, |this| this.child(div().text_color(brand::success()).child(format!("+{added}"))))
+        .when(removed > 0, |this| this.child(div().text_color(minus_fg()).child(format!("−{removed}"))))
+}
+
+/// A bordered square button with a chevron, for the steppers.
+fn step_button(id: impl Into<gpui::ElementId>, glyph: &'static [u8], theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(26.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(theme.border)
+        .bg(header_bg())
+        .cursor_pointer()
+        .hover(|this| this.bg(brand::panel_raised()))
+        .child(icon(glyph).size(px(13.0)).text_color(theme.foreground))
 }
 
 impl Focusable for DiffView {
@@ -90,24 +352,613 @@ impl Focusable for DiffView {
     }
 }
 
-impl Render for DiffView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let header = div()
+impl DiffView {
+    fn file_stepper(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let total = self.files.len();
+        let (prev, next) = (self.file.saturating_sub(1), self.file + 1);
+        let label = match self.mode {
+            Mode::Tab => div()
+                .px_1()
+                .child(div().flex().gap_1().child(div().font_weight(FontWeight::SEMIBOLD).text_color(brand::done()).child(format!("{}", self.file + 1))).child(format!("of {total}"))),
+            Mode::Full => div().px_1().text_color(theme.foreground).child(format!("File {}/{total}", self.file + 1)),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .when(self.mode == Mode::Tab, |this| this.child(div().mr(px(2.0)).text_color(brand::quiet()).child("File")))
+            .child(step_button("diff-file-prev", CHEVRON_LEFT, theme).on_click(cx.listener(move |this, _, _, cx| this.go_file(prev, cx))))
+            .child(label.text_color(theme.foreground))
+            .child(step_button("diff-file-next", CHEVRON_RIGHT, theme).on_click(cx.listener(move |this, _, _, cx| this.go_file(next, cx))))
+    }
+
+    fn change_stepper(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let total = self.change_count();
+        let at = if total == 0 { 0 } else { self.change + 1 };
+        let (prev, next) = (self.change.saturating_sub(1), self.change + 1);
+        let label = match self.mode {
+            Mode::Tab => div()
+                .px_1()
+                .flex()
+                .gap_1()
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(brand::done()).child(format!("{at}")))
+                .child(format!("of {total}")),
+            Mode::Full => div().px_1().child(format!("Change {at}/{total}")),
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .when(self.mode == Mode::Tab, |this| this.child(div().mr(px(2.0)).text_color(brand::quiet()).child("Change")))
+            .child(step_button("diff-change-prev", CHEVRON_UP, theme).on_click(cx.listener(move |this, _, _, cx| this.go_change(prev, cx))))
+            .child(label.text_color(theme.foreground))
+            .child(step_button("diff-change-next", CHEVRON_DOWN, theme).on_click(cx.listener(move |this, _, _, cx| this.go_change(next, cx))))
+    }
+
+    /// The tab's bar: steppers, then a chip per file, then the keys.
+    fn tab_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let chips = self.files.iter().enumerate().map(|(ix, file)| {
+            let on = ix == self.file;
+            div()
+                .id(("diff-chip", ix))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if on { rgb(0x3a3a3d).into() } else { gpui::transparent_black() })
+                .when(on, |this| this.bg(rgb(0x1b1b1e)))
+                .font_family(self.mono.clone())
+                .text_size(px(12.0))
+                .text_color(if on { theme.foreground } else { theme.muted_foreground })
+                .cursor_pointer()
+                .child(file_name(&file.path).to_string())
+                .child(plus_minus(file.added, file.removed, 12.0))
+                .on_click(cx.listener(move |this, _, _, cx| this.go_file(ix, cx)))
+        }).collect::<Vec<_>>();
+        div()
             .flex_none()
-            .h(px(32.0))
+            .h(px(42.0))
             .px_3()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(10.0))
             .border_b_1()
             .border_color(theme.border)
-            .text_xs()
+            .bg(brand::panel())
+            .text_size(px(12.5))
             .text_color(theme.muted_foreground)
-            .child(div().flex_1().min_w_0().truncate().child(self.summary.clone()))
-            .child("read-only");
-        if self.lines.is_empty() {
-            return div().track_focus(&self.focus).size_full().flex().flex_col().child(header).child(
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .child(self.file_stepper(theme, cx))
+            .child(div().w(px(1.0)).h(px(18.0)).bg(theme.border))
+            .child(self.change_stepper(theme, cx))
+            .child(div().flex_1().min_w_0().ml(px(6.0)).flex().gap(px(4.0)).overflow_hidden().children(chips))
+            .child(div().flex_none().text_size(px(11.5)).text_color(brand::idle()).child("[ ] files · ⌥↑↓ changes"))
+    }
+
+    /// Review changes' bar: what is reviewed against what, Unified / Split, the steppers and
+    /// how many files are viewed.
+    fn full_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let (added, removed) = review::totals(&self.files);
+        let files = self.files.len();
+        let segment = |id: &'static str, label: &'static str, on: bool, split: bool, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .when(on, |this| this.bg(rgb(0x2a2a2d)).text_color(theme.foreground).font_weight(FontWeight::SEMIBOLD))
+                .when(!on, |this| this.text_color(theme.muted_foreground))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.split = split;
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex_none()
+            .h(px(46.0))
+            .px_5()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(px(13.0))
+            .text_color(theme.muted_foreground)
+            .whitespace_nowrap()
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(brand::done()).child("Review changes"))
+            .child(format!("→ {} · {files} file{}", self.base, if files == 1 { "" } else { "s" }))
+            .child(plus_minus(added, removed, 13.0))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .p(px(2.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(12.5))
+                    .child(segment("diff-unified", "Unified", !self.split, false, cx))
+                    .child(segment("diff-split", "Split", self.split, true, cx)),
+            )
+            .child(self.file_stepper(theme, cx))
+            .child(self.change_stepper(theme, cx))
+            .child(div().text_color(theme.muted_foreground).child(format!("{}/{files} viewed", self.viewed_count())))
+    }
+
+    fn summary_card(&self, summary: &Summary, theme: &Theme, cx: &App) -> AnyElement {
+        let chips = summary.checks.iter().enumerate().map(|(ix, (glyph, words))| {
+            crate::shell::molecules::task_state::glyph_badge(*glyph, words.clone(), format!("review-check-{ix}"), theme, cx)
+        });
+        div()
+            .mx_5()
+            .mt_4()
+            .p_4()
+            .flex()
+            .gap_3()
+            .rounded(px(10.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(rgb(0x121214))
+            .child(div().flex_none().child(crate::shell::molecules::foxes::fox_avatar(&summary.name, summary.portrait.as_ref(), 32.0)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(brand::done()).child(format!("{}’s summary", summary.name)))
+                    .child(div().text_size(px(13.5)).text_color(theme.foreground).child(summary.text.clone()))
+                    .when(!summary.checks.is_empty(), |this| this.child(div().pt_1().flex().flex_wrap().gap(px(6.0)).children(chips))),
+            )
+            .into_any_element()
+    }
+
+    /// A file's header: letter, path, +/−, and Viewed.
+    fn file_header(&self, ix: usize, file: &ReviewFile, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let viewed = self.notes.is_viewed(file);
+        let full = self.mode == Mode::Full;
+        let viewed_control = if full {
+            div()
+                .child(
+                    Checkbox::new(("diff-viewed", ix), viewed)
+                        .label("Viewed")
+                        .on_toggle(cx.listener(move |this, _: &bool, _, cx| this.toggle_viewed(ix, cx))),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id(("diff-viewed", ix))
+                .text_size(px(12.0))
+                .text_color(if viewed { theme.muted_foreground } else { brand::quiet() })
+                .cursor_pointer()
+                .hover(|this| this.text_color(theme.foreground))
+                .child(if viewed { "Viewed" } else { "Mark viewed" })
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_viewed(ix, cx)))
+                .into_any_element()
+        };
+        div()
+            .id(("diff-file", ix))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px_4()
+            .py(px(8.0))
+            .bg(header_bg())
+            .border_b_1()
+            .border_color(theme.border)
+            .when(!full, |this| this.border_t_1())
+            .font_family(self.mono.clone())
+            .text_size(px(12.5))
+            .text_color(theme.foreground)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| this.go_file(ix, cx)))
+            .child(div().w(px(10.0)).text_color(letter_color(file.letter)).child(file.letter.to_string()))
+            .child(file.path.clone())
+            .child(plus_minus(file.added, file.removed, 12.5))
+            .child(div().flex_1())
+            .child(div().font_family(crate::tokens::fonts::SANS).text_size(px(12.0)).child(viewed_control))
+    }
+
+    /// One unified line: its numbers (two columns in Review changes, the new one in the tab),
+    /// the mark and the text.
+    #[allow(clippy::too_many_arguments)]
+    fn line_row(&self, file: &ReviewFile, key: usize, line: &DiffLine, current: bool, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
+        let full = self.mode == Mode::Full;
+        let (bg, fg, mark) = match line.kind {
+            LineKind::Added => (Some(added_bg()), added_fg(), "+"),
+            LineKind::Removed => (Some(removed_bg()), removed_fg(), "-"),
+            LineKind::Context => (None, theme.foreground, " "),
+        };
+        let mark_color = match line.kind {
+            LineKind::Added => brand::success(),
+            LineKind::Removed => minus_fg(),
+            LineKind::Context => theme.foreground,
+        };
+        let number = |n: Option<u32>| div().w(px(40.0)).pr(px(10.0)).flex().justify_end().text_color(number_fg()).child(n.map(|n| n.to_string()).unwrap_or_default());
+        let (path, at, old_side) = (file.path.clone(), line.new.or(line.old).unwrap_or(0), line.new.is_none());
+        let commentable = self.dir.is_some();
+        div()
+            .id(("diff-line", key))
+            .flex()
+            .h(px(21.0))
+            .items_center()
+            .font_family(self.mono.clone())
+            .text_size(px(12.5))
+            .whitespace_nowrap()
+            .when_some(bg, |this, bg| this.bg(bg))
+            .when(current && !full, |this| this.border_l(px(3.0)).border_color(brand::fox_orange()))
+            .child(
+                div()
+                    .id(("diff-gutter", key))
+                    .flex_none()
+                    .flex()
+                    .when(commentable, |this| {
+                        this.cursor_pointer().hover(|this| this.bg(rgb(0x1d1d20))).on_click(cx.listener(move |this, _, window, cx| {
+                            this.start_comment(path.clone(), at, old_side, window, cx)
+                        }))
+                    })
+                    .when(full, |this| this.child(number(line.old)).child(number(line.new)))
+                    .when(!full, |this| this.child(number(line.new.or(line.old)))),
+            )
+            .child(div().flex_none().w(px(14.0)).text_color(mark_color).child(mark))
+            .child(div().flex_1().min_w_0().text_color(fg).child(line.text.clone()))
+    }
+
+    /// A comment under its line, or the box to write one.
+    fn comment_box(&self, comment: Option<&Comment>, line: u32, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(13.0))
+            .child(crate::shell::molecules::foxes::fox_badge("You", None, 16.0))
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("You"))
+            .child(div().text_color(theme.muted_foreground).child(format!("· line {line}")));
+        let body = match comment {
+            Some(comment) => {
+                let at = comment.at.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(head.child(
+                        div()
+                            .id(SharedString::from(format!("diff-comment-remove-{at}")))
+                            .ml_auto()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .cursor_pointer()
+                            .hover(|this| this.text_color(theme.foreground))
+                            .child("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_comment(at.clone(), cx))),
+                    ))
+                    .child(div().text_size(px(13.5)).text_color(theme.foreground).child(comment.text.clone()))
+            },
+            None => div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(head)
+                .child(self.draft_input.clone())
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(Button::new("diff-comment-cancel", "Cancel").variant(ButtonVariant::Outline).rounded_full().on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.draft = None;
+                                cx.notify();
+                            },
+                        )))
+                        .child(
+                            Button::new("diff-comment-add", "Add comment")
+                                .rounded_full()
+                                .on_click(cx.listener(|this, _, _, cx| this.add_comment(cx))),
+                        ),
+                ),
+        };
+        div()
+            .py(px(10.0))
+            .px(px(12.0))
+            .child(
+                div()
+                    .p(px(12.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .font_family(crate::tokens::fonts::SANS)
+                    .child(body),
+            )
+            .into_any_element()
+    }
+
+    /// File `ix`'s lines: hunk headers, lines, the current change marked, comments under their
+    /// lines.
+    fn file_body(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let file = &self.files[ix];
+        let mut out: Vec<AnyElement> = Vec::new();
+        if file.binary {
+            out.push(div().px_4().py_2().text_sm().text_color(theme.muted_foreground).child("A binary file: no lines to show.").into_any_element());
+            return out;
+        }
+        let current = self.locate_change(self.change).filter(|(file, _)| *file == ix).map(|(_, n)| file.changes[n]);
+        let comments = self.notes.comments_on(&file.path);
+        let total = self.change_count();
+        if self.split && self.mode == Mode::Full {
+            return self.split_body(ix, theme, cx);
+        }
+        for (h, hunk) in file.hunks.iter().enumerate() {
+            let pad = if self.mode == Mode::Full { 98.0 } else { 58.0 };
+            out.push(
+                div()
+                    .h(px(21.0))
+                    .flex()
+                    .items_center()
+                    .pl(px(pad))
+                    .bg(rgb(0x13131c))
+                    .font_family(self.mono.clone())
+                    .text_size(px(12.5))
+                    .text_color(brand::review())
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(hunk.header.clone())
+                    .into_any_element(),
+            );
+            for (l, line) in hunk.lines.iter().enumerate() {
+                let in_current = current.is_some_and(|(ch, from, to)| ch == h && (from..=to).contains(&l));
+                let key = ix * 1_000_000 + h * 10_000 + l;
+                let mut row = self.line_row(file, key, line, in_current, theme, cx);
+                if self.mode == Mode::Tab && current.is_some_and(|(ch, from, _)| ch == h && from == l) {
+                    row = row.relative().child(
+                        div()
+                            .absolute()
+                            .right(px(10.0))
+                            .top(px(2.0))
+                            .px(px(8.0))
+                            .rounded_full()
+                            .bg(brand::fox_orange())
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.background)
+                            .font_family(crate::tokens::fonts::SANS)
+                            .child(format!("change {} of {total}", self.change + 1)),
+                    );
+                }
+                out.push(row.into_any_element());
+                let (number, old_side) = (line.new.or(line.old).unwrap_or(0), line.new.is_none());
+                for comment in comments.iter().filter(|c| c.line == number && c.old_side == old_side) {
+                    out.push(self.comment_box(Some(comment), number, theme, cx));
+                }
+                if self.draft.as_ref().is_some_and(|(path, at, old)| *path == file.path && *at == number && *old == old_side) {
+                    out.push(self.comment_box(None, number, theme, cx));
+                }
+            }
+        }
+        out
+    }
+
+    /// Split: the old side on the left, the new on the right, removed and added runs side by side.
+    fn split_body(&self, ix: usize, theme: &Theme, _cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let file = &self.files[ix];
+        let mono = self.mono.clone();
+        let half = |line: Option<&DiffLine>| {
+            let (bg, fg) = match line.map(|line| line.kind) {
+                Some(LineKind::Added) => (Some(added_bg()), added_fg()),
+                Some(LineKind::Removed) => (Some(removed_bg()), removed_fg()),
+                _ => (None, theme.foreground),
+            };
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .h(px(21.0))
+                .items_center()
+                .overflow_hidden()
+                .when_some(bg, |this, bg| this.bg(bg))
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(40.0))
+                        .pr(px(10.0))
+                        .flex()
+                        .justify_end()
+                        .text_color(number_fg())
+                        .child(line.and_then(|line| if line.kind == LineKind::Added { line.new } else { line.old.or(line.new) }).map(|n| n.to_string()).unwrap_or_default()),
+                )
+                .child(div().flex_1().min_w_0().text_color(fg).child(line.map(|line| line.text.clone()).unwrap_or_default()))
+        };
+        let mut out = Vec::new();
+        for hunk in &file.hunks {
+            out.push(
+                div()
+                    .h(px(21.0))
+                    .flex()
+                    .items_center()
+                    .pl(px(54.0))
+                    .bg(rgb(0x13131c))
+                    .font_family(mono.clone())
+                    .text_size(px(12.5))
+                    .text_color(brand::review())
+                    .whitespace_nowrap()
+                    .child(hunk.header.clone())
+                    .into_any_element(),
+            );
+            let lines = &hunk.lines;
+            let mut i = 0;
+            while i < lines.len() {
+                if lines[i].kind == LineKind::Context {
+                    out.push(
+                        div()
+                            .flex()
+                            .font_family(mono.clone())
+                            .text_size(px(12.5))
+                            .whitespace_nowrap()
+                            .child(half(Some(&lines[i])))
+                            .child(half(Some(&lines[i])))
+                            .into_any_element(),
+                    );
+                    i += 1;
+                    continue;
+                }
+                let removed: Vec<&DiffLine> = lines[i..].iter().take_while(|line| line.kind == LineKind::Removed).collect();
+                let after = i + removed.len();
+                let added: Vec<&DiffLine> = lines[after..].iter().take_while(|line| line.kind == LineKind::Added).collect();
+                for row in 0..removed.len().max(added.len()) {
+                    out.push(
+                        div()
+                            .flex()
+                            .font_family(mono.clone())
+                            .text_size(px(12.5))
+                            .whitespace_nowrap()
+                            .child(half(removed.get(row).copied()))
+                            .child(div().w(px(1.0)).bg(theme.border))
+                            .child(half(added.get(row).copied()))
+                            .into_any_element(),
+                    );
+                }
+                i = after + added.len();
+            }
+        }
+        out
+    }
+
+    fn folded(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let file = &self.files[ix];
+        let lines: usize = file.hunks.iter().map(|hunk| hunk.lines.len()).sum();
+        let changes = file.changes.len();
+        div()
+            .id(("diff-fold", ix))
+            .h(px(24.0))
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .pl(px(44.0))
+            .bg(rgb(0x121214))
+            .font_family(self.mono.clone())
+            .text_size(px(12.5))
+            .text_color(theme.muted_foreground)
+            .cursor_pointer()
+            .child(format!("{changes} change{} · {lines} lines ·", if changes == 1 { "" } else { "s" }))
+            .child(div().text_color(brand::apricot()).child("Expand"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.expanded.insert(ix);
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    fn files_column(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        for (ix, file) in self.files.iter().enumerate() {
+            let mut section = div().flex().flex_col().child(self.file_header(ix, file, theme, cx));
+            match self.mode {
+                Mode::Full => {
+                    section = section.mx_5().mt_3().rounded(px(10.0)).border_1().border_color(theme.border).overflow_hidden();
+                    if ix == self.file && !self.notes.is_viewed(file) {
+                        section = section.child(div().flex().flex_col().pb_1().bg(theme.background).children(self.file_body(ix, theme, cx)));
+                    }
+                },
+                Mode::Tab => {
+                    let lines: usize = file.hunks.iter().map(|hunk| hunk.lines.len()).sum();
+                    if lines >= FOLD_LINES && ix != self.file && !self.expanded.contains(&ix) {
+                        section = section.child(self.folded(ix, theme, cx));
+                    } else {
+                        section = section.children(self.file_body(ix, theme, cx));
+                    }
+                },
+            }
+            out.push(section.into_any_element());
+        }
+        out
+    }
+
+    /// The bottom of Review changes: how many comments, and what to do with the work.
+    fn actions(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let comments = self.comment_count();
+        let who = self.who.clone();
+        let request = who.as_ref().map(|who| format!("Request changes from {who}")).unwrap_or_else(|| "Request changes".into());
+        div()
+            .flex_none()
+            .h(px(56.0))
+            .px_5()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(brand::panel())
+            .child(div().flex_1().text_size(px(13.0)).text_color(theme.muted_foreground).child(match comments {
+                0 => "No comments. Click a line number to comment on it.".to_string(),
+                1 => "1 comment".to_string(),
+                n => format!("{n} comments"),
+            }))
+            .when(who.is_some(), |this| {
+                this.child(
+                    Button::new("review-request", request)
+                        .variant(ButtonVariant::Outline)
+                        .rounded_full()
+                        .disabled(comments == 0)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let text = this.notes.as_request();
+                            cx.emit(DiffEvent::RequestChanges(text));
+                        })),
+                )
+            })
+            .child(
+                Button::new("review-commit", "Commit")
+                    .variant(ButtonVariant::Outline)
+                    .rounded_full()
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DiffEvent::Commit))),
+            )
+            .child(
+                // The way in: a light pill, as the board's primary button.
+                div()
+                    .id("review-merge")
+                    .h(px(32.0))
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .bg(theme.foreground)
+                    .text_color(theme.background)
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(|this| this.bg(brand::done()))
+                    .child(format!("Merge into {}", self.base))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(DiffEvent::Merge))),
+            )
+    }
+}
+
+impl Render for DiffView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let bar = match self.mode {
+            Mode::Tab => self.tab_bar(&theme, cx),
+            Mode::Full => self.full_bar(&theme, cx),
+        };
+        let root = div()
+            .track_focus(&self.focus)
+            .key_context("DiffView")
+            .on_key_down(cx.listener(Self::on_key))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .child(bar);
+        if self.files.is_empty() {
+            return root.child(
                 div()
                     .flex_1()
                     .flex()
@@ -115,62 +966,38 @@ impl Render for DiffView {
                     .justify_center()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("No changes yet."),
+                    .child(format!("No changes against {} yet.", if self.base.is_empty() { "its base" } else { &self.base })),
             );
         }
-        let lines = self.lines.clone();
-        let mono = self.mono.clone();
-        let (fg, muted, border) = (theme.foreground, theme.muted_foreground, theme.border);
-        let tint = |color: Hsla| Hsla { a: 0.12, ..color };
-        let (green, red) = (brand::success(), theme.destructive);
-        div().track_focus(&self.focus).size_full().flex().flex_col().child(header).child(
-            uniform_list("diff-lines", lines.len(), move |range, _window, _cx| {
-                range
-                    .map(|ix| {
-                        let (kind, text) = &lines[ix];
-                        let row = div().h(px(18.0)).px_3().flex().items_center().font_family(mono.clone());
-                        match kind {
-                            Kind::File => row
-                                .h(px(26.0))
-                                .mt_1()
-                                .border_b_1()
-                                .border_color(border)
-                                .text_size(px(12.5))
-                                .text_color(fg)
-                                .child(text.clone()),
-                            Kind::Hunk => row.text_size(px(12.0)).text_color(muted).child(text.clone()),
-                            Kind::Added => {
-                                row.bg(tint(green)).text_size(px(12.5)).text_color(green).child(text.clone())
-                            },
-                            Kind::Removed => row.bg(tint(red)).text_size(px(12.5)).text_color(red).child(text.clone()),
-                            Kind::Context | Kind::Meta => row.text_size(px(12.5)).text_color(fg).child(text.clone()),
-                        }
-                        .whitespace_nowrap()
-                    })
-                    .collect()
-            })
-            .flex_1(),
+        let summary = (self.mode == Mode::Full).then(|| self.summary.clone()).flatten();
+        let mut column: Vec<AnyElement> = Vec::new();
+        if let Some(summary) = &summary {
+            column.push(self.summary_card(summary, &theme, cx));
+        }
+        column.extend(self.files_column(&theme, cx));
+        column.push(div().h(px(16.0)).into_any_element());
+        root.child(
+            div()
+                .id("diff-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .flex()
+                .flex_col()
+                .children(column),
         )
+        .when(self.mode == Mode::Full, |this| this.child(self.actions(&theme, cx)))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, classify};
+    use super::file_name;
 
     #[test]
-    fn diff_lines_are_classified() {
-        let text = "diff --git a/a.rs b/a.rs\nindex 1..2 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1,2 @@\n-old\n+new\n+++ x\n--- y\n same\n";
-        let mut in_hunk = false;
-        let kinds: Vec<Kind> = text
-            .lines()
-            .map(|line| {
-                let kind = classify(line, in_hunk);
-                in_hunk |= kind == Kind::Hunk;
-                kind
-            })
-            .collect();
-        use Kind::*;
-        assert_eq!(kinds, [Meta, Meta, Meta, Meta, Hunk, Removed, Added, Added, Removed, Context]);
+    fn a_tab_is_named_by_its_file() {
+        assert_eq!(file_name("src/booking/Form.tsx"), "Form.tsx");
+        assert_eq!(file_name("README.md"), "README.md");
     }
 }
