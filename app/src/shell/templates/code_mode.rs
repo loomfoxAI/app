@@ -6,12 +6,13 @@ use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window,
 use loomfox_core::WorktreeKind;
 
 use crate::data::WorktreeRow;
+
 use crate::shell::organisms::terminal_view::Launch;
 use crate::shell::{
-    MODES, RAIL, SIDEBAR, Shell, TOP_BAR, code_sidebar_subtitle, profile_target, status_color,
+    MODES, RAIL, Shell, TOP_BAR, profile_target,
 };
 use crate::tokens::brand;
-use crate::tokens::icons::{CHEVRON_RIGHT, GIT_BRANCH, PLUS, SQUARE_TERMINAL, icon};
+use crate::tokens::icons::{CHEVRON_RIGHT, GIT_BRANCH, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::kbd::Kbd;
@@ -211,221 +212,11 @@ impl Shell {
             )
     }
 
+    /// The left panel: see `organisms/code_sidebar.rs`.
     pub(in crate::shell) fn sidebar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let Some(company) = self.current_company() else {
-            return div();
-        };
-        let subtitle = code_sidebar_subtitle(company);
-
-        // Workers first, then Projects (or the activity list in its place).
-        let mut worktrees: Vec<AnyElement> = self.workers_section(theme, cx);
-        if self.activity.showing {
-            worktrees.push(self.activity_header(theme, cx));
-            worktrees.extend(self.activity_body(theme, cx));
-        } else {
-            worktrees.push(self.projects_header(theme, cx));
-            if !self.company_ui().projects_collapsed {
-                worktrees.extend(self.worker_chip(theme, cx));
-                let notify = self.company_ui().notify;
-                if notify {
-                    worktrees.extend(self.messages_group(theme, cx));
-                }
-                // Every project stays listed whatever the worker filter: several workers share one.
-                let listed = self.listed_projects();
-                if company.projects.is_empty() {
-                    worktrees.push(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_color(theme.foreground).child("No projects yet"))
-                            .child(self.first_project_actions("sidebar", cx))
-                            .into_any_element(),
-                    );
-                }
-                // Groups first, each with its projects (unless folded), then the projects in none.
-                let ui = self.company_ui();
-                let shown_project = |this: &Self, worktrees: &mut Vec<AnyElement>, ix: usize, cx: &mut Context<Self>| {
-                    let project = &company.projects[ix];
-                    worktrees.push(this.project_header(ix, &project.name, project.repo.is_some(), theme, cx));
-                    // Task list layout: the flat task list; Worktree cards: each worktree as a card with its agents.
-                    worktrees.extend(if notify { this.project_rows(ix, theme, cx) } else { this.worktree_cards(ix, theme, cx) });
-                };
-                for (group_ix, group) in ui.groups.iter().enumerate() {
-                    let members: Vec<usize> = listed
-                        .iter()
-                        .copied()
-                        .filter(|ix| group.projects.contains(&company.projects[*ix].id))
-                        .collect();
-                    if members.is_empty() {
-                        continue;
-                    }
-                    worktrees.push(self.group_heading(group_ix, &group.name, group.collapsed, theme, cx));
-                    if !group.collapsed {
-                        for ix in members {
-                            shown_project(self, &mut worktrees, ix, cx);
-                        }
-                    }
-                }
-                for ix in listed.iter().copied().filter(|ix| ui.group_of(&company.projects[*ix].id).is_none()) {
-                    shown_project(self, &mut worktrees, ix, cx);
-                }
-                worktrees.extend(self.hidden_projects(theme, cx));
-            }
-        }
-        worktrees.push(div().h(px(4.0)).into_any_element());
-        worktrees.push(self.profile_dialog(theme, cx));
-        worktrees.push(self.skills_sheet_dialog(theme, cx));
-        worktrees.push(self.new_worktree_dialog(theme, cx));
-        worktrees.push(self.new_project_dialog(theme, cx));
-        worktrees.push(self.merge_dialog(theme, cx));
-        worktrees.push(self.discard_dialog(theme, cx));
-        worktrees.push(self.rename_tab_dialog(cx));
-        worktrees.push(self.answer_dialog(theme, cx));
-        worktrees.push(self.command_dialog(theme, cx));
-        worktrees.push(self.command_confirm_dialog(theme, cx));
-        worktrees.push(self.remove_project_dialog(theme, cx));
-        worktrees.push(self.assign_confirm_dialog(theme, cx));
-
-        div()
-            .flex_none()
-            .w(px(SIDEBAR))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(brand::panel())
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .px_4()
-                    .pt_4()
-                    .pb_3()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_base().truncate().child(company.name.clone()))
-                    .children(
-                        subtitle.map(|line| div().text_xs().text_color(theme.muted_foreground).truncate().child(line)),
-                    ),
-            )
-            .child(
-                ScrollArea::new("sidebar-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().flex().flex_col().gap_1().px_2().pb_3().children(worktrees)),
-            )
+        self.code_left_panel(theme, cx)
     }
 
-    pub(in crate::shell) fn worktree_row(&self, ix: usize, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
-        let selected = self.selected.as_ref() == Some(&row.path);
-        let status = self.worktree_status(&row.path, cx);
-        let agent = self.worktree_agent(&row.path, cx);
-        let main = row.kind == WorktreeKind::Main;
-        let profile = row.fox.as_deref().and_then(|fox| self.current_company()?.profile(fox));
-        let line = if main {
-            format!("your shell · {} · {}", row.label, status.label())
-        } else {
-            let name = agent.as_ref().map(|(_, name)| name.as_str()).unwrap_or("shell");
-            format!("{name} · {}", status.label())
-        };
-        // The git line: ahead/behind and changes, or why there is none.
-        let (git_line, git_color) = if row.kind == WorktreeKind::NotGit {
-            ("not a git folder".to_string(), brand::apricot())
-        } else if !row.exists {
-            ("folder missing".to_string(), brand::apricot())
-        } else {
-            match self.git.get(&row.path) {
-                Some(status) => (status.summary(), theme.muted_foreground),
-                None if self.hooks_off_on_old_git(row.project) => {
-                    (loomfox_core::git::OLD_GIT_STATUS.to_string(), brand::apricot())
-                },
-                None => ("…".to_string(), theme.muted_foreground),
-            }
-        };
-        let avatar = match &row.fox {
-            None => div()
-                .flex_none()
-                .size(px(26.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .bg(theme.secondary)
-                .child(icon(SQUARE_TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
-                .into_any_element(),
-            Some(fox) => {
-                crate::shell::molecules::foxes::fox_avatar(&crate::shell::molecules::foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 26.0)
-            },
-        };
-        let name = row.fox.as_deref().map(|fox| crate::shell::molecules::foxes::display(profile, fox)).unwrap_or_else(|| self.user_label());
-        let role = profile.and_then(|p| p.role.clone());
-        let path = row.path.clone();
-        let probe = format!("row-{}", row.fox.as_deref().unwrap_or("you"));
-        div()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .id(("worktree", ix))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .border_1()
-            .when(selected, |this| this.bg(brand::panel_raised()).border_color(theme.border))
-            .when(!selected, |this| this.border_color(gpui::transparent_black()))
-            .hover(|style| style.bg(brand::panel_raised()))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
-            .child(profile_target(("row-avatar", ix), row.fox.clone(), avatar, cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap_2()
-                            .min_w_0()
-                            .child(profile_target(
-                                ("row-name", ix),
-                                row.fox.clone(),
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .when(row.fox.is_some(), |this| {
-                                        this.hover(|style| style.text_color(brand::apricot()))
-                                    })
-                                    .child(name)
-                                    .into_any_element(),
-                                cx,
-                            ))
-                            .when_some(role, |this, role| {
-                                this.child(div().truncate().text_xs().text_color(theme.muted_foreground).child(role))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .min_w_0()
-                            .when_some(agent.filter(|_| !main), |this, (id, name)| {
-                                this.child(crate::shell::organisms::menu::agent_mark(&id, &name, 13.0))
-                            })
-                            .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(line)),
-                    )
-                    .child(div().truncate().text_size(px(11.0)).text_color(git_color).child(git_line)),
-            )
-            .child(div().flex_none().size(px(8.0)).rounded_full().bg(status_color(status)))
-    }
 }
 
 // Main column: header, session tabs, terminal.

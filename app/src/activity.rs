@@ -244,11 +244,6 @@ impl Badge {
         badge
     }
 
-    /// The bell's dot: something needs you or is unread.
-    pub fn dot(self) -> bool {
-        self.needs > 0 || self.unread > 0
-    }
-
     /// The tooltip's second line: "Needs You: N", else "Working: N", else nothing.
     pub fn summary(self) -> Option<String> {
         if self.needs > 0 {
@@ -317,6 +312,19 @@ pub fn group(threads: Vec<Thread>, by: ActivityGroup) -> Vec<(String, Vec<Thread
         groups.sort_by_key(|(_, rows)| status_heading(rows[0].status).0);
     }
     groups
+}
+
+/// Whether an answer typed from a card may go to its agent now: the thread (read again at the
+/// click) still needs you, with the same prompt the card showed, asked at the same moment.
+/// Anything else (it moved on, asked something new, or is gone) is answered in its terminal.
+pub fn answer_still_fits(shown: &Thread, now: Option<&Thread>) -> bool {
+    now.is_some_and(|now| {
+        now.key == shown.key
+            && now.status == SessionStatus::NeedsYou
+            && shown.status == SessionStatus::NeedsYou
+            && now.detail == shown.detail
+            && now.at == shown.at
+    })
 }
 
 /// Rows whose status counts as done, for Clear completed.
@@ -473,19 +481,31 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_is_refused_once_the_prompt_changed() {
+        let mut shown = thread("a", SessionStatus::NeedsYou, 10);
+        shown.detail = "Claude needs your permission to use Bash".into();
+        assert!(answer_still_fits(&shown, Some(&shown.clone())), "the same prompt: typed");
+        let mut asked_again = shown.clone();
+        asked_again.detail = "Claude needs your permission to use Write".into();
+        assert!(!answer_still_fits(&shown, Some(&asked_again)), "a different prompt: refused");
+        let mut later = shown.clone();
+        later.at = 12;
+        assert!(!answer_still_fits(&shown, Some(&later)), "the same words asked later: refused");
+        let moved_on = Thread { status: SessionStatus::Working, ..shown.clone() };
+        assert!(!answer_still_fits(&shown, Some(&moved_on)), "no longer waiting: refused");
+        assert!(!answer_still_fits(&shown, None), "gone: refused");
+    }
+
+    #[test]
     fn the_bell_counts_needs_you_before_working() {
         let mut threads =
             vec![thread("a", SessionStatus::Working, 1), thread("b", SessionStatus::Working, 2), thread("c", SessionStatus::Ready, 3)];
         let badge = Badge::of(&threads);
         assert_eq!((badge.needs, badge.working, badge.unread), (0, 2, 0));
         assert_eq!(badge.summary().as_deref(), Some("Working: 2"));
-        assert!(!badge.dot(), "working alone is no dot");
-        threads[2].unread = true;
-        assert!(Badge::of(&threads).dot(), "unread is");
         threads.push(thread("d", SessionStatus::NeedsYou, 4));
         let badge = Badge::of(&threads);
         assert_eq!(badge.summary().as_deref(), Some("Needs You: 1"));
-        assert!(badge.dot());
         assert_eq!(Badge::of(&[thread("e", SessionStatus::Idle, 0)]).summary(), None);
     }
 

@@ -1131,29 +1131,6 @@ impl Shell {
         }
     }
 
-    /// A worktree's status: its tabs' most urgent, and its task's state where that is more
-    /// urgent (a turn that ended without a report, a program gone mid-work, an agent at work
-    /// with no tab open: no tab says so).
-    fn worktree_status(&self, path: &Path, cx: &App) -> SessionStatus {
-        let statuses = self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs().filter_map(|tab| tab.status(cx)));
-        let task = self.task_run(path).and_then(|run| {
-            let face = run.state.face(loomfox_core::time::now_secs());
-            match (&run.state, face.needs_you) {
-                (loomfox_core::task_state::TaskState::Failed { .. }, _) => Some(SessionStatus::Failed),
-                (_, true) => Some(SessionStatus::NeedsYou),
-                // Its agent at work where no tab shows it (a session the host runs, a job it watches).
-                _ if face.tone == loomfox_core::task_state::Tone::Live => Some(SessionStatus::Working),
-                _ => None,
-            }
-        });
-        SessionStatus::most_urgent(statuses.chain(task))
-    }
-
-    /// Whether one of the worktree's own tabs says `status` (not its task's state).
-    pub(in crate::shell) fn has_tab_status(&self, path: &Path, status: SessionStatus, cx: &App) -> bool {
-        self.tab_sets.get(path).into_iter().flat_map(|set| set.tabs()).any(|tab| tab.status(cx) == Some(status))
-    }
-
     /// The session that speaks for the task whose folder is `path`, with where it stands.
     pub(in crate::shell) fn task_run(&self, path: &Path) -> Option<&crate::data::RunView> {
         let company = self.current_company()?;
@@ -1616,7 +1593,7 @@ impl Shell {
             self.projects.menu,
             self.projects.remove.open,
             self.company_ui().projects_collapsed,
-            self.view_options(),
+            self.company_ui().view,
             self.layout()
                 .map(|layout| layout
                     .order()
@@ -1690,7 +1667,7 @@ impl Shell {
             self.you_row_label(),
             self.projects.group_edit,
             self.welcome_company_name(cx),
-            self.shown_counts(cx).iter().any(|label| pages::onboarding::shows_zero(label)),
+            self.shown_counts().iter().any(|label| pages::onboarding::shows_zero(label)),
             (
                 &self.tasks.new_task.fox,
                 &self.tasks.new_task.agent,
@@ -1722,7 +1699,7 @@ impl Shell {
 
     /// The count lines on screen around the current company (sidebars, status bar, worker
     /// rows, the first step's companies), for the click checks' "no zero counts".
-    pub fn shown_counts(&self, cx: &App) -> Vec<String> {
+    pub fn shown_counts(&self) -> Vec<String> {
         let Some(company) = self.current_company() else { return Vec::new() };
         let mut labels: Vec<String> = [code_sidebar_subtitle(company), templates::companies::companies_subtitle(company)]
             .into_iter()
@@ -1731,7 +1708,6 @@ impl Shell {
         if !company.foxes.is_empty() {
             labels.push(format!("All {} bots", company.foxes.len()));
         }
-        labels.extend(self.worker_lines(cx));
         labels.extend(
             self.companies
                 .iter()
@@ -1911,19 +1887,7 @@ fn profile_target(
         .into_any_element()
 }
 
-/// A session's color: amber working, emerald done, orange needs you, red failed, dim idle.
-/// The colour of a task state's tone ([`loomfox_core::task_state::Tone`]).
-pub(in crate::shell) fn tone_color(tone: loomfox_core::task_state::Tone, theme: &crate::tokens::theme::Theme) -> Hsla {
-    use loomfox_core::task_state::Tone;
-    match tone {
-        Tone::Live => brand::working(),
-        Tone::Attention => brand::fox_orange(),
-        Tone::Failed => brand::failed(),
-        Tone::Quiet => theme.muted_foreground,
-        Tone::Review => brand::review(),
-        Tone::Finished => brand::ready(),
-    }
-}
+
 
 /// A task state's shape ([`Glyph`](atoms::glyphs::Glyph)), `size` square, in its colour: the one
 /// mapping every surface calls. Working's ring turns and Monitoring's ring pulses, both still

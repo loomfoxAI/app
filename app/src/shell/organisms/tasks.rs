@@ -1,7 +1,6 @@
 //! Code mode's projects and tasks: the project headers and task rows in the sidebar, the task
 //! header above the tabs, and the New task, New project and Merge dialogs.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, Window, div, prelude::*, px};
@@ -10,10 +9,9 @@ use loomfox_core::project::{self, NewProject, ProjectKind, Source};
 use loomfox_core::task::{self, NewTask, TaskError, TaskStatus};
 
 use crate::shell::Shell;
-use crate::shell::molecules::foxes::{self, fox_badge, you_avatar};
+use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::tokens::brand;
 use crate::data::{self, CompanyView, TaskRow, WorktreeRow};
-use crate::tokens::icons::{CHEVRON_DOWN, CHEVRON_RIGHT, ELLIPSIS, PLUS, icon};
 use crate::tabs::Tab;
 use crate::shell::organisms::terminal_view::Launch;
 use crate::tokens::theme::Theme;
@@ -23,22 +21,13 @@ use crate::ui::dialog::Dialog;
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::TextInput;
 
-/// A task row's avatar: its worker's portrait, or yours.
-const TASK_AVATAR: f32 = 24.0;
 use crate::ui::label::Label;
 use crate::ui::popover::{Align, Side};
 use crate::ui::textarea::Textarea;
-use crate::ui::tooltip::Tooltip;
-use crate::ui_state::GroupBy;
-use loomfox_core::WorktreeKind;
 
 /// The statuses a task can be moved to from its header (Done and Discarded come from Merge and
 /// Discard).
 const MOVABLE: [TaskStatus; 3] = [TaskStatus::Todo, TaskStatus::Doing, TaskStatus::Review];
-/// A group of task rows under a project, with its label (none when not grouped).
-type Group<'a> = (Option<String>, Vec<&'a (usize, &'a WorktreeRow)>);
-/// The order open tasks are listed in.
-const MOVABLE_ORDER: [TaskStatus; 3] = [TaskStatus::Doing, TaskStatus::Review, TaskStatus::Todo];
 
 pub(in crate::shell) struct NewTaskForm {
     pub open: bool,
@@ -140,12 +129,6 @@ pub(in crate::shell) struct TaskUi {
     /// The task header's status menu and overflow menu.
     pub status_open: bool,
     pub more_open: bool,
-    /// Projects whose Done group is expanded.
-    pub done_open: HashSet<usize>,
-    /// Worktree cards (by path) folded or unfolded by hand; the rest keep their default.
-    pub cards: std::collections::HashMap<PathBuf, bool>,
-    /// Agents (by session file) whose background jobs are folded.
-    pub jobs_folded: HashSet<PathBuf>,
     /// Each shown session as the poll last read it, off the UI thread (render only reads it).
     pub jobs: std::cell::RefCell<std::collections::HashMap<PathBuf, crate::shell::organisms::agent_cards::JobsSeen>>,
     /// The sessions the cards showed since the poll last looked (true: with their jobs).
@@ -216,9 +199,6 @@ impl TaskUi {
             discard: DiscardForm { open: false, path: PathBuf::new(), dirty: Vec::new(), unmerged: None, busy: false, error: None },
             status_open: false,
             more_open: false,
-            done_open: HashSet::new(),
-            cards: Default::default(),
-            jobs_folded: HashSet::new(),
             jobs: Default::default(),
             jobs_wanted: Default::default(),
             error: None,
@@ -229,45 +209,6 @@ impl TaskUi {
             pr_busy: None,
         }
     }
-}
-
-/// A small muted icon button with a tooltip, as in the project headers. `probe` names it for
-/// the click checks.
-pub(in crate::shell) fn icon_button(
-    id: impl Into<gpui::ElementId>,
-    probe: String,
-    glyph: &'static [u8],
-    tip: String,
-    theme: &Theme,
-) -> AnyElement {
-    let id = id.into();
-    let group = gpui::SharedString::from(probe.clone());
-    let button = div()
-        .on_children_prepainted(move |bounds, _, _| {
-            if let Some(bounds) = bounds.last() {
-                crate::probe::record(probe.clone(), *bounds);
-            }
-        })
-        .child(
-            div()
-                .id(id.clone())
-                .group(group.clone())
-                .flex_none()
-                .size(px(24.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .hover(|style| style.bg(brand::panel_raised()))
-                .child(
-                    icon(glyph)
-                        .size(px(14.0))
-                        .text_color(theme.muted_foreground)
-                        .group_hover(group, |style| style.text_color(brand::apricot())),
-                ),
-        );
-    Tooltip::new(gpui::ElementId::Name(format!("{id}-tip").into()), tip).trigger(button).into_any_element()
 }
 
 pub(in crate::shell) fn error_box(error: String, theme: &Theme) -> Div {
@@ -281,650 +222,21 @@ pub(in crate::shell) fn error_box(error: String, theme: &Theme) -> Div {
         .child(error)
 }
 
-pub(in crate::shell) fn group_label(label: String, theme: &Theme) -> Div {
-    div()
-        .px_2()
-        .pt_2()
-        .text_size(px(11.0))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.muted_foreground)
-        .child(label)
-}
-
-/// "↑2 · 3 changed", "clean", or why there is no git line.
-pub(in crate::shell) fn git_line(shell: &Shell, row: &WorktreeRow) -> String {
-    let task = row.task.as_ref();
-    if task.is_some_and(|task| task.archived) {
-        return "archived · branch kept".into();
-    }
-    if !row.exists {
-        return match task.map(|task| task.status) {
-            Some(TaskStatus::Done) => "merged".into(),
-            Some(_) => "not started".into(),
-            None => "folder missing".into(),
-        };
-    }
-    if row.kind == loomfox_core::WorktreeKind::NotGit {
-        return "not a git folder".into();
-    }
-    let changed = shell.git.get(&row.path).map(|status| status.changed).unwrap_or(0);
-    let ahead = task.and_then(|task| task.ahead).unwrap_or(0);
-    match (ahead, changed) {
-        (0, 0) => "clean".into(),
-        (0, changed) => format!("{changed} changed"),
-        (ahead, 0) => format!("↑{ahead}"),
-        (ahead, changed) => format!("↑{ahead} · {changed} changed"),
-    }
-}
-
 impl Shell {
     pub(in crate::shell) fn company_view(&self) -> Option<&CompanyView> {
         self.current_company()
     }
 
-    /// A project's heading: its tile and name, then (on hover, or while its menu is open) fold,
-    /// its menu ("⋯"; a right-click opens it too) and New task for code projects.
-    pub(in crate::shell) fn project_header(
-        &self,
-        project: usize,
-        name: &str,
-        code: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let group = format!("project-header-{project}");
-        let menu_open = self.projects.menu == Some(project);
-        let view = self.company_view().and_then(|company| company.projects.get(project));
-        let collapsed = view.is_some_and(|view| self.company_ui().collapsed_projects.contains(&view.id));
-        // Always shown, before the tile: right while folded, down while open.
-        let fold = div()
-            .id(("project-fold-trigger", project))
-            .flex_none()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.toggle_project_collapsed(project, cx)
-            }))
-            .child(icon_button(
-                ("project-fold", project),
-                format!("hdr-collapse-{project}"),
-                if collapsed { CHEVRON_RIGHT } else { CHEVRON_DOWN },
-                if collapsed { "Expand".into() } else { "Collapse".into() },
-                theme,
-            ));
-        let new_task = div()
-            .id(("new-task-trigger", project))
-            .on_click(cx.listener(move |this, _, window, cx| this.open_new_task(project, window, cx)))
-            .child(icon_button(
-                ("new-task-button", project),
-                format!("hdr-newtask-{project}"),
-                PLUS,
-                format!("Create new worktree for {name}"),
-                theme,
-            ));
-        // Fold, menu and New task show on hover, and stay while the menu is open.
-        let controls = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(2.0))
-            .absolute()
-            .right(px(4.0))
-            .top_0()
-            .bottom_0()
-            .pl_1()
-            .bg(brand::panel_raised())
-            .when(!menu_open, |this| this.invisible().group_hover(group.clone(), |s| s.visible()))
-            .child(self.project_menu(project, theme, cx))
-            .when(code, |this| this.child(new_task));
-        div()
-            .id(("project-header", project))
-            .group(group.clone())
-            .relative()
-            .flex()
-            .items_center()
-            .gap_1()
-            .mt_1()
-            .pl_1()
-            .pr_1()
-            .py(px(5.0))
-            .rounded(px(6.0))
-            .when(menu_open, |this| this.bg(brand::panel_raised()))
-            .hover(|style| style.bg(brand::panel_raised()))
-            .on_mouse_down(gpui::MouseButton::Right, self.on_project_right_click(project, cx))
-            // Dragged onto another project's header, it takes that place.
-            .on_drag(DraggedProject { project, name: name.to_string() }, |dragged, _, _, cx| {
-                cx.new(|_| dragged.clone())
-            })
-            .drag_over::<DraggedProject>(|style, _, _, _| style.bg(brand::panel_raised()))
-            .on_drop(cx.listener(move |this, dragged: &DraggedProject, _, cx| {
-                this.drop_project_on(dragged.project, project, cx)
-            }))
-            .child(fold)
-            .children(view.map(|view| div().flex_none().mr_1().child(crate::shell::molecules::project_tile::project_tile(view, 22.0))))
-            .child(div().flex_1().min_w_0().child(self.project_title(project, name, theme, cx)))
-            .child(controls)
-            .into_any_element()
-    }
-
-    /// Folds a project to its header, or unfolds it (kept in ui.json).
-    pub(in crate::shell) fn toggle_project_collapsed(&mut self, project: usize, cx: &mut Context<Self>) {
-        let Some(id) = self.company_view().and_then(|company| company.projects.get(project)).map(|p| p.id.clone())
-        else {
-            return;
-        };
-        self.update_company_ui(
-            move |ui| {
-                if !ui.collapsed_projects.remove(&id) {
-                    ui.collapsed_projects.insert(id);
-                }
-            },
-            cx,
-        );
-    }
-
-    /// The project's main checkout (or folder): your own shell there, opened by the header's name.
-    fn project_main(&self, project: usize) -> Option<&WorktreeRow> {
-        self.company_view()?.rows.iter().find(|row| row.project == project && row.fox.is_none() && row.task.is_none())
-    }
-
-    /// The name (click: open or focus your shell in the project) and, muted after it, the main
-    /// checkout's git summary ("1 changed", "2 ahead").
-    fn project_title(&self, project: usize, name: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let main = self.project_main(project);
-        let path = main.map(|row| row.path.clone());
-        let selected = path.is_some() && path == self.selected;
-        let probe = format!("hdr-project-{project}");
-        div()
-            .min_w_0()
-            .flex()
-            .items_baseline()
-            .gap_2()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .child(
-                div()
-                    .id(("project-name", project))
-                    .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(if selected { theme.foreground } else { theme.foreground.opacity(0.9) })
-                    .when(path.is_some(), |this| {
-                        this.cursor_pointer().hover(|style| style.text_color(theme.foreground))
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(path) = path.clone() {
-                            this.select_worktree(Some(path), window, cx);
-                        }
-                    }))
-                    .child(name.to_string()),
-            )
-            .into_any_element()
-    }
-
-    /// A code project's rows: its tasks in Doing, Review and To do, then Done
-    /// (folded, with a count).
-    pub(in crate::shell) fn project_rows(&self, project: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(company) = self.company_view() else { return Vec::new() };
-        let ui = self.company_ui();
-        let Some(project_view) = company.projects.get(project) else { return Vec::new() };
-        if ui.collapsed_projects.contains(&project_view.id) {
-            return Vec::new();
-        }
-        let hide_outside = ui.hide_outside.contains(&project_view.id);
-        let show_archived = ui.show_archived.contains(&project_view.id);
-        let view = self.view_options();
-        // The view's filters: only one fox's tasks, and without the work from before tasks.
-        let rows: Vec<(usize, &WorktreeRow)> = company
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| row.project == project)
-            .filter(|(_, row)| crate::shell::organisms::workers::shown(&view, row))
-            .filter(|(_, row)| !row.task.as_ref().is_some_and(|task| view.hide_legacy && task.legacy))
-            .filter(|(_, row)| !(hide_outside && made_outside(row)))
-            .collect();
-        // Archived tasks only in their own group at the end, and only when asked for.
-        let (archived, rows): (Vec<_>, Vec<_>) =
-            rows.into_iter().partition(|(_, row)| row.task.as_ref().is_some_and(|task| task.archived));
-        // Keyed, so a task whose status changes slides to its new group (see `list_motion`).
-        let mut out: Vec<(String, AnyElement)> = Vec::new();
-        out.extend(self.project_main_row(project, theme, cx).into_iter().map(|row| ("main".to_string(), row)));
-        // Your own shell in the project is its header's name now (and Workers › You).
-        for (ix, row) in rows.iter().filter(|(_, row)| row.task.is_none() && row.fox.is_some()) {
-            out.push((row.path.display().to_string(), self.worktree_row(*ix, row, theme, cx).into_any_element()));
-        }
-        let rank = |status: TaskStatus| MOVABLE_ORDER.iter().position(|other| *other == status).unwrap_or(usize::MAX);
-        let mut open: Vec<&(usize, &WorktreeRow)> = rows
-            .iter()
-            .filter(|(_, row)| row.task.as_ref().is_some_and(|task| rank(task.status) != usize::MAX))
-            .collect();
-        open.sort_by_key(|(_, row)| {
-            let task = row.task.as_ref();
-            (task.map(|task| rank(task.status)), task.and_then(|task| task.n))
-        });
-        // Groups, each a label and its rows, in order.
-        let groups: Vec<Group> = match view.group {
-            GroupBy::None => vec![(None, open)],
-            GroupBy::Status => MOVABLE_ORDER
-                .iter()
-                .map(|status| {
-                    let group =
-                        open.iter().copied().filter(|(_, row)| row.task.as_ref().is_some_and(|t| t.status == *status));
-                    (Some(status.label().to_string()), group.collect())
-                })
-                .collect(),
-            GroupBy::Fox => {
-                let mut keys: Vec<Option<String>> = company.foxes.iter().cloned().map(Some).collect();
-                keys.push(None);
-                keys.into_iter()
-                    .map(|fox| {
-                        let label = fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "You".into());
-                        let group = open.iter().copied().filter(|(_, row)| row.fox == fox);
-                        (Some(label), group.collect())
-                    })
-                    .collect()
-            },
-        };
-        for (label, group) in groups {
-            if group.is_empty() {
-                continue;
-            }
-            if let Some(label) = label {
-                out.push((format!("group-{label}"), group_label(label, theme).into_any_element()));
-            }
-            for (ix, row) in group {
-                out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
-            }
-        }
-        let done: Vec<&(usize, &WorktreeRow)> = rows
-            .iter()
-            .filter(|(_, row)| row.task.as_ref().is_some_and(|task| task.status == TaskStatus::Done))
-            .collect();
-        if !done.is_empty() && view.show_done {
-            out.push(("group-done".to_string(), group_label(format!("Done · {}", done.len()), theme).into_any_element()));
-            for (ix, row) in done {
-                out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
-            }
-        } else if !done.is_empty() {
-            let open = self.tasks.done_open.contains(&project);
-            out.push((
-                "done-toggle".to_string(),
-                div()
-                    .on_children_prepainted(move |bounds, _, _| {
-                        if let Some(bounds) = bounds.first() {
-                            crate::probe::record(format!("done-{project}"), *bounds);
-                        }
-                    })
-                    .id(("done-toggle", project))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .pt_2()
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .hover(|style| style.text_color(brand::apricot()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.tasks.done_open.remove(&project) {
-                            this.tasks.done_open.insert(project);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT })
-                            .size(px(12.0))
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(format!("Done · {}", done.len()))
-                    .into_any_element(),
-            ));
-            if open {
-                for (ix, row) in done {
-                    out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
-                }
-            }
-        }
-        if show_archived && !archived.is_empty() {
-            out.push(("group-archived".to_string(), group_label(format!("Archived · {}", archived.len()), theme).into_any_element()));
-            for (ix, row) in &archived {
-                out.push((row.path.display().to_string(), self.task_row(*ix, row, theme, cx).into_any_element()));
-            }
-        }
-        // The sidebar's own gap, between these rows too.
-        let list = format!("project-rows-{}-{}", company.path.display(), project_view.id);
-        vec![crate::shell::atoms::list_motion::motion_list_gap(&list, out, 4.0, cx)]
-    }
-
-    /// How many of project `project`'s tasks are archived (for its menu's Show archived).
-    pub(in crate::shell) fn archived_count(&self, project: usize) -> usize {
-        self.company_view().map_or(0, |company| {
-            company.rows.iter().filter(|row| row.project == project && row.task.as_ref().is_some_and(|task| task.archived)).count()
-        })
-    }
-
-    /// Whether project `project` has worktrees made outside Loomfox (for its menu's toggle).
-    pub(in crate::shell) fn has_outside_worktrees(&self, project: usize) -> bool {
-        self.company_view()
-            .is_some_and(|company| company.rows.iter().any(|row| row.project == project && made_outside(row)))
-    }
-
-    /// The project's main checkout as a row: its branch (or "Detached HEAD @ sha"), a "primary"
-    /// badge, and the faces of the workers with work in progress here. A click opens your shell.
-    fn project_main_row(&self, project: usize, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let company = self.company_view()?;
-        let view = company.projects.get(project)?;
-        let main = self.project_main(project)?;
-        let path = main.path.clone();
-        let selected = self.selected.as_ref() == Some(&path);
-        let status = self.worktree_status(&path, cx);
-        // Workers with a task in Doing or Review here, each once, in the company's order.
-        let mut active: Vec<&str> = Vec::new();
-        for row in company.rows.iter().filter(|row| row.project == project) {
-            let doing = row.task.as_ref().is_some_and(|task| matches!(task.status, TaskStatus::Doing | TaskStatus::Review));
-            if let (true, Some(fox)) = (doing, row.fox.as_deref())
-                && !active.contains(&fox)
-            {
-                active.push(fox);
-            }
-        }
-        // Whole faces only: up to three, then "+N".
-        let room = 3;
-        let more = active.len().saturating_sub(room);
-        let faces = active.iter().take(room).enumerate().map(|(ix, fox)| {
-            let profile = company.profile(fox);
-            div()
-                .flex_none()
-                .when(ix > 0, |this| this.ml(px(-6.0)))
-                .rounded_full()
-                .border_1()
-                .border_color(theme.background)
-                .child(fox_badge(&foxes::display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 18.0))
-        });
-        let branch: AnyElement = match &view.detached {
-            Some(_) => div().text_sm().text_color(theme.muted_foreground).child("detached").into_any_element(),
-            None => div().text_sm().truncate().child(main.label.clone()).into_any_element(),
-        };
-        // A detached checkout's chip, whole, on a line of its own under the label.
-        let chip = view.detached.as_ref().map(|sha| {
-            div()
-                .flex()
-                .pl(px(13.0))
-                .child(
-                    div()
-                        .flex_none()
-                        .whitespace_nowrap()
-                        .px(px(8.0))
-                        .py(px(2.0))
-                        .rounded(px(5.0))
-                        .border_1()
-                        .border_color(brand::fox_orange().opacity(0.35))
-                        .bg(brand::fox_orange().opacity(0.08))
-                        .font_family(self.mono.clone())
-                        .text_size(px(11.0))
-                        .text_color(brand::apricot())
-                        .child(format!("Detached HEAD @ {sha}"))
-                        .on_children_prepainted({
-                            let probe = format!("detached-{project}");
-                            move |bounds, _, _| {
-                                if let Some(bounds) = bounds.first() {
-                                    crate::probe::record(probe.clone(), *bounds);
-                                }
-                            }
-                        }),
-                )
-        });
-        // Its git line ("↑1 · 4 changed"), here rather than squeezing the project's name.
-        let summary = Some(main)
-            .filter(|row| row.exists && row.kind != WorktreeKind::NotGit)
-            .and_then(|row| self.git.get(&row.path))
-            .map(|status| status.summary())
-            .filter(|summary| !summary.is_empty() && summary != "clean")
-            .or_else(|| self.hooks_off_on_old_git(project).then(|| loomfox_core::git::OLD_GIT_STATUS.to_string()));
-        let probe = format!("project-main-{project}");
-        Some(
-            div()
-                .on_children_prepainted(move |bounds, _, _| {
-                    if let Some(bounds) = bounds.first() {
-                        crate::probe::record(probe.clone(), *bounds);
-                    }
-                })
-                .child(
-                    div()
-                        .id(("project-main", project))
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .pl(px(14.0))
-                        .pr_2()
-                        .py(px(5.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .border_1()
-                        .when(selected, |this| this.bg(brand::panel_raised()).border_color(theme.border))
-                        .when(!selected, |this| this.border_color(gpui::transparent_black()))
-                        .hover(|style| style.bg(brand::panel_raised()))
-                        .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
-                        .child(div().flex().items_center().gap(px(6.0)).min_w_0()
-                        .child(div().flex_none().size(px(7.0)).rounded_full().bg(crate::shell::status_color(status)))
-                        .child(div().min_w_0().flex().child(branch))
-                        // A detached checkout isn't on the default branch: no "primary".
-                        .when(view.detached.is_none(), |this| this.child(
-                            div()
-                                .flex_none()
-                                .px(px(6.0))
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_size(px(10.5))
-                                .text_color(theme.muted_foreground)
-                                .child("primary"),
-                        ))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .when(summary.is_none(), |this| this.ml(px(-6.0)))
-                                .children(summary),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .children(faces)
-                                .when(more > 0, |this| {
-                                    this.child(
-                                        div()
-                                            .pl_1()
-                                            .text_size(px(11.0))
-                                            .text_color(theme.muted_foreground)
-                                            .child(format!("+{more}")),
-                                    )
-                                }),
-                        ))
-                        .children(chip),
-                )
-                .into_any_element(),
-        )
-    }
-
-    /// A task in the sidebar: its title, its fox, the agent and status, the git line and the
-    /// status dot.
-    fn task_row(&self, ix: usize, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let Some(task) = row.task.as_ref() else { return div().id(("task", ix)) };
-        let selected = self.selected.as_ref() == Some(&row.path);
-        let status = self.worktree_status(&row.path, cx);
-        let agent = self.worktree_agent(&row.path, cx);
-        let company = self.company_view();
-        let profile = row.fox.as_deref().and_then(|fox| company?.profile(fox));
-        let who = row.fox.as_deref().map(|fox| foxes::display(profile, fox));
-        let agent_name = agent
-            .as_ref()
-            .map(|(_, name)| name.clone())
-            .or_else(|| task.agent.as_ref().map(|id| self.agent_label(id)))
-            .unwrap_or_else(|| "no agent".into());
-        let line = if row.exists { format!("{agent_name} · {}", status.label()) } else { agent_name };
-        let git = git_line(self, row);
-        let path = row.path.clone();
-        let probe = format!("task-{}", task.key);
-        let needs = status.needs_attention();
-        let (mark, mail, origin) = self.task_extras(&row.path, cx);
-        let key = task.key.clone();
-        let mark = mark.map(|(id, name)| crate::shell::pages::onboarding::probed(format!("task-mark-{key}"), crate::shell::atoms::logos::agent_mark(&id, &name, 15.0).flex_none()));
-        div()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .id(("task", ix))
-            .group(format!("task-row-{ix}"))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .border_1()
-            .when(selected, |this| this.bg(brand::panel_raised()).border_color(theme.border))
-            .when(!selected && needs, |this| this.border_color(brand::fox_orange()))
-            .when(!selected && !needs, |this| this.border_color(gpui::transparent_black()))
-            .hover(|style| style.bg(brand::panel_raised()))
-            .on_click(cx.listener(move |this, _, window, cx| this.select_worktree(Some(path.clone()), window, cx)))
-            // Dropped on a worker, it is assigned to them.
-            .on_drag(
-                crate::shell::organisms::workers::DraggedTask { path: row.path.clone(), title: task.title.clone() },
-                |task, _, _, cx| cx.new(|_| task.clone()),
-            )
-            // Whose task it is, at a glance: several workers share a project.
-            .child(div().flex_none().child(match row.fox.as_deref() {
-                Some(_) => fox_badge(
-                    who.as_deref().unwrap_or_default(),
-                    profile.and_then(|p| p.portrait.as_ref()),
-                    TASK_AVATAR,
-                ),
-                None => you_avatar(TASK_AVATAR, theme),
-            }))
-            .children(mark)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(div().truncate().font_weight(FontWeight::MEDIUM).child(task.title.clone()))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.assignee_chip(row, task.key.clone(), who.clone(), theme, cx))
-                            .child("·")
-                            .child(div().truncate().child(line)),
-                    )
-                    .child(div().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(git))
-                    .children(origin.map(|origin| {
-                        crate::shell::pages::onboarding::probed(
-                            format!("task-origin-{key}"),
-                            div().truncate().text_size(px(11.0)).text_color(theme.muted_foreground).child(origin),
-                        )
-                    })),
-            )
-            .on_mouse_down(gpui::MouseButton::Right, {
-                let path = row.path.clone();
-                cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
-                    this.tasks.assign_menu = Some(path.clone());
-                    cx.notify();
-                })
-            })
-            .child(self.assign_menu(ix, row, &task.key, theme, cx))
-            .when(mail > 0, |this| this.child(crate::shell::pages::onboarding::probed(format!("task-unread-{}", task.key), crate::shell::organisms::agent_cards::task_unread_dot())))
-            .child(div().flex_none().size(px(8.0)).rounded_full().bg(crate::shell::status_color(status)))
-    }
-
-    /// "You" or the worker's name on a task row: clicking it opens Assign to.
-    fn assignee_chip(
-        &self,
-        row: &WorktreeRow,
-        key: String,
-        who: Option<String>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let path = row.path.clone();
-        let probe = format!("task-chip-{key}");
-        let name = who.unwrap_or_else(|| "You".into());
-        div()
-            .flex_none()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .child(
-                div()
-                    .id(gpui::SharedString::from(format!("task-chip-{key}")))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .hover(|style| style.text_color(theme.foreground))
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.tasks.assign_menu = Some(path.clone());
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
-    }
-
-    /// ⋯ on a task row (shown on hover, or while open): Assign to You or a worker.
-    fn assign_menu(
+    /// A bot card's ⋯ (`trigger`): Assign to You or a bot, and Mute Notifications.
+    pub(in crate::shell) fn assign_menu(
         &self,
         ix: usize,
         row: &WorktreeRow,
-        key: &str,
+        trigger: AnyElement,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.tasks.assign_menu.as_ref() == Some(&row.path);
-        let probe = format!("task-menu-{key}");
-        let trigger = div()
-            .on_children_prepainted(move |bounds, _, _| {
-                if let Some(bounds) = bounds.first() {
-                    crate::probe::record(probe.clone(), *bounds);
-                }
-            })
-            .child(
-                div()
-                    .id(("task-menu-trigger", ix))
-                    .size(px(20.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(brand::panel()))
-                    .when(!open, |this| this.invisible().group_hover(format!("task-row-{ix}"), |s| s.visible()))
-                    .child(icon(ELLIPSIS).size(px(14.0)).text_color(theme.muted_foreground)),
-            );
         let mut menu = DropdownMenu::new(("task-menu", ix), open)
             .side(Side::Bottom)
             .align(Align::End)
@@ -1749,12 +1061,18 @@ impl Shell {
                     Ok((made, companies, git)) => {
                         this.tasks.new_project.open = false;
                         this.apply(companies, git, cx);
+                        // Added from a group (or with one picked in Clone from GitHub): it joins it.
+                        if let Some(group) = this.projects.add_to_group.take() {
+                            let id = made.id.clone();
+                            this.update_company_ui(move |ui| ui.move_to_group(&id, Some(group)), cx);
+                        }
                         if let Some(repo) = made.repo() {
                             let path = this.row_path(&repo).unwrap_or(repo);
                             this.select_worktree(Some(path), window, cx);
                         }
                     },
                     Err(error) => {
+                        this.projects.add_to_group = None;
                         // Browse folder… creates without a dialog: this one says why it didn't.
                         this.tasks.new_project.open = true;
                         this.tasks.new_project.error = Some(error);
@@ -2205,7 +1523,7 @@ impl Shell {
 /// The core task a row stands for, as far as diff and merge preview need it.
 /// The repository's name in a clone URL: "https://github.com/acme/site.git" and
 /// "git@github.com:acme/site" → "site".
-fn repo_name(url: &str) -> Option<String> {
+pub(in crate::shell) fn repo_name(url: &str) -> Option<String> {
     let last = url.trim().trim_end_matches('/').rsplit(['/', ':']).next()?;
     let name = last.strip_suffix(".git").unwrap_or(last);
     (!name.is_empty() && !name.contains(' ')).then(|| name.to_string())
@@ -2266,19 +1584,11 @@ mod tests {
     }
 }
 
-/// A worktree Loomfox didn't make as a task: work from before tasks, or a worker's own checkout.
-pub(in crate::shell) fn made_outside(row: &WorktreeRow) -> bool {
-    match &row.task {
-        Some(task) => task.legacy,
-        None => row.fox.is_some(),
-    }
-}
-
 /// A project header being dragged to a new place.
 #[derive(Clone)]
 pub(in crate::shell) struct DraggedProject {
-    project: usize,
-    name: String,
+    pub project: usize,
+    pub name: String,
 }
 
 impl Render for DraggedProject {

@@ -436,48 +436,45 @@ Integration tests run `/bin/sh` and check:
   task (Home with the query in its composer, to pick who gets it and send; also ↵), who it
   would go to and in which project, and Go to Needs you, Home, Bots. A Give someone a task row
   also ends every non-empty result list.
-- **Sidebar** (260px): the company name and a "N code projects · N bots" line, then two
-  sections.
-  - **Bots ⌄** (foldable; sliders for Show idle bots, Sort by status or name, Show budget;
-    + for New bot): You first, then every bot, each with its portrait, name and role, what it is
-    doing now ("Claude Code · working · Fix the booking calendar…", or "idle" / "no tasks"),
-    "Doing N · Review N", the needs-you outline, and a warning at its soft alert (80% by default) of
-    its monthly budget (`[budget] monthly_usd` in `fox.toml`, spend from `usage/{yyyy-mm}.jsonl`).
-    You own the tasks with no bot and the
-    project shells. Clicking a bot shows only its tasks under Projects ("Showing ren's
-    tasks ×") and opens its latest task; clicking again or × clears it. Its menu (⋯ or
-    right-click): New task for it, Edit profile, Skills & memory (its folder in Files), Pause or
-    Resume all its agent sessions, Copy id; for You, New task for me and Open a shell. Dropping
-    a task row on a bot assigns the task to it. A new task is yours; hand it over from the
-    task's **Assign to** menu (⋯ on hover, right-click, or its "You" / bot chip): You, then
-    each bot, with a pending hire or a bot without a manager shown disabled and why. A
-    started task with a running agent asks first; its session keeps running until you stop it.
-  - **Projects ⌄**: each code project (a project with `repo/`) has a section:
-  - **The header**: the project's name and, muted after it, the main checkout's git summary
-    ("↑1 · 2 changed"; nothing when clean). Clicking the name opens or focuses your shell in
-    `repo/` (there is no separate "You" row; Bots › You covers your own shells).
-    Its ⋯ menu: Rename, Reveal in Finder, Open in an editor, Copy path, Move up / down, Allow
-    repository hooks… (only for a repository not trusted yet, after a confirm), Hide from
-    Sidebar, Remove Project…. Git runs in every project; a repository's own hooks and filters
-    run only when it is trusted: Loomfox made it, the user ticked "Run this repository's own git
-    hooks and filters" when cloning or adding it, or allowed them from this menu. Background
-    status never runs them. In a repository not trusted yet, no `.gitattributes` applies (so no eol,
-    `text` or LFS conversion either) and every driver its config or `info/attributes` names is
-    switched off. Any git there needs git 2.41 or later (with older git, or one whose version
-    can't be read, the sidebar and Files show "Update git to 2.41 or later to see git status
-    here"). Starting, committing or merging there is refused while its settings include other
-    files (`include`, `includeIf`) until its hooks are allowed; reading status and diffs still
-    works.
-  - **One row per bot with a folder in the project.** Each row shows the bot's avatar (its
-    portrait if `fox.toml` has one, else its initial), its name and role, an "agent · status"
-    line, a git line (`↑ahead ↓behind · N changed` or `clean`) and a status dot. Clicking a row
-    shows that bot's tabs, which run in its folder.
-  - **+ Add bot to project** lists the company's bots that have no folder there. Picking one
-    creates its folder (see loomfox-core) and opens a shell in it. If git refuses, its message
-    shows under the project.
+- **Left panel** (`organisms/code_sidebar.rs`, the canvas Code page's worktrees board):
+  - **Header**: "Projects ⌄" opens the view menu (Worktree cards / Task list, Collapse all
+    projects, Show hidden projects, Show archived worktrees); the bell opens Activity (its badge
+    counts what needs you); the folder-plus opens Add project: Clone from GitHub…, Open a folder…
+    (⇧⌘O), New empty project… (⇧⌘N), New group.
+  - **Company row**: its tile, name and "N projects".
+  - **Groups** (`CompanyUi::groups` in `ui.json`): a heading with its count and, folded, the
+    roll-up of its projects' states; a click folds it, a double-click renames it. Its ⋯: Rename,
+    Add a project… (the new project joins the group), Collapse all, Ungroup. A group stays when
+    its last project leaves; only Ungroup removes it. Projects outside any group follow the
+    groups.
+  - **Project rows**: chevron, tile, name and, closed, the roll-up of its worktrees' states
+    (needs you first, quiet last; `roll_up`). On hover: ⋯ (Project settings, Change icon, Move to
+    group › each group / No group / New group…, Hide from sidebar or Show in sidebar, Remove
+    project…) and + (New worktree). Right-click opens the same menu. Dragging a project onto
+    another puts it in that place and that project's group.
+  - **Open project**: You ("{branch} · {agent or shell}"; a detached HEAD reads "detached at
+    {sha}"), then one card per bot worktree: face, name, role, "N tabs"; the branch in mono; then
+    a strip with each tab's state glyph and agent mark (a click opens that tab), or, with no tabs,
+    the task's state, title and age. ⋯ on a task card's hover: Assign to (You, then each bot;
+    a bot that can't take work shows why) and Mute / Unmute Notifications. With Task list on, a
+    project lists one line per worktree instead. "+ New worktree" ends the list.
+  - **Clone from GitHub** (`organisms/clone_github.rs`, lists from `loomfox_core::github` via
+    `gh`): the account (you, then your organizations), a search over its repositories (names
+    starting with the query first) or a pasted URL, "In Loomfox" on repositories the company
+    has already (by `origin`), the group it joins, the folder and branch. Clone runs the New
+    project clone; while it runs, the project's row shows in its group with git's phase and a
+    progress bar (`clone_progress`).
+  - **Activity** (the bell): a filter box (project or bot), project chips, state chips (All,
+    then each state with its count), and a card per thread with its state glyph, title, age, the
+    agent's line, bot face and "project · branch". A Claude permission request has Allow once
+    and No (typed into its terminal); other needs-you cards Reply, failed ones Open terminal,
+    finished ones Review. Mark all read / Clear done close the list.
+- **New worktree** (a project's + or "+ New worktree"): "New worktree in {project}", Bot (the
+  company's bots that can take work, then You), Task, Branch (`{bot}/{task}`, read only), Agent
+  (agents found on this Mac; Blank terminal for You), and what Create runs ("will run git
+  worktree add … -b {branch}", "then {agent} as {bot}"). ⌘↵ creates from any field.
 
-  Below the projects is **+ New bot**, then PROJECTS. A company without code projects says "No
-  code projects yet". Rows are read again:
+  Rows are read again:
   - off the UI thread every 5 seconds,
   - when the window comes to the front,
   - when a tab's process exits,
@@ -507,16 +504,8 @@ Integration tests run `/bin/sh` and check:
   - **Tab contents**: a status icon, a shell or agent mark, the title and ×. The title is the program's OSC title, else the program name.
   - **Status** comes from the session record and the process (see "Session records"). Working
     is a spinning amber ring, ready an emerald check circle, needs you an orange question, failed
-    a red dot and idle a dim dot; the sidebar's agent rows draw the same (`status_icon`). Green
+    a red dot and idle a dim dot; the left panel's tab chips use the same task-state glyphs. Green
     only ever means done. On needs you, the header shows the agent's message.
-  - **Agent rows** in Code's sidebar cards (bell off) are one 24px line after Orca's compact row:
-    the status icon, the agent's logo (a terminal for a shell), the title, mail waiting or the
-    jobs' fold, the agent's command name in mono (not with mail waiting, nor for a shell) and an
-    age (`loomfox_core::time::short_age`: now, 5m, 3h, 6d, 1w, 1mo). The title is the task the
-    run is on, else the tab's name, else the conversation's name (the agent's OSC title without
-    its ✳ or spinner), else the prompt's first line; a shell reads as its tab's name, else the
-    folder in its title, else its worktree's folder. The age counts from the session's last
-    finished turn (ready, or the exit), else its start (`session::TurnClock`).
   - **× kills the process** and closes the tab.
   - **`+`** opens the new-tab menu (see "The + menu" below). Agents start through `$SHELL -lc`,
     so they are found on the user's PATH even when the app was opened from Finder. If one is

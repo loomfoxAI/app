@@ -749,6 +749,19 @@ mod screenshot {
             if let Some(ix) = env("LOOMFOX_SCREENSHOT_PROJECT_MENU").and_then(|ix| ix.parse().ok()) {
                 let _ = window.update(cx, |shell, _, cx| shell.show_project_menu(ix, cx));
             }
+            // code-left: Clone from GitHub, joining group N ("none" for no group).
+            if let Some(group) = env("LOOMFOX_SCREENSHOT_CLONE_GITHUB") {
+                let group = group.parse().ok();
+                let _ = window.update(cx, |shell, window, cx| shell.open_clone_github(group, window, cx));
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+            }
+            // code-left: a clone mid-way, "group|url|git progress line" (group "-" for none).
+            if let Some(cloning) = env("LOOMFOX_SCREENSHOT_CLONING") {
+                let mut parts = cloning.splitn(3, '|');
+                let group = parts.next().and_then(|group| group.parse().ok());
+                let (url, line) = (parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string());
+                let _ = window.update(cx, |shell, window, cx| shell.show_cloning(&url, &line, group, window, cx));
+            }
             if env("LOOMFOX_SCREENSHOT_HIRE").is_some() {
                 let _ = window.update(cx, |shell, window, cx| shell.show_hire_filled(window, cx));
             }

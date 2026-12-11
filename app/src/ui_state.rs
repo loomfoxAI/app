@@ -266,6 +266,13 @@ pub struct CompanyUi {
     pub setup_hidden: bool,
     /// Projects (by id) folded to their header in the sidebar.
     pub collapsed_projects: std::collections::BTreeSet<String>,
+    /// Projects (by id) opened in the sidebar to show their worktrees. One holding the selected
+    /// worktree opens too, unless folded by hand.
+    pub open_projects: std::collections::BTreeSet<String>,
+    /// View › Show hidden projects: hidden projects are listed, dimmed.
+    pub show_hidden: bool,
+    /// View › Show archived worktrees, in every project.
+    pub show_archived_all: bool,
     /// Sidebar groups, in order. A project is in one at most; an empty group is dropped.
     pub groups: Vec<ProjectGroup>,
     /// Projects (by id) whose worktrees made outside Loomfox are hidden.
@@ -304,8 +311,8 @@ impl CompanyUi {
         self.groups.iter().position(|group| group.projects.iter().any(|p| p == id))
     }
 
-    /// Moves project `id` into group `to` (None: out of every group) and drops groups left
-    /// empty.
+    /// Moves project `id` into group `to` (None: out of every group). A group left empty stays
+    /// until it is ungrouped.
     pub fn move_to_group(&mut self, id: &str, to: Option<usize>) {
         let target = to.and_then(|ix| self.groups.get(ix)).map(|group| group.name.clone());
         for group in &mut self.groups {
@@ -316,16 +323,27 @@ impl CompanyUi {
         {
             group.projects.push(id.to_string());
         }
-        self.groups.retain(|group| !group.projects.is_empty());
+    }
+
+    /// A new empty group after the others, named `name`; returns its index.
+    pub fn new_group(&mut self, name: &str) -> usize {
+        self.groups.push(ProjectGroup { name: name.trim().to_string(), collapsed: false, projects: Vec::new() });
+        self.groups.len() - 1
+    }
+
+    /// Drops group `ix`; its projects stay, in no group.
+    pub fn ungroup(&mut self, ix: usize) {
+        if ix < self.groups.len() {
+            self.groups.remove(ix);
+        }
     }
 
     /// A new group holding just project `id`, after the others, named `name` (the project's
-    /// name, to edit at once). Returns its index once any group left empty is dropped.
+    /// name, to edit at once). Returns its index.
     pub fn new_group_from(&mut self, id: &str, name: &str) -> usize {
-        self.groups.push(ProjectGroup { name: name.trim().to_string(), collapsed: false, projects: Vec::new() });
-        let at = self.groups.len() - 1;
+        let at = self.new_group(name);
         self.move_to_group(id, Some(at));
-        self.groups.len() - 1
+        at
     }
 
     /// Renames group `ix`; a blank name keeps the old one.
@@ -349,18 +367,6 @@ pub enum GroupBy {
     Fox,
 }
 
-impl GroupBy {
-    pub const ALL: [GroupBy; 3] = [GroupBy::None, GroupBy::Status, GroupBy::Fox];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            GroupBy::None => "None",
-            GroupBy::Status => "Status",
-            GroupBy::Fox => "Bot",
-        }
-    }
-}
-
 /// The order of projects in the sidebar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -369,26 +375,6 @@ pub enum ProjectOrder {
     Manual,
     Name,
     Recent,
-}
-
-impl ProjectOrder {
-    pub const ALL: [ProjectOrder; 3] = [ProjectOrder::Manual, ProjectOrder::Name, ProjectOrder::Recent];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ProjectOrder::Manual => "Manual",
-            ProjectOrder::Name => "Name",
-            ProjectOrder::Recent => "Recent",
-        }
-    }
-
-    pub fn description(self) -> &'static str {
-        match self {
-            ProjectOrder::Manual => "Arrange projects with Move up and Move down",
-            ProjectOrder::Name => "A to Z",
-            ProjectOrder::Recent => "Most recent task activity",
-        }
-    }
 }
 
 /// The Workers section's options.
@@ -433,13 +419,6 @@ pub struct ViewOptions {
     pub fox: Option<String>,
 }
 
-impl ViewOptions {
-    /// How many filters narrow the list (the options button's dot and tooltip).
-    pub fn filters(&self) -> usize {
-        usize::from(!self.projects.is_empty()) + usize::from(self.fox.is_some()) + usize::from(self.hide_legacy)
-    }
-}
-
 /// How the Activity view groups its agents (Orca's choices).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -450,21 +429,6 @@ pub enum ActivityGroup {
     Project,
     Worktree,
     Agent,
-}
-
-impl ActivityGroup {
-    pub const ALL: [ActivityGroup; 5] =
-        [ActivityGroup::None, ActivityGroup::Status, ActivityGroup::Project, ActivityGroup::Worktree, ActivityGroup::Agent];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ActivityGroup::None => "None",
-            ActivityGroup::Status => "Status",
-            ActivityGroup::Project => "Project",
-            ActivityGroup::Worktree => "Worktree",
-            ActivityGroup::Agent => "Agent",
-        }
-    }
 }
 
 /// Activity options: Filters and View, as Orca's menu has them.
@@ -480,19 +444,11 @@ pub struct ActivityOptions {
     pub show_search: bool,
 }
 
-impl ActivityOptions {
-    /// How many of the menu's filters narrow the list (its dot and tooltip). The project is
-    /// picked from Activity's own tabs, so it isn't one.
-    pub fn filters(&self) -> usize {
-        usize::from(self.unread_only)
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
     #[test]
-    fn a_group_is_made_moved_into_and_dropped_when_empty() {
+    fn a_group_is_made_moved_into_and_kept_until_ungrouped() {
         let mut ui = CompanyUi::default();
         assert_eq!(ui.new_group_from("site", "Site"), 0);
         assert_eq!(ui.new_group_from("api", " API "), 1);
@@ -502,12 +458,16 @@ mod tests {
         ui.rename_group(0, "  ");
         assert_eq!(ui.groups[0].name, "Client work", "a blank name keeps the old one");
         ui.move_to_group("api", Some(0));
-        assert_eq!(ui.groups.len(), 1, "API was left empty");
+        assert_eq!(ui.groups.len(), 2, "API stays, empty, until ungrouped");
+        assert!(ui.groups[1].projects.is_empty());
         assert_eq!(ui.groups[0].projects, ["site", "api"]);
-        ui.move_to_group("site", None);
-        ui.move_to_group("api", None);
-        assert!(ui.groups.is_empty());
-        assert_eq!(ui.group_of("site"), None);
+        assert_eq!(ui.new_group("Experiments"), 2);
+        ui.ungroup(1);
+        assert_eq!(ui.groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Client work", "Experiments"]);
+        ui.ungroup(0);
+        assert_eq!(ui.group_of("site"), None, "ungrouping keeps the projects, in no group");
+        ui.ungroup(7);
+        assert_eq!(ui.groups.len(), 1, "a group that isn't there is no change");
     }
 
     use super::*;
@@ -579,13 +539,12 @@ mod tests {
     }
 
     #[test]
-    fn options_round_trip_and_count_filters() {
+    fn options_round_trip() {
         let mut view = ViewOptions::default();
-        assert_eq!((view.group, view.project_order, view.filters()), (GroupBy::Status, ProjectOrder::Manual, 0));
+        assert_eq!((view.group, view.project_order), (GroupBy::Status, ProjectOrder::Manual));
         view.fox = Some("ren".into());
         view.hide_legacy = true;
         view.show_done = true;
-        assert_eq!(view.filters(), 2);
         let mut state = UiState::default();
         state.companies.insert("/l/c".into(), CompanyUi { view: view.clone(), ..Default::default() });
         let text = serde_json::to_string(&state).unwrap();
@@ -610,8 +569,6 @@ mod tests {
             compact: true,
             show_search: true,
         };
-        // The project is Activity's tab, not a menu filter: only unread counts.
-        assert_eq!(activity.filters(), 1);
         state.companies.insert("/l/c".into(), CompanyUi { activity: activity.clone(), notify: true, ..Default::default() });
         state.notifications.dock_badge = true;
         state.muted.insert("/l/c/projects/site/work/1-fix".into());
