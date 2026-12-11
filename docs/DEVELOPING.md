@@ -791,6 +791,10 @@ and an Add MCP server button (the month's tokens are on Spend):
 - **Hosting** reads `finance/subscription/plan.toml`: `runs_on` (`"this-mac"`, the default, or
   `"loomfox"` for Loomfox servers), `plan` and `billing`. A missing or broken file reads as this
   Mac and no plan.
+- The page never reads a file while drawing: `Shell::load_connectors` reads the connectors,
+  pricing and plan files off the UI thread when the page opens (also on switching to Companies
+  or to another company) and on every refresh while it is shown, which follows each change made
+  on it. Until the first read lands the cards say Loading….
 
 ### Keyboard
 

@@ -611,6 +611,7 @@ impl Shell {
         self.mark_read(&page.iter().collect::<Vec<_>>());
         // A worker's answer lands in messages.jsonl from its own process.
         self.load_channel(cx);
+        self.load_page_data(cx);
         cx.notify();
     }
 
@@ -642,6 +643,7 @@ impl Shell {
     fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.company = ix;
         self.sync_agents(cx);
+        self.load_page_data(cx);
         let first = self.rows().first().map(|row| row.path.clone());
         self.select_worktree(first, window, cx);
         if self.company_find.open {

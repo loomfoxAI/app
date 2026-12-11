@@ -343,6 +343,8 @@ pub(in crate::shell) struct CompaniesUi {
     pub spend_month_open: bool,
     /// Where Export CSV last saved.
     pub spend_saved: Option<String>,
+    /// Connectors & finance's files, as last read.
+    pub connectors: Option<crate::shell::pages::connectors::ConnectorsData>,
 }
 
 /// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
@@ -547,7 +549,19 @@ impl Shell {
         self.co.page = page;
         self.co.error = None;
         self.co.reports_menu = None;
+        self.load_page_data(cx);
         cx.notify();
+    }
+
+    /// Reads what the shown page draws from files off the UI thread: when it opens, and on every
+    /// refresh while it is shown.
+    pub(in crate::shell) fn load_page_data(&mut self, cx: &mut Context<Self>) {
+        if self.mode != crate::shell::COMPANIES_MODE {
+            return;
+        }
+        if self.co.page == Page::Connectors {
+            self.load_connectors(cx);
+        }
     }
 
     fn companies_sidebar(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
