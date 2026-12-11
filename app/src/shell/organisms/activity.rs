@@ -583,28 +583,10 @@ impl Shell {
         out
     }
 
-    /// Types `text` into the tab behind `thread`, the card as drawn: only if the thread, read
-    /// again now, still asks the same thing (`activity::answer_still_fits`). Otherwise nothing
-    /// is typed: its terminal opens so the question is answered where it can be read.
-    fn answer_thread(&mut self, thread: &Thread, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let now = self.threads(false, cx).into_iter().find(|now| now.key == thread.key);
-        if !crate::activity::answer_still_fits(thread, now.as_ref()) {
-            self.open_thread(thread, window, cx);
-            return;
-        }
-        if let Some((path, pane, ix)) = self.find_thread(&thread.key, cx)
-            && let Some(view) = self.tab_sets.get(&path).and_then(|set| set.pane(pane)).and_then(|pane| pane.tabs.get(ix)).and_then(|tab| tab.terminal())
-        {
-            view.read(cx).type_text(text);
-        }
-        self.activity.log.mark_thread_read(&thread.key, &thread.path);
-        self.activity.log.save();
-        cx.notify();
-    }
-
     /// An agent's card: its state, title and when; its last message; its bot, project and
-    /// branch; and what you can do now (allow or refuse a command, reply, open its terminal,
-    /// review). Right-click (or ⋯) opens its menu.
+    /// branch; and what you can do now (open its terminal, review). One that needs you shows
+    /// only its state and title: clicking opens its terminal, where the question is answered.
+    /// Right-click (or ⋯) opens its menu.
     fn activity_row(&self, n: usize, thread: Thread, now: i64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let unread = thread.unread;
         let menu_open = self.activity.menu.as_deref() == Some(thread.key.as_str());
@@ -671,9 +653,6 @@ impl Shell {
                 .when(!primary, |this| this.border_color(theme.border).text_color(theme.foreground).hover(|s| s.bg(brand::panel_raised())))
                 .child(label)
         };
-        let permission = thread.status == SessionStatus::NeedsYou
-            && thread.agent_id == "claude"
-            && thread.detail.to_lowercase().contains("permission");
         let mut buttons: Vec<AnyElement> = Vec::new();
         let opener = |label: &'static str, primary: bool, id: &'static str| {
             let open = thread.clone();
@@ -685,25 +664,8 @@ impl Shell {
                 })),
             )
         };
+        let needs_you = thread.status == SessionStatus::NeedsYou;
         match thread.status {
-            SessionStatus::NeedsYou if permission => {
-                let (yes, no) = (thread.clone(), thread.clone());
-                buttons.push(probed(
-                    format!("activity-allow-{n}"),
-                    button("activity-allow", "Allow once", true).on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.answer_thread(&yes, "1", window, cx);
-                    })),
-                ));
-                buttons.push(probed(
-                    format!("activity-deny-{n}"),
-                    button("activity-deny", "No", false).on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.answer_thread(&no, "\u{1b}", window, cx);
-                    })),
-                ));
-            },
-            SessionStatus::NeedsYou => buttons.push(opener("Reply", false, "activity-reply")),
             SessionStatus::Failed => buttons.push(opener("Open terminal", false, "activity-terminal")),
             SessionStatus::Ready => buttons.push(opener("Review", false, "activity-review")),
             _ => {},
@@ -739,8 +701,11 @@ impl Shell {
                 }),
             )
             .child(head)
-            .child(div().pl(px(21.0)).text_size(px(12.5)).line_clamp(2).text_color(theme.foreground).child(thread.detail.clone()))
-            .child(
+            // What it asks is read in its terminal, one click away.
+            .when(!needs_you, |this| {
+                this.child(div().pl(px(21.0)).text_size(px(12.5)).line_clamp(2).text_color(theme.foreground).child(thread.detail.clone()))
+            })
+            .when(!needs_you, |this| this.child(
                 div()
                     .pl(px(21.0))
                     .flex()
@@ -749,7 +714,7 @@ impl Shell {
                     .min_w_0()
                     .child(face)
                     .child(div().min_w_0().truncate().font_family(self.mono.clone()).text_size(px(11.5)).text_color(theme.muted_foreground).child(place)),
-            )
+            ))
             .when(!buttons.is_empty(), |this| this.child(div().pl(px(21.0)).mt(px(2.0)).flex().gap(px(6.0)).children(buttons)));
         crate::shell::templates::companies::probed_wide(format!("activity-row-{n}"), card)
     }

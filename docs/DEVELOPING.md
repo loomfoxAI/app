@@ -441,10 +441,15 @@ Integration tests run `/bin/sh` and check:
     projects, Show hidden projects, Show archived worktrees); the bell opens Activity (its badge
     counts what needs you); the folder-plus opens Add project: Clone from GitHub…, Open a folder…
     (⇧⌘O), New empty project… (⇧⌘N), New group.
+  - **New empty project** (`organisms/project_forms.rs`): a name only (bots build the rest); it
+    joins the group its menu was opened from, else none. Create makes an empty git repository.
+  - **New group**: a form over the bottom of the panel, named inline, with every project (those in
+    no group first) to tick and move in. Ticking none makes an empty group, which stays and shows
+    "Add a project" under its heading.
   - **Company row**: its tile, name and "N projects".
   - **Groups** (`CompanyUi::groups` in `ui.json`): a heading with its count and, folded, the
     roll-up of its projects' states; a click folds it, a double-click renames it. Its ⋯: Rename,
-    Add a project… (the new project joins the group), Collapse all, Ungroup. A group stays when
+    Add a project… (New empty project, joining the group), Collapse all, Ungroup. A group stays when
     its last project leaves; only Ungroup removes it. Projects outside any group follow the
     groups.
   - **Project rows**: chevron, tile, name and, closed, the roll-up of its worktrees' states
@@ -459,16 +464,27 @@ Integration tests run `/bin/sh` and check:
     a bot that can't take work shows why) and Mute / Unmute Notifications. With Task list on, a
     project lists one line per worktree instead. "+ New worktree" ends the list.
   - **Clone from GitHub** (`organisms/clone_github.rs`, lists from `loomfox_core::github` via
-    `gh`): the account (you, then your organizations), a search over its repositories (names
-    starting with the query first) or a pasted URL, "In Loomfox" on repositories the company
+    `gh`): the GitHub org picker (starting on the org the company's projects come from, else your
+    first organization), a search over its repositories (names starting with the query first),
+    `org/repo` to search every account gh can see (the typed org's matches first, then the same
+    name elsewhere, and "Missing an org? Grant Loomfox access on GitHub"), or a pasted URL, "In Loomfox" on repositories the company
     has already (by `origin`), the group it joins, the folder and branch. Clone runs the New
     project clone; while it runs, the project's row shows in its group with git's phase and a
     progress bar (`clone_progress`).
+  - **Not connected** (`organisms/github_connect.rs`, `github::check`): with no gh, Install with
+    Homebrew (`brew install gh`, when brew is there) and cli.github.com; with gh signed out,
+    Connect GitHub runs `gh auth login --web -h github.com --git-protocol https`, shows its
+    one-time code with Copy code, opens the device page, waits ("Waiting for GitHub…"), and lists
+    the repositories once it exits 0 (Cancel kills it); with gh signed in but not yet used here,
+    "Found a GitHub sign-in on this Mac (gh · login)" with Use it. Use it (or connecting) writes
+    `github = "gh"` to the globe's `globe.toml`; without it nothing is listed. A public URL clones
+    with plain git either way; a private GitHub URL says "This repo is private. Connect GitHub to
+    clone it." Screenshot checks stub gh with `LOOMFOX_GH`.
   - **Activity** (the bell): a filter box (project or bot), project chips, state chips (All,
     then each state with its count), and a card per thread with its state glyph, title, age, the
-    agent's line, bot face and "project · branch". A Claude permission request has Allow once
-    and No (typed into its terminal); other needs-you cards Reply, failed ones Open terminal,
-    finished ones Review. Mark all read / Clear done close the list.
+    agent's line, bot face and "project · branch". A card that needs you shows only its state and
+    title: a click opens its terminal, where the agent's question is answered (nothing is typed
+    from a card). Failed cards have Open terminal, finished ones Review. Mark all read / Clear done close the list.
 - **New worktree** (a project's + or "+ New worktree"): "New worktree in {project}", Bot (the
   company's bots that can take work, then You), Task, Branch (`{bot}/{task}`, read only), Agent
   (agents found on this Mac; Blank terminal for You), and what Create runs ("will run git

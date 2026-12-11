@@ -54,6 +54,8 @@ pub(in crate::shell) struct ProjectsUi {
     /// Add a project… from a group's menu: the group the next new project joins.
     pub add_to_group: Option<usize>,
     pub clone: crate::shell::organisms::clone_github::CloneUi,
+    /// New empty project and New group.
+    pub forms: crate::shell::organisms::project_forms::ProjectForms,
     pub remove: RemoveForm,
     /// The group whose name is being edited in the sidebar, and its field.
     pub group_edit: Option<usize>,
@@ -88,6 +90,7 @@ impl ProjectsUi {
             group_menu: None,
             add_to_group: None,
             clone: crate::shell::organisms::clone_github::CloneUi::new(cx),
+            forms: crate::shell::organisms::project_forms::ProjectForms::new(cx),
             remove: RemoveForm { open: false, project: 0, trash: false, busy: false, error: None },
             group_edit: None,
             group_name: cx.new(|cx| TextInput::new(cx).bare().placeholder("Group name")),
