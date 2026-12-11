@@ -35,6 +35,8 @@ struct Routes {
 /// A connection to the session host.
 pub struct Host {
     out: Mutex<Stream>,
+    /// Frames to write, in order, on the writer thread: sending never waits on the socket.
+    queue: Sender<Frame>,
     routes: Arc<Mutex<Routes>>,
     pub host_pid: u32,
 }
@@ -93,7 +95,16 @@ impl Host {
             routes.lists.clear();
         });
         let host_pid = welcome["pid"].as_u64().unwrap_or(0) as u32;
-        Ok(Arc::new(Self { out: Mutex::new(stream), routes, host_pid }))
+        let (queue, frames) = mpsc::channel::<Frame>();
+        let mut writer = stream.try_clone()?;
+        std::thread::spawn(move || {
+            for frame in frames {
+                if frame.write(&mut writer).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Arc::new(Self { out: Mutex::new(stream), queue, routes, host_pid }))
     }
 
     /// Disconnects: the host keeps the sessions for the next app.
@@ -102,7 +113,7 @@ impl Host {
     }
 
     fn send(&self, frame: Frame) -> io::Result<()> {
-        frame.write(&mut *lock(&self.out))
+        self.queue.send(frame).map_err(|_| io::Error::other("the session host went away"))
     }
 
     /// Input as the terminal itself sends it (not typed), for tests.
