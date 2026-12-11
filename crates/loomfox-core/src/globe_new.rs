@@ -435,7 +435,7 @@ mod tests {
         crate::platform::symlink(&elsewhere, &root.join("globes/linked")).unwrap();
         assert!(trash(&root, "linked", None, &bin).is_err());
         assert!(elsewhere.is_dir());
-        std::fs::remove_file(root.join("globes/linked")).unwrap();
+        crate::platform::remove_link(&root.join("globes/linked")).unwrap();
         // Not the last one.
         trash(&root, "side-project", None, &bin).unwrap();
         assert_eq!(trash(&root, "personal", None, &bin).unwrap_err(), "Loomfox needs at least one globe.");
