@@ -1112,7 +1112,8 @@ address and title).
     Stop on a working step stops the run (`workflow_run::stop`: stopped at that step, an
     approval it waited on declined) and ends that step's live session through the session host
     (`summon::stop`); only a working step has Stop, so a run waiting on you is stopped by
-    declining its approval.
+    declining its approval. In a stopped or failed run, the steps after it read "Not reached",
+    not "Queued · will land in Needs you".
   - Channels: the header's Tasks N and Files each open their own view at the right (only the
     tasks, or only the folders); the faces and ⋯ › Show details open everything. Files lists the
     channel's folder (and its project's) rather than files posted there; posts carry no

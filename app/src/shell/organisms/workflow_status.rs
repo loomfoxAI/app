@@ -124,8 +124,9 @@ pub(in crate::shell) fn last_run_text(run: &Run, steps: usize, now: u64, cost: O
 }
 
 /// One step's line in a run: "Done in 6m", "Working · 12m", "Needs you · waiting 8m",
-/// "Queued · will land in Needs you".
-pub(in crate::shell) fn step_text(state: StepState, took: Option<&StepRun>, who: &Who, now: u64) -> String {
+/// "Queued · will land in Needs you"; "Not reached" once the run has ended (`over`: stopped or
+/// failed) before it, so nothing promises Needs you.
+pub(in crate::shell) fn step_text(state: StepState, took: Option<&StepRun>, who: &Who, over: bool, now: u64) -> String {
     let started = took.and_then(|step| secs(&step.started));
     let since = || started.map(|then| loomfox_core::time::age(then, now));
     match state {
@@ -138,6 +139,7 @@ pub(in crate::shell) fn step_text(state: StepState, took: Option<&StepRun>, who:
         StepState::Paused => "Paused · asking you".into(),
         StepState::Failed => "Failed".into(),
         StepState::Stopped => "Stopped".into(),
+        StepState::Queued if over => "Not reached".into(),
         StepState::Queued if *who == Who::You => "Queued · will land in Needs you".into(),
         StepState::Queued => "Queued".into(),
     }
@@ -695,7 +697,7 @@ impl Shell {
                 (who, None) => who_label(who, company),
             };
             let cost = step_cost(taken, company).filter(|cost| *cost > 0.0).map(usd);
-            let mut meta = format!("{who} · {}", step_text(state, taken, &step.who, now));
+            let mut meta = format!("{who} · {}", step_text(state, taken, &step.who, run.status.finished(), now));
             if let Some(cost) = &cost {
                 meta.push_str(&format!(" · {cost}"));
             }
@@ -1096,7 +1098,7 @@ impl Shell {
                                             .items_center()
                                             .gap_1()
                                             .child(state_glyph(state, theme))
-                                            .child(div().min_w_0().text_sm().text_color(color).truncate().child(step_text(state, taken, &step.who, now))),
+                                            .child(div().min_w_0().text_sm().text_color(color).truncate().child(step_text(state, taken, &step.who, run.is_some_and(|run| run.status.finished()), now))),
                                     ),
                             )
                             .child(
@@ -1183,11 +1185,14 @@ mod tests {
         let now = secs("2026-12-07T10:00:00Z").unwrap();
         let took = StepRun { started: "2026-12-07T09:00:00Z".into(), ended: Some("2026-12-07T09:06:00Z".into()), ..StepRun::default() };
         let worker = Who::Worker { id: "ren".into() };
-        assert_eq!(step_text(StepState::Done, Some(&took), &worker, now), "Done in 6m");
+        assert_eq!(step_text(StepState::Done, Some(&took), &worker, false, now), "Done in 6m");
         let on = StepRun { started: "2026-12-07T09:48:00Z".into(), ..StepRun::default() };
-        assert_eq!(step_text(StepState::Working, Some(&on), &worker, now), "Working · 12m");
-        assert_eq!(step_text(StepState::WaitingYou, Some(&on), &Who::You, now), "Needs you · waiting 12m");
-        assert_eq!(step_text(StepState::Queued, None, &Who::You, now), "Queued · will land in Needs you");
-        assert_eq!(step_text(StepState::Queued, None, &worker, now), "Queued");
+        assert_eq!(step_text(StepState::Working, Some(&on), &worker, false, now), "Working · 12m");
+        assert_eq!(step_text(StepState::WaitingYou, Some(&on), &Who::You, false, now), "Needs you · waiting 12m");
+        assert_eq!(step_text(StepState::Queued, None, &Who::You, false, now), "Queued · will land in Needs you");
+        assert_eq!(step_text(StepState::Queued, None, &worker, false, now), "Queued");
+        // A run stopped (or failed) before a step: that step is never reached.
+        assert_eq!(step_text(StepState::Queued, None, &Who::You, true, now), "Not reached");
+        assert_eq!(step_text(StepState::Queued, None, &worker, true, now), "Not reached");
     }
 }
