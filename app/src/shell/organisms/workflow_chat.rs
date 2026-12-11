@@ -102,12 +102,9 @@ impl DirectUi {
     }
 }
 
-/// The company's lead: its CEO, else the first hired worker who reports to you.
+/// The company's lead: your top bot, a CEO first (`channel::pick_lead`, as channels use).
 pub(in crate::shell) fn lead_of(company: &CompanyView) -> Option<&FoxView> {
-    let hired = || company.profiles.iter().filter(|fox| !fox.pending);
-    hired()
-        .find(|fox| fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo")))
-        .or_else(|| hired().find(|fox| fox.reports_to == loomfox_core::fox::GOD))
+    company.lead(None)
 }
 
 /// A role as people read it: the usual short titles ("ceo") in capitals, others as written.

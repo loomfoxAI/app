@@ -485,6 +485,7 @@ mod tests {
             hooks_off: false,
             icon: None,
             editor: None,
+            lead: None,
             detached: None,
         }
     }

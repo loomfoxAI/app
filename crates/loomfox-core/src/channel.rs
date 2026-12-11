@@ -19,11 +19,14 @@
 //! - `@channel`: a message to the members' live runs, held for the rest's next run. It never
 //!   starts a run, and from an agent it always waits for your approval, like `@company`.
 //!
-//! Your post that @-mentions nobody, outside a thread, goes to the company's lead (its CEO, see
-//! [`lead`]) as if you had mentioned them: they answer in the thread or hand the work out. The
-//! post records it ([`Post::lead`]) so the channel can say so. No lead, no rule. A channel set
-//! to [`Unmentioned::Nobody`] (`unmentioned = "nobody"`) skips this: there, nobody answers a
-//! post that names nobody.
+//! Your post that @-mentions nobody, outside a thread, goes to the channel's lead (see
+//! [`pick_lead`]: its project's lead, else your top bot) as if you had mentioned them: they
+//! answer in the thread or hand the work out. The post records it ([`Post::lead`]) so the
+//! channel can say so. No lead, no rule. A channel set to [`Unmentioned::Nobody`]
+//! (`unmentioned = "called"`) skips this: there, nobody answers a post that names nobody.
+//!
+//! Your reply in a thread that @-mentions nobody goes to the bots in that thread
+//! ([`thread_bots`]): the ones who posted in it, else the ones called in it.
 //!
 //! A reply in a thread can also be shown in the channel ([`Post::also_in_channel`]); it calls
 //! the same people as any reply.
@@ -71,12 +74,16 @@ pub struct Channel {
 
 /// Who answers your post that @-mentions nobody, outside a thread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum Unmentioned {
-    /// The company's lead reads it and hands the work out (see [`lead`]).
+    /// The channel's lead reads it and hands the work out (see [`pick_lead`]). `"nobody"`
+    /// reads as this: the app used to write it for every channel made before the company had a
+    /// CEO, so those channels never got an answer; they (and choices made on purpose then)
+    /// start again from the lead.
     #[default]
+    #[serde(rename = "lead", alias = "nobody")]
     Lead,
     /// Nobody: bots only act when called.
+    #[serde(rename = "called")]
     Nobody,
 }
 
@@ -133,9 +140,70 @@ impl Post {
     }
 }
 
-/// The company's lead, who gets your posts that @-mention nobody: its hired CEO (by role).
-pub fn lead(company: &Company) -> Option<crate::Fox> {
-    company.foxes().into_iter().find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.trim().eq_ignore_ascii_case("ceo")))
+/// A bot as [`pick_lead`] sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct LeadBot<'a> {
+    pub id: &'a str,
+    pub role: Option<&'a str>,
+    pub reports_to: &'a str,
+    pub pending: bool,
+}
+
+/// Who answers a post that @-mentions nobody: the project's lead (`lead` in `project.toml`)
+/// when that is a hired bot; else your top bot (one reporting to you, or to a bot that isn't
+/// there), a CEO first, then the first in order. The app's composer and [`post`] both use it.
+pub fn pick_lead<'a>(project_lead: Option<&str>, bots: &[LeadBot<'a>]) -> Option<&'a str> {
+    let hired: Vec<&LeadBot<'a>> = bots.iter().filter(|bot| !bot.pending).collect();
+    if let Some(lead) = project_lead.map(str::trim).filter(|lead| !lead.is_empty())
+        && let Some(bot) = hired.iter().find(|bot| bot.id == lead)
+    {
+        return Some(bot.id);
+    }
+    let top: Vec<&&LeadBot<'a>> = hired
+        .iter()
+        .filter(|bot| bot.reports_to.is_empty() || bot.reports_to == GOD || !hired.iter().any(|boss| boss.id == bot.reports_to))
+        .collect();
+    let ceo = top.iter().find(|bot| bot.role.is_some_and(|role| role.trim().eq_ignore_ascii_case("ceo")));
+    ceo.or(top.first()).map(|bot| bot.id)
+}
+
+/// The channel's lead (see [`pick_lead`]), who gets your posts that @-mention nobody.
+pub fn lead(company: &Company, channel: &Channel) -> Option<crate::Fox> {
+    let foxes = company.foxes();
+    let project_lead = channel
+        .project
+        .as_deref()
+        .and_then(|id| company.projects().into_iter().find(|project| project.id == id))
+        .and_then(|project| project.lead);
+    let bots: Vec<LeadBot> = foxes
+        .iter()
+        .map(|fox| LeadBot { id: &fox.id, role: fox.role.as_deref(), reports_to: &fox.reports_to, pending: fox.pending })
+        .collect();
+    let id = pick_lead(project_lead.as_deref(), &bots)?.to_string();
+    foxes.into_iter().find(|fox| fox.id == id)
+}
+
+/// The bots in the thread under post `root`, who get your reply there that @-mentions nobody:
+/// the bots who posted in it (oldest first), else the ones called in it (its lead too).
+/// `known` says whether an id is a hired bot.
+pub fn thread_bots(all: &[Post], root: &str, known: impl Fn(&str) -> bool) -> Vec<String> {
+    let thread: Vec<&Post> = all.iter().filter(|post| post.id == root || post.thread.as_deref() == Some(root)).collect();
+    let mut posted: Vec<String> = Vec::new();
+    for post in &thread {
+        if known(&post.by) && !posted.contains(&post.by) {
+            posted.push(post.by.clone());
+        }
+    }
+    if !posted.is_empty() {
+        return posted;
+    }
+    let mut called: Vec<String> = Vec::new();
+    for id in thread.iter().flat_map(|post| post.mentions.iter().chain(post.lead.iter())) {
+        if known(id) && !called.contains(id) {
+            called.push(id.clone());
+        }
+    }
+    called
 }
 
 pub fn root(company: &Path) -> PathBuf {
@@ -320,6 +388,13 @@ impl Mention {
 /// `@GOD`, or `@channel`. Anything else after an `@` stays plain text. Each once, in order.
 pub fn mentions(company: &Company, text: &str) -> Vec<Mention> {
     let foxes = company.foxes();
+    let bots: Vec<(&str, &str)> = foxes.iter().map(|fox| (fox.id.as_str(), fox.name.as_str())).collect();
+    mentions_among(&bots, text)
+}
+
+/// [`mentions`], among `bots` (id, name) rather than the company's folder: for the app, which
+/// already holds them.
+pub fn mentions_among(bots: &[(&str, &str)], text: &str) -> Vec<Mention> {
     let mut found: Vec<Mention> = Vec::new();
     let chars: Vec<char> = text.chars().collect();
     let mut ix = 0;
@@ -340,10 +415,9 @@ pub fn mentions(company: &Company, text: &str) -> Vec<Mention> {
         } else if word.eq_ignore_ascii_case("you") || word.eq_ignore_ascii_case(GOD) {
             Some(Mention::You)
         } else {
-            foxes
-                .iter()
-                .find(|fox| fox.id.eq_ignore_ascii_case(&word) || fox.name.to_lowercase() == word.to_lowercase())
-                .map(|fox| Mention::Worker(fox.id.clone()))
+            bots.iter()
+                .find(|(id, name)| id.eq_ignore_ascii_case(&word) || name.to_lowercase() == word.to_lowercase())
+                .map(|(id, _)| Mention::Worker(id.to_string()))
         };
         if let Some(mention) = mention
             && !found.contains(&mention)
@@ -499,8 +573,16 @@ fn post_full(
     let named = mentions(company, text);
     // Nobody named, outside a thread: the lead hands it out (see the module notes).
     let lead = match (sender, &thread) {
-        (Sender::You, None) if named.is_empty() && channel.unmentioned == Unmentioned::Lead => lead(company).map(|fox| fox.id),
+        (Sender::You, None) if named.is_empty() && channel.unmentioned == Unmentioned::Lead => lead(company, channel).map(|fox| fox.id),
         _ => None,
+    };
+    // Nobody named, in a thread: the bots in it.
+    let in_thread: Vec<Mention> = match (sender, &thread) {
+        (Sender::You, Some(root)) if named.is_empty() => {
+            let hired: Vec<String> = company.foxes().into_iter().filter(|fox| !fox.pending).map(|fox| fox.id).collect();
+            thread_bots(&existing, root, |id| hired.iter().any(|hired| hired == id)).into_iter().map(Mention::Worker).collect()
+        },
+        _ => Vec::new(),
     };
     // A question calls you, named or not.
     let asks_you = (!choices.is_empty() && !named.contains(&Mention::You)).then_some(Mention::You);
@@ -508,6 +590,7 @@ fn post_full(
         .into_iter()
         .chain(asks_you)
         .chain(lead.clone().map(Mention::Worker))
+        .chain(in_thread)
         .filter(|mention| match mention {
             Mention::Worker(id) => me.as_ref() != Some(id),
             Mention::You => !matches!(sender, Sender::You),
@@ -880,12 +963,12 @@ mod tests {
         use crate::mail::waiting;
         let (_dir, company) = company();
         let channel = create(&company.path, &new("shop-launch", &["fern"])).unwrap();
-        // No CEO: no rule, the post calls nobody.
+        // No CEO: your first top bot answers.
         let plain = post(&company, &channel, &Sender::You, "We should sell gift cards.", None, &[]).unwrap();
-        assert!(plain.calls.is_empty() && plain.post.lead.is_none());
+        assert_eq!(plain.post.lead.as_deref(), Some("fern"));
         let toml = company.path.join("foxes/reed/fox.toml");
         std::fs::write(&toml, "name = \"Reed\"\nrole = \"CEO\"\nreports_to = \"GOD\"\n").unwrap();
-        assert_eq!(lead(&company).map(|fox| fox.id).as_deref(), Some("reed"));
+        assert_eq!(lead(&company, &channel).map(|fox| fox.id).as_deref(), Some("reed"));
         // With one: Reed is called, as an @-mention would, and the post says so.
         let posted = post(&company, &channel, &Sender::You, "We should sell gift cards.", None, &[]).unwrap();
         assert_eq!(posted.post.lead.as_deref(), Some("reed"));
@@ -900,11 +983,12 @@ mod tests {
         let mail = waiting(&company.path, &Mailbox::Dispatch(1));
         assert_eq!(mail.len(), 1);
         assert!(mail[0].body.contains("And a spring sale.") && mail[0].body.contains(LEAD_NOTE), "{}", mail[0].body);
-        // An @-mention, a reply in a thread, or a worker's post: as before.
+        // An @-mention calls only who it names; a reply in the thread goes to the bots in it
+        // (here the lead it was called to), not as the lead.
         let named = post(&company, &channel, &Sender::You, "@fern gift cards?", None, &[]).unwrap();
         assert!(named.post.lead.is_none() && named.post.mentions == ["fern"]);
         let reply = post(&company, &channel, &Sender::You, "thanks", Some(&posted.post.id), &[]).unwrap();
-        assert!(reply.post.lead.is_none() && reply.calls.is_empty());
+        assert!(reply.post.lead.is_none() && reply.post.mentions == ["reed"], "{:?}", reply.post);
         let fern = run(&company, 2, "fern");
         let theirs = post(&company, &channel, &Sender::Run(Box::new(fern)), "Done with the copy.", None, &[]).unwrap();
         assert!(theirs.post.lead.is_none() && theirs.calls.is_empty());
@@ -1057,6 +1141,63 @@ mod tests {
         let loud = create(&company.path, &new("loud", &[])).unwrap();
         assert_eq!(loud.unmentioned, Unmentioned::Lead);
         assert!(!std::fs::read_to_string(loud.dir.join("channel.toml")).unwrap().contains("unmentioned"));
+        // Bots only act when called is written as "called"; an old "nobody" (what the app wrote
+        // for channels made before there was a CEO) reads as the lead again.
+        assert!(std::fs::read_to_string(quiet.dir.join("channel.toml")).unwrap().contains("unmentioned = \"called\""));
+        let old = quiet.dir.join("channel.toml");
+        let text = std::fs::read_to_string(&old).unwrap().replace("\"called\"", "\"nobody\"");
+        std::fs::write(&old, text).unwrap();
+        assert_eq!(get(&company.path, "quiet").unwrap().unmentioned, Unmentioned::Lead);
+    }
+
+    /// The lead: the project's lead when that is a hired bot, else your top bot, a CEO first.
+    #[test]
+    fn the_lead_is_the_projects_lead_else_your_top_bot_ceo_first() {
+        let bot = |id, role, reports_to, pending| LeadBot { id, role, reports_to, pending };
+        let team = [
+            bot("ada", Some("Founder"), GOD, false),
+            bot("max", Some("ceo "), "", false),
+            bot("ivy", Some("CEO"), "max", false),
+            bot("ned", None, "gone", false),
+            bot("pia", Some("CEO"), GOD, true),
+        ];
+        assert_eq!(pick_lead(None, &team), Some("max"), "a top CEO; one reporting to a bot isn't top");
+        assert_eq!(pick_lead(Some("ivy"), &team), Some("ivy"), "the project's lead first");
+        assert_eq!(pick_lead(Some("pia"), &team), Some("max"), "a pending hire leads nothing");
+        assert_eq!(pick_lead(Some("nobody"), &team), Some("max"));
+        let no_ceo = [bot("ada", Some("Founder"), GOD, false), bot("ned", None, "gone", false)];
+        assert_eq!(pick_lead(None, &no_ceo), Some("ada"), "no CEO: the first top bot");
+        assert_eq!(pick_lead(None, &[bot("pia", Some("CEO"), GOD, true)]), None);
+        assert_eq!(pick_lead(None, &[]), None);
+    }
+
+    /// A reply naming nobody goes to the bots who posted in the thread, else the ones called.
+    #[test]
+    fn a_reply_naming_nobody_goes_to_the_bots_in_its_thread() {
+        let (_dir, company) = company();
+        let channel = create(&company.path, &new("shop-launch", &["fern"])).unwrap();
+        let root = post(&company, &channel, &Sender::You, "@wren a thumbnail please", None, &[]).unwrap().post;
+        // Wren hasn't answered yet: the reply goes to who was called.
+        let early = post(&company, &channel, &Sender::You, "make it orange", Some(&root.id), &[]).unwrap();
+        assert_eq!(early.post.mentions, ["wren"]);
+        // Wren and Fern answered in the thread: a reply goes to both, not to the lead.
+        for (n, by) in [(1, "wren"), (2, "fern")] {
+            let mut run = run(&company, n, by);
+            run.started = crate::time::now();
+            crate::dispatch::save(&run).unwrap();
+            let answer = post(&company, &channel, &Sender::Run(Box::new(run)), "on it", Some(&root.id), &[]).unwrap();
+            // A bot's reply naming nobody calls nobody: only you wake bots.
+            assert!(answer.calls.is_empty(), "{:?}", answer.calls);
+        }
+        let reply = post(&company, &channel, &Sender::You, "thanks both", Some(&root.id), &[]).unwrap();
+        assert_eq!(reply.post.mentions, ["wren", "fern"]);
+        assert!(reply.post.lead.is_none());
+        // Naming someone still calls only them.
+        let named = post(&company, &channel, &Sender::You, "@reed have a look", Some(&root.id), &[]).unwrap();
+        assert_eq!(named.post.mentions, ["reed"]);
+        // Only hired bots count.
+        let thread = thread_bots(&posts(&channel), &root.id, |id| ["wren", "fern"].contains(&id));
+        assert_eq!(thread, ["wren", "fern"]);
     }
 
     #[test]

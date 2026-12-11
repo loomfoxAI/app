@@ -122,7 +122,9 @@ loomfox channel post shop-launch --thread p18f2c… --body "API is up: POST /gif
 
 - An @-mention in your post (`@wren`, `@you`, `@channel`) messages them under the same rules as
   `send`: past the people you work with, or `@channel`, it waits for the user's approval.
-- Mention someone only when you need them to act; posting by itself calls nobody.
+- Mention someone only when you need them to act; your posting by itself calls nobody.
+- The user's reply in a thread you posted in reaches you without an @-mention, and if you are
+  the channel's lead, so does their post that names nobody: answer it in its thread.
 - To ask the user something with set answers, give each with `--choice` (at most 4):
   `loomfox channel post shop-launch --thread p18f2c… --body "No expiry on gift cards?" --choice "Yes, no expiry" --choice "Expire after 1 year"`.
   It reaches them as a question (no `@you` needed) and shows the answers as buttons; their
