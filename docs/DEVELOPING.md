@@ -912,7 +912,7 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `activity`, `task:<id>`, `task-activity:<id>` (its Activity tab), or `project:<n>` (the
+  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `activity`, `task:<id>`, `task-activity:<id>`, `task-related:<id>`, `task-browser:<id>` (that tab), or `project:<n>` (the
   nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
   `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>`, `new-channel` (Home
   with the New channel dialog open) or `new-company[:<name>]` (New company, the name typed in;
@@ -1416,18 +1416,26 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   has To do, In progress, In review and Done (Done merges nothing; cleanup keeps a Done
   worktree whose branch isn't in its base). Panel groups have no captions (their names are
   code comments); the Tasks tab heads each list (Parent, Sub-tasks, Waiting on, Blocking). The
-  Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
-  progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about;
+  Sub-tasks card shows each sub-task with its state shape, its state line (struck through once
+  done) and badge, and a progress bar. The layout follows the TaskDetail boards: a top bar
+  over the column (company › parent › id, the neighbours "KTS-8 ‹ › KTS-10", Properties ] and
+  ⋯ as outlined pills), the content no wider than 820, the header line (shape, id, badge,
+  "Working · 4m", "Goal: …"), Output on one line (file pills, then branch and count), Runs,
+  History (with each actor's face) and Related's lists as cards with a count, and the reply
+  box addressed by name ("Reply to Sam", "Sam reads it at the next step"). The title keeps the
+  serif of TaskDetail-xf2d (the three ALX-4 boards draw it in Inter). The right panel has tabs: Properties (work with Reviewer, links that
+  always show Parent, Waiting on and Blocking, where, spend with "{bot}'s budget", about;
   Approver and Limit come from the bot's `[approvals] ask_before` and `[budget] per_task_usd`
   and are left out when it has none; Limit is shown, not enforced),
   Plan (the description's `- [ ]` / `- [x]` checklist, `task::checklist`), Files (what its
   branch changed) and Tasks (parent, sub-tasks, what it waits for, what it blocks).
 - **Task Browser tab.** Shows the assigned bot's Browser tab (the same native page, over the
-  task page) with Back to task and Message (opens Chat with the reply addressed to the bot).
+  task page) with Message (opens Chat with the reply addressed to the bot); the tabs lead back.
   When the bot has no tab open, it names the last page and offers Open its browser. Beside the
   page: its first waiting browser approval for this task with Allow once (I signed in),
   Always on this site and Deny, every bot's steps for the task oldest first
-  (`browser::task_steps`), what its rules let it do on the page's site, and the task's cost.
+  (`browser::task_steps`, each with its task-state shape), what its rules let it do on the
+  page's site, and the task's cost at the foot of the column.
 - **Company.** `--company` takes an id or a name and is remembered; with one company it isn't
   needed.
 - **Data commands** read and write the Loomfox folder (`LOOMFOX_ROOT`, else `~/loomfox`) through
