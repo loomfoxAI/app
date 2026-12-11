@@ -467,7 +467,8 @@ impl Shell {
                                 this.go(Page::Worker(profile.clone()), cx)
                             }),
                         ),
-                    )),
+                    ))
+                    .when(!fox.pending, |this| this.child(self.org_menu(None, company, fox, 1.0, cx))),
             );
 
         let live = live_tasks(fox, company);
@@ -768,7 +769,7 @@ impl Shell {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let draft = workflow.clone();
+        let (draft, shown) = (workflow.clone(), workflow.clone());
         let steps = cells.into_iter().enumerate().map(|(ix, cell)| {
             let face = match &cell.fox {
                 Some(id) => {
@@ -837,10 +838,23 @@ impl Shell {
                                 .cursor_pointer()
                                 .hover(|this| this.text_color(brand::fox_orange()))
                                 .child(workflow.name.clone())
-                                .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(draft.clone(), window, cx))),
+                                .on_click(cx.listener(move |this, _, window, cx| this.wf_open(shown.clone(), window, cx))),
                         )
                         .child(div().flex_none().px(px(8.0)).py(px(1.0)).rounded_full().border_1().border_color(color.opacity(0.5)).text_xs().text_color(color).child(status))
-                        .child(div().flex_1().min_w_0().flex().justify_end().child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(meta))),
+                        .child(div().flex_1().min_w_0().flex().justify_end().child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(meta)))
+                        .child(probed(
+                            "org-wf-edit",
+                            div()
+                                .id("org-wf-edit")
+                                .flex_none()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(brand::fox_orange())
+                                .cursor_pointer()
+                                .hover(|this| this.text_color(brand::apricot()))
+                                .child("Edit")
+                                .on_click(cx.listener(move |this, _, window, cx| this.edit_workflow(draft.clone(), window, cx))),
+                        )),
                 )
                 .child(div().flex().gap_2().children(steps)),
         ))

@@ -59,6 +59,9 @@ impl WfFilter {
 }
 
 /// Seconds since the Unix epoch of an RFC 3339 stamp.
+/// How many past runs a workflow's page lists before All.
+const PAST_RUNS: usize = 5;
+
 fn secs(stamp: &str) -> Option<u64> {
     loomfox_core::time::parse_rfc3339(stamp)
 }
@@ -936,7 +939,7 @@ impl Shell {
             out.push(probed("wf-run-note", div().text_sm().text_color(brand::apricot()).child(note.clone())));
         }
         if runs.len() > 1 {
-            let rows = runs.iter().skip(1).take(5).map(|run| {
+            let rows = runs.iter().skip(1).take(if self.wf.all_runs { usize::MAX } else { PAST_RUNS }).map(|run| {
                 let number = workflow_run::number(runs, &run.id).unwrap_or(0);
                 let mut line = status_word(run.status).to_string();
                 if let (Some(from), Some(to)) = (secs(&run.started), run.ended.as_deref().and_then(secs)) {
@@ -959,7 +962,25 @@ impl Shell {
                     .child(div().flex_1().min_w_0().text_sm().text_color(if run.status == Status::Done { theme.foreground } else { status_color(run.status, theme) }).child(line))
                     .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
             });
-            out.push(probed("wf-past-runs", div().w_full().child(panel(theme).child(div().font_weight(FontWeight::SEMIBOLD).child("Past runs")).children(rows))));
+            // All lists every run here; Fewer goes back to the latest few.
+            let all = (runs.len() - 1 > PAST_RUNS).then(|| {
+                probed(
+                    "wf-all-runs",
+                    div()
+                        .id("wf-all-runs")
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(theme.foreground))
+                        .child(if self.wf.all_runs { "Fewer".to_string() } else { format!("All {} →", runs.len() - 1) })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.wf.all_runs = !this.wf.all_runs;
+                            cx.notify();
+                        })),
+                )
+            });
+            let head = div().flex().items_center().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Past runs")).children(all);
+            out.push(probed("wf-past-runs", div().w_full().child(panel(theme).child(head).children(rows))));
         }
         let setting = |label: &str, value: String| {
             div()

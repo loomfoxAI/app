@@ -1059,16 +1059,25 @@ address and title).
     By model covers what usage records: Claude Code transcripts, so Codex and other agents'
     runs have no dollars there. A run is an agent session; a session that runs on another day
     shows in both days' bars.
-  - Workflows: the On switch writes `paused = true` to `workflow.toml` (left out when on), and a
+  - Workflows: a schedule is weekly, daily, monthly (`kind = "monthly"`, `day` 1 to 31; a month
+    without that day runs on its last, so the 31st runs on Feb 28) or only when you run it. A
+    monthly slot missed by up to a month shows as missed by its date ("Jan 1 08:00"). There are
+    no event triggers. The On switch writes `paused = true` to `workflow.toml` (left out when on), and a
     paused workflow's schedule starts no runs; Run now still works. "Next" is worked out from the
     schedule only while Loomfox is open, so a day it was closed is not caught up. A step's cost
     is its dispatch's spend this month, so a run whose steps haven't dispatched (or ran in an
     earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
     (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
     the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
-    until you save it. The run panel shows the latest run only. Stop on a working step stops
-    the run (`workflow_run::stop`: stopped at that step, an approval it waited on declined) and
-    ends that step's live session through the session host (`summon::stop`); only a working
+    until you save it. The run panel shows the latest run only. A saved workflow's page colours
+    each step number on the chart by how it stands in the latest run (the one still going, else the
+    newest), on the bot that took it, and a card whose step is under way says so; Past runs lists
+    five, and All lists every run. In the editor a step's Then lists the steps after it and "End the run here":
+    runs go in order, so picking one moves it up to come next, and ending here moves the step last.
+    Reset to org chart turns Show whole company back on and fits the chart again; cards can't be
+    dragged to new places, and steps have no Effort setting (nothing passes one to an agent).
+    Stop on a working step stops the run (`workflow_run::stop`: stopped at that step, an
+    approval it waited on declined) and ends that step's live session through the session host (`summon::stop`); only a working
     step has Stop, so a run waiting on you is stopped by declining its approval.
   - Channels: Files opens the channel's folder (or its project's) rather than a list of files
     posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
@@ -1104,13 +1113,14 @@ address and title).
   - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
     task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
-    the one that needs you most); Open profile opens its page. The panel's Answer works only
+    the one that needs you most); Open profile opens its page, and the panel's ⋯ has the same items as a
+    card's ⋯. New workflow in the header opens New workflow. The panel's Answer works only
     for a session on a task: the answer goes into the task's chat and is typed into the
     session, as on the task page. Today counts tasks moved to Done today, sessions started
     today (time to their last report) and their spend; there is no daily budget, so the
     month's spend shows against the monthly one. The strip under the chart follows the newest
     workflow run still going (else the newest); a running step shows its bot's live session on
-    the run's project. The design's per-node current-task line, monitoring detail ("Dev server
+    the run's project. Its name opens the workflow's page and Edit opens it in the editor. The design's per-node current-task line, monitoring detail ("Dev server
     for KTS-12") and credits are not shown: nodes keep role and state, and spend is dollars.
   - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
     the task box, then Tasks on the left (the status bar and a row per open task with its state
