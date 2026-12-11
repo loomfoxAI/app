@@ -81,8 +81,9 @@ pub(in crate::shell) enum TaskFilter {
 /// The bot page's state: its editors, and what it read from disk.
 #[derive(Default)]
 pub(in crate::shell) struct BotPage {
-    /// The bot the editors were filled for.
+    /// The bot the editors were filled for, and its company.
     pub fox: String,
+    pub company: PathBuf,
     pub soul: Option<Entity<TextInput>>,
     /// The soul as last read or saved, to tell Saved from edited.
     pub soul_saved: String,
@@ -382,7 +383,9 @@ fn rows(items: Vec<AnyElement>, theme: &Theme) -> Div {
 }
 
 /// A table's header row: its column names over their widths (None: the column that grows).
-fn header_row(columns: &[(&'static str, Option<f32>)], theme: &Theme) -> AnyElement {
+/// A table's column names. A column with no width takes what is left, at least [`MIN_TITLE`];
+/// the ones named in `shrink` give up width first when the window is narrow.
+fn header_row(columns: &[(&'static str, Option<f32>)], shrink: &[&str], theme: &Theme) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -394,11 +397,14 @@ fn header_row(columns: &[(&'static str, Option<f32>)], theme: &Theme) -> AnyElem
         .text_xs()
         .text_color(theme.muted_foreground)
         .children(columns.iter().map(|(name, width)| match width {
-            Some(width) => div().w(px(*width)).flex_none().child(*name),
-            None => div().flex_1().min_w_0().child(*name),
+            Some(width) if shrink.contains(name) => cell(*width).flex_shrink(1.0).truncate().child(*name),
+            Some(width) => cell(*width).child(*name),
+            None => div().flex_1().min_w(px(MIN_TITLE)).child(*name),
         }))
         .into_any_element()
 }
+
+const MIN_TITLE: f32 = 160.0;
 
 fn cell(width: f32) -> Div {
     div().w(px(width)).flex_none().min_w_0()
@@ -433,12 +439,14 @@ impl Shell {
     /// data again.
     pub(in crate::shell) fn open_bot_page(&mut self, id: &str, cx: &mut Context<Self>) {
         self.co.bot.data.replace(None);
-        if self.co.bot.fox == id && self.co.bot.soul.is_some() {
+        let Some(company) = self.current_company() else { return };
+        if self.co.bot.fox == id && self.co.bot.company == company.path && self.co.bot.soul.is_some() {
             return;
         }
-        let Some(company) = self.current_company() else { return };
         let soul = worker::settings(&company.path, id).map(|settings| settings.soul.trim().to_string()).unwrap_or_default();
         let limit = company.profile(id).and_then(|fox| fox.budget).map(|budget| format!("{:.2}", budget.limit as f64 / 100.0));
+        let path = company.path.clone();
+        self.co.bot.company = path;
         self.co.bot.fox = id.to_string();
         self.co.bot.soul_saved = soul.clone();
         self.co.bot.soul = Some(cx.new(|cx| Textarea::new(cx).multi_line(16).placeholder("Who this bot is: temperament, voice, what it cares about.").default_value(soul)));
@@ -461,22 +469,31 @@ impl Shell {
     }
 
     /// Writes a change for the open bot, then reads everything again.
-    fn bot_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&Path, &str) -> Result<(), String>) {
-        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+    /// Makes `change` to the bot's files and says how it went; true when it was saved.
+    fn bot_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&Path, &str) -> Result<(), String>) -> bool {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return false };
         let id = self.co.bot.fox.clone();
-        match change(&company, &id) {
+        let saved = match change(&company, &id) {
             Ok(()) => {
                 self.co.error = None;
                 self.co.bot.notice = Some(format!("Saved {what}."));
+                true
             },
             Err(error) => {
                 self.co.bot.notice = None;
                 self.co.error = Some(error);
+                false
             },
-        }
+        };
         self.co.bot.data.replace(None);
         self.reload(cx);
         cx.notify();
+        saved
+    }
+
+    fn bot_budget_paused(&self) -> bool {
+        let id = &self.co.bot.fox;
+        self.current_company().and_then(|company| company.profile(id)).and_then(|fox| fox.paused_reason.as_deref()) == Some("budget")
     }
 
     pub(in crate::shell) fn worker_page(
@@ -659,8 +676,10 @@ impl Shell {
                 "worker-soul-save",
                 Button::new("worker-soul-save", "Save").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
                     let Some(text) = this.co.bot.soul.as_ref().map(|input| input.read(cx).text().to_string()) else { return };
-                    this.co.bot.soul_saved = text.trim().to_string();
-                    this.bot_save("the soul", cx, move |co, id| worker::set_soul(co, id, &text));
+                    let trimmed = text.trim().to_string();
+                    if this.bot_save("the soul", cx, move |co, id| worker::set_soul(co, id, &text)) {
+                        this.co.bot.soul_saved = trimmed;
+                    }
                 })),
             )
         } else {
@@ -920,7 +939,7 @@ impl Shell {
             div()
                 .flex()
                 .flex_col()
-                .child(header_row(&[("Skill", None), ("From", Some(130.0)), ("Source", Some(90.0))], theme))
+                .child(header_row(&[("Skill", None), ("From", Some(130.0)), ("Source", Some(90.0))], &[], theme))
                 .child(if skill_rows.is_empty() { div().p_4().child(quiet("No skills yet.", theme)) } else { rows(skill_rows, theme) }),
             theme,
         );
@@ -1056,7 +1075,7 @@ impl Shell {
                 div()
                     .flex()
                     .flex_col()
-                    .child(header_row(&[("", Some(28.0)), ("Connector", Some(200.0)), ("What for", None), ("Access", Some(150.0))], theme))
+                    .child(header_row(&[("", Some(28.0)), ("Connector", Some(200.0)), ("What for", None), ("Access", Some(150.0))], &[], theme))
                     .child(rows(rows_have, theme))
             },
             theme,
@@ -1172,7 +1191,7 @@ impl Shell {
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(MIN_TITLE))
                             .flex()
                             .flex_col()
                             .gap_0p5()
@@ -1189,8 +1208,8 @@ impl Shell {
                             ),
                     )
                     .child(cell(110.0).flex().child(state_pill(state_word(&state, now), face.tone, theme)))
-                    .child(cell(120.0).text_sm().text_color(theme.muted_foreground).truncate().child(project.map(|p| p.name.clone()).unwrap_or_default()))
-                    .child(cell(200.0).child(mono_text(task.branch.clone().unwrap_or_default(), theme)))
+                    .child(cell(120.0).flex_shrink(1.0).text_sm().text_color(theme.muted_foreground).truncate().child(project.map(|p| p.name.clone()).unwrap_or_default()))
+                    .child(cell(200.0).flex_shrink(1.0).child(mono_text(task.branch.clone().unwrap_or_default(), theme)))
                     .child(cell(112.0).flex().justify_end().children(action))
                     .into_any_element()
             })
@@ -1213,6 +1232,7 @@ impl Shell {
                     .flex_col()
                     .child(header_row(
                         &[("Task", Some(64.0)), ("", None), ("State", Some(110.0)), ("Project", Some(120.0)), ("Branch", Some(200.0)), ("", Some(112.0))],
+                        &["Project", "Branch"],
                         theme,
                     ))
                     .child(rows(table, theme))
@@ -1265,7 +1285,7 @@ impl Shell {
                     }
                 });
                 let task = task.unwrap_or_else(|| format!("{} · no task", session.project));
-                let end = if live.is_some() { now } else { session.last };
+                let end = if live.is_some_and(|live| live.reachable) { now } else { session.last };
                 div()
                     .flex()
                     .items_center()
@@ -1276,10 +1296,11 @@ impl Shell {
                     .when(numbered, |this| {
                         this.child(cell(48.0).child(mono_text(data.run_numbers.get(&session.file).map(|n| format!("#{n}")).unwrap_or_default(), theme)))
                     })
-                    .child(div().flex_1().min_w_0().text_sm().truncate().child(task))
-                    .child(cell(90.0).text_xs().text_color(theme.muted_foreground).truncate().child(self.agent_label(&session.agent)))
+                    .child(div().flex_1().min_w(px(MIN_TITLE)).text_sm().truncate().child(task))
+                    .child(cell(90.0).flex_shrink(1.0).text_xs().text_color(theme.muted_foreground).truncate().child(self.agent_label(&session.agent)))
                     .child(
                         cell(200.0)
+                            .flex_shrink(1.0)
                             .flex()
                             .items_center()
                             .gap_1p5()
@@ -1306,6 +1327,7 @@ impl Shell {
                     .flex_col()
                     .child(header_row(
                         &[("Run", Some(48.0)), ("Task", None), ("Agent", Some(90.0)), ("Status", Some(200.0)), ("Took", Some(72.0)), ("Cost", Some(64.0)), ("Started", Some(96.0))][usize::from(!numbered)..],
+                        &["Agent", "Status"],
                         theme,
                     ))
                     .child(rows(table, theme))
@@ -1630,7 +1652,16 @@ impl Shell {
                     probed(
                         format!("worker-stop-{on}"),
                         pill_chip(("worker-stop", on as usize), words, budget.hard_stop == on, theme).on_click(cx.listener(move |this, _, _, cx| {
-                            this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_hard_stop(co, id, on));
+                            let budget_paused = this.bot_budget_paused();
+                            let lifted = this.bot_save("what happens when it runs out", cx, move |co, id| {
+                                loomfox_core::fox::set_hard_stop(co, id, on)?;
+                                // Keep going ends a pause the budget made.
+                                if budget_paused && !on { loomfox_core::fox::set_paused_reason(co, id, None) } else { Ok(()) }
+                            });
+                            if lifted && budget_paused && !on {
+                                let id = this.co.bot.fox.clone();
+                                this.set_worker_paused(&id, false, cx);
+                            }
                         })),
                     )
                 }),
@@ -1643,7 +1674,14 @@ impl Shell {
             Button::new("worker-budget-save", "Save").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
                 let Some(text) = this.co.bot.monthly.as_ref().map(|input| input.read(cx).text().trim().trim_start_matches('$').to_string()) else { return };
                 match text.parse::<f64>() {
-                    Ok(usd) => this.bot_save("the monthly limit", cx, move |co, id| loomfox_core::fox::set_monthly_budget(co, id, usd)),
+                    Ok(usd) if this.bot_budget_paused() => {
+                        let id = this.co.bot.fox.clone();
+                        this.raise_and_resume(&id, usd, cx);
+                        this.co.bot.data.replace(None);
+                    },
+                    Ok(usd) => {
+                        this.bot_save("the monthly limit", cx, move |co, id| loomfox_core::fox::set_monthly_budget(co, id, usd));
+                    },
                     Err(_) => {
                         this.co.error = Some("A budget is a number of dollars above 0.".into());
                         cx.notify();
