@@ -59,6 +59,9 @@ impl WfFilter {
 }
 
 /// Seconds since the Unix epoch of an RFC 3339 stamp.
+/// How many past runs a workflow's page lists before All.
+const PAST_RUNS: usize = 5;
+
 fn secs(stamp: &str) -> Option<u64> {
     loomfox_core::time::parse_rfc3339(stamp)
 }
@@ -121,8 +124,9 @@ pub(in crate::shell) fn last_run_text(run: &Run, steps: usize, now: u64, cost: O
 }
 
 /// One step's line in a run: "Done in 6m", "Working · 12m", "Needs you · waiting 8m",
-/// "Queued · will land in Needs you".
-pub(in crate::shell) fn step_text(state: StepState, took: Option<&StepRun>, who: &Who, now: u64) -> String {
+/// "Queued · will land in Needs you"; "Not reached" once the run has ended (`over`: stopped or
+/// failed) before it, so nothing promises Needs you.
+pub(in crate::shell) fn step_text(state: StepState, took: Option<&StepRun>, who: &Who, over: bool, now: u64) -> String {
     let started = took.and_then(|step| secs(&step.started));
     let since = || started.map(|then| loomfox_core::time::age(then, now));
     match state {
@@ -135,6 +139,7 @@ pub(in crate::shell) fn step_text(state: StepState, took: Option<&StepRun>, who:
         StepState::Paused => "Paused · asking you".into(),
         StepState::Failed => "Failed".into(),
         StepState::Stopped => "Stopped".into(),
+        StepState::Queued if over => "Not reached".into(),
         StepState::Queued if *who == Who::You => "Queued · will land in Needs you".into(),
         StepState::Queued => "Queued".into(),
     }
@@ -692,7 +697,7 @@ impl Shell {
                 (who, None) => who_label(who, company),
             };
             let cost = step_cost(taken, company).filter(|cost| *cost > 0.0).map(usd);
-            let mut meta = format!("{who} · {}", step_text(state, taken, &step.who, now));
+            let mut meta = format!("{who} · {}", step_text(state, taken, &step.who, run.status.finished(), now));
             if let Some(cost) = &cost {
                 meta.push_str(&format!(" · {cost}"));
             }
@@ -745,6 +750,16 @@ impl Shell {
                 StepState::Failed | StepState::Stopped => theme.destructive,
                 _ => theme.muted_foreground,
             };
+            let stop = (state == StepState::Working).then(|| {
+                let (workflow, run) = (workflow.id.clone(), run.id.clone());
+                probed(
+                    format!("wf-stop-{ix}"),
+                    Button::new(("wf-stop", ix), "Stop")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .on_click(cx.listener(move |this, _, _, cx| this.wf_stop_run(workflow.clone(), run.clone(), cx))),
+                )
+            });
             probed_wide(
                 format!("wf-rstep-{ix}"),
                 div()
@@ -763,7 +778,8 @@ impl Shell {
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(step.title.clone()))
                             .child(div().text_xs().text_color(color).child(meta))
                             .children(ask),
-                    ),
+                    )
+                    .children(stop),
             )
         });
         div().flex().flex_col().children(rows).into_any_element()
@@ -925,7 +941,7 @@ impl Shell {
             out.push(probed("wf-run-note", div().text_sm().text_color(brand::apricot()).child(note.clone())));
         }
         if runs.len() > 1 {
-            let rows = runs.iter().skip(1).take(5).map(|run| {
+            let rows = runs.iter().skip(1).take(if self.wf.all_runs { usize::MAX } else { PAST_RUNS }).map(|run| {
                 let number = workflow_run::number(runs, &run.id).unwrap_or(0);
                 let mut line = status_word(run.status).to_string();
                 if let (Some(from), Some(to)) = (secs(&run.started), run.ended.as_deref().and_then(secs)) {
@@ -948,7 +964,25 @@ impl Shell {
                     .child(div().flex_1().min_w_0().text_sm().text_color(if run.status == Status::Done { theme.foreground } else { status_color(run.status, theme) }).child(line))
                     .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(when))
             });
-            out.push(probed("wf-past-runs", div().w_full().child(panel(theme).child(div().font_weight(FontWeight::SEMIBOLD).child("Past runs")).children(rows))));
+            // All lists every run here; Fewer goes back to the latest few.
+            let all = (runs.len() - 1 > PAST_RUNS).then(|| {
+                probed(
+                    "wf-all-runs",
+                    div()
+                        .id("wf-all-runs")
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .cursor_pointer()
+                        .hover(|this| this.text_color(theme.foreground))
+                        .child(if self.wf.all_runs { "Fewer".to_string() } else { format!("All {} →", runs.len() - 1) })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.wf.all_runs = !this.wf.all_runs;
+                            cx.notify();
+                        })),
+                )
+            });
+            let head = div().flex().items_center().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).child("Past runs")).children(all);
+            out.push(probed("wf-past-runs", div().w_full().child(panel(theme).child(head).children(rows))));
         }
         let setting = |label: &str, value: String| {
             div()
@@ -1018,6 +1052,16 @@ impl Shell {
                 StepState::Queued => theme.muted_foreground,
             };
             let on = matches!(state, StepState::Working | StepState::WaitingYou | StepState::Paused);
+            let stop = run.filter(|_| state == StepState::Working).map(|run| {
+                let (workflow, run) = (draft.id.clone(), run.id.clone());
+                probed(
+                    format!("wf-vstop-{ix}"),
+                    Button::new(("wf-vstop", ix), "Stop")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .on_click(cx.listener(move |this, _, _, cx| this.wf_stop_run(workflow.clone(), run.clone(), cx))),
+                )
+            });
             probed_wide(
                 format!("wf-vstep-{ix}"),
                 div()
@@ -1054,7 +1098,7 @@ impl Shell {
                                             .items_center()
                                             .gap_1()
                                             .child(state_glyph(state, theme))
-                                            .child(div().min_w_0().text_sm().text_color(color).truncate().child(step_text(state, taken, &step.who, now))),
+                                            .child(div().min_w_0().text_sm().text_color(color).truncate().child(step_text(state, taken, &step.who, run.is_some_and(|run| run.status.finished()), now))),
                                     ),
                             )
                             .child(
@@ -1066,7 +1110,8 @@ impl Shell {
                                     .gap_1()
                                     .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(cost))
                                     .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(next)),
-                            ),
+                            )
+                            .children(stop),
                     ),
             )
         });
@@ -1140,11 +1185,14 @@ mod tests {
         let now = secs("2026-12-07T10:00:00Z").unwrap();
         let took = StepRun { started: "2026-12-07T09:00:00Z".into(), ended: Some("2026-12-07T09:06:00Z".into()), ..StepRun::default() };
         let worker = Who::Worker { id: "ren".into() };
-        assert_eq!(step_text(StepState::Done, Some(&took), &worker, now), "Done in 6m");
+        assert_eq!(step_text(StepState::Done, Some(&took), &worker, false, now), "Done in 6m");
         let on = StepRun { started: "2026-12-07T09:48:00Z".into(), ..StepRun::default() };
-        assert_eq!(step_text(StepState::Working, Some(&on), &worker, now), "Working · 12m");
-        assert_eq!(step_text(StepState::WaitingYou, Some(&on), &Who::You, now), "Needs you · waiting 12m");
-        assert_eq!(step_text(StepState::Queued, None, &Who::You, now), "Queued · will land in Needs you");
-        assert_eq!(step_text(StepState::Queued, None, &worker, now), "Queued");
+        assert_eq!(step_text(StepState::Working, Some(&on), &worker, false, now), "Working · 12m");
+        assert_eq!(step_text(StepState::WaitingYou, Some(&on), &Who::You, false, now), "Needs you · waiting 12m");
+        assert_eq!(step_text(StepState::Queued, None, &Who::You, false, now), "Queued · will land in Needs you");
+        assert_eq!(step_text(StepState::Queued, None, &worker, false, now), "Queued");
+        // A run stopped (or failed) before a step: that step is never reached.
+        assert_eq!(step_text(StepState::Queued, None, &Who::You, true, now), "Not reached");
+        assert_eq!(step_text(StepState::Queued, None, &worker, true, now), "Not reached");
     }
 }

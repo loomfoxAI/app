@@ -183,6 +183,111 @@ pub fn read_transcript(text: &str) -> Vec<Message> {
     order.into_iter().filter_map(|id| by_id.remove(&id)).collect()
 }
 
+/// One tool call an agent made, from its Claude Code transcript.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Step {
+    pub at: u64,
+    /// The tool's name as the agent calls it: `Read`, `Edit`, `Bash`, …
+    pub tool: String,
+    /// What it was about, in a line: its file, command, URL or pattern.
+    pub target: Option<String>,
+    /// The file it changed, for `Edit`, `MultiEdit`, `Write` and `NotebookEdit`.
+    pub file: Option<String>,
+    /// Lines it wrote: an edit's new lines less its old ones, a write's lines.
+    pub added: usize,
+}
+
+/// What a session's agent did, from its transcripts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Steps {
+    /// Its tool calls, oldest first, each once.
+    pub calls: Vec<Step>,
+    /// Its latest words, first line, when they came after its last tool call.
+    pub said: Option<String>,
+}
+
+/// The tool calls in a Claude Code transcript, each once (by its id), and what the agent said
+/// after the last. Side chains (a sub-agent's work) are left out.
+pub fn read_steps(text: &str) -> Steps {
+    let mut steps = Steps::default();
+    let mut seen: HashSet<String> = HashSet::new();
+    for line in text.lines() {
+        // Most lines are tool results and user turns: skip them before parsing.
+        if !line.contains("\"assistant\"") {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        if value.get("type").and_then(Value::as_str) != Some("assistant") || value.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(content) = value.pointer("/message/content").and_then(Value::as_array) else { continue };
+        let at = value.get("timestamp").and_then(Value::as_str).and_then(time::parse_rfc3339).unwrap_or(0);
+        for item in content {
+            match item.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if !id.is_empty() && !seen.insert(id.to_string()) {
+                        continue;
+                    }
+                    let tool = item.get("name").and_then(Value::as_str).unwrap_or_default().to_string();
+                    let input = item.get("input").unwrap_or(&Value::Null);
+                    let text_of = |key: &str| input.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty());
+                    let lines = |key: &str| text_of(key).map(|text| text.lines().count()).unwrap_or(0);
+                    let target = ["file_path", "notebook_path", "path", "command", "url", "pattern", "query", "description"]
+                        .iter()
+                        .find_map(|key| text_of(key))
+                        // Long enough for a whole path, so the app can show it inside the worktree.
+                        .map(|text| one_line(text, 400));
+                    let (file, added) = match tool.as_str() {
+                        "Edit" => (text_of("file_path"), lines("new_string").saturating_sub(lines("old_string"))),
+                        "MultiEdit" => {
+                            let edits = input.get("edits").and_then(Value::as_array).cloned().unwrap_or_default();
+                            let count = |edit: &Value, key: &str| edit.get(key).and_then(Value::as_str).map(|text| text.lines().count()).unwrap_or(0);
+                            (text_of("file_path"), edits.iter().map(|edit| count(edit, "new_string").saturating_sub(count(edit, "old_string"))).sum())
+                        },
+                        "Write" => (text_of("file_path"), lines("content")),
+                        "NotebookEdit" => (text_of("notebook_path"), lines("new_source")),
+                        _ => (None, 0),
+                    };
+                    steps.calls.push(Step { at, tool, target, file: file.map(str::to_string), added });
+                    steps.said = None;
+                },
+                Some("text") => {
+                    if let Some(text) = item.get("text").and_then(Value::as_str).filter(|text| !text.trim().is_empty()) {
+                        steps.said = Some(one_line(text, 120));
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    steps
+}
+
+/// The first non-empty line of `text`, at most `max` characters (then "…").
+fn one_line(text: &str, max: usize) -> String {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+    match line.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None => line.to_string(),
+    }
+}
+
+/// What `session`'s agent did, from every transcript it names, in order. Empty for agents that
+/// keep none Loomfox can read (Codex, Devin).
+pub fn session_steps(session: &Session) -> Steps {
+    let mut steps = Steps::default();
+    for path in &session.transcripts {
+        let Some(text) = crate::read_regular(path) else { continue };
+        let more = read_steps(&text);
+        if !more.calls.is_empty() || more.said.is_some() {
+            steps.said = more.said.or(if more.calls.is_empty() { steps.said } else { None });
+        }
+        steps.calls.extend(more.calls);
+    }
+    steps
+}
+
 /// A Loomfox session, from its session file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
@@ -888,41 +993,129 @@ impl Scanner {
     }
 }
 
+/// What happens when a fox's monthly budget runs out: `[budget] hard_stop` in `fox.toml`.
+/// `true` (or none) pauses it, `false` lets it keep going, `"ask"` pauses it and asks you to
+/// allow more spend. An older Loomfox reads `"ask"` as a pause.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OnLimit {
+    #[default]
+    Pause,
+    Ask,
+    KeepGoing,
+}
+
+impl OnLimit {
+    /// `[budget] hard_stop`'s value: a bool for the old two, else a word. Anything else reads
+    /// as a pause, the safe side.
+    pub fn read(value: Option<&toml::Value>) -> Self {
+        match value {
+            Some(toml::Value::Boolean(false)) => Self::KeepGoing,
+            Some(toml::Value::String(word)) if word == "ask" => Self::Ask,
+            _ => Self::Pause,
+        }
+    }
+
+    /// What `read` reads back as this.
+    pub fn value(self) -> toml::Value {
+        match self {
+            Self::Pause => toml::Value::Boolean(true),
+            Self::Ask => toml::Value::String("ask".into()),
+            Self::KeepGoing => toml::Value::Boolean(false),
+        }
+    }
+
+    /// The word the CLI prints.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pause => "pause",
+            Self::Ask => "ask",
+            Self::KeepGoing => "keep_going",
+        }
+    }
+}
+
+/// Whether a budget stops its fox: anything but keep going, once `used` reaches the limit and
+/// this month's allowed extra (all in cents).
+pub fn stops(on_limit: OnLimit, limit: u64, extra: u64, used: u64) -> bool {
+    on_limit != OnLimit::KeepGoing && used >= limit.saturating_add(extra)
+}
+
 /// A fox's or the company's monthly budget, from `fox.toml` / `company.toml` `[budget]`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BudgetSettings {
     pub monthly_usd: f64,
     pub soft_alert_pct: u64,
-    pub hard_stop: bool,
+    pub on_limit: OnLimit,
+    /// More spend you allowed past the limit this month (Allow once): `extra_usd` when
+    /// `extra_month` is the month read for, else 0.
+    pub extra_usd: f64,
 }
 
-/// `[budget]` of a TOML file, when `monthly_usd` is set.
+impl BudgetSettings {
+    /// Whether `spent` this month stops the fox.
+    pub fn stops(&self, spent: f64) -> bool {
+        stops(self.on_limit, cents(self.monthly_usd), cents(self.extra_usd), cents(spent))
+    }
+}
+
+fn cents(usd: f64) -> u64 {
+    (usd.max(0.0) * 100.0).round() as u64
+}
+
+/// `[budget]` of a TOML file, when `monthly_usd` is set, for this month.
 pub fn budget_settings(path: &Path) -> Option<BudgetSettings> {
+    budget_settings_in(path, &this_month())
+}
+
+/// `[budget]` of a TOML file, for `month` (an allowance from another month counts for nothing).
+pub fn budget_settings_in(path: &Path, month: &str) -> Option<BudgetSettings> {
     let table: toml::Table = crate::read_regular(path)?.parse().ok()?;
     let budget = table.get("budget")?;
-    let monthly_usd =
-        budget.get("monthly_usd").and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)))?;
+    let usd = |key: &str| budget.get(key).and_then(|v| v.as_float().or_else(|| v.as_integer().map(|n| n as f64)));
+    let monthly_usd = usd("monthly_usd")?;
     let soft_alert_pct = budget
         .get("soft_alert_pct")
         .and_then(|v| v.as_integer())
         .and_then(|n| u64::try_from(n).ok())
         .filter(|n| (1..=100).contains(n))
         .unwrap_or(80);
-    let hard_stop = budget.get("hard_stop").and_then(|v| v.as_bool()).unwrap_or(true);
-    (monthly_usd > 0.0).then_some(BudgetSettings { monthly_usd, soft_alert_pct, hard_stop })
+    let on_limit = OnLimit::read(budget.get("hard_stop"));
+    let extra_usd = usd("extra_usd")
+        .filter(|usd| usd.is_finite() && *usd > 0.0 && budget.get("extra_month").and_then(|v| v.as_str()) == Some(month))
+        .unwrap_or(0.0);
+    (monthly_usd > 0.0).then_some(BudgetSettings { monthly_usd, soft_alert_pct, on_limit, extra_usd })
 }
 
-/// Whether `fox` is at or past a monthly budget with a hard stop: its `fox.toml` `[budget]`
-/// against this month's spend. Its `paused_reason` doesn't matter: only raising the limit above
-/// the spend lifts the stop.
+/// Whether `fox` is at or past a monthly budget that stops it (Pause or Ask me first): its
+/// `fox.toml` `[budget]` against this month's spend. Its `paused_reason` doesn't matter: only
+/// raising the limit above the spend, or allowing more this month, lifts the stop.
 pub fn over_budget(company: &Path, fox: &str) -> bool {
     over_budget_in(company, fox, &this_month())
 }
 
 fn over_budget_in(company: &Path, fox: &str, month: &str) -> bool {
-    let Some(settings) = budget_settings(&company.join("foxes").join(fox).join("fox.toml")) else { return false };
+    let Some(settings) = budget_settings_in(&company.join("foxes").join(fox).join("fox.toml"), month) else { return false };
     let spent = spend_by_fox(company, month).get(fox).copied().unwrap_or(0.0);
-    settings.hard_stop && (spent * 100.0).round() >= (settings.monthly_usd * 100.0).round()
+    settings.stops(spent)
+}
+
+/// What Allow once adds past the spend: a raise's worth ([`suggested_raise`]), and never less
+/// than half the limit (a small limit's raise rounds to nothing).
+pub fn allow_step(limit: f64) -> f64 {
+    (suggested_raise(limit) - limit).max(limit * 0.5)
+}
+
+/// Ask me first's Allow once: lets `fox` spend past its limit this month by [`allow_step`]
+/// beyond what it has spent, without changing the limit. Next month the limit holds again.
+pub fn allow_once(company: &Path, fox: &str) -> Result<(), String> {
+    let path = crate::fox::fox_dir(company, fox)?.join("fox.toml");
+    let month = this_month();
+    let settings = budget_settings_in(&path, &month).ok_or("It has no monthly budget.")?;
+    let spent = spend_by_fox(company, &month).get(fox).copied().unwrap_or(0.0);
+    let limit = settings.monthly_usd;
+    let extra = (spent - limit).max(0.0) + allow_step(limit);
+    crate::fox::set_table_value(&path, "budget", "extra_month", toml::Value::String(month))?;
+    crate::fox::set_table_value(&path, "budget", "extra_usd", toml::Value::Float((extra * 100.0).round() / 100.0))
 }
 
 /// Why `fox` can't start an agent session: over its budget. Every launch path asks this.
@@ -954,11 +1147,17 @@ pub fn set_company_budget(company: &Path, monthly_usd: f64, soft_alert_pct: u64)
     crate::fox::set_table_value(&path, "budget", "soft_alert_pct", toml::Value::Integer(soft_alert_pct as i64))
 }
 
-/// The "Raise to X" a hard stop suggests: half again the limit, rounded to whole dollars (to
-/// tens above $100).
+/// The "Raise to X" a hard stop suggests: half again the limit, in whole dollars rounded up
+/// (to tens above $100), so it is always above the limit, however small.
 pub fn suggested_raise(limit: f64) -> f64 {
     let raised = limit * 1.5;
-    if raised >= 100.0 { (raised / 10.0).round() * 10.0 } else { raised.round() }
+    if raised >= 100.0 { (raised / 10.0).round() * 10.0 } else { raised.ceil() }
+}
+
+/// [`suggested_raise`] of the limit or of `spent` past it, whichever is more: a raise that
+/// lifts the stop.
+pub fn raise_past(limit: f64, spent: f64) -> f64 {
+    suggested_raise(limit.max(spent))
 }
 
 #[cfg(test)]
@@ -1005,6 +1204,37 @@ mod tests {
         let long = Tokens { input: 100_001, ..Tokens::default() };
         assert!((cost("claude-haiku-5-5", &short).unwrap() - 0.01).abs() < 1e-9);
         assert!((cost("claude-haiku-5-5", &long).unwrap() - 0.0500005).abs() < 1e-9);
+    }
+
+    #[test]
+    fn steps_are_each_tool_call_once_with_what_it_changed() {
+        let line = |ts: &str, content: serde_json::Value| {
+            serde_json::json!({"type": "assistant", "timestamp": ts, "message": {"id": "m", "content": content}}).to_string()
+        };
+        let text = [
+            line("2026-12-07T04:00:00Z", serde_json::json!([{"type": "text", "text": "Reading the notes first."}])),
+            line("2026-12-07T04:00:01Z", serde_json::json!([{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/w/shop/notes/studio.md"}}])),
+            // The same call streamed again.
+            line("2026-12-07T04:00:01Z", serde_json::json!([{"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "/w/shop/notes/studio.md"}}])),
+            serde_json::json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "assistant"}]}}).to_string(),
+            line("2026-12-07T04:01:00Z", serde_json::json!([{"type": "tool_use", "id": "t2", "name": "Edit", "input": {"file_path": "/w/shop/about.md", "old_string": "a", "new_string": "a\nb\nc"}}])),
+            line("2026-12-07T04:01:30Z", serde_json::json!([{"type": "tool_use", "id": "t3", "name": "Bash", "input": {"command": "ls\nmore"}}])),
+            serde_json::json!({"type": "assistant", "isSidechain": true, "message": {"content": [{"type": "tool_use", "id": "s1", "name": "Read", "input": {}}]}}).to_string(),
+            line("2026-12-07T04:02:00Z", serde_json::json!([{"type": "text", "text": "\nWriting the About section\nand more"}])),
+            "not json".to_string(),
+        ]
+        .join("\n");
+        let steps = read_steps(&text);
+        let tools: Vec<&str> = steps.calls.iter().map(|step| step.tool.as_str()).collect();
+        assert_eq!(tools, ["Read", "Edit", "Bash"]);
+        assert_eq!(steps.calls[0].target.as_deref(), Some("/w/shop/notes/studio.md"));
+        assert_eq!(steps.calls[0].file, None, "reading changes nothing");
+        assert_eq!((steps.calls[1].file.as_deref(), steps.calls[1].added), (Some("/w/shop/about.md"), 2));
+        assert_eq!(steps.calls[1].at, time::parse_rfc3339("2026-12-07T04:01:00Z").unwrap());
+        assert_eq!(steps.calls[2].target.as_deref(), Some("ls"));
+        assert_eq!(steps.said.as_deref(), Some("Writing the About section"));
+        let after_call = read_steps(&[line("2026-12-07T04:00:00Z", serde_json::json!([{"type": "text", "text": "Hi"}, {"type": "tool_use", "id": "x", "name": "Grep", "input": {"pattern": "fn main"}}]))].join("\n"));
+        assert_eq!((after_call.said, after_call.calls[0].target.as_deref()), (None, Some("fn main")), "words before the last call are old");
     }
 
     #[test]
@@ -1144,13 +1374,94 @@ mod tests {
         std::fs::write(&path, "name = \"Wren\"\n[budget]\nmonthly_usd = 60\n").unwrap();
         assert_eq!(
             budget_settings(&path),
-            Some(BudgetSettings { monthly_usd: 60.0, soft_alert_pct: 80, hard_stop: true })
+            Some(BudgetSettings { monthly_usd: 60.0, soft_alert_pct: 80, on_limit: OnLimit::Pause, extra_usd: 0.0 })
         );
         std::fs::write(&path, "[budget]\nmonthly_usd = 0\n").unwrap();
         assert_eq!(budget_settings(&path), None);
         assert_eq!(suggested_raise(60.0), 90.0);
         assert_eq!(suggested_raise(300.0), 450.0);
         assert_eq!(suggested_raise(75.0), 110.0);
+        assert_eq!(suggested_raise(41.0), 62.0);
+        // A small limit's raise is still above it, and above the spend past it.
+        assert_eq!(suggested_raise(0.25), 1.0);
+        assert_eq!(raise_past(0.25, 0.28), 1.0);
+        assert_eq!(raise_past(60.0, 95.0), 140.0);
+        assert_eq!(raise_past(60.0, 20.0), 90.0);
+        for limit in [0.01, 0.25, 0.66, 1.0, 9.99, 66.0, 66.7, 99.0, 1000.0] {
+            assert!(suggested_raise(limit) > limit, "{limit}");
+            assert!(raise_past(limit, limit * 1.3) > limit * 1.3, "{limit}");
+        }
+    }
+
+    #[test]
+    fn what_happens_at_the_limit_reads_old_bools_and_the_ask_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fox.toml");
+        let read = |budget: &str| {
+            std::fs::write(&path, format!("[budget]\nmonthly_usd = 60\n{budget}")).unwrap();
+            budget_settings_in(&path, "2026-12").unwrap()
+        };
+        assert_eq!(read("").on_limit, OnLimit::Pause, "none is a pause");
+        assert_eq!(read("hard_stop = true\n").on_limit, OnLimit::Pause);
+        assert_eq!(read("hard_stop = false\n").on_limit, OnLimit::KeepGoing);
+        assert_eq!(read("hard_stop = \"ask\"\n").on_limit, OnLimit::Ask);
+        assert_eq!(read("hard_stop = \"later\"\n").on_limit, OnLimit::Pause, "anything else pauses");
+        assert_eq!(read("hard_stop = 3\n").on_limit, OnLimit::Pause);
+        assert_eq!(read("hard_stop = \"ask\"\nextra_month = \"2026-12\"\nextra_usd = 30\n").extra_usd, 30.0);
+        assert_eq!(read("extra_month = \"2026-11\"\nextra_usd = 30\n").extra_usd, 0.0, "an allowance is for its month only");
+        assert_eq!(read("extra_usd = 30\n").extra_usd, 0.0, "no month, no allowance");
+        // The file's value round-trips.
+        for on_limit in [OnLimit::Pause, OnLimit::Ask, OnLimit::KeepGoing] {
+            assert_eq!(OnLimit::read(Some(&on_limit.value())), on_limit);
+        }
+    }
+
+    #[test]
+    fn the_budget_stops_a_bot_by_what_happens_at_the_limit() {
+        // Cents: a $60 limit, spending $59.99, $60 and $75.
+        for (on_limit, under, at, past) in
+            [(OnLimit::Pause, false, true, true), (OnLimit::Ask, false, true, true), (OnLimit::KeepGoing, false, false, false)]
+        {
+            assert_eq!(stops(on_limit, 6000, 0, 5999), under, "{on_limit:?} under");
+            assert_eq!(stops(on_limit, 6000, 0, 6000), at, "{on_limit:?} at");
+            assert_eq!(stops(on_limit, 6000, 0, 7500), past, "{on_limit:?} past");
+        }
+        // An allowance moves the stop.
+        let ask = BudgetSettings { monthly_usd: 60.0, soft_alert_pct: 80, on_limit: OnLimit::Ask, extra_usd: 30.0 };
+        assert!(!ask.stops(75.0));
+        assert!(ask.stops(90.0));
+        assert!(BudgetSettings { extra_usd: 0.0, ..ask }.stops(75.0));
+    }
+
+    #[test]
+    fn allow_once_lets_an_ask_me_first_bot_past_its_limit_this_month_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = tmp.path();
+        let fox = company.join("foxes/sora");
+        std::fs::create_dir_all(&fox).unwrap();
+        let toml = fox.join("fox.toml");
+        std::fs::write(&toml, "name = \"Sora\"\n\n[budget]\nmonthly_usd = 60\nhard_stop = \"ask\"\n").unwrap();
+        std::fs::create_dir_all(dir(company)).unwrap();
+        let month = this_month();
+        let line = r#"{"fox":"sora","session":"s1","model":"claude-sonnet-4-5","input":1,"output":1,"cache_write":0,"cache_read":0,"usd":61.4}"#;
+        std::fs::write(month_file(company, &month), format!("{line}\n")).unwrap();
+        assert!(over_budget(company, "sora"));
+        assert!(launch_refusal(company, "sora").is_some(), "its next run waits");
+        allow_once(company, "sora").unwrap();
+        assert!(!over_budget(company, "sora"));
+        assert_eq!(launch_refusal(company, "sora"), None);
+        let settings = budget_settings(&toml).unwrap();
+        assert_eq!(settings.monthly_usd, 60.0, "the limit stays");
+        assert_eq!(settings.extra_usd, 31.4, "past the spend by a raise's worth");
+        assert_eq!(budget_settings_in(&toml, "1999-01").unwrap().extra_usd, 0.0, "this month only");
+        assert!(allow_once(company, "nobody").is_err());
+        // A small limit, whose raise rounds to nothing, still lets it go on.
+        std::fs::write(&toml, "name = \"Sora\"\n\n[budget]\nmonthly_usd = 0.25\nhard_stop = \"ask\"\n").unwrap();
+        assert!(over_budget(company, "sora"));
+        allow_once(company, "sora").unwrap();
+        assert!(!over_budget(company, "sora"));
+        assert_eq!(allow_step(0.25), 0.75);
+        assert_eq!(allow_step(60.0), 30.0);
     }
 
     #[test]

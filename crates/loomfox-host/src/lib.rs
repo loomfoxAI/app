@@ -357,9 +357,42 @@ mod tests {
         use crate::client::Host;
         use crate::server;
 
+        /// The two flood tests hold this for writing and every other live test for reading: the
+        /// lanes share one gate per process, so a flood in one test would hold up the others'
+        /// reads and make their timings measure the flood instead of what they test.
+        static FLOODS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+        enum Turn {
+            Shared(#[allow(dead_code)] std::sync::RwLockReadGuard<'static, ()>),
+            Alone(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>),
+        }
+
+        /// A test's host folder, plus its turn among the live tests.
+        struct Live {
+            dir: tempfile::TempDir,
+            _turn: Turn,
+        }
+
+        impl Live {
+            fn path(&self) -> &Path {
+                self.dir.path()
+            }
+        }
+
         /// A host running on a thread of this test process, in a short temporary folder (socket
         /// paths are limited to 104 bytes).
-        fn host() -> (tempfile::TempDir, PathBuf) {
+        fn host() -> (Live, PathBuf) {
+            let turn = Turn::Shared(FLOODS.read().unwrap_or_else(|poisoned| poisoned.into_inner()));
+            start(turn)
+        }
+
+        /// A host for a test that floods every lane, run while no other live test is.
+        fn flood_host() -> (Live, PathBuf) {
+            let turn = Turn::Alone(FLOODS.write().unwrap_or_else(|poisoned| poisoned.into_inner()));
+            start(turn)
+        }
+
+        fn start(turn: Turn) -> (Live, PathBuf) {
             let dir = tempfile::Builder::new().prefix("lfh").tempdir_in("/tmp").unwrap();
             let path = dir.path().join("h");
             let run = path.clone();
@@ -370,7 +403,7 @@ mod tests {
                 assert!(Instant::now() < deadline, "the host never listened");
                 std::thread::sleep(Duration::from_millis(10));
             }
-            (dir, path)
+            (Live { dir, _turn: turn }, path)
         }
 
         fn sh(script: &str, meta: Value) -> (SpawnSpec, Value) {
@@ -608,7 +641,7 @@ mod tests {
 
         #[test]
         fn typing_stays_quick_while_eight_agents_flood_output() {
-            let (_tmp, dir) = host();
+            let (_tmp, dir) = flood_host();
             let app = connect(&dir);
             let (spec, meta) = sh("stty -echo; cat", json!({}));
             let (shell, _) = app.spawn(&spec, GridSize::default(), meta).unwrap();
@@ -638,7 +671,7 @@ mod tests {
 
         #[test]
         fn opening_a_tab_during_a_flood_shows_its_screen_at_once() {
-            let (_tmp, dir) = host();
+            let (_tmp, dir) = flood_host();
             let app = connect(&dir);
             let (spec, meta) = sh("printf 'Pick one?\\n> 1. Add to them\\n'; sleep 30", json!({}));
             let (quiet, info) = app.spawn(&spec, GridSize::default(), meta).unwrap();

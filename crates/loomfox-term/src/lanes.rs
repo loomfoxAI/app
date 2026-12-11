@@ -134,8 +134,16 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    /// Tests that take every permit at once hold this, so two of them can't each take one permit
+    /// and wait forever for the other's (the app never holds more than one permit per thread).
+    fn whole_gate() -> std::sync::MutexGuard<'static, ()> {
+        static WHOLE: Mutex<()> = Mutex::new(());
+        WHOLE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn at_most_cores_lanes_work_at_once() {
+        let _whole = whole_gate();
         let working = Arc::new(AtomicUsize::new(0));
         let most = Arc::new(AtomicUsize::new(0));
         let threads: Vec<_> = (0..CORES * 3)
@@ -157,11 +165,14 @@ mod tests {
         threads.into_iter().for_each(|thread| thread.join().unwrap());
         let most = most.load(Ordering::SeqCst);
         assert!(most <= gate().cores, "{most} lanes worked at once");
-        assert!(most > 1, "lanes should still work side by side");
+        // Side by side: with nobody else in the gate, every core's permit is granted at once.
+        let held: Vec<Permit> = (0..gate().cores).map(|_| gate().enter()).collect();
+        assert_eq!(held.len(), gate().cores);
     }
 
     #[test]
     fn the_lane_being_typed_into_never_waits() {
+        let _whole = whole_gate();
         let held: Vec<Permit> = (0..gate().cores).map(|_| gate().enter()).collect();
         let lane = Lane::default();
         lane.typed();
@@ -175,6 +186,7 @@ mod tests {
 
     #[test]
     fn a_lane_just_opened_skips_the_queue_once() {
+        let _whole = whole_gate();
         let held: Vec<Permit> = (0..gate().cores).map(|_| gate().enter()).collect();
         let lane = Lane::default();
         lane.opened();

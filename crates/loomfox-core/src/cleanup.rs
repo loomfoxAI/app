@@ -36,6 +36,8 @@ pub struct Rules {
     pub cancelled: bool,
     pub inactive: bool,
     pub inactive_days: u32,
+    /// What happens to a worktree the inactive rule matches.
+    pub inactive_then: InactiveThen,
     pub own_unchanged: bool,
     pub trash_ignored: bool,
     pub delete_history: bool,
@@ -48,6 +50,28 @@ pub struct Rules {
     /// Clear workflow runs that ended, with their tasks' worktrees, once the tasks are done or
     /// cancelled.
     pub workflow_runs: bool,
+}
+
+/// What the inactive rule does with a worktree it matches (Storage's "Then:").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InactiveThen {
+    /// Cleared like any other match: the folder goes; the task and its branch stay.
+    #[default]
+    Archive,
+    /// Only listed under its matches: cleanup never clears it, Clear on the match does.
+    List,
+}
+
+impl InactiveThen {
+    pub const ALL: [InactiveThen; 2] = [InactiveThen::Archive, InactiveThen::List];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InactiveThen::Archive => "Archive",
+            InactiveThen::List => "Only list it",
+        }
+    }
 }
 
 /// How long an ended run's record is kept when trimming is on.
@@ -190,6 +214,7 @@ impl Default for Rules {
             cancelled: false,
             inactive: false,
             inactive_days: 30,
+            inactive_then: InactiveThen::Archive,
             own_unchanged: false,
             trash_ignored: true,
             delete_history: false,
@@ -710,7 +735,9 @@ pub fn any_on_anywhere(loomfox: &Loomfox, rules: &Rules) -> bool {
 pub fn run(loomfox: &Loomfox, rules: &Rules, live: Live, places: &Places, dry_run: bool) -> Vec<Outcome> {
     let candidates = scan(loomfox, rules, live);
     let mut outcomes = Vec::new();
-    for candidate in candidates.iter().filter(|candidate| candidate.on) {
+    // An inactive worktree set to be only listed waits for Clear on its match.
+    let listed = |candidate: &Candidate| candidate.rule == Some(Rule::Inactive) && rules.inactive_then == InactiveThen::List;
+    for candidate in candidates.iter().filter(|candidate| candidate.on && !listed(candidate)) {
         let outcome = if dry_run {
             outcome_for(candidate, if candidate.keep.is_some() { "kept" } else { "would_clear" }, candidate.keep.clone().unwrap_or_default())
         } else {
@@ -1112,6 +1139,40 @@ mod tests {
 
     fn all_on() -> Rules {
         Rules { merged: true, cancelled: true, own_unchanged: true, ..Rules::default() }
+    }
+
+    #[test]
+    fn an_inactive_worktree_set_to_be_listed_waits_for_clear() {
+        let (_dir, loomfox, project) = setup();
+        let task = started(&project, "Idle work");
+        crate::task::set_status(&project, &task, TaskStatus::Todo).unwrap();
+        let places = Places { trash: None, home: None };
+        let rules = Rules { inactive: true, inactive_days: 0, inactive_then: InactiveThen::List, ..Rules::default() };
+        let found = scan(&loomfox, &rules, Some(&[]));
+        let mine = found.iter().find(|found| found.path == task.dir).unwrap();
+        assert_eq!((mine.rule, mine.keep.clone()), (Some(Rule::Inactive), None), "it matches and nothing keeps it");
+        assert!(run(&loomfox, &rules, Some(&[]), &places, false).is_empty(), "cleanup leaves it");
+        assert!(task.dir.is_dir());
+        assert_eq!(clear_one(&loomfox, &task.dir, &rules, Some(&[]), &places).unwrap().outcome, "cleared");
+        assert!(!task.dir.exists(), "Clear on its match clears it");
+        // Archive (the default) clears it on its own.
+        let other = started(&project, "Idle too");
+        crate::task::set_status(&project, &other, TaskStatus::Todo).unwrap();
+        let rules = Rules { inactive_then: InactiveThen::Archive, ..rules };
+        run(&loomfox, &rules, Some(&[]), &places, false);
+        assert!(!other.dir.exists());
+    }
+
+    #[test]
+    fn inactive_then_reads_archive_from_older_files_and_round_trips() {
+        let old: Rules = toml::from_str("inactive = true\ninactive_days = 14\n").unwrap();
+        assert_eq!((old.inactive_then, old.inactive_days), (InactiveThen::Archive, 14));
+        let listed = Rules { inactive_then: InactiveThen::List, ..Rules::default() };
+        let text = toml::to_string(&listed).unwrap();
+        assert!(text.contains("inactive_then = \"list\""), "{text}");
+        assert_eq!(toml::from_str::<Rules>(&text).unwrap(), listed);
+        let custom = ProjectRules::custom_from(&listed).effective(&listed).unwrap();
+        assert_eq!(custom.inactive_then, InactiveThen::List, "a project's own rules keep the Loomfox-wide choice");
     }
 
     #[test]

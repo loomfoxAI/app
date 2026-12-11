@@ -27,11 +27,15 @@
 //! ```toml
 //! status = "pending"          # a hire waiting for your approval: can't take tasks or start
 //! paused_reason = "budget"    # paused at its monthly budget's hard stop
+//! kept_paused = true          # you chose Keep paused on its pause banner (cleared on resume)
 //!
 //! [budget]
 //! monthly_usd = 60            # API-equivalent dollars a month
 //! soft_alert_pct = 80         # Needs you tells you once a month at this share (default 80)
-//! hard_stop = true            # pause its sessions at the limit (default true)
+//! hard_stop = true            # at the limit: true pauses its sessions (default), false keeps
+//!                             # going, "ask" pauses them and asks you to allow more spend
+//! extra_month = "2026-12"     # Allow once: extra_usd more is allowed in this month only
+//! extra_usd = 30
 //!
 //! [permissions]
 //! may_propose_foxes = true            # may ask you to hire (always your approval; default true)
@@ -434,6 +438,13 @@ pub fn set_paused_reason(company: &Path, id: &str, reason: Option<&str>) -> Resu
     }
 }
 
+/// Sets or clears `kept_paused`: you chose Keep paused on its pause banner. A file without the
+/// key (or from before it) reads as not kept.
+pub fn set_kept_paused(company: &Path, id: &str, kept: bool) -> Result<(), String> {
+    let path = fox_dir(company, id)?.join("fox.toml");
+    if kept { set_top_level_value(&path, "kept_paused", toml::Value::Boolean(true)) } else { remove_top_level(&path, "kept_paused") }
+}
+
 /// Sets `[budget] monthly_usd`.
 pub fn set_monthly_budget(company: &Path, id: &str, usd: f64) -> Result<(), String> {
     if !(usd.is_finite() && usd > 0.0) {
@@ -450,10 +461,9 @@ pub fn set_budget_alert(company: &Path, id: &str, pct: u64) -> Result<(), String
     set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "soft_alert_pct", toml::Value::Integer(pct as i64))
 }
 
-/// Sets `[budget] hard_stop`: on, the worker's sessions pause when the budget runs out; off, it
-/// keeps working.
-pub fn set_hard_stop(company: &Path, id: &str, on: bool) -> Result<(), String> {
-    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "hard_stop", toml::Value::Boolean(on))
+/// Sets `[budget] hard_stop`: what happens when the worker's budget runs out.
+pub fn set_on_limit(company: &Path, id: &str, on_limit: crate::usage::OnLimit) -> Result<(), String> {
+    set_table_value(&fox_dir(company, id)?.join("fox.toml"), "budget", "hard_stop", on_limit.value())
 }
 
 /// Sets a `[permissions]` switch.
@@ -690,6 +700,25 @@ mod profile_tests {
         assert_eq!(crate::read_toml_str(&piper, "paused_reason").as_deref(), Some("budget"));
         set_paused_reason(&company, "piper", None).unwrap();
         assert_eq!(crate::read_toml_str(&piper, "paused_reason"), None);
+    }
+
+    #[test]
+    fn keep_paused_is_kept_in_the_fox_file_and_missing_reads_as_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("co");
+        std::fs::create_dir_all(company.join("foxes/piper")).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
+        // Written before the key existed.
+        std::fs::write(company.join("foxes/piper/fox.toml"), "name = \"Piper\"\npaused_reason = \"budget\"\n\n[budget]\nmonthly_usd = 60\n").unwrap();
+        let kept = || crate::Company::open(&company).unwrap().foxes().into_iter().find(|fox| fox.id == "piper").unwrap().kept_paused;
+        assert!(!kept());
+        set_kept_paused(&company, "piper", true).unwrap();
+        assert!(kept());
+        let text = std::fs::read_to_string(company.join("foxes/piper/fox.toml")).unwrap();
+        assert!(text.contains("kept_paused = true") && text.contains("monthly_usd = 60"), "{text}");
+        set_kept_paused(&company, "piper", false).unwrap();
+        assert!(!kept());
+        assert!(!std::fs::read_to_string(company.join("foxes/piper/fox.toml")).unwrap().contains("kept_paused"));
     }
 }
 
@@ -966,20 +995,33 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_alert_and_hard_stop_are_set_in_the_budget_table() {
+    fn the_budget_alert_and_what_happens_at_the_limit_are_set_in_the_budget_table() {
         let tmp = tempfile::tempdir().unwrap();
         let company = tmp.path();
         std::fs::create_dir_all(company.join("foxes/wren")).unwrap();
         let toml = company.join("foxes/wren/fox.toml");
         std::fs::write(&toml, "name = \"Wren\"\n\n[budget]\nmonthly_usd = 60\n").unwrap();
         set_budget_alert(company, "wren", 70).unwrap();
-        set_hard_stop(company, "wren", false).unwrap();
+        use crate::usage::OnLimit;
+        set_on_limit(company, "wren", OnLimit::KeepGoing).unwrap();
         assert_eq!(
             crate::usage::budget_settings(&toml),
-            Some(crate::usage::BudgetSettings { monthly_usd: 60.0, soft_alert_pct: 70, hard_stop: false })
+            Some(crate::usage::BudgetSettings {
+                monthly_usd: 60.0,
+                soft_alert_pct: 70,
+                on_limit: OnLimit::KeepGoing,
+                extra_usd: 0.0,
+            })
         );
+        // Ask me first is a word over the old bool, and reads back; then a pause, a bool again.
+        set_on_limit(company, "wren", OnLimit::Ask).unwrap();
+        assert!(std::fs::read_to_string(&toml).unwrap().contains("hard_stop = \"ask\""));
+        assert_eq!(crate::usage::budget_settings(&toml).map(|b| b.on_limit), Some(OnLimit::Ask));
+        set_on_limit(company, "wren", OnLimit::Pause).unwrap();
+        assert!(std::fs::read_to_string(&toml).unwrap().contains("hard_stop = true"));
+        assert_eq!(crate::usage::budget_settings(&toml).map(|b| b.on_limit), Some(OnLimit::Pause));
         assert!(set_budget_alert(company, "wren", 0).is_err());
         assert!(set_budget_alert(company, "wren", 101).is_err());
-        assert!(set_hard_stop(company, "nobody", true).is_err());
+        assert!(set_on_limit(company, "nobody", OnLimit::Pause).is_err());
     }
 }
