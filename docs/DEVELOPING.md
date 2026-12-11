@@ -1215,6 +1215,13 @@ address and title).
     then folder rows), so Home, the project, bot and task pages and channels' task cards show
     them. Before this, a company with only folder projects showed its tasks nowhere. A hard
     budget stop targets `task_rows()` too, so a bot over budget is paused in folder tasks as well.
+  - Task page runs (Chat's run cards and Activity's Runs card): a whole row opens that run on
+    its bot's page (Runs tab, the run picked), so it stays in Companies; a live run keeps
+    Stop, and a run of yours opens nothing. There is no Copy transcript path. A run's title
+    is what its agent said when that is a sentence, else the task's title (a bare hook event
+    name like "SessionStart" says nothing, as on the bot page). The Runs card's columns
+    have fixed widths (badge at least 132px, runtime, cost, Stop or chevron); a wider badge
+    takes room from the title, never from its neighbours.
   - Channels and notes: the composer's box is bare inside its card, with `@` and `/` (start a
     command) under it; a note's actions and a skill's answer are drawn as on the board (chips,
     and the answer in a card that carries Pin and Make a task). Task ids in a post are plain
