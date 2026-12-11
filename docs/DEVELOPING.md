@@ -865,9 +865,10 @@ address and title).
     month, as on its page.
   - Spend (board 40) shows one month from `usage::month_report`: a month picker (the months with
     a usage file), Export CSV (asks where, then writes `month_csv`), Budgets (the company budget
-    dialog), the budget-stop banners, the tiles, the daily chart with the even-pace line (the
+    dialog), Home's pause banners, the tiles, the daily chart with the even-pace line (the
     company budget, else the bots' budgets added up, over the month's days), a row per bot with
-    its budget bar, runs and state, and By project, By model and Most expensive runs. A past
+    its budget bar, runs and state (a removed bot's spend keeps a row, marked removed), and By
+    project, By model and Most expensive runs. A past
     month swaps At this pace and Today for Daily average and Busiest day, and has no State
     column (state is now, not then); its budget bars use today's budgets. Days are UTC days.
     Lines written before lines named their day are left out of the chart and counted under it.

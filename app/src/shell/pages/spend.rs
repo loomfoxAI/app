@@ -197,7 +197,9 @@ impl Shell {
         if current {
             let banners: Vec<AnyElement> = states
                 .iter()
-                .filter(|(fox, state)| *state == WorkerState::OverBudget && !self.co.kept_paused.contains(&fox.id))
+                .filter(|(fox, state)| {
+                    matches!(state, WorkerState::OverBudget | WorkerState::Paused) && !self.co.kept_paused.contains(&fox.id)
+                })
                 .enumerate()
                 .map(|(ix, (fox, _))| self.pause_banner(ix, fox, theme, cx))
                 .collect();
@@ -212,14 +214,16 @@ impl Shell {
         page = page
             .child(self.spend_tiles(report, current, today, budget, working, &mono, theme))
             .child(
+                // The breakdowns go under the chart and table when the two don't fit side by side.
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_start()
                     .gap_4()
                     .child(
                         div()
                             .flex_1()
-                            .min_w_0()
+                            .min_w(px(560.0))
                             .flex()
                             .flex_col()
                             .gap_4()
@@ -426,8 +430,9 @@ impl Shell {
         let big = |text: String| {
             div()
                 .flex()
+                .flex_wrap()
                 .items_baseline()
-                .gap(px(6.0))
+                .gap_x(px(6.0))
                 .child(div().text_size(px(26.0)).font_weight(FontWeight::SEMIBOLD).child(text))
         };
         let small = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text).into_any_element();
@@ -642,6 +647,33 @@ impl Shell {
                     })),
             ));
         }
+        let mut removed: Vec<(&String, &usage::FoxMonth)> =
+            report.by_fox.iter().filter(|(id, _)| !states.iter().any(|(fox, _)| &fox.id == *id)).collect();
+        removed.sort_by(|a, b| b.1.usd.total_cmp(&a.1.usd).then_with(|| a.0.cmp(b.0)));
+        for (id, spent) in removed {
+            rows.push(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2p5()
+                    .child(name_cell(fox_badge(id, None, 24.0), id, Some("removed")))
+                    .child(cell(84.0).flex().justify_end().font_family(mono.clone()).text_sm().child(cents(spent.usd)))
+                    .child(cell(150.0))
+                    .child(
+                        cell(44.0)
+                            .flex()
+                            .justify_end()
+                            .font_family(mono.clone())
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(spent.runs.to_string()),
+                    )
+                    .when(current, |this| this.child(cell(150.0)))
+                    .into_any_element(),
+            );
+        }
         if report.yours.runs > 0 {
             rows.push(
                 div()
@@ -855,8 +887,11 @@ fn top_runs(company: &CompanyView, report: &MonthReport, mono: &SharedString, th
         .filter(|run| run.usd > 0.0)
         .take(TOP_RUNS)
         .map(|run| {
-            let badge = match run.fox.as_deref().and_then(|fox| company.profile(fox)) {
-                Some(fox) => fox_badge(&fox.name, fox.portrait.as_ref(), 20.0),
+            let badge = match run.fox.as_deref() {
+                Some(id) => match company.profile(id) {
+                    Some(fox) => fox_badge(&fox.name, fox.portrait.as_ref(), 20.0),
+                    None => fox_badge(id, None, 20.0),
+                },
                 None => you_avatar(20.0, theme),
             };
             let title = match (&run.task, &run.title) {
