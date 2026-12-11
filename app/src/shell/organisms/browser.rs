@@ -554,16 +554,12 @@ impl Render for BrowserView {
                     .flex_col()
                     .gap_1()
                     .child(div().pb_2().text_base().font_weight(gpui::FontWeight::SEMIBOLD).child("New tab"))
-                    .child(
-                        div()
-                            .pb_4()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Type an address, a search, or just a port number (3000 opens localhost:3000)."),
-                    )
-                    .when(!recent.is_empty(), |this| {
-                        this.child(div().pb_1().text_xs().text_color(theme.muted_foreground).child("Recent"))
-                    })
+                    // Recently opened pages follow the hint, which names them: no caption above them.
+                    .child(div().pb_4().text_xs().text_color(theme.muted_foreground).child(if recent.is_empty() {
+                        "Type an address, a search, or just a port number (3000 opens localhost:3000)."
+                    } else {
+                        "Type an address, a search, or just a port number (3000 opens localhost:3000), or open one you visited lately."
+                    }))
                     .children(recent.into_iter().enumerate().map(|(ix, url)| {
                         let open = url.clone();
                         div()

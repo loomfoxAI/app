@@ -1419,7 +1419,17 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   only for Needs you (a question in a session that still runs), the live card only for Working
   or Monitoring, so a session that stopped without reporting, failed, was interrupted or has
   gone quiet shows its badge and an ordinary run card. The banner says what the bot needs:
-  the task's blocked reason when it is blocked on you, else the session's last detail. The
+  the task's blocked reason when it is blocked on you, else the session's last detail. A run
+  that stopped without reporting, was interrupted or failed gets its own banner instead
+  (`task_page::ended_words`): what happened (a stopped turn quotes its last words) and the
+  state's buttons, Reply (focuses the reply box while its program runs) and Mark done (the
+  report `loomfox done` writes, `mark_run_done`; the task goes to review). The header shows
+  "Working · 4m" beside the badge while the live card does. Chat also lists the activity
+  log's asked, stopped, interrupted and failed events with their state shape and word
+  (`task_page::state_event`), and run cards carry the shared outcome badge. The status menu
+  has To do, In progress, In review and Done (Done merges nothing; cleanup keeps a Done
+  worktree whose branch isn't in its base). Panel groups have no captions (their names are
+  code comments); the Tasks tab heads each list (Parent, Sub-tasks, Waiting on, Blocking). The
   Sub-tasks card shows each sub-task with a done box, its state and what it waits for, and a
   progress bar. The right panel has tabs: Properties (work, links, where, review, spend, about;
   Approver and Limit come from the bot's `[approvals] ask_before` and `[budget] per_task_usd`

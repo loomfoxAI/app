@@ -196,6 +196,56 @@ fn line_counts(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
+/// A chat line for an event where the task's agent asked, stopped without reporting, was
+/// interrupted or failed: its task-state shape and the words after the shape's own word
+/// ("Needs you · Sam asked: Which tone?"). None for any other event.
+fn state_event(event: &str, worker: &str, detail: Option<&str>) -> Option<(Glyph, String)> {
+    let detail = detail.map(str::trim).filter(|detail| !detail.is_empty());
+    Some(match (event, detail) {
+        (verb::ASKED, Some(question)) => (Glyph::NeedsYou, format!("{worker} asked: {question}")),
+        (verb::ASKED, None) => (Glyph::NeedsYou, format!("{worker} asked you something")),
+        (verb::STOPPED, _) => (Glyph::Stopped, format!("{worker} stopped without reporting")),
+        (verb::INTERRUPTED, _) => (Glyph::Interrupted, format!("{worker}'s run was cut off mid-work")),
+        (verb::FAILED, Some(why)) => (Glyph::Failed, format!("{worker}'s run failed: {why}")),
+        (verb::FAILED, None) => (Glyph::Failed, format!("{worker}'s run failed")),
+        _ => return None,
+    })
+}
+
+/// What the banner says when the task's run ended without finishing it: its title and the line
+/// under it. None for any state the badge alone tells (a question has its own banner).
+fn ended_words(state: &TaskState, worker: &str, now: u64) -> Option<(String, String)> {
+    Some(match state {
+        TaskState::StoppedNoReport { last_message, .. } => (
+            "Stopped without reporting.".into(),
+            match last_message.as_deref().map(str::trim).filter(|said| !said.is_empty()) {
+                Some(said) => format!("{worker}'s turn ended without a report. It last said: “{said}”"),
+                None => format!("{worker}'s turn ended without a report. Reply to keep it going, or mark it done."),
+            },
+        ),
+        TaskState::Interrupted { since } => (
+            "Interrupted.".into(),
+            format!("{worker}'s run was cut off mid-work {}. Its terminal is in Code (top bar).", ago(*since, now)),
+        ),
+        TaskState::Failed { why, .. } => ("Failed.".into(), format!("{worker}'s run failed: {why}.")),
+        _ => return None,
+    })
+}
+
+/// A button on the ended-run banner: the first is the chalk pill, the rest outlined.
+fn banner_button(
+    id: &'static str,
+    label: &'static str,
+    primary: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    if primary {
+        probed(id, crate::shell::pages::onboarding::pill_button(id, label.into(), false, on_click))
+    } else {
+        probed(id, Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(on_click))
+    }
+}
+
 /// Whether `text` names `id` as a whole word.
 pub(in crate::shell) fn mentions(text: &str, id: &str) -> bool {
     text.match_indices(id).any(|(at, _)| {
@@ -576,21 +626,14 @@ impl Shell {
             .child(self.task_menu(task, run.cloned(), theme, cx));
 
         // Title block.
-        let live = run.filter(|run| !run.needs_you).map(|run| {
+        // How long its session has worked, beside the badge ("Working · 4m"), while the badge
+        // says it works.
+        let live = run.filter(|_| live_shown(&state) == LiveShown::Working).map(|run| {
             div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .px_2()
-                .py(px(2.0))
-                .rounded_full()
-                .border_1()
-                .border_color(gpui::rgb(0x5a4630))
                 .text_xs()
                 .font_family(mono.clone())
-                .text_color(gpui::rgb(0xFF9A4B))
-                .child(div().size(px(6.0)).rounded_full().bg(gpui::rgb(0xFF9A4B)))
-                .child(format!("Live · working {}", age(run.started, now)))
+                .text_color(theme.muted_foreground)
+                .child(format!("{} · {}", Glyph::of(&state).word(), age(run.started, now)))
         });
         // The diff and the terminal are in Code, which only the top bar switches to.
         let review = (task.status == TaskStatus::Review).then(|| {
@@ -604,8 +647,8 @@ impl Shell {
             .items_center()
             .gap_3()
             .child(div().text_sm().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.clone()))
-            .children(live)
             .child(state_badge(&state, "tp-state", theme, cx))
+            .children(live)
             .child(div().flex_1())
             .children(review);
         let made = match (&task.parent, &task.by) {
@@ -740,6 +783,64 @@ impl Shell {
                         }),
                     ),
                 ))
+        });
+
+        // Its run ended without finishing it (stopped without reporting, cut off, failed), as the
+        // badge says: what happened and the state's own buttons. Reply goes to the reply box (a
+        // reply is typed into the session while its program runs); Mark done files the report
+        // `loomfox done` would. Open terminal is left out: the terminal is in Code, which only
+        // the top bar switches to.
+        let ended = ended_words(&state, &name_of(task.fox.as_deref().unwrap_or(GOD)), now).map(|(title, words)| {
+            use loomfox_core::task_state::Action;
+            let glyph = Glyph::of(&state);
+            let alive = run.is_some_and(|run| run.reachable) && !matches!(state, TaskState::Interrupted { .. });
+            let mut buttons: Vec<AnyElement> = Vec::new();
+            for action in state.face(now).actions {
+                let primary = buttons.is_empty();
+                match action {
+                    Action::Reply if alive => {
+                        let on_click = cx.listener(|this, _, window, cx| {
+                            this.tp.tab = TaskTab::Chat;
+                            let handle = this.tp.reply.read(cx).focus_handle(cx);
+                            window.focus(&handle, cx);
+                            cx.notify();
+                        });
+                        buttons.push(banner_button("tp-ended-reply", "Reply", primary, on_click));
+                    },
+                    Action::MarkDone => {
+                        if let Some(done) = run.filter(|run| run.task_key.is_some()).cloned() {
+                            let on_click = cx.listener(move |this, _, _, cx| {
+                                this.mark_run_done(&done, cx);
+                                this.load_task_page(cx);
+                            });
+                            buttons.push(banner_button("tp-mark-done", "Mark done", primary, on_click));
+                        }
+                    },
+                    _ => {},
+                }
+            }
+            probed(
+                format!("tp-ended-{}", glyph.name()),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py(px(10.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(glyph.color(theme).opacity(0.35))
+                    .bg(glyph.color(theme).opacity(0.06))
+                    .child(crate::shell::glyph_mark(glyph, 14.0, "tp-ended", theme, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(words)),
+                    )
+                    .children(buttons),
+            )
         });
 
         // Description, sub-tasks, output.
@@ -948,6 +1049,7 @@ impl Shell {
                 .child(header)
                 .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
                 .children(banner)
+                .children(ended)
                 .children(held)
                 .child(tabs)
                 .child(div().flex_1().min_h_0().flex().child(browser))
@@ -980,6 +1082,7 @@ impl Shell {
                     .when_some(self.tp.notice.clone(), |this, notice| this.child(quiet(&notice, theme)))
                     .children(crate::shell::atoms::changes::confirmation("task-copied", probed("tp-copied", quiet("Copied the task as markdown.", theme)), cx))
                     .children(banner)
+                    .children(ended)
                     .children(held)
                     .children(block_form)
                     .child(description)
@@ -1197,6 +1300,7 @@ impl Shell {
             let agent = self.agent_label(&session.agent);
             if live_file.as_ref() == Some(&session.file) {
                 let stop_run = run.cloned().expect("live run");
+                let glyph = Glyph::of(&state);
                 // What its transcript says it did; agents without one (Codex, Devin) keep the
                 // one line their hooks report.
                 let steps = self.tp.live.as_ref().filter(|(file, steps)| *file == session.file && !steps.calls.is_empty()).map(|(_, steps)| steps);
@@ -1212,19 +1316,20 @@ impl Shell {
                 items.push((
                     session.started,
                     card()
-                        .border_color(gpui::rgb(0x5a4630))
-                        .child(div().size(px(8.0)).rounded_full().bg(gpui::rgb(0xFF9A4B)))
+                        .border_color(glyph.color(theme).opacity(0.4))
+                        .child(probed("tp-live", crate::shell::glyph_mark(glyph, 14.0, "tp-live", theme, cx)))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .child(div().text_sm().child(match &steps {
                                     Some(steps) => format!(
-                                        "Working for {} · {} · {agent}",
+                                        "{} for {} · {} · {agent}",
+                                        glyph.word(),
                                         duration(now.saturating_sub(session.started)),
                                         crate::shell::templates::companies::plural(steps.calls.len(), "step", "steps")
                                     ),
-                                    None => format!("Working for {} · {agent}", duration(now.saturating_sub(session.started))),
+                                    None => format!("{} for {} · {agent}", glyph.word(), duration(now.saturating_sub(session.started))),
                                 }))
                                 .children(steps.iter().flat_map(|steps| {
                                     let shown = steps.calls.len().saturating_sub(LIVE_STEPS);
@@ -1276,22 +1381,10 @@ impl Shell {
                                 duration(session.last.saturating_sub(session.started))
                             ))),
                     )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_2()
-                            .py(px(1.0))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(theme.muted_foreground)
-                            .child({
-                                let (glyph, word) = run_outcome(session);
-                                glyph_word(glyph, word, format!("tp-act-run-{n}"), theme, cx)
-                            }),
-                    )
+                    .child({
+                        let (glyph, word) = run_outcome(session);
+                        crate::shell::molecules::task_state::glyph_badge(glyph, word, format!("tp-act-run-{n}"), theme, cx)
+                    })
                     .when_some(transcript, |this, path| {
                         this.child(probed(
                             format!("tp-transcript-{n}"),
@@ -1305,8 +1398,31 @@ impl Shell {
                     .into_any_element(),
             ));
         }
-        for event in company.home.activity.iter().filter(|event| !id.is_empty() && event.task.as_deref() == Some(id.as_str())) {
+        for (ix, event) in company.home.activity.iter().filter(|event| !id.is_empty() && event.task.as_deref() == Some(id.as_str())).enumerate() {
             let when = loomfox_core::time::parse_rfc3339(&event.ts).unwrap_or(0);
+            // Asked, stopped, interrupted, failed: the state's shape and word, in its colour.
+            let worker = event.fox.as_deref().map(name_of).unwrap_or_else(|| name_of(&event.by));
+            if let Some((glyph, words)) = state_event(&event.verb, &worker, event.detail.as_deref()) {
+                items.push((
+                    when,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .child(probed(format!("tp-event-{ix}"), glyph_word(glyph, glyph.word(), format!("tp-event-{ix}"), theme, cx)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{words} · {}", ago(when, now))),
+                        )
+                        .into_any_element(),
+                ));
+                continue;
+            }
             let words = match event.verb.as_str() {
                 verb::STARTED => format!("{} started this", event.fox.as_deref().map(name_of).unwrap_or_else(|| name_of(&event.by))),
                 verb::REVIEW => "Sent for your review".to_string(),
@@ -1873,17 +1989,12 @@ impl Shell {
     ) -> AnyElement {
         let task = &data.task;
         let name_of = |id: &str| if id == GOD { "You".to_string() } else { company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string()) };
-        let group = |title: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(2.0))
-                .px_4()
-                .py_3()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(div().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
-        };
+        // A group of properties, set off by the rule under it. Its name stays in the code: no
+        // caption above it in the panel.
+        let group = || div().flex().flex_col().gap(px(2.0)).px_4().py_3().border_b_1().border_color(theme.border);
+        // A list's heading in the Tasks tab (Parent, Sub-tasks, Waiting on, Blocking): its rows
+        // are only task ids and titles, so the heading says how each relates.
+        let heading = |title: &'static str| div().pb_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(title);
         let prop = |label: &'static str, value: AnyElement| {
             div()
                 .flex()
@@ -1926,7 +2037,9 @@ impl Shell {
                 this.tp.status_menu = *open;
                 cx.notify();
             }));
-        for (label, status) in [("To do", TaskStatus::Todo), ("In progress", TaskStatus::Doing), ("In review", TaskStatus::Review)] {
+        // Done moves it to Done as it stands: nothing is merged or removed (Code's Merge does that),
+        // and cleanup keeps a Done worktree whose branch isn't in its base yet.
+        for (label, status) in [("To do", TaskStatus::Todo), ("In progress", TaskStatus::Doing), ("In review", TaskStatus::Review), ("Done", TaskStatus::Done)] {
             status_menu = status_menu.item(MenuItem::new(label).checked(task.status == status).on_select(cx.listener(move |this, _, _, cx| {
                 this.tp.status_menu = false;
                 this.change_task(cx, move |project, task| task::set_status(project, task, status));
@@ -1988,7 +2101,8 @@ impl Shell {
         } else {
             div().flex().flex_wrap().gap_1().children(task.labels.iter().map(|label| chip(label.clone()))).into_any_element()
         };
-        let work = group("Work")
+        // Work.
+        let work = group()
             .child(prop("Status", status_menu.into_any_element()))
             .child(prop("Assignee", assignee_menu.into_any_element()))
             .child(prop("Agent", text(agent)))
@@ -2065,7 +2179,8 @@ impl Shell {
         .filter(|(_, ids)| !ids.is_empty())
         .collect();
         // Empty rows are left out, as on Related.
-        let links = group("Links")
+        // Links.
+        let links = group()
             .when(has_parent, |this| this.child(prop("Parent", parent)))
             .when(has_blocked_by, |this| this.child(prop("Waiting on", blocked_by)))
             .when(!blocking_ids.is_empty(), |this| this.child(prop("Blocking", link_chips(blocking_ids, "tp-link-blocking"))))
@@ -2079,7 +2194,8 @@ impl Shell {
             .flat_map(|bot| bot.ask_before.iter())
             .filter_map(|key| loomfox_core::worker::ASK_BEFORE.iter().find(|(id, _)| id == key).map(|(_, label)| label.to_lowercase()))
             .collect();
-        let review = group("Review")
+        // Review.
+        let review = group()
             .child(prop("Reviewer", text(task.reviewer.as_deref().map(name_of).unwrap_or_else(|| "None".into()))))
             .when(!asks.is_empty(), |this| this.child(prop("Approver", text(format!("You, before {}", asks.join(", "))))));
         let per_task = data.bot.as_ref().and_then(|bot| bot.per_task_usd);
@@ -2087,7 +2203,8 @@ impl Shell {
         let spent: Option<f64> = if data.runs.is_empty() { None } else { data.runs.iter().try_fold(0.0, |sum, run| run.usd.map(|usd| sum + usd)) };
         let fox = task.fox.as_deref().and_then(|id| company.profile(id));
         let budget = fox.and_then(|fox| limit_usd(fox).map(|limit| (fox, limit)));
-        let spend = group("Spend")
+        // Spend.
+        let spend = group()
             .child(prop(
                 "This task",
                 text(format!("{} · {}", spent.map(dollars).unwrap_or_else(|| "—".into()), crate::shell::templates::companies::plural(data.runs.len(), "run", "runs"))),
@@ -2112,7 +2229,8 @@ impl Shell {
         let when = |ts: &str| -> String {
             loomfox_core::time::parse_rfc3339(ts).map(|then| ago(then, now)).unwrap_or_else(|| "—".into())
         };
-        let about = group("About")
+        // About.
+        let about = group()
             .child(prop(
                 "Created",
                 text(match &task.by {
@@ -2132,7 +2250,8 @@ impl Shell {
             Some(branch) => div().truncate().text_xs().font_family(mono.clone()).child(branch.clone()).into_any_element(),
             None => text("—".into()),
         };
-        let place = group("Where").child(prop("Project", text(project))).child(prop("Branch", branch));
+        // Where.
+        let place = group().child(prop("Project", text(project))).child(prop("Branch", branch));
         let note = |line: String| div().px_4().py_3().text_sm().text_color(theme.muted_foreground).child(line).into_any_element();
 
         // Plan: the description's checklist.
@@ -2141,8 +2260,9 @@ impl Shell {
         let plan_body = if plan.is_empty() {
             note("No plan yet. A checklist in the description (- [ ] a step) shows here.".into())
         } else {
-            group("Checklist")
-                .child(div().pb_1().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("{plan_done} of {} done", plan.len())))
+            // Checklist.
+            group()
+                .child(div().pb_1().text_sm().text_color(theme.muted_foreground).child(format!("{plan_done} of {} done", plan.len())))
                 .children(plan.iter().map(|(done, step)| {
                     div()
                         .flex()
@@ -2170,7 +2290,8 @@ impl Shell {
         let files_body = match (&task.branch, files.is_empty()) {
             (None, _) => note("Nothing yet: the task hasn't started.".into()),
             (Some(_), true) => note("No changes on its branch yet.".into()),
-            (Some(branch), false) => group("Changed on its branch")
+            // Changed on its branch.
+            (Some(branch), false) => group()
                 .children(files.iter().map(|(path, added, removed)| {
                     div()
                         .flex()
@@ -2195,7 +2316,7 @@ impl Shell {
             let mut body = div().flex().flex_col();
             let mut ix: usize = 0;
             for (title, ids) in &related {
-                let mut section = group(title);
+                let mut section = group().child(heading(title));
                 for other in ids {
                     let row = tasks.iter().find(|row| row.id.as_deref() == Some(other.as_str()));
                     let target = other.clone();
@@ -2827,6 +2948,51 @@ mod tests {
         assert_eq!(step_line(&step("Read", "/elsewhere/a.md", 0), Some(worktree)), "read  /elsewhere/a.md");
         assert_eq!(step_line(&step("TodoWrite", "x", 0), None), "plan");
         assert_eq!(step_line(&step("mcp__github__get_issue", "42", 0), None), "mcp__github__get_issue  42");
+    }
+
+    /// Asked, stopped, interrupted and failed show in the chat with their shape and word.
+    #[test]
+    fn session_events_get_their_state_shape() {
+        assert_eq!(state_event(verb::ASKED, "Sam", Some("Which tone?")), Some((Glyph::NeedsYou, "Sam asked: Which tone?".into())));
+        assert_eq!(state_event(verb::ASKED, "Sam", Some("  ")), Some((Glyph::NeedsYou, "Sam asked you something".into())));
+        assert_eq!(state_event(verb::STOPPED, "Sam", None), Some((Glyph::Stopped, "Sam stopped without reporting".into())));
+        assert_eq!(state_event(verb::INTERRUPTED, "Sam", None).map(|(glyph, _)| glyph), Some(Glyph::Interrupted));
+        assert_eq!(state_event(verb::FAILED, "Sam", Some("exit 1")), Some((Glyph::Failed, "Sam's run failed: exit 1".into())));
+        assert_eq!(state_event(verb::STARTED, "Sam", None), None);
+        assert_eq!(state_event(verb::DONE, "Sam", None), None);
+        // The word before each line is the token's own.
+        let words: Vec<&str> = [verb::ASKED, verb::STOPPED, verb::INTERRUPTED, verb::FAILED]
+            .iter()
+            .filter_map(|event| state_event(event, "Sam", None))
+            .map(|(glyph, _)| glyph.word())
+            .collect();
+        assert_eq!(words, ["Needs you", "Stopped", "Interrupted", "Failed"]);
+    }
+
+    /// A run that ended without finishing gets a banner naming what happened; a stopped one
+    /// offers Mark done. Questions, work and quiet states get none (the badge tells them).
+    #[test]
+    fn ended_runs_say_what_happened() {
+        let now = 1_800_000_000;
+        let stopped = TaskState::StoppedNoReport { since: now - 60, last_message: Some("Drafted 8 of 12.".into()) };
+        let (title, words) = ended_words(&stopped, "Sam", now).expect("stopped");
+        assert_eq!(title, "Stopped without reporting.");
+        assert!(words.contains("Drafted 8 of 12."), "{words}");
+        assert!(stopped.face(now).actions.contains(&loomfox_core::task_state::Action::MarkDone));
+        assert_eq!(ended_words(&TaskState::Interrupted { since: now - 300 }, "Sam", now).map(|(title, _)| title), Some("Interrupted.".into()));
+        assert_eq!(
+            ended_words(&TaskState::Failed { why: "exit 2".into(), since: now }, "Sam", now),
+            Some(("Failed.".into(), "Sam's run failed: exit 2.".into()))
+        );
+        for quiet in [
+            TaskState::NeedsYou { question: "Which tone?".into(), since: now },
+            TaskState::Working { detail: None },
+            TaskState::Review,
+            TaskState::Done,
+            TaskState::Queued,
+        ] {
+            assert_eq!(ended_words(&quiet, "Sam", now), None, "{quiet:?}");
+        }
     }
 
     #[test]
