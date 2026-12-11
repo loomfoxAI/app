@@ -1233,12 +1233,18 @@ address and title).
     by the server: it asks you with `loomfox send --to GOD` (Needs you) before changing anything
     through the connector; the server is told `LOOMFOX_ACCESS=write`.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+  - Skills & memories' Add skill opens the skills sheet straight on adding.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
-    runs. A workflow's step strip isn't shown. Clicking a run opens its task's page, or its
-    project's page for a session on no task (rows are `worker-run-row-N`).
+    runs. A row click picks the run for the card above the table (the newest when none is
+    picked): its outcome badge, task, run number, start, agent, took, cost, tokens, the
+    agent's last status line and, for a workflow step, what it handed on, with Open workflow and
+    Open task (Open project for a session on no task; rows are `worker-run-row-N`). The Workflow column ("Ship weekly video #4") shows when a listed run was a
+    workflow step (its dispatch is in a run's steps). A workflow's step strip isn't shown.
   - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
     recorded. A session that started last month counts its spend on the 1st. Export CSV writes
-    the tool and task lines to a file you pick.
+    the tool and task lines to a file you pick. The month picker lists the months with usage; a
+    past month shows every day and its average, with no "today". By task rows carry the task's
+    state shape when the task still exists.
   - Budget's "When it runs out" is Pause {name} and tell me, Ask me first or Keep going
     (`[budget] hard_stop` = `true`, `"ask"` or `false`; an older Loomfox reads `"ask"` as a
     pause). Ask me first stops the bot at its limit as Pause does (its sessions pause, its next

@@ -98,7 +98,7 @@ impl SkillsSheet {
             description: cx.new(|cx| TextInput::new(cx).placeholder("e.g. How we write release notes")),
             body: cx.new(|cx| Textarea::new(cx).placeholder("The steps, rules and examples the agent should follow.")),
             source: cx.new(|cx| TextInput::new(cx).placeholder("e.g. vercel-labs/agent-skills, a git URL or ~/my-skills")),
-            memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this agent should always remember.")),
+            memory: cx.new(|cx| Textarea::new(cx).placeholder("Something this bot should always remember.")),
             filter: cx.new(|cx| TextInput::new(cx).placeholder("Search skills")),
             busy: false,
             error: None,
@@ -110,7 +110,7 @@ impl SkillsSheet {
 
 fn level_label(level: Level) -> &'static str {
     match level {
-        Level::Fox => "Agent",
+        Level::Fox => "Bot",
         Level::Company => "Company",
         Level::Globe => "Globe",
     }
@@ -134,6 +134,17 @@ impl Shell {
         }
         self.reload_sheet();
         cx.notify();
+    }
+
+    /// Opens the sheet for the fox `id` straight on Add skill, as the bot page's button does.
+    pub(in crate::shell) fn open_skills_sheet_adding(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_skills_sheet(id, window, cx);
+        let sheet = &mut self.skills_sheet;
+        sheet.adding = true;
+        sheet.add_tab = if sheet.data.library.is_empty() && sheet.data.levels.iter().skip(1).all(|(_, _, s)| s.is_empty()) { 2 } else { 0 };
+        sheet.picked.clear();
+        sheet.mode = Mode::Link;
+        sheet.dest = sheet.data.own().map_or(Level::Fox, |(level, _)| level);
     }
 
     /// Reads the levels' folders again.
@@ -273,7 +284,7 @@ impl Shell {
                             "Nothing new: those skills are already up to date.".to_string()
                         } else {
                             format!(
-                                "Installed {} for your runtimes and Loomfox. They're ticked below: add them to the agent.",
+                                "Installed {} for your runtimes and Loomfox. They're ticked below: add them to the bot.",
                                 report.added.join(", ")
                             )
                         };
@@ -395,10 +406,10 @@ impl Shell {
             .description(if sheet.adding {
                 "Link a skill to follow its updates, or copy it to change it on its own."
             } else if sheet.fox.is_empty() {
-                "What the company and the globe hand down to every agent. Runtimes in your own shell get \
+                "What the company and the globe hand down to every bot. Runtimes in your own shell get \
                  your library through ~/.agents/skills."
             } else {
-                "What this agent knows: its own, plus what the company and the globe hand down."
+                "What this bot knows: its own, plus what the company and the globe hand down."
             })
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
@@ -432,8 +443,8 @@ impl Shell {
         let company = self.current_company().map(|company| company.name.clone()).unwrap_or_default();
         let blurb = |level: Level| match level {
             Level::Fox => format!("only {fox_name}"),
-            Level::Company => format!("every agent in {company}"),
-            Level::Globe => "every agent, from GOD".to_string(),
+            Level::Company => format!("every bot in {company}"),
+            Level::Globe => "every bot, from GOD".to_string(),
         };
         let content = if sheet.tab == 0 {
             let mut seen: Vec<String> = Vec::new();
@@ -538,7 +549,7 @@ impl Shell {
                         .child(Label::new(if data.has_fox() {
                             format!("Remember (added to {fox_name}'s MEMORY.md)")
                         } else {
-                            format!("Remember (added to {company}'s MEMORY.md, for every agent in it)")
+                            format!("Remember (added to {company}'s MEMORY.md, for every bot in it)")
                         }))
                         .child(sheet.memory.clone())
                         .child(
@@ -576,7 +587,7 @@ impl Shell {
         let own = self.skills_sheet.data.own().map(|(level, _)| level);
         let has_fox = self.skills_sheet.data.has_fox();
         let badge = if linked_from_fox {
-            Some(Badge::new("linked to agent").variant(BadgeVariant::Secondary))
+            Some(Badge::new("linked to bot").variant(BadgeVariant::Secondary))
         } else if skill.broken {
             Some(Badge::new("broken link").variant(BadgeVariant::Destructive))
         } else if shadowed {
@@ -633,7 +644,7 @@ impl Shell {
             })
             .when(has_fox && level != Level::Fox && !fox_has && !skill.broken, |this| {
                 this.child(
-                    Button::new(("ss-link", id), "Link to agent")
+                    Button::new(("ss-link", id), "Link to bot")
                         .variant(ButtonVariant::Outline)
                         .size(ButtonSize::Sm)
                         .disabled(self.skills_sheet.busy)
@@ -707,7 +718,7 @@ impl Shell {
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
                     "Runs the skills CLI (npx skills add -g), as skills.sh does: every skill in the source goes \
                      into ~/.agents/skills for the runtimes you use, and into ~/.loomfox/skills. Importing again \
-                     updates them, and agents that link to them see the update.",
+                     updates them, and bots that link to them see the update.",
                 ))
                 .into_any_element(),
         };
@@ -847,8 +858,8 @@ impl Shell {
         let company = self.current_company().map(|company| company.name.clone()).unwrap_or_default();
         let options = [
             (Level::Fox, fox_name.clone(), format!("Only {fox_name} gets it.")),
-            (Level::Company, "Company".to_string(), format!("Every agent in {company} gets it.")),
-            (Level::Globe, "Globe".to_string(), "Every agent in every company gets it.".to_string()),
+            (Level::Company, "Company".to_string(), format!("Every bot in {company} gets it.")),
+            (Level::Globe, "Globe".to_string(), "Every bot in every company gets it.".to_string()),
         ];
         let options: Vec<_> =
             options.into_iter().filter(|(level, _, _)| self.skills_sheet.data.dir(*level).is_some()).collect();
@@ -910,7 +921,7 @@ fn choice(
         .on_click(handler)
 }
 
-/// A level's heading ("FOX · only Ren") and the column its rows go in.
+/// A level's heading ("Bot · only Ren") and the column its rows go in.
 fn section(label: &str, blurb: &str, theme: &Theme) -> gpui::Div {
     div().flex().flex_col().gap_1().child(
         div()
