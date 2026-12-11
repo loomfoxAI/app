@@ -76,6 +76,8 @@ pub(in crate::shell) struct WorkflowUi {
     pub filter: crate::shell::organisms::workflow_status::WfFilter,
     /// The workflow whose latest run the run status panel shows.
     pub status: Option<String>,
+    /// Past runs lists every run, not only the latest few.
+    pub all_runs: bool,
 }
 
 impl WorkflowUi {
@@ -112,6 +114,7 @@ impl WorkflowUi {
             editing: true,
             filter: Default::default(),
             status: None,
+            all_runs: false,
         }
     }
 }
@@ -220,6 +223,7 @@ impl Shell {
         self.wf.dry = None;
         self.wf.run_note = None;
         self.wf.editing = true;
+        self.wf.all_runs = false;
         self.wf.selected = (!draft.steps.is_empty()).then_some(0);
         self.wf.draft = draft;
         self.wf.fit.set(true);

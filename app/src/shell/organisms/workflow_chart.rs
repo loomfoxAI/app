@@ -11,6 +11,8 @@ use loomfox_core::workflow::Who;
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
+use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::organisms::org_side;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::org_chart::{GAP_X, Item, NODE_H, NODE_W, grid, hex, layout, line_color, node_bg, org_badge, waiting_color};
 use crate::shell::pages::workflows::who_label;
@@ -226,10 +228,40 @@ impl Shell {
         let numbers = |is: &dyn Fn(&Who) -> bool| -> Vec<usize> {
             draft.steps.iter().enumerate().filter(|(_, step)| is(&step.who)).map(|(ix, _)| ix).collect()
         };
-        let badges = |steps: &[usize], mono: SharedString| {
-            div().absolute().left(k(-8.0)).top(k(-10.0)).flex().gap(k(4.0)).children(
-                steps.iter().map(|ix| step_number(ix + 1, Some(*ix) == self.wf.selected, BADGE * scale.max(0.8), mono.clone())),
-            )
+        // A saved workflow being read shows its latest run (the one still going, else the newest)
+        // on the chart: each step's number coloured by how it stands, on the bot that took it.
+        let reading = !draft.id.is_empty() && !self.wf.editing;
+        let cells = reading.then(|| {
+            let runs = company.workflow_runs.get(&draft.id).map(Vec::as_slice).unwrap_or_default();
+            let run = runs.first().filter(|run| !run.status.finished()).or(runs.first());
+            org_side::step_cells(draft, run, company, loomfox_core::time::now_secs())
+        });
+        // How step `ix` stands on the card of `fox` (None: You); a choice's other bots stay queued.
+        let state_on = |ix: usize, fox: Option<&str>| -> Option<&org_side::StepCell> {
+            cells.as_ref().and_then(|cells| cells.get(ix)).filter(|cell| cell.fox.as_deref() == fox && cell.glyph != Glyph::Queued)
+        };
+        let badges = |steps: &[usize], fox: Option<&str>, mono: SharedString| {
+            let size = BADGE * scale.max(0.8);
+            div().absolute().left(k(-8.0)).top(k(-10.0)).flex().gap(k(4.0)).children(steps.iter().map(|ix| match state_on(*ix, fox) {
+                Some(cell) => div()
+                    .flex_none()
+                    .size(px(size))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(cell.glyph.color(theme))
+                    .font_family(mono.clone())
+                    .text_size(px(size * 0.55))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hex(0x1a1410))
+                    .child((ix + 1).to_string()),
+                None => step_number(ix + 1, !reading && Some(*ix) == self.wf.selected, size, mono.clone()),
+            }))
+        };
+        // The card's line while a step of its is under way (or stopped there): that step's state.
+        let live_line = |steps: &[usize], fox: Option<&str>| {
+            steps.iter().rev().filter_map(|ix| state_on(*ix, fox)).find(|cell| cell.glyph != Glyph::Done).map(|cell| (cell.note.clone(), cell.glyph.color(theme)))
         };
         let titles = |steps: &[usize]| steps.iter().map(|ix| draft.steps[*ix].title.to_lowercase()).collect::<Vec<_>>().join(", ");
 
@@ -276,7 +308,8 @@ impl Shell {
 
         // You: the approval steps.
         let you_steps = numbers(&|who| *who == Who::You);
-        let you_selected = selected_who.as_ref() == Some(&Who::You);
+        let you_selected = !reading && selected_who.as_ref() == Some(&Who::You);
+        let you_live = live_line(&you_steps, None);
         let you = div()
             .id("wf-you")
             .relative()
@@ -299,11 +332,15 @@ impl Shell {
                     .flex_col()
                     .min_w_0()
                     .child(div().text_size(k(14.0)).font_weight(FontWeight::SEMIBOLD).truncate().child(self.user_label()))
-                    .child(div().font_family(mono.clone()).text_size(k(11.0)).text_color(theme.muted_foreground).truncate().child(
-                        if you_steps.is_empty() { "you · approves".to_string() } else { format!("you · {}", titles(&you_steps)) },
+                    .child(div().font_family(mono.clone()).text_size(k(11.0)).text_color(you_live.as_ref().map(|(_, color)| *color).unwrap_or(theme.muted_foreground)).truncate().child(
+                        match &you_live {
+                            Some((note, _)) => format!("you · {}", note.to_lowercase()),
+                            None if you_steps.is_empty() => "you · approves".to_string(),
+                            None => format!("you · {}", titles(&you_steps)),
+                        },
                     )),
             )
-            .when(!you_steps.is_empty(), |this| this.child(badges(&you_steps, mono.clone())))
+            .when(!you_steps.is_empty(), |this| this.child(badges(&you_steps, None, mono.clone())))
             .on_click(cx.listener(|this, _, window, cx| this.wf_pick(Who::You, window, cx)));
 
         let mut nodes: Vec<AnyElement> = Vec::new();
@@ -311,8 +348,14 @@ impl Shell {
             let (x, y) = tree.at[ix];
             let steps = numbers(&|who| who.workers().contains(&fox.id.as_str()));
             let taking = !steps.is_empty();
-            let selected = selected_who.as_ref().is_some_and(|who| who.workers().contains(&fox.id.as_str()));
-            let line = if taking {
+            let selected = !reading && selected_who.as_ref().is_some_and(|who| who.workers().contains(&fox.id.as_str()));
+            let live = live_line(&steps, Some(fox.id.as_str()));
+            let line = if let Some((note, _)) = &live {
+                match fox.role.as_deref().filter(|role| !role.is_empty()) {
+                    Some(role) => format!("{} · {}", crate::shell::organisms::workflow_chat::role_label(role), note.to_lowercase()),
+                    None => note.to_lowercase(),
+                }
+            } else if taking {
                 titles(&steps)
             } else {
                 match fox.role.as_deref().filter(|role| !role.is_empty()) {
@@ -348,12 +391,16 @@ impl Shell {
                             div()
                                 .font_family(mono.clone())
                                 .text_size(k(11.0))
-                                .text_color(if taking { brand::apricot() } else { theme.muted_foreground })
+                                .text_color(match &live {
+                                    Some((_, color)) => *color,
+                                    None if taking => brand::apricot(),
+                                    None => theme.muted_foreground,
+                                })
                                 .line_clamp(2)
                                 .child(line),
                         ),
                 )
-                .when(taking, |this| this.child(badges(&steps, mono.clone())))
+                .when(taking, |this| this.child(badges(&steps, Some(fox.id.as_str()), mono.clone())))
                 .on_click(cx.listener(move |this, _, window, cx| this.wf_pick(Who::Worker { id: id.clone() }, window, cx)));
             nodes.push(div().absolute().left(k(x)).top(k(y)).child(probed(format!("wf-node-{}", fox.id), node)).into_any_element());
         }

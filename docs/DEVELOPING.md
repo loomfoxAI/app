@@ -1054,7 +1054,10 @@ address and title).
     earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
     (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
     the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
-    until you save it. The run panel shows the latest run only.
+    until you save it. The run panel shows the latest run only. A saved workflow's page colours
+    each step number on the chart by how it stands in the latest run (the one still going, else the
+    newest), on the bot that took it, and a card whose step is under way says so; Past runs lists
+    five, and All lists every run.
   - Channels: Files opens the channel's folder (or its project's) rather than a list of files
     posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
     posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
