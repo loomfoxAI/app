@@ -279,8 +279,10 @@ Integration tests run `/bin/sh` and check:
   globe brings nothing from the others, and Start a company / Open a code project
   (`empty-start-company`, `empty-open-project`). At launch it selects
   the first company that has a code project. Under the switcher, a search button (⌥⌘F, View ›
-  Find Company…) opens a 360px popover that filters the globe's companies by name (any case):
-  ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
+  Find Company…) opens a 360px popover that lists every company of the globe with its tile, the
+  current one lit, and a count line ("8 companies", "2 of 8 companies"); typing filters them by
+  name (any case). Each row's second line is the mode's count ("5 bots · 1 working" in
+  Companies, code projects and agents in Code). ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
   search button and `+` stay put. See "Globes" below.
 - **Search inside a company** (⌘K in Companies mode; in Code, ⌘K still opens the + menu and its
   search): an 880px panel over the window, scoped to the company shown (its name is a chip in
@@ -719,6 +721,8 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
   prints the tab list.
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
+- `LOOMFOX_SCREENSHOT_FIND_COMPANY=1` opens Find a company in the rail. Any other value is typed
+  into it.
 - `LOOMFOX_SCREENSHOT_COMPANY_FIND=<text>` switches to Companies and opens ⌘K's search with that
   text typed (`1`: empty).
   `LOOMFOX_SCREENSHOT_SUBMENU=<agent id>` also opens that agent's submenu.
@@ -786,6 +790,8 @@ address and title).
 
 ## Stubbed and known gaps
 
+- **Find a company**: the design's rows show a line about each company ("Design studio");
+  companies have no such field, so the rows show their counts instead.
 - **Search inside a company**: it reads files on every change of the query (no index), so a
   company with many long chats searches more slowly. File results are task reports only, not
   project files (Code's Files panel and ⌘F/⇧⌘F search those). Workflows, approvals, mail and

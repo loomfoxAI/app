@@ -615,6 +615,7 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
     ///   and prints the tabs after.
     /// - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu; any other value is typed into its search.
+    /// - `LOOMFOX_SCREENSHOT_FIND_COMPANY=1` opens Find a company; any other value is typed into it.
     /// - `LOOMFOX_SCREENSHOT_SUBMENU=claude` opens that agent's submenu in the menu.
     /// - `LOOMFOX_SCREENSHOT_COMPANY_FIND=text` opens ⌘K's search in Companies mode with `text`
     ///   typed (`1`: empty).
@@ -787,6 +788,10 @@ mod screenshot {
                     cx.background_executor().timer(Duration::from_millis(300)).await;
                 }
                 let _ = window.update(cx, |shell, _, cx| eprintln!("loomfox: tabs {:?}", shell.tab_summary(cx)));
+            }
+            if let Some(find) = env("LOOMFOX_SCREENSHOT_FIND_COMPANY") {
+                let query = (find != "1").then_some(find);
+                let _ = window.update(cx, |shell, window, cx| shell.show_find_company(query.as_deref(), window, cx));
             }
             if let Some(menu) = env("LOOMFOX_SCREENSHOT_MENU") {
                 let query = (menu != "1").then_some(menu);

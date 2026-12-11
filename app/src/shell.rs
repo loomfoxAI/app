@@ -244,8 +244,8 @@ impl Shell {
         });
         let company_find = cx.new(|cx| TextInput::new(cx).bare());
         let company_find_events = cx.subscribe(&company_find, |this: &mut Self, _, event: &InputEvent, cx| {
-            if let InputEvent::Change(_) = event {
-                this.company_search.highlight = 0;
+            if let InputEvent::Change(text) = event {
+                this.company_search.highlight = organisms::company_search::first_row(text, this.company);
                 cx.notify();
             }
         });
@@ -1388,6 +1388,16 @@ impl Shell {
     /// Browse folder… with the folder from `LOOMFOX_SCREENSHOT_PICK_FOLDER`.
     pub fn show_add_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browse_for_project(window, cx);
+    }
+
+    /// Opens Find a company, typing `query` into it when given.
+    pub fn show_find_company(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_company_search(window, cx);
+        if let Some(query) = query {
+            let query = query.to_string();
+            self.company_search.input.update(cx, |input, cx| input.set_text(query, window, cx));
+        }
+        cx.notify();
     }
 
     /// Opens the + menu, typing `query` into its search when given.
