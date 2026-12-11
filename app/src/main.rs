@@ -183,7 +183,7 @@ mod screenshot {
     /// take, so hit testing, occlusion and click-outside handlers all run. Steps are separated by
     /// `;`: an element name from [`crate::probe`] (its center; `name>` for its right end,
     /// `name+x:y` from its top left), `@x:y` in window points, `wait:ms`, `state`, `list:prefix`
-    /// to print recorded names, `wheel:DY@target` to scroll, or `expect:text`. The shell's state is printed after each click.
+    /// to print recorded names, `wheel:DY@target` to scroll, `key:enter` to press a key, or `expect:text`. The shell's state is printed after each click.
     /// Returns false if an element was missing or an `expect:` didn't match.
     /// Draws the hidden window's next frame.
     fn redraw(window: WindowHandle<Shell>, cx: &mut AsyncApp) {
@@ -264,6 +264,22 @@ mod screenshot {
                     eprintln!("loomfox: FAIL expected {wanted} in: {state}");
                     failed = true;
                 }
+                continue;
+            }
+            // `key:enter` presses a key (gpui's keystroke syntax: `shift-enter`, `escape`…) where
+            // focus is, through the same path a real key takes.
+            if let Some(key) = step.strip_prefix("key:") {
+                redraw(window, cx);
+                let any: gpui::AnyWindowHandle = window.into();
+                let handled = match gpui::Keystroke::parse(key.to_string().leak()) {
+                    Ok(keystroke) => any.update(cx, |_, window, cx| window.dispatch_keystroke(keystroke, cx)).unwrap_or(false),
+                    Err(error) => {
+                        eprintln!("loomfox: bad key {key}: {error}");
+                        failed = true;
+                        continue;
+                    },
+                };
+                eprintln!("loomfox: pressed {key}: handled={handled}");
                 continue;
             }
             // `wheel:DY@target` scrolls the list under `target` by DY points (negative is down).

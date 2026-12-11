@@ -155,6 +155,7 @@ pub(in crate::shell) fn prompt_input(
     });
 
     let on_enter = actions.send.clone();
+    let text = input.text.clone();
     div()
         .w_full()
         .flex()
@@ -166,7 +167,8 @@ pub(in crate::shell) fn prompt_input(
         // Return sends and Shift-Return breaks the line.
         .capture_key_down(move |event: &KeyDownEvent, window, cx| {
             let keystroke = &event.keystroke;
-            if keystroke.key == "enter" && !keystroke.modifiers.shift {
+            // While an IME is composing (Korean, Japanese) Return is the IME's: it commits.
+            if keystroke.key == "enter" && !keystroke.modifiers.shift && !text.read(cx).is_composing() {
                 cx.stop_propagation();
                 if can_send {
                     on_enter(window, cx);

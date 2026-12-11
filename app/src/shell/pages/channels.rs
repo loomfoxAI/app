@@ -197,6 +197,10 @@ pub(in crate::shell) struct ChannelUi {
     pub thread: Option<String>,
     pub composer: Entity<TextInput>,
     pub reply: Entity<TextInput>,
+    /// Files picked with + for the composer and for the thread's box, copied into the
+    /// channel's folder and named in the post when it is sent.
+    pub files: Vec<std::path::PathBuf>,
+    pub reply_files: Vec<std::path::PathBuf>,
     pub reading: Vec<Reading>,
     pub sending: bool,
     pub link_menu: bool,
@@ -245,6 +249,8 @@ impl ChannelUi {
             thread: None,
             composer,
             reply,
+            files: Vec::new(),
+            reply_files: Vec::new(),
             reading: Vec::new(),
             sending: false,
             link_menu: false,
@@ -410,6 +416,66 @@ pub(in crate::shell) fn mention_ranges(text: &str, known: &[String]) -> Vec<Rang
         prev = Some(c);
     }
     ranges
+}
+
+/// A file's name as a post can name it (see [`file_words`]): letters, digits, `.`, `-` and
+/// `_`, other characters as `-`. "My Report (1).pdf" is `My-Report-1.pdf`.
+fn attachable_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        let c = if c.is_alphanumeric() || matches!(c, '.' | '_') { c } else { '-' };
+        if c == '-' && (out.is_empty() || out.ends_with(['-', '.'])) {
+            continue;
+        }
+        if c == '.' && out.ends_with('-') {
+            out.pop();
+        }
+        out.push(c);
+    }
+    let out = out.trim_matches(['-', '.']).to_string();
+    let (stem, ext) = out.rsplit_once('.').map(|(stem, ext)| (stem.to_string(), Some(ext.to_string()))).unwrap_or((out.clone(), None));
+    // A one-letter stem reads as an abbreviation, not a file.
+    let stem = if stem.chars().count() < 2 { format!("file-{stem}").trim_end_matches('-').to_string() } else { stem };
+    match ext {
+        Some(ext) => format!("{stem}.{ext}"),
+        None => stem,
+    }
+}
+
+/// Copies `files` into `dir` (a channel's folder) under names a post can name, `-2`, `-3`…
+/// added when another file has the name; their names, in order.
+fn attach_into(dir: &std::path::Path, files: &[std::path::PathBuf]) -> Result<Vec<String>, String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("Couldn't make the channel's folder: {error}"))?;
+    let mut names = Vec::new();
+    for file in files {
+        let shown = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = attachable_name(&shown);
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
+            None => (name.clone(), String::new()),
+        };
+        // create_new: never write through something already there, a symlink a bot left
+        // included (it would point the copy outside the folder).
+        let mut target = dir.join(&name);
+        let mut n = 2;
+        let mut out = loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+                Ok(out) => break out,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => {
+                    target = dir.join(format!("{stem}-{n}{ext}"));
+                    n += 1;
+                },
+                Err(error) => return Err(format!("Couldn't attach {shown}: {error}")),
+            }
+        };
+        let copied = std::fs::File::open(file).and_then(|mut from| std::io::copy(&mut from, &mut out));
+        if let Err(error) = copied {
+            let _ = std::fs::remove_file(&target);
+            return Err(format!("Couldn't attach {shown}: {error}"));
+        }
+        names.push(target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
+    }
+    Ok(names)
 }
 
 /// Your notes' key: no channel can be called this (names are letters, digits and dashes).
@@ -584,10 +650,42 @@ impl Shell {
     }
 
     /// Posts what is in the composer (or the thread's reply box) as you.
-    fn send_channel_post(&mut self, in_thread: bool, cx: &mut Context<Self>) {
+    fn send_channel_post(&mut self, in_thread: bool, window: &mut Window, cx: &mut Context<Self>) {
         let input = if in_thread { self.ch.reply.clone() } else { self.ch.composer.clone() };
-        let text = input.read(cx).text().trim().to_string();
         let Some(key) = self.shown_key() else { return };
+        if self.ch.sending {
+            return;
+        }
+        // Attached files go into the channel's folder and the post names them, so the page
+        // shows them as file chips and bots can open them. The names land in the box first:
+        // a post that fails keeps them there to send again.
+        let files = std::mem::take(if in_thread { &mut self.ch.reply_files } else { &mut self.ch.files });
+        if !files.is_empty() {
+            let Some(company) = self.current_company() else { return };
+            let dir = if key == NOTES {
+                channel::notes(&company.path).dir
+            } else {
+                match company.channels.iter().find(|item| item.name == key) {
+                    Some(item) => item.dir.clone(),
+                    None => return,
+                }
+            };
+            match attach_into(&dir, &files) {
+                Ok(names) => {
+                    let typed = input.read(cx).text().trim_end().to_string();
+                    let gap = if typed.is_empty() { "" } else { "\n" };
+                    let text = format!("{typed}{gap}{}", names.join(" "));
+                    input.update(cx, |input, cx| input.set_text(text, window, cx));
+                },
+                Err(error) => {
+                    *(if in_thread { &mut self.ch.reply_files } else { &mut self.ch.files }) = files;
+                    self.ch.notice = Some(error);
+                    cx.notify();
+                    return;
+                },
+            }
+        }
+        let text = input.read(cx).text().trim().to_string();
         let thread = if in_thread { self.ch.thread.clone() } else { None };
         let also = in_thread && self.ch.also;
         self.post_text(key, text, thread, also, Some(input), cx);
@@ -602,6 +700,9 @@ impl Shell {
         self.ch.pick = 0;
         let text = match pick {
             // The id: always what a mention resolves to, even for a two-word name.
+            // The name when it is one word (mentions resolve names too), else the id: always
+            // what a mention resolves to.
+            Pick::Bot { name, .. } if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') => format!("{head}@{name} "),
             Pick::Bot { id, .. } => format!("{head}@{id} "),
             Pick::Channel => format!("{head}@channel "),
             Pick::Hire => {
@@ -616,40 +717,106 @@ impl Shell {
         cx.notify();
     }
 
-    /// ↑↓ move the @ picker's highlight; ↵ or Tab take it.
-    fn picker_key(&mut self, in_thread: bool, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
-            return;
-        }
-        let notes = self.shown_key().as_deref() == Some(NOTES);
+    /// The composer's keys, as in a chat app: with the @ picker open ↑↓ move its highlight and
+    /// ↵ or Tab take it; with the / list open ↵ or Tab complete the first skill; otherwise ↵
+    /// sends and Shift-↵ (or ⌥↵) breaks the line. Esc leaves the box. While an IME is
+    /// composing (Korean, Japanese…) every key is the IME's: ↵ there commits the syllable.
+    fn composer_key(&mut self, in_thread: bool, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let input = if in_thread { self.ch.reply.clone() } else { self.ch.composer.clone() };
-        let text = input.read(cx).text().to_string();
-        let Some((_, word)) = trailing_mention(&text) else { return };
-        let choices = match self.current_company() {
-            Some(company) => {
-                let bots: Vec<(&str, &str)> =
-                    company.profiles.iter().filter(|fox| !fox.pending).map(|fox| (fox.id.as_str(), fox.name.as_str())).collect();
-                picks(&bots, word, notes)
-            },
-            None => return,
-        };
-        let n = choices.len();
-        if n == 0 {
+        if input.read(cx).is_composing() {
             return;
         }
-        let current = self.ch.pick.min(n - 1);
-        match event.keystroke.key.as_str() {
-            "down" => self.ch.pick = (current + 1) % n,
-            "up" => self.ch.pick = (current + n - 1) % n,
-            "enter" | "tab" => {
+        let keys = &event.keystroke;
+        let key = keys.key.as_str();
+        if key == "escape" {
+            if input.read(cx).is_focused(window) {
                 cx.stop_propagation();
-                self.apply_pick(in_thread, choices[current].clone(), window, cx);
-                return;
-            },
-            _ => return,
+                window.blur(cx);
+            }
+            return;
         }
-        cx.stop_propagation();
-        cx.notify();
+        let text = input.read(cx).text().to_string();
+        let plain = !keys.modifiers.modified();
+        if let Some((_, word)) = trailing_mention(&text) {
+            let notes = self.shown_key().as_deref() == Some(NOTES);
+            let choices = match self.current_company() {
+                Some(company) => {
+                    let bots: Vec<(&str, &str)> =
+                        company.profiles.iter().filter(|fox| !fox.pending).map(|fox| (fox.id.as_str(), fox.name.as_str())).collect();
+                    picks(&bots, word, notes)
+                },
+                None => return,
+            };
+            let n = choices.len();
+            if n > 0 && plain {
+                let current = self.ch.pick.min(n - 1);
+                match key {
+                    "down" => self.ch.pick = (current + 1) % n,
+                    "up" => self.ch.pick = (current + n - 1) % n,
+                    "enter" | "tab" => {
+                        cx.stop_propagation();
+                        self.apply_pick(in_thread, choices[current].clone(), window, cx);
+                        return;
+                    },
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+        // `/su` with the skills list open: ↵ or Tab take the first skill it shows.
+        if plain && matches!(key, "enter" | "tab") && let Some(word) = text.strip_prefix('/').filter(|word| !word.contains(char::is_whitespace)) {
+            let first = self.ch.skills.iter().map(|(name, _)| name).find(|name| name.starts_with(word)).cloned();
+            if let Some(name) = first.filter(|name| name != word || key == "tab") {
+                cx.stop_propagation();
+                input.update(cx, |input, cx| input.set_text(format!("/{name} "), window, cx));
+                return;
+            }
+        }
+        // ↵ sends (⌘↵ too); Shift-↵ and ⌥↵ reach the box, which breaks the line.
+        if key == "enter" && !keys.modifiers.shift && !keys.modifiers.alt && !keys.modifiers.control {
+            cx.stop_propagation();
+            self.send_channel_post(in_thread, window, cx);
+        }
+    }
+
+    /// + in the composer: pick files to send with the post.
+    fn channel_attach(&mut self, in_thread: bool, cx: &mut Context<Self>) {
+        #[cfg(feature = "screenshot")]
+        if let Some(paths) = std::env::var_os("LOOMFOX_PICK_FILES") {
+            let picked: Vec<std::path::PathBuf> = std::env::split_paths(&paths).filter(|path| !path.as_os_str().is_empty()).collect();
+            let files = if in_thread { &mut self.ch.reply_files } else { &mut self.ch.files };
+            for path in picked {
+                if !files.contains(&path) {
+                    files.push(path);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some("Attach".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let files = if in_thread { &mut this.ch.reply_files } else { &mut this.ch.files };
+                for path in paths {
+                    if !files.contains(&path) {
+                        files.push(path);
+                    }
+                }
+                let input = if in_thread { this.ch.reply.clone() } else { this.ch.composer.clone() };
+                cx.notify();
+                // Back to the box, ready to write.
+                if let Some(window) = cx.active_window() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        let handle = input.focus_handle(cx);
+                        window.focus(&handle, cx);
+                    });
+                }
+            });
+        })
+        .detach();
     }
 
     /// Adds `worker` to the shown channel's members.
@@ -2846,6 +3013,17 @@ impl Shell {
         input.update(cx, |input, cx| input.set_placeholder(placeholder.to_string(), cx));
         let text = input.read(cx).text().to_string();
         let place = if in_thread { "ch-thread" } else { "ch" };
+        // @-mentions in the box are tinted as in a post, the one being typed too.
+        let known: Vec<String> = company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
+        let mut marks = mention_ranges(&text, &known);
+        if let Some((at, _)) = trailing_mention(&text)
+            && !marks.iter().any(|range| range.start == at)
+        {
+            marks.push(at..text.len());
+        }
+        let tint: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> =
+            marks.into_iter().map(|range| (range, brand::apricot(), brand::fox_orange().opacity(0.12))).collect();
+        input.update(cx, |input, cx| input.set_highlights(tint, cx));
         let picker = trailing_mention(&text).map(|(_, word)| {
             let bots: Vec<(&str, &str)> =
                 company.profiles.iter().filter(|fox| !fox.pending).map(|fox| (fox.id.as_str(), fox.name.as_str())).collect();
@@ -2862,7 +3040,7 @@ impl Shell {
                         let fox = company.profile(id);
                         let state = fox.map(|fox| crate::shell::templates::companies::worker_state(fox, &company.home));
                         (
-                            crate::shell::molecules::foxes::fox_avatar(name, fox.and_then(|fox| fox.portrait.as_ref()), 18.0),
+                            crate::shell::molecules::foxes::fox_avatar(name, fox.and_then(|fox| fox.portrait.as_ref()), 24.0),
                             name.clone(),
                             fox.and_then(|fox| fox.role.clone()).unwrap_or_default(),
                             state.map(|state| {
@@ -2875,13 +3053,13 @@ impl Shell {
                         )
                     },
                     Pick::Channel => (
-                        div().size(px(18.0)).flex().items_center().justify_center().rounded_sm().bg(theme.accent).text_xs().child("@").into_any_element(),
+                        div().size(px(24.0)).flex().items_center().justify_center().rounded(px(6.0)).bg(theme.accent).text_xs().text_color(theme.muted_foreground).child("@").into_any_element(),
                         "@channel".into(),
                         format!("everyone in #{channel_name}"),
                         None,
                     ),
                     Pick::Hire => (
-                        div().size(px(18.0)).flex().items_center().justify_center().text_color(brand::fox_orange()).child("+").into_any_element(),
+                        div().size(px(24.0)).flex().items_center().justify_center().rounded(px(6.0)).bg(brand::fox_orange().opacity(0.1)).text_color(brand::apricot()).child("+").into_any_element(),
                         "Hire someone for this…".into(),
                         String::new(),
                         None,
@@ -2893,6 +3071,7 @@ impl Shell {
                     format!("{place}-pick-{ix}"),
                     div()
                         .id((if in_thread { "ch-thread-pick" } else { "ch-pick" }, ix))
+                        .w_full()
                         .flex()
                         .items_center()
                         .gap_2()
@@ -3005,13 +3184,94 @@ impl Shell {
                 }),
             )
         });
+        // + attaches files: they go into the channel's folder and the post names them.
+        let attach = probed(
+            format!("{place}-attach"),
+            div()
+                .id(if in_thread { "ch-thread-attach" } else { "ch-attach" })
+                .flex_none()
+                .px_1()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
+                .child("+")
+                .on_click(cx.listener(move |this, _, _, cx| this.channel_attach(in_thread, cx))),
+        );
+        let attached = if in_thread { &self.ch.reply_files } else { &self.ch.files };
+        let chips: Vec<AnyElement> = attached
+            .iter()
+            .enumerate()
+            .map(|(ix, file)| {
+                let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(260.0))
+                    .pl_2()
+                    .pr_1()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .text_xs()
+                    .child(icon(crate::tokens::icons::FILE_TEXT).size(px(14.0)).text_color(theme.muted_foreground))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(probed(
+                        format!("{place}-file-{ix}"),
+                        div()
+                            .id((if in_thread { "ch-thread-file" } else { "ch-file" }, ix))
+                            .flex_none()
+                            .size(px(18.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.accent))
+                            .child(icon(crate::tokens::icons::X).size(px(12.0)).text_color(theme.muted_foreground))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let files = if in_thread { &mut this.ch.reply_files } else { &mut this.ch.files };
+                                if ix < files.len() {
+                                    files.remove(ix);
+                                }
+                                cx.notify();
+                            })),
+                    ))
+                    .into_any_element()
+            })
+            .collect();
+        // The @ and / lists float over the posts, just above the box, as on the board.
+        let float = (picker.is_some() || slash.is_some()).then(|| {
+            div()
+                .absolute()
+                .left_0()
+                .bottom_full()
+                .pb_2()
+                .occlude()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .shadow_lg()
+                .children(picker)
+                .children(slash)
+        });
+        let blur_input = input.clone();
         div()
+            .relative()
             .flex()
             .flex_col()
-            .gap_2()
-            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| this.picker_key(in_thread, event, window, cx)))
-            .children(picker)
-            .children(slash)
+            .capture_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| this.composer_key(in_thread, event, window, cx)))
+            // A click anywhere else leaves the box, as in a chat app.
+            .on_mouse_down_out(move |_, window, cx| {
+                if blur_input.read(cx).is_focused(window) {
+                    window.blur(cx);
+                }
+            })
+            .children(float)
             .child(
                 div()
                     .flex()
@@ -3023,20 +3283,22 @@ impl Shell {
                     .border_1()
                     .border_color(theme.border)
                     .bg(brand::panel_raised())
+                    .when(!chips.is_empty(), |this| this.child(div().flex().flex_wrap().gap_2().children(chips)))
                     .child(probed(format!("{place}-text"), input))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
+                            .child(attach)
                             .child(at)
                             .children(slash_button)
                             .when_some(also, |this, also| this.child(also))
                             .when(!in_thread, |this| {
                                 this.child(div().min_w_0().truncate().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes {
-                                    "/ for your skills · @ a bot to send them this note"
+                                    "↵ to save · ⇧↵ new line · / for your skills · @ a bot to send them this note"
                                 } else {
-                                    "@ a bot to hand them work · / for your skills"
+                                    "↵ to send · ⇧↵ new line · @ a bot to hand them work · / for your skills"
                                 }))
                             })
                             .child(div().flex_1())
@@ -3050,7 +3312,7 @@ impl Shell {
                                         (false, false) => "Send".into(),
                                     },
                                     false,
-                                    cx.listener(move |this, _, _, cx| this.send_channel_post(in_thread, cx)),
+                                    cx.listener(move |this, _, window, cx| this.send_channel_post(in_thread, window, cx)),
                                 ),
                             )),
                     ),
@@ -3177,6 +3439,46 @@ mod tests {
         assert_eq!(owners.len(), 2, "p3 names nothing new, so it shows no card");
         // A view without the first post (a thread) gives the card to its own first naming.
         assert_eq!(card_owners(posts[1..].iter()).get("ALX-11").map(String::as_str), Some("p2"));
+    }
+
+    #[test]
+    fn an_attached_file_gets_a_name_a_post_can_name() {
+        assert_eq!(attachable_name("My Report (1).pdf"), "My-Report-1.pdf");
+        assert_eq!(attachable_name("견적서 최종.xlsx"), "견적서-최종.xlsx");
+        assert_eq!(attachable_name("a.png"), "file-a.png");
+        for name in ["My Report (1).pdf", "견적서 최종.xlsx", "logo.png", "a.png"] {
+            let named = attachable_name(name);
+            assert_eq!(file_words(&named), [named.as_str()], "{name}");
+        }
+    }
+
+    #[test]
+    fn attaching_copies_into_the_folder_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("from");
+        std::fs::create_dir_all(&from).unwrap();
+        let file = from.join("plan v2.md");
+        std::fs::write(&file, "one").unwrap();
+        let channel = dir.path().join("channel");
+        assert_eq!(attach_into(&channel, std::slice::from_ref(&file)).unwrap(), ["plan-v2.md"]);
+        std::fs::write(&file, "two").unwrap();
+        assert_eq!(attach_into(&channel, &[file]).unwrap(), ["plan-v2-2.md"]);
+        assert_eq!(std::fs::read_to_string(channel.join("plan-v2.md")).unwrap(), "one");
+        assert_eq!(std::fs::read_to_string(channel.join("plan-v2-2.md")).unwrap(), "two");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_never_writes_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        std::fs::write(&file, "mine").unwrap();
+        let channel = dir.path().join("channel");
+        std::fs::create_dir_all(&channel).unwrap();
+        let outside = dir.path().join("outside.md");
+        std::os::unix::fs::symlink(&outside, channel.join("plan.md")).unwrap();
+        assert_eq!(attach_into(&channel, std::slice::from_ref(&file)).unwrap(), ["plan-2.md"]);
+        assert!(!outside.exists(), "the copy went through the link");
     }
 
     #[test]
