@@ -8,8 +8,8 @@ use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::GOD;
 
 use crate::shell::templates::companies::{
-    InboxFilter, Page, card, dollars, error_line, limit_usd, list_row, manager_name, month_name,
-    page_scroll, probed_wide, quiet, status_label, worker_state,
+    InboxFilter, Page, card, dollars, error_line, heading, limit_usd, list_row, manager_name, mark_label, month_name,
+    over_budget, page_scroll, probed_wide, quiet, run_line, spend_line, status_label, token_count, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
@@ -483,18 +483,10 @@ impl Shell {
             .into_iter()
             .enumerate()
             .map(|(ix, (fox, spent))| {
-                let (line, value) = match limit_usd(fox) {
-                    Some(limit) => (
-                        format!(
-                            "{} of {} · {}%",
-                            dollars(spent),
-                            dollars(limit),
-                            (spent / limit * 100.0).round() as u64
-                        ),
-                        (spent / limit * 100.0) as f32,
-                    ),
-                    None => (format!("{} · no budget", dollars(spent)), 0.0),
-                };
+                let limit = limit_usd(fox);
+                let tokens = home.tokens_by_fox.get(&Some(fox.id.clone())).copied().unwrap_or(0);
+                let line = spend_line(spent, limit, tokens);
+                let value = limit.map_or(0.0, |limit| (spent / limit * 100.0) as f32);
                 let id = fox.id.clone();
                 probed_wide(
                     format!("spend-row-{ix}"),
@@ -522,6 +514,8 @@ impl Shell {
             ),
             None => format!("{} · no company budget set", dollars(home.spend)),
         };
+        let all_tokens: u64 = home.tokens_by_fox.values().sum();
+        let total = format!("{total} · {} tokens", token_count(all_tokens));
         page_scroll(
             "spend-scroll",
             div()
@@ -543,38 +537,9 @@ impl Shell {
                     card(rows, theme)
                 })
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "API-equivalent dollars, from the bots' session transcripts. Plan usage (your Claude or Codex \
-                     subscription) is separate.",
+                    "API-equivalent dollars and model tokens, from the session transcripts; the total includes your \
+                     own sessions. Plan usage (your Claude or Codex subscription) is separate.",
                 )),
-        )
-    }
-
-    pub(in crate::shell) fn skills_page(&self, company: &CompanyView, theme: &Theme) -> AnyElement {
-        // Loomfox's own first: every worker has them, through the consent in Settings › Setup.
-        let bundled = loomfox_core::agent_skill::SKILLS
-            .iter()
-            .map(|skill| list_row(div().into_any_element(), skill.name, "installed by Loomfox · every bot", theme).into_any_element());
-        let skills: Vec<AnyElement> = bundled
-            .chain(company.skills.iter().filter(|skill| !loomfox_core::agent_skill::is_bundled(&skill.name)).map(|skill| {
-                let users: Vec<String> = company
-                    .profiles
-                    .iter()
-                    .filter(|fox| fox.skills.iter().any(|(name, _)| name == &skill.name))
-                    .map(|fox| fox.name.clone())
-                    .collect();
-                let line = if users.is_empty() { "no bot uses it".to_string() } else { users.join(", ") };
-                list_row(div().into_any_element(), &skill.name, &line, theme).into_any_element()
-            }))
-            .collect();
-        page_scroll(
-            "skills-scroll",
-            div()
-                .flex()
-                .flex_col()
-                .gap_4()
-                .max_w(px(960.0))
-                .child(title("Skills"))
-                .child(card(skills, theme)),
         )
     }
 }
