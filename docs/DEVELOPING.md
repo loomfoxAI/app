@@ -200,7 +200,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     works in the channel lists its steps in the panel with where each stands in its latest run
     (Done, Working, waiting, …; nothing for a step not reached).
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
-    shows a card for each one the company has. While an agent's session runs on the task, the
+    shows a card for each one the company has, under the first post in view that names it
+    (a later "depends on ALX-11" shows no second card; `card_owners`). While an agent's session runs on the task, the
     card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
     Home's Stop). Once it is in review or done, it says how many files its branch changed and
     what its runs cost (`usage::task_runs`), each left out when unknown, with Diff, which opens

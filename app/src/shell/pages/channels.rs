@@ -303,6 +303,18 @@ fn step_label(state: loomfox_core::workflow_run::StepState, theme: &Theme) -> Op
     })
 }
 
+/// Which post shows each task's card in a view, by task id: the first post (in the order
+/// shown) that names it. A later post naming it again ("depends on ALX-11") shows no second card.
+pub(in crate::shell) fn card_owners<'a>(posts: impl IntoIterator<Item = &'a Post>) -> std::collections::HashMap<String, String> {
+    let mut owners = std::collections::HashMap::new();
+    for post in posts {
+        for id in channel::task_ids(&post.text) {
+            owners.entry(id).or_insert_with(|| post.id.clone());
+        }
+    }
+    owners
+}
+
 /// "─── Today ───" between days.
 fn day_divider(day: &str, theme: &Theme) -> AnyElement {
     div()
@@ -317,10 +329,6 @@ fn day_divider(day: &str, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A small upper-case heading in the channel's panel.
-fn panel_heading(text: String, theme: &Theme, mono: &SharedString) -> gpui::Div {
-    div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text.to_uppercase())
-}
 
 /// The `@word` being typed at the end of `text`: its byte offset (at the `@`) and the word.
 pub(in crate::shell) fn trailing_mention(text: &str) -> Option<(usize, &str)> {
@@ -1378,6 +1386,7 @@ impl Shell {
         // Posts: those shown in the channel (not in a thread, or also sent here), by day.
         let mut body: Vec<AnyElement> = Vec::new();
         let mut last_day = String::new();
+        let owners = card_owners(posts.iter().filter(|post| post.in_channel()));
         for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.in_channel()) {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
             let day = crate::shell::organisms::home_work::day_word(when, now);
@@ -1473,7 +1482,7 @@ impl Shell {
             };
             let footer = (draft_chip.is_some() || replies_line.is_some())
                 .then(|| div().flex().flex_col().gap_1().children(replies_line).children(draft_chip.map(|chip| div().mt_1().child(chip))).into_any_element());
-            body.push(self.post_row(company, post, ix, open, &known, footer, theme, cx));
+            body.push(self.post_row(company, post, ix, open, &known, &owners, footer, theme, cx));
         }
         if body.is_empty() {
             body.push(quiet("No messages yet. @-mention a bot to hand them work.", theme));
@@ -1703,7 +1712,6 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(panel_heading(format!("Workflow · {}", flow.name), theme, &mono))
                     .children(flow.steps.iter().enumerate().map(|(n, step)| {
                         let state = states.get(n).and_then(|state| step_label(*state, theme));
                         div()
@@ -1755,10 +1763,6 @@ impl Shell {
                     cx.notify();
                 })),
         );
-        let mut close = Some(close);
-        let mut heading = |text: String| {
-            div().flex().items_center().justify_between().child(panel_heading(text, theme, &mono)).children(close.take())
-        };
         let details = view == ChannelPanel::Details;
         let who = details.then(|| {
             div()
@@ -1766,7 +1770,6 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(heading("In this channel".into()))
                 .when(item.members.is_empty(), |this| {
                     this.child(div().text_xs().text_color(theme.muted_foreground).child("No bot is a member yet; anyone can still be @-mentioned."))
                 })
@@ -1779,7 +1782,6 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(heading(format!("Tasks · {}", task_rows.len())))
                 .when(task_rows.is_empty(), |this| this.child(div().text_xs().text_color(theme.muted_foreground).child("No task is named here yet.")))
                 .children(task_rows)
         });
@@ -1788,10 +1790,23 @@ impl Shell {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(heading("Files".into()))
                 .children(project.map(|project| folder_line("ch-files-project", format!("projects/{}/", project.id), project.path.clone(), cx)))
                 .child(folder_line("ch-files-channel", format!("channels/{}/", item.name), item.dir.clone(), cx))
         });
+        // Groups (who is in it, tasks, workflows, folders) part with a line, no captions.
+        let mut groups: Vec<AnyElement> = Vec::new();
+        let parts = who
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .chain(task_list.map(IntoElement::into_any_element))
+            .chain(if details { workflows } else { Vec::new() })
+            .chain(files.map(IntoElement::into_any_element));
+        for part in parts {
+            if !groups.is_empty() {
+                groups.push(div().w_full().h(px(1.0)).bg(theme.border).into_any_element());
+            }
+            groups.push(part);
+        }
         probed(
             "ch-panel",
             div()
@@ -1809,12 +1824,10 @@ impl Shell {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap_5()
+                            .gap_4()
                             .p_4()
-                            .children(who)
-                            .children(task_list)
-                            .children(if details { workflows } else { Vec::new() })
-                            .children(files),
+                            .child(div().flex().justify_end().child(close))
+                            .children(groups),
                     ),
                 ),
         )
@@ -1967,6 +1980,7 @@ impl Shell {
             body.extend(pins);
         }
         let mut last_day = String::new();
+        let owners = card_owners(posts.iter().filter(|post| post.thread.is_none()));
         for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.thread.is_none() && !self.ch.pinned_only) {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
             let day = crate::shell::organisms::home_work::day_word(when, now);
@@ -2091,7 +2105,7 @@ impl Shell {
                 .when(!company.channels.is_empty(), |this| this.child(menu)),
                 )
                 .into_any_element();
-            body.push((format!("post-{}", post.id), None, self.post_row(company, post, ix, false, &known, Some(footer), theme, cx)));
+            body.push((format!("post-{}", post.id), None, self.post_row(company, post, ix, false, &known, &owners, Some(footer), theme, cx)));
         }
         if body.is_empty() {
             body.push(("empty".into(), None, quiet("Nothing here yet. Write a note for later, or @ a bot to send it on.", theme)));
@@ -2233,6 +2247,7 @@ impl Shell {
         ix: usize,
         open: bool,
         known: &[String],
+        owners: &std::collections::HashMap<String, String>,
         footer: Option<AnyElement>,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -2265,6 +2280,7 @@ impl Shell {
         let arrived = changes::arrived(&self.post_scope(company), &post.id, changes::paced(motion::ENTER * 2)).is_some();
         let cards: Vec<AnyElement> = channel::task_ids(&post.text)
             .into_iter()
+            .filter(|id| owners.get(id).is_none_or(|owner| *owner == post.id))
             .filter_map(|id| task_row(company, &id).map(|row| (id, row)))
             .enumerate()
             .map(|(k, (id, row))| self.post_task_card(company, row, &id, &format!("{ix}-{k}"), theme, cx))
@@ -2601,12 +2617,13 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut rows = vec![self.post_row(company, first, 10_000, false, known, None, theme, cx)];
+        let owners = card_owners(std::iter::once(first).chain(replies.iter().copied()));
+        let mut rows = vec![self.post_row(company, first, 10_000, false, known, &owners, None, theme, cx)];
         if !replies.is_empty() {
             rows.push(day_divider(&if replies.len() == 1 { "1 reply".to_string() } else { format!("{} replies", replies.len()) }, theme));
         }
         for (n, reply) in replies.iter().enumerate() {
-            rows.push(self.post_row(company, reply, 10_001 + n, false, known, None, theme, cx));
+            rows.push(self.post_row(company, reply, 10_001 + n, false, known, &owners, None, theme, cx));
         }
         div()
             .flex_none()
@@ -2992,6 +3009,22 @@ mod tests {
         let many: Vec<(String, String)> = (0..9).map(|n| (format!("b{n}"), format!("B{n}"))).collect();
         let many: Vec<(&str, &str)> = many.iter().map(|(id, name)| (id.as_str(), name.as_str())).collect();
         assert_eq!(picks(&many, "b", true).len(), 6);
+    }
+
+    #[test]
+    fn a_task_card_shows_once_under_the_first_post_naming_it() {
+        let post = |id: &str, text: &str| Post { id: id.into(), text: text.into(), ..Post::default() };
+        let posts = [
+            post("p1", "On it. I made ALX-11."),
+            post("p2", "ALX-12 created, depends on ALX-11."),
+            post("p3", "ALX-11 and ALX-12 both in review."),
+        ];
+        let owners = card_owners(posts.iter());
+        assert_eq!(owners.get("ALX-11").map(String::as_str), Some("p1"));
+        assert_eq!(owners.get("ALX-12").map(String::as_str), Some("p2"));
+        assert_eq!(owners.len(), 2, "p3 names nothing new, so it shows no card");
+        // A view without the first post (a thread) gives the card to its own first naming.
+        assert_eq!(card_owners(posts[1..].iter()).get("ALX-11").map(String::as_str), Some("p2"));
     }
 
     #[test]
