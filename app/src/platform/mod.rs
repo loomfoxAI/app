@@ -64,6 +64,18 @@ pub fn notify(cx: &gpui::App, tag: &str, title: &str, body: &str) {
 #[cfg(not(target_os = "macos"))]
 pub fn notify(_cx: &gpui::App, _tag: &str, _title: &str, _body: &str) {}
 
+/// True while the key being handled is a plain Return (macOS: AppKit's current event; elsewhere
+/// never). See `macos::handling_plain_return`.
+#[cfg(target_os = "macos")]
+pub fn handling_plain_return() -> bool {
+    macos::handling_plain_return()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn handling_plain_return() -> bool {
+    false
+}
+
 /// The number on the Dock icon; None takes it off.
 #[cfg(target_os = "macos")]
 pub fn set_dock_badge(count: Option<usize>) {

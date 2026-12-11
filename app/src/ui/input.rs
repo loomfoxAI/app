@@ -250,6 +250,27 @@ impl TextInput {
         }
     }
 
+    /// A composition (Korean, Japanese…) committed by Return: the input method often keeps
+    /// the key, so the box never hears it and a chat box needs Return twice to send. Pass it on
+    /// once the commit lands. Multi-line boxes only (a single-line field could submit twice),
+    /// and only if the key didn't reach the box after all (the text is still what was committed).
+    fn return_after_commit(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.multi_line || !crate::platform::handling_plain_return() {
+            return;
+        }
+        let committed = self.content.clone();
+        let this = cx.entity().downgrade();
+        window.defer(cx, move |window, cx| {
+            let unchanged = this.upgrade().is_some_and(|this| {
+                let input = this.read(cx);
+                input.content == committed && input.marked_range.is_none() && input.focus_handle.is_focused(window)
+            });
+            if unchanged && let Ok(enter) = gpui::Keystroke::parse("enter") {
+                window.dispatch_keystroke(enter, cx);
+            }
+        });
+    }
+
     /// True while an IME is composing (Korean, Japanese…): Enter then belongs to the IME.
     pub fn is_composing(&self) -> bool {
         self.marked_range.is_some()
@@ -740,9 +761,12 @@ impl EntityInputHandler for TextInput {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
+        let committed = self.marked_range.take().is_some();
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
+        if committed {
+            self.return_after_commit(window, cx);
+        }
     }
 
     fn replace_text_in_range(
@@ -769,6 +793,7 @@ impl EntityInputHandler for TextInput {
             self.remember(typing);
         }
 
+        let committed = self.marked_range.is_some();
         self.splice(&range, &new_text);
         let cursor = range.start + new_text.len();
         self.selected_range = cursor..cursor;
@@ -778,6 +803,9 @@ impl EntityInputHandler for TextInput {
         self.restart_blink(cx);
         cx.emit(InputEvent::Change(self.content.clone()));
         cx.notify();
+        if committed {
+            self.return_after_commit(window, cx);
+        }
     }
 
     fn replace_and_mark_text_in_range(
