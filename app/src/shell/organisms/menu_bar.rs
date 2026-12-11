@@ -369,8 +369,12 @@ impl Shell {
                 this.open_new_fox(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
-                this.go_code(cx);
-                this.open_menu(window, cx);
+                if this.company_find_applies() {
+                    this.open_company_find(window, cx);
+                } else {
+                    this.go_code(cx);
+                    this.open_menu(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &Find, window, cx| this.find(false, window, cx)))
             .on_action(cx.listener(|this, _: &FindInFiles, window, cx| this.find(true, window, cx)))

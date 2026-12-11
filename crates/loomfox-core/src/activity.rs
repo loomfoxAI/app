@@ -115,6 +115,26 @@ pub fn has_since(company: &Path, verb: &str, fox: &str, since: &str) -> bool {
     )
 }
 
+/// The newest event with `verb` about `fox`.
+pub fn latest(company: &Path, verb: &str, fox: &str) -> Option<Event> {
+    let text = crate::read_regular(&file(company)).unwrap_or_default();
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Event>(line).ok())
+        .find(|event| event.verb == verb && event.fox.as_deref() == Some(fox))
+}
+
+/// How many events with `verb` about `fox` were written at or after `since` (RFC 3339).
+pub fn count_since(company: &Path, verb: &str, fox: &str, since: &str) -> usize {
+    let text = crate::read_regular(&file(company)).unwrap_or_default();
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Event>(line).ok())
+        .take_while(|event| event.ts.as_str() >= since)
+        .filter(|event| event.verb == verb && event.fox.as_deref() == Some(fox))
+        .count()
+}
+
 /// Whether an event with `verb` about task `task` was written at or after `since` (RFC 3339).
 pub fn has_task_since(company: &Path, verb: &str, task: &str, since: &str) -> bool {
     let text = crate::read_regular(&file(company)).unwrap_or_default();
@@ -148,5 +168,20 @@ mod tests {
         assert!(has_task_since(dir.path(), verb::STARTED, "ALX-1", "2000-01-01T00:00:00Z"));
         assert!(!has_task_since(dir.path(), verb::STARTED, "ALX-2", "2000-01-01T00:00:00Z"));
         assert!(!has_task_since(dir.path(), verb::REVIEW, "ALX-1", "2000-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn a_workers_latest_event_and_count_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |ts: &str, verb: &str, fox: &str| Event { ts: ts.into(), ..Event::new(verb).fox(Some(fox)) };
+        append(dir.path(), &at("2026-11-28T09:00:00Z", verb::HIRED, "wren"));
+        append(dir.path(), &at("2026-11-30T09:00:00Z", verb::DONE, "wren"));
+        append(dir.path(), &at("2026-12-02T09:00:00Z", verb::DONE, "wren"));
+        append(dir.path(), &at("2026-12-03T09:00:00Z", verb::DONE, "fern"));
+        append(dir.path(), &at("2026-12-04T09:00:00Z", verb::DONE, "wren"));
+        assert_eq!(latest(dir.path(), verb::HIRED, "wren").map(|e| e.ts).as_deref(), Some("2026-11-28T09:00:00Z"));
+        assert_eq!(latest(dir.path(), verb::DONE, "wren").map(|e| e.ts).as_deref(), Some("2026-12-04T09:00:00Z"));
+        assert_eq!(latest(dir.path(), verb::HIRED, "fern"), None);
+        assert_eq!(count_since(dir.path(), verb::DONE, "wren", "2026-12-01T00:00:00Z"), 2);
     }
 }

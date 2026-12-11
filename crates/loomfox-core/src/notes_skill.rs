@@ -153,6 +153,7 @@ pub fn run(company: &Path, globe: &Path, note: &Post, agent: &Agent, scratch: &P
         mentions: Vec::new(),
         usd_micros,
         lead: None,
+        also_in_channel: false,
     };
     channel::append_to(&channel::notes(company), &answer)?;
     Ok(answer)

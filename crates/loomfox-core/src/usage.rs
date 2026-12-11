@@ -417,10 +417,21 @@ pub struct Run {
 
 /// The sessions that ran task `key` of project `project`, oldest first, with their usage.
 pub fn task_runs(company: &Path, project: &str, key: &str) -> Vec<Run> {
-    let sessions: Vec<Session> = sessions(company)
-        .into_iter()
-        .filter(|session| session.project == project && session.task.as_deref() == Some(key) && session.agent != "shell")
-        .collect();
+    runs_where(company, |session| session.project == project && session.task.as_deref() == Some(key))
+}
+
+/// The agent sessions worker `fox` ran, newest first, with their usage.
+pub fn fox_runs(company: &Path, fox: &str) -> Vec<Run> {
+    let mut runs = runs_where(company, |session| session.fox.as_deref() == Some(fox));
+    runs.reverse();
+    runs
+}
+
+/// The agent sessions (not shells) that `keep` picks, oldest first, with their usage over every
+/// month.
+fn runs_where(company: &Path, keep: impl Fn(&Session) -> bool) -> Vec<Run> {
+    let sessions: Vec<Session> =
+        sessions(company).into_iter().filter(|session| session.agent != "shell" && keep(session)).collect();
     if sessions.is_empty() {
         return Vec::new();
     }
@@ -447,6 +458,127 @@ pub fn task_runs(company: &Path, project: &str, key: &str) -> Vec<Run> {
             }
         })
         .collect()
+}
+
+/// What one worker's sessions cost in a month: by day, by agent and by task.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FoxCosts {
+    /// Priced dollars.
+    pub usd: f64,
+    /// Dollars by the day (UTC) each session started, one per day of the month (index 0 is the
+    /// 1st); a session started in an earlier month counts on the 1st.
+    pub by_day: Vec<f64>,
+    /// Most first.
+    pub by_agent: Vec<AgentSpend>,
+    /// Most first.
+    pub by_task: Vec<TaskSpend>,
+    /// Some usage was of a model with no price, so `usd` is short of it.
+    pub unpriced: bool,
+}
+
+/// One agent's share of a worker's month.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentSpend {
+    /// `claude`, `codex`, …; empty when the line didn't say.
+    pub agent: String,
+    /// The models it used, most used first.
+    pub models: Vec<String>,
+    pub tokens: u64,
+    pub usd: f64,
+}
+
+/// One task's share of a worker's month; `task` None for sessions on no task (chats, memory).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TaskSpend {
+    pub project: String,
+    pub task: Option<String>,
+    pub sessions: usize,
+    pub usd: f64,
+}
+
+/// Worker `fox`'s usage in `month` (`2026-12`), from the month file and its session files.
+pub fn fox_costs(company: &Path, fox: &str, month: &str) -> FoxCosts {
+    let lines: Vec<Line> = read_month(company, month).into_iter().filter(|line| line.fox.as_deref() == Some(fox)).collect();
+    let by_id: HashMap<String, Session> =
+        sessions(company).into_iter().map(|session| (session.id.clone(), session)).collect();
+    let mut costs = FoxCosts { by_day: vec![0.0; days_in_month(month)], ..FoxCosts::default() };
+    let mut agents: BTreeMap<String, (HashMap<String, u64>, u64, f64)> = BTreeMap::new();
+    let mut tasks: BTreeMap<(String, Option<String>), (HashSet<String>, f64)> = BTreeMap::new();
+    for line in &lines {
+        let usd = line.usd.unwrap_or(0.0);
+        costs.unpriced |= line.usd.is_none();
+        costs.usd += usd;
+        let session = by_id.get(&line.session);
+        let day = session
+            .map(|session| time::civil(session.started).0)
+            .filter(|date| date.starts_with(month))
+            .and_then(|date| date[8..10].parse::<usize>().ok())
+            .unwrap_or(1);
+        if let Some(slot) = costs.by_day.get_mut(day.saturating_sub(1)) {
+            *slot += usd;
+        }
+        let agent = if line.agent.is_empty() { session.map(|s| s.agent.clone()).unwrap_or_default() } else { line.agent.clone() };
+        let entry = agents.entry(agent).or_default();
+        *entry.0.entry(line.model.clone()).or_default() += line.tokens();
+        entry.1 += line.tokens();
+        entry.2 += usd;
+        let project = if line.project.is_empty() { session.map(|s| s.project.clone()).unwrap_or_default() } else { line.project.clone() };
+        let task = tasks.entry((project, session.and_then(|s| s.task.clone()))).or_default();
+        task.0.insert(line.session.clone());
+        task.1 += usd;
+    }
+    costs.by_agent = agents
+        .into_iter()
+        .map(|(agent, (models, tokens, usd))| {
+            let mut models: Vec<(String, u64)> = models.into_iter().filter(|(model, _)| !model.is_empty()).collect();
+            models.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            AgentSpend { agent, models: models.into_iter().map(|(model, _)| model).collect(), tokens, usd }
+        })
+        .collect();
+    costs.by_agent.sort_by(|a, b| b.usd.total_cmp(&a.usd));
+    costs.by_task = tasks
+        .into_iter()
+        .map(|((project, task), (sessions, usd))| TaskSpend { project, task, sessions: sessions.len(), usd })
+        .collect();
+    costs.by_task.sort_by(|a, b| b.usd.total_cmp(&a.usd));
+    costs
+}
+
+/// Each earlier month's dollars for worker `fox`, newest first, for the months before `month`
+/// that have a usage file.
+pub fn fox_past_months(company: &Path, fox: &str, month: &str) -> Vec<(String, f64)> {
+    let mut months: Vec<String> = crate::list_dir(&dir(company))
+        .into_iter()
+        .filter_map(|entry| entry.name.strip_suffix(".jsonl").map(str::to_string))
+        .filter(|name| name.as_str() < month)
+        .collect();
+    months.sort_by(|a, b| b.cmp(a));
+    months.into_iter().map(|name| {
+        let usd = spend_by_fox(company, &name).get(fox).copied().unwrap_or(0.0);
+        (name, usd)
+    }).collect()
+}
+
+/// How many days `month` (`2026-12`) has; 31 when it doesn't parse.
+pub fn days_in_month(month: &str) -> usize {
+    let (year, month) = month.split_once('-').unwrap_or_default();
+    let (Ok(year), Ok(month)) = (year.parse::<u32>(), month.parse::<u32>()) else { return 31 };
+    match month {
+        2 if (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// `rows` as CSV: fields with a comma, quote or line break are quoted, quotes doubled.
+pub fn to_csv(rows: &[Vec<String>]) -> String {
+    let field = |text: &String| {
+        // A spreadsheet runs a cell starting with one of these as a formula.
+        let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text.clone() };
+        if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
+    };
+    rows.iter().map(|row| row.iter().map(field).collect::<Vec<_>>().join(",") + "\n").collect()
 }
 
 /// Re-reads transcripts only when their size or time changed.
@@ -854,5 +986,77 @@ mod tests {
         std::fs::write(&toml, "name = \"Sora\"\n\n[budget]\nmonthly_usd = 60\nhard_stop = false\n").unwrap();
         assert_eq!(launch_refusal(company, "sora"), None);
         assert_eq!(launch_refusal(company, "nobody"), None);
+    }
+
+    #[test]
+    fn a_workers_costs_split_by_day_agent_and_task_and_its_runs_come_newest_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let company = tmp.path();
+        let sessions = company.join("projects/site/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let session = |id: &str, ts: &str, agent: &str, fox: &str, task: Option<&str>| {
+            let task = task.map(|task| format!(r#","task":"{task}""#)).unwrap_or_default();
+            let start = format!(r#"{{"ts":"{ts}","event":"start","agent":"{agent}","fox":"{fox}"{task}}}"#);
+            std::fs::write(sessions.join(format!("{id}.jsonl")), start + "\n").unwrap();
+        };
+        session("a", "2026-12-03T10:00:00Z", "claude", "wren", Some("4"));
+        session("b", "2026-12-05T10:00:00Z", "claude", "wren", Some("4"));
+        session("c", "2026-12-05T11:00:00Z", "codex", "wren", None);
+        session("d", "2026-11-30T23:00:00Z", "claude", "wren", Some("2"));
+        session("e", "2026-12-05T12:00:00Z", "claude", "fern", Some("9"));
+        std::fs::create_dir_all(dir(company)).unwrap();
+        let line = |session: &str, fox: &str, agent: &str, model: &str, tokens: u64, usd: &str| {
+            format!(
+                r#"{{"fox":"{fox}","session":"{session}","project":"site","agent":"{agent}","model":"{model}","input":{tokens},"output":0,"cache_write":0,"cache_read":0,"usd":{usd}}}"#
+            )
+        };
+        let month = [
+            line("a", "wren", "claude", "claude-sonnet-4-5", 100, "1.5"),
+            line("b", "wren", "claude", "claude-opus-4-1", 50, "2.0"),
+            line("b", "wren", "claude", "claude-sonnet-4-5", 300, "0.5"),
+            line("c", "wren", "codex", "gpt-5", 10, "null"),
+            line("d", "wren", "claude", "claude-sonnet-4-5", 10, "1.0"),
+            line("e", "fern", "claude", "claude-sonnet-4-5", 10, "9.0"),
+        ]
+        .join("\n");
+        std::fs::write(month_file(company, "2026-12"), month + "\n").unwrap();
+        std::fs::write(month_file(company, "2026-11"), line("d", "wren", "claude", "claude-sonnet-4-5", 10, "4.25") + "\n").unwrap();
+        std::fs::write(month_file(company, "2026-10"), line("e", "fern", "claude", "claude-sonnet-4-5", 10, "3") + "\n").unwrap();
+
+        let costs = fox_costs(company, "wren", "2026-12");
+        assert_eq!(costs.usd, 5.0);
+        assert!(costs.unpriced);
+        assert_eq!(costs.by_day.len(), 31);
+        // Session d started in November: its December usage counts on the 1st.
+        assert_eq!((costs.by_day[0], costs.by_day[2], costs.by_day[4]), (1.0, 1.5, 2.5));
+        let agents: Vec<(&str, Vec<&str>, u64, f64)> =
+            costs.by_agent.iter().map(|a| (a.agent.as_str(), a.models.iter().map(String::as_str).collect(), a.tokens, a.usd)).collect();
+        assert_eq!(
+            agents,
+            [("claude", vec!["claude-sonnet-4-5", "claude-opus-4-1"], 460, 5.0), ("codex", vec!["gpt-5"], 10, 0.0)]
+        );
+        let tasks: Vec<(Option<&str>, usize, f64)> =
+            costs.by_task.iter().map(|t| (t.task.as_deref(), t.sessions, t.usd)).collect();
+        assert_eq!(tasks, [(Some("4"), 2, 4.0), (Some("2"), 1, 1.0), (None, 1, 0.0)]);
+
+        assert_eq!(fox_past_months(company, "wren", "2026-12"), [("2026-11".to_string(), 4.25), ("2026-10".to_string(), 0.0)]);
+        let runs = fox_runs(company, "wren");
+        let runs: Vec<&str> = runs.iter().map(|run| run.session.id.as_str()).collect();
+        assert_eq!(runs, ["c", "b", "a", "d"]);
+        assert_eq!(fox_runs(company, "wren")[1].usd, Some(2.5));
+        assert_eq!(task_runs(company, "site", "4").len(), 2);
+    }
+
+    #[test]
+    fn months_have_their_days_and_csv_quotes_what_it_must() {
+        assert_eq!((days_in_month("2026-12"), days_in_month("2026-11"), days_in_month("2028-02"), days_in_month("2100-02")), (31, 30, 29, 28));
+        assert_eq!(days_in_month("nonsense"), 31);
+        let rows = vec![
+            vec!["kind".to_string(), "name".into(), "usd".into()],
+            vec!["task".to_string(), "Banner, \"wide\"".into(), "2.50".into()],
+        ];
+        assert_eq!(to_csv(&rows), "kind,name,usd\ntask,\"Banner, \"\"wide\"\"\",2.50\n");
+        let rows = vec![vec!["=HYPERLINK(\"x\")".to_string(), "@SUM(A1)".into(), "-1".into(), "ok".into()]];
+        assert_eq!(to_csv(&rows), "\"'=HYPERLINK(\"\"x\"\")\",'@SUM(A1),'-1,ok\n");
     }
 }
