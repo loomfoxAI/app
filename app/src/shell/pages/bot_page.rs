@@ -196,6 +196,10 @@ impl BotData {
     }
 }
 
+/// A connector's access levels on the Connectors tab: Ask first tells the bot to ask you in
+/// Needs you before it changes anything through it.
+const ACCESS_LEVELS: [(&str, &str); 3] = [("write", "Read and write"), ("ask", "Ask first"), ("read", "Read only")];
+
 /// One of the bot's rules on Profile's "What {name} may do": its words, whether it holds, and
 /// what its switch writes. Its switch turns it off and back on.
 #[derive(Clone, Debug, PartialEq)]
@@ -943,7 +947,7 @@ impl Shell {
             .iter()
             .enumerate()
             .map(|(ix, connector)| {
-                let read_only = data.settings.access.get(&connector.id).is_some_and(|level| level == "read");
+                let level = worker::access_level(data.settings.access.get(&connector.id).map(String::as_str));
                 let open = self.co.bot.access_open.as_deref() == Some(connector.id.as_str());
                 let trigger = div()
                     .id(("worker-access", ix))
@@ -958,7 +962,7 @@ impl Shell {
                     .border_color(theme.border)
                     .text_xs()
                     .cursor_pointer()
-                    .child(div().flex_1().child(if read_only { "Read only" } else { "Read and write" }))
+                    .child(div().flex_1().child(ACCESS_LEVELS.iter().find(|(key, _)| *key == level).map_or("Read and write", |(_, label)| *label)))
                     .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
                 let id = connector.id.clone();
                 let mut menu = DropdownMenu::new(("worker-access-menu", ix), open)
@@ -972,12 +976,12 @@ impl Shell {
                             cx.notify();
                         }
                     }));
-                for (label, read) in [("Read and write", false), ("Read only", true)] {
+                for (key, label) in ACCESS_LEVELS {
                     let id = id.clone();
-                    menu = menu.item(MenuItem::new(label).checked(read_only == read).on_select(cx.listener(move |this, _, _, cx| {
+                    menu = menu.item(MenuItem::new(label).checked(level == key).on_select(cx.listener(move |this, _, _, cx| {
                         this.co.bot.access_open = None;
                         let id = id.clone();
-                        this.bot_save("the access", cx, move |co, worker| worker::set_access(co, worker, &id, read));
+                        this.bot_save("the access", cx, move |co, worker| worker::set_access_level(co, worker, &id, key));
                     })));
                 }
                 menu = menu.item(MenuItem::new("Remove access").on_select(cx.listener(move |this, _, _, cx| {

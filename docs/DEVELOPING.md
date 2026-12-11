@@ -1109,6 +1109,10 @@ address and title).
   - The bot page has no soul history and no line numbers in the soul editor. Joined is its
     `hired` event, so bots made before the activity log have none. "This month" counts its
     `done` events; the share approved first time isn't recorded.
+  - Connectors' access is Read and write, Ask first or Read only (`[connector_access]` = `write`,
+    `ask` or `read`). Like Read only, Ask first is a rule in the bot's instructions, not enforced
+    by the server: it asks you with `loomfox send --to GOD` (Needs you) before changing anything
+    through the connector; the server is told `LOOMFOX_ACCESS=write`.
   - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
   - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
     runs. A workflow's step strip isn't shown.

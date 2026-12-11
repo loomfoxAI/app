@@ -246,7 +246,7 @@ impl Shell {
             model: worker::model(company, &fox.id),
             // Who it is first, then how it works: the same order its sessions get.
             system: worker::settings(company, &fox.id)
-                .map(|s| worker::system_prompt(&s.soul, &s.instructions, &[], ""))
+                .map(|s| worker::system_prompt(&s.soul, &s.instructions, &[], &[], ""))
                 .unwrap_or_default(),
         })
     }
