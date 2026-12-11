@@ -127,6 +127,21 @@ impl Flow {
     }
 }
 
+/// Where a task sits in Home's list: what is moving first (working, then in review), then
+/// what waits on you or on other work, then what hasn't started.
+pub(in crate::shell) fn home_rank(flow: Flow) -> u8 {
+    match flow {
+        Flow::Doing => 0,
+        Flow::Review => 1,
+        Flow::Held(_) => 2,
+        Flow::Waiting => 3,
+        Flow::Paused => 4,
+        Flow::Todo => 5,
+        Flow::Backlog => 6,
+        Flow::Done => 7,
+    }
+}
+
 /// The page of the company's only visible project, if it has just one.
 fn sole_project_page(company: &CompanyView) -> Option<Page> {
     let mut visible = company.projects.iter().filter(|project| !project.hidden);
@@ -271,18 +286,6 @@ pub(in crate::shell) fn waits_on(company: &CompanyView, task: &TaskRow, run: Opt
     (!holds.open_deps.is_empty()).then(|| format!("waiting on {}", holds.open_deps.join(", ")))
 }
 
-/// "1 hire · 1 post · +2": the first two kinds there are, then how many more items.
-pub(in crate::shell) fn short_counts(parts: &[(usize, &str, &str)]) -> String {
-    let present: Vec<&(usize, &str, &str)> = parts.iter().filter(|(n, _, _)| *n > 0).collect();
-    let mut out: Vec<String> =
-        present.iter().take(2).map(|(n, one, many)| format!("{n} {}", if *n == 1 { one } else { many })).collect();
-    let rest: usize = present.iter().skip(2).map(|(n, _, _)| n).sum();
-    if rest > 0 {
-        out.push(format!("+{rest}"));
-    }
-    out.join(" · ")
-}
-
 /// The local clock's offset from UTC, in seconds.
 pub(in crate::shell) fn local_offset(at: u64) -> i64 {
     loomfox_core::time::local_offset(at)
@@ -373,9 +376,9 @@ impl Shell {
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .text_sm()
+                .text_size(px(13.5))
                 .text_color(theme.muted_foreground)
-                .child(target_icon(14.0))
+                .child(target_icon(13.0))
                 .child(div().flex_none().child("Goal:"))
                 .child(div().min_w_0().truncate().text_color(theme.foreground).child(goal.title.clone()))
                 .when(!progress.is_empty(), |this| this.child(div().flex_none().child(progress.trim_start().to_string())))
@@ -385,9 +388,9 @@ impl Shell {
                         div()
                             .id("home-edit-brief")
                             .flex_none()
-                            .text_color(theme.muted_foreground)
+                            .text_color(brand::apricot())
                             .cursor_pointer()
-                            .hover(|this| this.text_color(theme.foreground))
+                            .hover(|this| this.text_color(brand::fox_orange()))
                             .child("Edit brief")
                             .on_click(cx.listener(|this, _, _, cx| this.edit_ceo_brief(cx))),
                     ))
@@ -436,13 +439,13 @@ impl Shell {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .px_4()
-                    .py(px(10.0))
+                    .px(px(14.0))
+                    .py(px(9.0))
                     .rounded(px(12.0))
                     .border_1()
                     .border_color(gpui::rgb(0x5a4630))
                     .bg(gpui::rgb(0x1d1711))
-                    .child(div().flex_none().text_color(brand::fox_orange()).child("⚠"))
+                    .child(crate::tokens::icons::icon(crate::tokens::icons::TRIANGLE_ALERT).size(px(16.0)).flex_none().text_color(brand::fox_orange()))
                     .child(
                         div()
                             .flex_1()
@@ -479,9 +482,12 @@ impl Shell {
     /// Tasks: the status bar and legend, then the open tasks.
     pub(in crate::shell) fn tasks_card(&self, company: &CompanyView, now: u64, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
-        let tasks = home_tasks(company, now);
+        let mut tasks = home_tasks(company, now);
+        // Stable: within a group the order home_tasks gave stays.
+        // A run with no word for a while goes after the ones still reporting.
+        tasks.sort_by_key(|item| (home_rank(item.flow), matches!(item.state, loomfox_core::task_state::TaskState::Unverified { .. })));
         let count = |flow: Flow| tasks.iter().filter(|item| item.flow.in_bar() == flow).count();
-        let bar = div().flex().h(px(8.0)).rounded(px(8.0)).overflow_hidden().gap(px(2.0)).children(
+        let bar = div().flex().h(px(7.0)).rounded(px(7.0)).overflow_hidden().gap(px(2.0)).children(
             Flow::BAR.into_iter().filter(|flow| count(*flow) > 0).map(|flow| {
                 div().flex_grow(count(flow) as f32).flex_basis(px(0.0)).bg(flow.color())
             }),
@@ -538,9 +544,9 @@ impl Shell {
                 let key = item.row.path.display().to_string();
                 let worker = item.row.fox.as_deref().map(name_of);
                 let face = match item.row.fox.as_deref().and_then(|id| company.profile(id)) {
-                    Some(fox) => crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 32.0),
+                    Some(fox) => crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 28.0),
                     None => div()
-                        .size(px(32.0))
+                        .size(px(28.0))
                         .flex_none()
                         .rounded(px(8.0))
                         .border_1()
@@ -602,14 +608,14 @@ impl Shell {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .px_4()
-                    .py(px(11.0))
+                    .gap(px(10.0))
+                    .px(px(14.0))
+                    .py(px(9.0))
                     .border_t_1()
                     .border_color(theme.border)
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.accent))
-                    .child(div().w(px(56.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id))
+                    .child(div().w(px(52.0)).flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id))
                     .child(face)
                     .child(
                         div()
@@ -651,12 +657,23 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_4()
-                    .py_3()
+                    .px(px(14.0))
+                    .py(px(10.0))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Tasks"))
                     .children(all),
             )
-            .child(div().flex().flex_col().gap_2().px_4().pb_3().child(bar).child(legend))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(7.0))
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(bar)
+                    .child(legend),
+            )
             // A task whose status changes moves to its new place; new ones come in.
             .child(crate::shell::atoms::list_motion::motion_list(&format!("home-tasks-{}", company.path.display()), rows, cx))
             .children(legacy_rows)
@@ -715,14 +732,16 @@ impl Shell {
         let budget = home.budget.map(|budget| budget.monthly_usd).or((limits > 0.0).then_some(limits));
         let by_kind = |kind: Kind| needs.iter().filter(|need| matches!(need, Need::Approval(item) if item.kind == kind)).count();
         let questions = needs.iter().filter(|need| matches!(need, Need::Question(_))).count();
-        let waiting_line = short_counts(&[
-            (by_kind(Kind::Hire), "hire", "hires"),
-            (by_kind(Kind::Publish), "post", "posts"),
-            (by_kind(Kind::Decision), "decision", "decisions"),
-            (by_kind(Kind::Browser), "browser step", "browser steps"),
-            (by_kind(Kind::Budget) + needs.iter().filter(|need| matches!(need, Need::Budget(_))).count(), "budget", "budgets"),
+        let approvals = needs.iter().filter(|need| matches!(need, Need::Approval(item) if item.kind != Kind::Budget)).count();
+        let budgets = by_kind(Kind::Budget) + needs.iter().filter(|need| matches!(need, Need::Budget(_))).count();
+        let others = needs.len() - approvals - budgets - questions;
+        let waiting_line = crate::shell::templates::companies::counts(&[
+            (approvals, "approval", "approvals"),
             (questions, "question", "questions"),
-        ]);
+            (budgets, "budget", "budgets"),
+            (others, "other", "others"),
+        ])
+        .unwrap_or_default();
         let line = |parts: &[(usize, &str)], always: usize| {
             parts
                 .iter()
@@ -744,14 +763,15 @@ impl Shell {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .px_4()
-                    .py(px(14.0))
+                    .gap(px(3.0))
+                    .px(px(14.0))
+                    .py(px(12.0))
                     .rounded(px(12.0))
                     .border_1()
                     .border_color(border)
                     .bg(brand::panel_raised())
-                    .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(label))
+                    // Waiting on you's label is apricot while something waits.
+                    .child(div().text_size(px(12.0)).text_color(if ix == 3 && waiting > 0 { brand::apricot() } else { theme.muted_foreground }).child(label))
                     .child(value)
                     .child(under)
                     .when_some(target, |this, page| {
@@ -761,7 +781,7 @@ impl Shell {
                     }),
             )
         };
-        let big = |text: String| div().text_size(px(22.0)).line_height(px(28.0)).font_weight(FontWeight::SEMIBOLD).child(text);
+        let big = |text: String| div().text_size(px(22.0)).line_height(px(24.0)).font_weight(FontWeight::SEMIBOLD).child(text);
         // Wraps to a second line rather than cut a count off.
         let small = |text: String| div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
         let spend_value = div()
@@ -770,7 +790,7 @@ impl Shell {
             .gap(px(6.0))
             .child(big(dollars(home.spend)))
             .when_some(budget, |this, budget| {
-                this.child(div().text_size(px(15.0)).text_color(theme.muted_foreground).child(format!("of {}", dollars(budget))))
+                this.child(div().text_size(px(14.0)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(format!("of {}", dollars(budget))))
             });
         let share = budget.filter(|budget| *budget > 0.0).map(|budget| (home.spend / budget).clamp(0.0, 1.0)).unwrap_or(0.0);
         let spend_bar = div()
@@ -796,7 +816,7 @@ impl Shell {
             ),
             tile(
                 2,
-                format!("This month · {}", month_name(&home.month)),
+                month_name(&home.month).to_string(),
                 spend_value.into_any_element(),
                 spend_bar.into_any_element(),
                 Some(Page::Spend),
@@ -813,7 +833,7 @@ impl Shell {
         div()
             .grid()
             .grid_cols(2)
-            .gap_3()
+            .gap(px(10.0))
             .children(tiles.into_iter().map(|tile| div().min_w_0().child(tile)))
             .into_any_element()
     }
@@ -841,84 +861,79 @@ impl Shell {
             .take(6)
             .enumerate()
             .map(|(ix, need)| match need {
-                Need::Approval(item) if item.kind == Kind::Hire && item.hire.is_some() => {
-                    let hire = item.hire.as_ref().expect("checked above");
-                    let mut about: Vec<String> = Vec::new();
-                    if !hire.role.is_empty() {
-                        about.push(crate::shell::organisms::workflow_chat::role_label(&hire.role));
-                    }
-                    if let Some(budget) = hire.budget_usd {
-                        about.push(format!("{} a month", dollars(budget)));
-                    }
-                    if !hire.skills.is_empty() {
-                        about.push(crate::shell::templates::companies::plural(hire.skills.len(), "skill", "skills"));
-                    }
+                // An approval (not a browser step): its kind's chip, what it is, who asks and by
+                // when, and Review to its page. The first row's Review stands out.
+                Need::Approval(item) if item.kind != Kind::Browser => {
                     let n = item.n;
                     let who = if item.requested_by == GOD { "You".to_string() } else { name_of(&item.requested_by) };
-                    let tag = div()
-                        .flex_none()
-                        .px_2()
-                        .py(px(1.0))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme.border)
-                        .text_xs()
-                        .font_family(mono.clone())
-                        .text_color(theme.muted_foreground)
-                        .child("Hire");
-                    let decline = Button::new(("home-hire-decline", ix), "Decline")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Xs)
-                        .on_click(cx.listener(move |this, _, _, cx| this.decide(n, Status::Declined, None, cx)));
-                    let plan = Button::new(("home-hire-plan", ix), "See plan")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Xs)
-                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)));
-                    let approve = crate::shell::pages::onboarding::chalk_button(
-                        ("home-hire-approve", ix),
-                        "Approve",
-                        cx.listener(move |this, _, _, cx| this.decide(n, Status::Approved, None, cx)),
-                    );
+                    let mut about = vec![who];
+                    let title = match &item.hire {
+                        Some(hire) => {
+                            if let Some(budget) = hire.budget_usd {
+                                about.push(format!("{} a month", dollars(budget)));
+                            }
+                            if !hire.skills.is_empty() {
+                                about.push(crate::shell::templates::companies::plural(hire.skills.len(), "skill", "skills"));
+                            }
+                            hire_title(&item.title, &hire.name)
+                        },
+                        None => item.title.clone(),
+                    };
+                    if let Some(by) = item.decide_by.as_deref().and_then(loomfox_core::time::parse_rfc3339) {
+                        about.push(format!("decide by {}", day_word(by, now)));
+                    }
+                    let chip = approval_chip(item.kind).map(|word| {
+                        crate::shell::molecules::task_state::glyph_badge(Glyph::NeedsYou, word, format!("home-approval-{ix}"), theme, cx)
+                    });
+                    let review = if ix == 0 {
+                        crate::shell::pages::onboarding::chalk_button(
+                            ("home-approval-review", ix),
+                            "Review",
+                            cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)),
+                        )
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .text_sm()
+                        .into_any_element()
+                    } else {
+                        Button::new(("home-approval-review", ix), "Review")
+                            .variant(ButtonVariant::Outline)
+                            .size(ButtonSize::Xs)
+                            .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)))
+                            .into_any_element()
+                    };
                     div()
+                        .id(("home-approval", ix))
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .gap(px(10.0))
-                        .px_4()
-                        .py_3()
+                        .px(px(14.0))
+                        .py(px(9.0))
                         .border_t_1()
                         .border_color(theme.border)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.accent))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Approval(n), cx)))
+                        .child(face_of(&item.requested_by, 28.0))
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .items_start()
-                                .gap_3()
-                                .child(face_of(&item.requested_by, 32.0))
+                                .flex_col()
+                                .text_size(px(13.5))
                                 .child(
                                     div()
-                                        .flex_1()
-                                        .min_w_0()
                                         .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(tag)
-                                                .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(format!("{who} wants to hire {}", hire.name))),
-                                        )
-                                        .child(div().text_size(px(13.0)).text_color(theme.muted_foreground).truncate().child(about.join(" · "))),
-                                ),
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .min_w_0()
+                                        .children(chip)
+                                        .child(div().min_w_0().truncate().child(title)),
+                                )
+                                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(about.join(" · "))),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_2()
-                                .child(probed(format!("home-hire-decline-{ix}"), decline))
-                                .child(probed(format!("home-hire-plan-{ix}"), plan))
-                                .child(probed(format!("home-hire-approve-{ix}"), approve)),
-                        )
+                        .child(probed(format!("home-approval-review-{ix}"), review))
                         .into_any_element()
                 },
                 Need::Approval(item) if item.kind == Kind::Browser && item.browser.is_some() => {
@@ -1082,8 +1097,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_4()
-                    .py_3()
+                    .px(px(14.0))
+                    .py(px(10.0))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Needs you"))
                     .when(count > 0, |this| {
                         this.child(probed(
@@ -1143,8 +1158,8 @@ impl Shell {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px_4()
-                    .py_3()
+                    .px(px(14.0))
+                    .py(px(10.0))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Recent activity"))
                     .child(full_log),
             )
@@ -1265,6 +1280,28 @@ enum TaskAction {
     Resume(String),
 }
 
+/// A hire's title on Home: its approval's words without the leading "Hire" (the chip says it),
+/// "A Translator bot"; else the bot's name.
+pub(in crate::shell) fn hire_title(title: &str, name: &str) -> String {
+    match title.strip_prefix("Hire ").map(str::trim).filter(|rest| !rest.is_empty()) {
+        Some(rest) => {
+            let mut chars = rest.chars();
+            chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
+        },
+        None => name.to_string(),
+    }
+}
+
+/// The word on an approval's chip on Home: what you are asked to do.
+pub(in crate::shell) fn approval_chip(kind: Kind) -> Option<&'static str> {
+    match kind {
+        Kind::Publish => Some("Approve"),
+        Kind::Hire => Some("Hire"),
+        Kind::Budget => Some("Budget"),
+        Kind::Decision | Kind::Browser => None,
+    }
+}
+
 /// The parts that are there, joined with " · ".
 fn join(parts: &[Option<String>]) -> String {
     parts.iter().flatten().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(" · ")
@@ -1301,8 +1338,22 @@ mod tests {
         assert_eq!(day_word_at(at("2026-12-09T03:00:00Z"), now, kst), "Wed");
         assert_eq!(day_word_at(at("2026-12-18T03:00:00Z"), now, kst), "Dec 18");
         assert_eq!(day_word_at(at("2026-12-08T09:00:00Z"), now, 0), "Tue");
-        assert_eq!(short_counts(&[(1, "hire", "hires"), (1, "post", "posts"), (0, "x", "xs"), (2, "budget", "budgets")]), "1 hire · 1 post · +2");
-        assert_eq!(short_counts(&[(0, "hire", "hires")]), "");
+    }
+
+    #[test]
+    fn home_lists_moving_work_first() {
+        let mut flows = [Flow::Backlog, Flow::Held(Badge::NeedsYou), Flow::Todo, Flow::Review, Flow::Doing, Flow::Paused];
+        flows.sort_by_key(|flow| home_rank(*flow));
+        assert_eq!(flows, [Flow::Doing, Flow::Review, Flow::Held(Badge::NeedsYou), Flow::Paused, Flow::Todo, Flow::Backlog]);
+    }
+
+    #[test]
+    fn approvals_say_what_you_are_asked() {
+        assert_eq!(approval_chip(Kind::Publish), Some("Approve"));
+        assert_eq!(approval_chip(Kind::Hire), Some("Hire"));
+        assert_eq!(approval_chip(Kind::Decision), None);
+        assert_eq!(hire_title("Hire a Translator bot", "Tomo"), "A Translator bot");
+        assert_eq!(hire_title("Tomo joins", "Tomo"), "Tomo");
     }
 
     #[test]

@@ -16,9 +16,9 @@ use crate::ui::scroll_area::ScrollArea;
 
 impl Shell {
     /// How many workers' rows Direct shows before "More".
-    pub(in crate::shell) const DIRECT_SHOWN: usize = 5;
+    pub(in crate::shell) const DIRECT_SHOWN: usize = 3;
 
-    /// The Direct section's worker rows: the lead first ("workflows"), then every other hired
+    /// The Direct section's worker rows: the lead first, then every other hired
     /// worker; past [`Self::DIRECT_SHOWN`] they fold under More.
     pub(in crate::shell) fn direct_rows(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let lead = lead_of(company);
@@ -58,7 +58,6 @@ impl Shell {
                         .hover(|this| this.bg(theme.accent))
                         .child(crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 18.0))
                         .child(div().truncate().child(fox.name.clone()))
-                        .when(is_lead, |this| this.child(div().text_xs().text_color(theme.muted_foreground).child("workflows")))
                         .child(div().flex_1())
                         .children(crate::shell::templates::companies::unread_badge(unread, format!("co-unread-dm-{}", fox.id), cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.open_direct(id.clone(), cx))),
