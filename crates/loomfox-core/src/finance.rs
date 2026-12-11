@@ -143,10 +143,9 @@ pub fn hosting(company: &Path) -> Hosting {
     }
 }
 
-/// "2.5", "10", "0.25": a price without trailing zeros.
+/// "2.5", "10", "0.004": a price as written, without trailing zeros or rounding.
 pub fn credits(n: f64) -> String {
-    let text = format!("{n:.2}");
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
+    n.to_string()
 }
 
 #[cfg(test)]
@@ -228,5 +227,6 @@ mod tests {
         assert_eq!(credits(2.5), "2.5");
         assert_eq!(credits(10.0), "10");
         assert_eq!(credits(0.25), "0.25");
+        assert_eq!(credits(0.004), "0.004", "not rounded, so editing the other price keeps it");
     }
 }
