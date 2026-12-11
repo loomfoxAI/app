@@ -709,6 +709,7 @@ Built-in agents:
 | Codex | `codex` | `notify` |
 | Gemini CLI, Cursor Agent, Grok, OpenCode, Amp, Aider | `gemini`, `cursor-agent`, `grok`, `opencode`, `amp`, `aider` | the process (running or exited) |
 | Factory Droid, Qwen Code, Goose, GitHub Copilot CLI, Crush, Kiro CLI | `droid`, `qwen`, `goose`, `copilot`, `crush`, `kiro-cli` | the process (running or exited) |
+| Devin CLI | `devin --config <the tab's copy of the user's config>` | Loomfox's hooks |
 
 Commands and install lines come from each agent's README or docs (checked 2026-12-03). Cursor's
 installer now links `agent` and keeps `cursor-agent` as the older name; Loomfox looks for

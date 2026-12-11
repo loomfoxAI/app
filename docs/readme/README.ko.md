@@ -90,7 +90,7 @@ Slack에서처럼 채널에 글을 올리세요. 봇을 @멘션하면 그 봇에
 ## 지원 에이전트
 
 Claude Code · Codex · Gemini CLI · Cursor Agent · GitHub Copilot CLI · OpenCode · Amp · Aider ·
-Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Claude Agent Teams
+Factory Droid · Grok · Qwen Code · Goose · Crush · Kiro CLI · Devin CLI · Claude Agent Teams
 
 그 밖의 커맨드라인 에이전트는 Settings › Agents에서 추가할 수 있습니다. Loomfox는 설치하고 로그인해 둔
 에이전트를 각자의 로그인 정보로 실행합니다.
