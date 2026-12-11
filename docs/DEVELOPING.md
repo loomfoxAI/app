@@ -782,8 +782,9 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
-  project's page). `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, `project:<n>` (the nth shown
+  project's page), or `worker:<id>` (a bot's page; `worker:<id>:<tab>` opens a tab by its first
+  word: `profile`, `skills`, `connectors`, `tasks`, `runs`, `costs`, `budget`). `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
   page from the template. `skills:check` runs Check for updates, `skill:<name>` opens a skill's
@@ -962,6 +963,21 @@ address and title).
     build.
   - Needs you shows one Answer per question: an agent's question records only its text, not its
     choices, so there are no per-choice buttons.
+  - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
+    {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
+    may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
+    without an "Ask before"); a switch there only turns a rule off. Turning one on is in Settings.
+  - The bot page has no soul history and no line numbers in the soul editor. Joined is its
+    `hired` event, so bots made before the activity log have none. "This month" counts its
+    `done` events; the share approved first time isn't recorded.
+  - Connectors has no Last used column or Recent use card: connector calls aren't recorded.
+  - Runs lists sessions (newest first, the latest 50); a run's number shows only for dispatched
+    runs. A workflow's step strip isn't shown.
+  - Costs "by tool" is by agent (and its models): connector costs (images, videos) aren't
+    recorded. A session that started last month counts its spend on the 1st. Export CSV writes
+    the tool and task lines to a file you pick.
+  - Budget has no per-tool caps and no "Ask me first" when it runs out: `fox.toml` has neither.
+    Past months show the spend only, not that month's limit.
 - **Browser rules**: bots browse through the app (`loomfox browser`), checked against their
   rules. Saved passwords use the macOS Keychain only; on other systems `sign-in`
   finds none saved, so the user signs in. Page reading covers the main frame only

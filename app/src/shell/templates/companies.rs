@@ -308,8 +308,9 @@ pub(in crate::shell) struct CompaniesUi {
     pub ceo_off: HashSet<u32>,
     /// Home's reply box to the CEO is open over its proposal or brief.
     pub ceo_reply: bool,
-    /// The worker page's tab: 0 Overview, 1 Budget.
-    pub worker_tab: usize,
+    /// The bot page's open tab, and its editors and data.
+    pub worker_tab: crate::shell::pages::bot_page::BotTab,
+    pub bot: crate::shell::pages::bot_page::BotPage,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
     /// The org chart hides live tasks (Show live tasks unchecked).
@@ -531,6 +532,9 @@ impl Shell {
     pub(in crate::shell) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
         if let Page::Approval(n) = page {
             self.load_review(n, cx);
+        }
+        if let Page::Worker(id) = &page {
+            self.open_bot_page(id, cx);
         }
         // What arrived while the page was open, and the page opened, are read.
         let left = self.co.page.clone();
@@ -931,7 +935,7 @@ impl Shell {
                 },
                 _ => {
                     if matches!(open, Page::Worker(_)) {
-                        this.co.worker_tab = 1;
+                        this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Budget;
                     }
                     this.go(open.clone(), cx);
                 },
@@ -1009,7 +1013,7 @@ impl Shell {
                 if self.mode == CODE_MODE {
                     self.open_worker_settings(worker, window, cx);
                 } else {
-                    self.co.worker_tab = 0;
+                    self.co.worker_tab = crate::shell::pages::bot_page::BotTab::Memory;
                     self.go(Page::Worker(worker), cx);
                 }
             },
@@ -1216,15 +1220,28 @@ impl Shell {
 
     /// Sets the worker's monthly budget to `usd`, clears its pause and resumes its agents.
     pub(in crate::shell) fn raise_and_resume(&mut self, id: &str, usd: f64, cx: &mut Context<Self>) {
+        let name = self.current_company().and_then(|c| c.profile(id)).map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
+        let refused = format!("{name} has spent {} or more; raise the budget above that.", dollars(usd));
+        self.change_budget_and_resume(id, refused, cx, move |company, id| fox::set_monthly_budget(company, id, usd));
+    }
+
+    /// Makes `change` to the worker's budget, then clears its budget pause and resumes its agents
+    /// when it is no longer over; `refused` says why when it still is.
+    pub(in crate::shell) fn change_budget_and_resume(
+        &mut self,
+        id: &str,
+        refused: String,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&std::path::Path, &str) -> Result<(), String>,
+    ) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
-        // Only a limit above the spend lifts the stop; a manual pause stays.
+        // Only a change that ends the overspend lifts the stop; a manual pause stays.
         let profile = self.current_company().and_then(|c| c.profile(id));
         let manual = profile.and_then(|fox| fox.paused_reason.as_deref()) == Some("manual");
-        let name = profile.map(|fox| fox.name.clone()).unwrap_or_else(|| id.to_string());
         let result =
-            fox::set_monthly_budget(&company, id, usd).and_then(|()| {
+            change(&company, id).and_then(|()| {
                 match loomfox_core::usage::launch_refusal(&company, id) {
-                    Some(_) => Err(format!("{name} has spent {} or more; raise the budget above that.", dollars(usd))),
+                    Some(_) => Err(refused),
                     None if manual => Ok(()),
                     None => fox::set_paused_reason(&company, id, None),
                 }

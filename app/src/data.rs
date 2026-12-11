@@ -292,6 +292,9 @@ pub struct FoxView {
     pub paused_reason: Option<String>,
     /// The agent its tasks start with (an agent id), or empty: the default.
     pub agent: String,
+    /// `[permissions]` in its `fox.toml`.
+    pub may_propose_foxes: bool,
+    pub may_publish_without_asking: bool,
 }
 
 #[derive(Clone)]
@@ -548,6 +551,8 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 connectors: fox.connectors.clone(),
                 paused_reason: fox.paused_reason.clone(),
                 agent: fox.agent.clone(),
+                may_propose_foxes: fox.may_propose_foxes,
+                may_publish_without_asking: fox.may_publish_without_asking,
                 // Exactly what its sessions get (see loomfox_core::session_skills).
                 skills: loomfox_core::session_skills::usable(scope.skills()).into_iter().map(|skill| (skill.name, skill.level)).collect(),
                 memories: scope.memories().into_iter().map(|memory| (memory.name, memory.level)).collect(),
