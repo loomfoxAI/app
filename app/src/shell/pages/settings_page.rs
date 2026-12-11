@@ -314,7 +314,7 @@ impl Shell {
                 .text_size(px(11.0))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(theme.muted_foreground)
-                .child(text.to_uppercase())
+                .child(text.to_string())
         };
         let mut loomfox = Vec::new();
         if shown(&["runtimes", "agents", "claude", "codex", "command", "custom runtime", "custom agent"]) {

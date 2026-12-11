@@ -970,6 +970,11 @@ pub(in crate::shell) fn reveal(path: &Path) {
     run_open(&["-R".as_ref(), path.as_os_str()]);
 }
 
+/// Opens `path` in the default text editor.
+pub(in crate::shell) fn open_text(path: &Path) {
+    run_open(&["-t".as_ref(), path.as_os_str()]);
+}
+
 /// `/usr/bin/open` with `args`, not waited for.
 fn run_open(args: &[&std::ffi::OsStr]) {
     if let Err(error) = std::process::Command::new("/usr/bin/open").args(args).spawn() {

@@ -1306,9 +1306,9 @@ impl Shell {
     }
 
     /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
-    /// `workflows`, `workflow`, `spend`, `skills`, `task:{short id}`, `channel:{name}`, `notes`,
-    /// `direct:{worker id}`, `new-channel`, `discovery` or `project:{n}[:{tab}]` (the nth project, 0
-    /// first).
+    /// `workflows`, `workflow`, `spend`, `skills`, `skills:check`, `skill:{name}`,
+    /// `skill-add[:{query}]`, `task:{short id}`, `channel:{name}`, `notes`, `direct:{worker id}`,
+    /// `new-channel`, `discovery` or `project:{n}[:{tab}]` (the nth project, 0 first).
     pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         use templates::companies::Page;
         self.set_mode(COMPANIES_MODE, window, cx);
@@ -1341,6 +1341,40 @@ impl Shell {
             },
             // `workflow:<id>` opens a saved workflow; `workflow-status:<id>` its run on Workflows.
             "workflow" | "workflow-status" if !arg.is_empty() => self.show_workflow(arg, kind == "workflow-status", window, cx),
+            // A channel (opened as its row does), your notes, or Home with New channel open;
+            // LOOMFOX_SCREENSHOT_COMPOSE types into the composer first, to show the @ or / picker.
+            "channel" | "notes" | "new-channel" => {
+                match kind {
+                    "channel" => self.open_channel(arg, cx),
+                    "notes" => self.open_notes(cx),
+                    _ => {
+                        self.go(Page::Home, cx);
+                        self.open_new_channel(cx);
+                    },
+                }
+                if let Ok(text) = std::env::var("LOOMFOX_SCREENSHOT_COMPOSE") {
+                    let composer = self.ch.composer.clone();
+                    composer.update(cx, |input, cx| input.set_text(text, window, cx));
+                    let handle = gpui::Focusable::focus_handle(&composer, cx);
+                    window.focus(&handle, cx);
+                }
+            },
+            "direct" => self.open_direct(arg.to_string(), cx),
+            // `skills:check` runs Check for updates; `skill:<name>` opens a skill's page;
+            // `skill-add` opens Add skill, `skill-add:<query>` searching skills.sh for the query.
+            "skills" if arg == "check" => {
+                self.go(Page::Skills, cx);
+                self.check_skill_updates(cx);
+            },
+            "skill" => self.open_skill(arg.to_string(), cx),
+            "skill-add" => {
+                self.go(Page::Skills, cx);
+                self.open_add_skill(window, cx);
+                if let Some(form) = self.skl.add.as_ref().filter(|_| !arg.is_empty()) {
+                    form.query.clone().update(cx, |input, cx| input.set_text(arg.to_string(), window, cx));
+                    self.search_skills(cx);
+                }
+            },
             "project" => {
                 let (n, tab) = arg.split_once(':').unwrap_or((arg, ""));
                 let id = self.current_company().and_then(|company| {
