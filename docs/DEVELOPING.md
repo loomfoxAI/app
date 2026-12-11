@@ -879,6 +879,10 @@ The screenshot run also understands these variables:
   Names come from `src/probe.rs`. They include `plus`, `menu-row-N`, `menu-quick-N`,
   `submenu-row-N`, `settings-{agent}-N`, `dropdown-item-N`, `row-{fox|you}`, `tab-N-M`,
   `action-{label}`, and `nf-section-N`, `nf-pair2-N`, `nf-skill-N` and `nf-footer-N` in New fox.
+  New company's five steps (Name, Goal, Team, Work, Review; nothing is made before Review's
+  Create) have `nc-step-N`, `nc-next`, `nc-back`, `nc-skip`, `nc-cancel`, `nc-ceo-name` and
+  `nc-edit-{name|goal|team|work|connectors}` (Review's Edit links); `state` prints `nc=` as the
+  step from 0, or None.
   For globes: `globe-button`, `globe-row-N`, `globe-new` and `globe-finder` in the switcher;
   `ng-name`, `ng-hue-N`, `ng-contents-N`, `ng-continue`, `ng-create`, `ng-back`, `ng-cancel`,
   `ng-start-company`, `ng-open-project` and `ng-done` in New globe; `setup-you-hue-N` and

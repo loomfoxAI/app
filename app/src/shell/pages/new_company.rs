@@ -1,7 +1,7 @@
-//! New company: a full page in four short steps (name, what you're building, first team, bring
-//! in your work) with a live preview of the company on the right that follows what is typed,
-//! the part that just changed outlined. Nothing is made until the last button; × and Esc leave
-//! with nothing made, and Back keeps what was typed.
+//! New company: a full page in five short steps (name, goal, first team, bring in your work,
+//! review) with a live preview of the company on the right that follows what is typed, the part
+//! that just changed outlined. Nothing is made until Create on the review step; × and Esc leave
+//! with nothing made, and Back and each review row's Edit keep what was typed.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -20,8 +20,13 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::popover::Side;
 
-const STEPS: [&str; 4] = ["Name", "What you’re building", "First team", "Connect"];
+const STEPS: [&str; 5] = ["Name", "Goal", "Team", "Work", "Review"];
+/// The steps by number.
+const TEAM: usize = 2;
+const WORK: usize = 3;
+const REVIEW: usize = 4;
 const PREVIEW_W: f32 = 520.0;
+/// The CEO's name until another is typed.
 const CEO_NAME: &str = "Reed";
 const STARTERS: [&str; 5] =
     ["Ship a new app", "Grow a newsletter", "Run support for a product", "Research a market", "Maintain an open-source repo"];
@@ -47,6 +52,8 @@ pub(in crate::shell) enum Spot {
     Team,
     Projects,
     Connectors,
+    /// The review step: nothing just changed.
+    Review,
 }
 
 /// The CEO's first plan for a new company, running or failed.
@@ -79,6 +86,8 @@ pub(in crate::shell) struct NewCo {
     /// The channel was typed in, so it no longer follows the goal.
     pub channel_typed: bool,
     pub team: TeamChoice,
+    /// The CEO's name, "Reed" to start.
+    pub ceo: Entity<TextInput>,
     pub agent: String,
     pub agent_open: bool,
     pub budget: Entity<TextInput>,
@@ -106,8 +115,11 @@ impl Shell {
         let goal = input("One sentence about what you’re working on", cx);
         let channel = input("channel-name", cx);
         let budget = cx.new(|cx| TextInput::new(cx).placeholder("No limit").default_value("100"));
+        let ceo = cx.new(|cx| TextInput::new(cx).placeholder(CEO_NAME).default_value(CEO_NAME));
         let mut subscriptions = Vec::new();
-        for (field, spot) in [(&name, Spot::Name), (&goal, Spot::Goal), (&channel, Spot::Channel), (&budget, Spot::Team)] {
+        for (field, spot) in
+            [(&name, Spot::Name), (&goal, Spot::Goal), (&channel, Spot::Channel), (&budget, Spot::Team), (&ceo, Spot::Team)]
+        {
             subscriptions.push(cx.subscribe_in(field, window, move |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Submit(_) => this.new_company_continue(window, cx),
                 InputEvent::Change(_) => this.new_company_typed(spot, cx),
@@ -126,6 +138,7 @@ impl Shell {
             channel,
             channel_typed: false,
             team: TeamChoice::Ceo,
+            ceo,
             agent,
             agent_open: false,
             budget,
@@ -217,9 +230,20 @@ impl Shell {
         if let Some(new) = self.new_co.as_mut().filter(|_| step == 1) {
             new.goal_skipped = new.goal.read(cx).text().trim().is_empty();
         }
-        if step == 2 && self.new_company_budget(cx).is_err() {
+        let team_error = if step != TEAM {
+            None
+        } else if self.new_company_budget(cx).is_err() {
+            Some("The budget is a number of dollars, or leave it empty for no limit.".to_string())
+        } else {
+            self.new_co
+                .as_ref()
+                .filter(|new| new.team == TeamChoice::Ceo)
+                .and_then(|new| loomfox_core::fox::validate_display_name(&ceo_name(&new.ceo.read(cx).text()), &[]).err())
+                .map(|error| error.replace("the name", "the CEO’s name").replace("The name", "The CEO’s name"))
+        };
+        if let Some(error) = team_error {
             if let Some(new) = self.new_co.as_mut() {
-                new.error = Some("The budget is a number of dollars, or leave it empty for no limit.".into());
+                new.error = Some(error);
             }
             cx.notify();
             return;
@@ -235,8 +259,8 @@ impl Shell {
         let Some(new) = self.new_co.as_mut() else { return };
         new.step = step;
         new.error = None;
-        new.spot = [Spot::Name, Spot::Goal, Spot::Team, Spot::Projects][step.min(3)];
-        if step == 3 {
+        new.spot = [Spot::Name, Spot::Goal, Spot::Team, Spot::Projects, Spot::Review][step.min(REVIEW)];
+        if step == WORK {
             new.work_skipped = false;
         }
         self.new_company_focus(window, cx);
@@ -250,9 +274,9 @@ impl Shell {
                 new.goal_skipped = true;
                 self.new_company_step(2, window, cx);
             },
-            3 => {
+            WORK => {
                 new.work_skipped = true;
-                self.new_company_create(window, cx);
+                self.new_company_step(REVIEW, window, cx);
             },
             _ => {},
         }
@@ -266,6 +290,50 @@ impl Shell {
             return Ok(None);
         }
         text.parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.0).map(Some).ok_or(())
+    }
+
+    /// The goal as it will be made: empty when skipped.
+    fn new_company_goal(&self, cx: &gpui::App) -> String {
+        self.new_co
+            .as_ref()
+            .filter(|new| !new.goal_skipped)
+            .map(|new| new.goal.read(cx).text().trim().to_string())
+            .unwrap_or_default()
+    }
+
+    /// The share of the budget that alerts: the copied company's, else the usual 80%.
+    fn new_company_alert_pct(&self) -> u64 {
+        let copied = self.new_co.as_ref().and_then(|new| new.copy_from.as_ref());
+        copied
+            .and_then(|from| self.companies.iter().find(|company| &company.path == from))
+            .and_then(|company| company.home.budget.as_ref())
+            .map_or(company_new::SOFT_ALERT_PCT, |budget| budget.soft_alert_pct)
+    }
+
+    /// The names of the projects picked: shared ones, then folders. None when Work was skipped.
+    fn new_company_projects(&self, new: &NewCo) -> Vec<String> {
+        if new.work_skipped {
+            return Vec::new();
+        }
+        self.companies
+            .iter()
+            .flat_map(|company| company.projects.iter())
+            .filter(|project| new.projects.contains(&project.path))
+            .map(|project| project.name.clone())
+            .chain(new.folders.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().to_string())))
+            .collect()
+    }
+
+    /// The names of the connectors picked, in list order. None when Work was skipped.
+    fn new_company_connectors(new: &NewCo) -> Vec<(String, String)> {
+        if new.work_skipped {
+            return Vec::new();
+        }
+        loomfox_core::worker::catalog()
+            .iter()
+            .filter(|entry| new.connectors.contains(&entry.id))
+            .map(|entry| (entry.id.clone(), entry.name.clone()))
+            .collect()
     }
 
     /// The company as the page has it now.
@@ -287,7 +355,7 @@ impl Shell {
         };
         let team = match new.team {
             TeamChoice::Ceo => Team::Ceo {
-                name: CEO_NAME.into(),
+                name: ceo_name(&new.ceo.read(cx).text()),
                 agent: new.agent.clone(),
                 portrait: loomfox_core::fox::Portrait::from_bytes(crate::shell::molecules::portraits::SAMPLES[0].to_vec()).ok(),
             },
@@ -474,24 +542,26 @@ impl Shell {
     pub(in crate::shell) fn new_company_page(&self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(new) = self.new_co.as_ref() else { return div().into_any_element() };
         let step = new.step;
-        let (title, line) = match step {
-            0 => ("Name your company", "A company is a team of bots with its own goals, channels and budget."),
-            1 => ("What are you building?", "One sentence is enough. Bots see this as the reason they’re here."),
-            2 => ("Who should work on it?", "Start with a CEO who builds the team with you, or set it up yourself."),
-            _ => ("Bring in your work", "Pick the code and tools this company can use. Everything here is optional."),
+        let name = new.name.read(cx).text().trim().to_string();
+        let ceo = ceo_name(&new.ceo.read(cx).text());
+        let (title, line): (String, String) = match step {
+            0 => ("Name your company".into(), "A company is a team of bots with its own goals, channels and budget.".into()),
+            1 => ("What are you building?".into(), "One sentence is enough. Bots see this as the reason they’re here.".into()),
+            TEAM => ("Who should work on it?".into(), "Start with a CEO who builds the team with you, or set it up yourself.".into()),
+            WORK => ("Bring in your work".into(), "Pick the code and tools this company can use. Everything here is optional.".into()),
+            _ => (
+                format!("{} is ready.", name_or(&name, "Your company")),
+                review_line(new.team, &ceo, !self.new_company_goal(cx).is_empty()),
+            ),
         };
         let body = match step {
             0 => self.new_company_name_step(new, theme, cx),
             1 => self.new_company_goal_step(new, theme, cx),
-            2 => self.new_company_team_step(new, theme, window, cx),
-            _ => self.new_company_work_step(new, theme, cx),
+            TEAM => self.new_company_team_step(new, theme, window, cx),
+            WORK => self.new_company_work_step(new, theme, cx),
+            _ => self.new_company_review_step(new, theme, cx),
         };
-        let name = new.name.read(cx).text().trim().to_string();
-        let primary = if step + 1 == STEPS.len() {
-            format!("Create {}", if name.is_empty() { "company".into() } else { name })
-        } else {
-            "Continue ↵".into()
-        };
+        let primary = if step == REVIEW { format!("Create {}", name_or(&name, "company")) } else { "Continue ↵".into() };
         let ghost = |id: &'static str, label: &'static str, border: bool| {
             div()
                 .id(id)
@@ -517,7 +587,7 @@ impl Shell {
                     })),
                 ))
             })
-            .when(step == 1 || step == 3, |this| {
+            .when(step == 1 || step == WORK, |this| {
                 let label = if step == 1 { "Skip for now" } else { "Skip, I’ll do it later" };
                 this.child(probed(
                     "nc-skip",
@@ -767,13 +837,15 @@ impl Shell {
                 Some("This becomes the company’s first goal and its first channel. Your CEO plans from it."),
                 theme,
             ))
+            // Starters, after "Try" in the same row.
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
+                    .items_center()
                     .gap_2()
-                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("OR PICK ONE"))
-                    .child(div().flex().flex_wrap().gap_2().children(starters)),
+                    .child(div().text_sm().text_color(theme.muted_foreground).child("Try"))
+                    .children(starters),
             )
             .child(field(
                 "First channel",
@@ -791,7 +863,10 @@ impl Shell {
     }
 
     fn new_company_team_step(&self, new: &NewCo, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let option = |choice: TeamChoice, ix: usize, title: &'static str, line: &'static str, extra: Option<AnyElement>| {
+        let name = new.name.read(cx).text().trim().to_string();
+        let company = name_or(&name, "the company");
+        let ceo_name = ceo_name(&new.ceo.read(cx).text());
+        let option = |choice: TeamChoice, ix: usize, title: &'static str, line: String, extra: Option<AnyElement>| {
             let on = new.team == choice;
             probed(
                 format!("nc-team-{ix}"),
@@ -896,18 +971,27 @@ impl Shell {
                     .gap(px(10.0))
                     .text_sm()
                     .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(24.0)).rounded(px(6.0)))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(CEO_NAME))
+                    .child(probed("nc-ceo-name", div().w(px(140.0)).child(new.ceo.clone())))
                     .child(div().text_color(theme.muted_foreground).child("CEO · plans and hands out work"))
                     .child(div().flex_1())
                     .child(menu),
             )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Asleep until you create {company}")))
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{CEO_NAME} suggests the rest from your goal. You approve each hire.")),
+                    .child(format!("{ceo_name} suggests the rest from your goal. You approve each hire.")),
             )
             .into_any_element();
+        let pick = div()
+            .mt_1()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(format!("After you create {company}, Hire opens with your goal filled in."))
+            .into_any_element();
+        let alert = self.new_company_alert_pct();
+        let budget_set = matches!(self.new_company_budget(cx), Ok(Some(_)));
         div()
             .flex()
             .flex_col()
@@ -916,11 +1000,19 @@ impl Shell {
                 TeamChoice::Ceo,
                 0,
                 "Hire a CEO to start",
-                "Recommended. Reed reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve.",
+                format!(
+                    "Recommended. {ceo_name} reads your goal, proposes the team and drafts the first tasks. Nothing runs until you approve."
+                ),
                 Some(ceo),
             ))
-            .child(option(TeamChoice::Pick, 1, "Pick bots myself", "Opens Hire a bot, with your goal filled in.", None))
-            .child(option(TeamChoice::JustMe, 2, "Just me for now", "An empty company. Hire anyone later from the org chart.", None))
+            .child(option(TeamChoice::Pick, 1, "Pick bots myself", "Choose each bot yourself.".into(), Some(pick)))
+            .child(option(
+                TeamChoice::JustMe,
+                2,
+                "Just me for now",
+                "An empty company. Hire anyone later from the org chart.".into(),
+                None,
+            ))
             .child(
                 div()
                     .mt_1()
@@ -937,6 +1029,12 @@ impl Shell {
                             .child("for the whole company · bots pause at the limit"),
                     ),
             )
+            // No alert without a limit.
+            .when(budget_set, |this| {
+                this.child(div().text_sm().text_color(theme.muted_foreground).child(format!(
+                    "You get a heads-up at {alert}%. Every hire still needs your approval."
+                )))
+            })
             .into_any_element()
     }
 
@@ -1102,6 +1200,91 @@ impl Shell {
             .into_any_element()
     }
 
+    /// The last step: the CEO, awake, over everything picked, each part with an Edit back to its
+    /// step.
+    fn new_company_review_step(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let ceo = ceo_name(&new.ceo.read(cx).text());
+        let copied_from = new
+            .copy_from
+            .as_ref()
+            .and_then(|from| self.companies.iter().find(|company| &company.path == from))
+            .map(|company| company.name.clone());
+        let channel = if new.goal_skipped { String::new() } else { company_new::clean_channel(&new.channel.read(cx).text()) };
+        let clone_url = new.clone.as_ref().map(|url| url.read(cx).text().trim().to_string()).filter(|url| !url.is_empty());
+        let connectors: Vec<String> = Self::new_company_connectors(new).into_iter().map(|(_, name)| name).collect();
+        let rows = summary_rows(&Summary {
+            name: new.name.read(cx).text().trim().to_string(),
+            copied_from,
+            goal: self.new_company_goal(cx),
+            channel,
+            team: new.team,
+            ceo: ceo.clone(),
+            agent: self.agent_label(&new.agent),
+            budget: self.new_company_budget(cx).ok().flatten(),
+            work_skipped: new.work_skipped,
+            projects: self.new_company_projects(new),
+            clone_url,
+            connectors,
+        });
+        let awake = (new.team == TeamChoice::Ceo).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .child(
+                    img(crate::shell::molecules::portraits::sample_image(0))
+                        .size(px(72.0))
+                        .rounded(px(8.0))
+                        .border_2()
+                        .border_color(brand::fox_orange()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_family(crate::tokens::fonts::headline())
+                                .text_size(px(22.0))
+                                .text_color(brand::cream())
+                                .child(ceo.clone()),
+                        )
+                        .child(div().text_sm().text_color(brand::apricot()).child("CEO · awake")),
+                )
+        });
+        let summary = rows.into_iter().enumerate().map(|(ix, (label, value, step))| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.0))
+                .px_4()
+                .py(px(11.0))
+                .when(ix > 0, |this| this.border_t_1().border_color(theme.border))
+                .child(div().w(px(96.0)).flex_none().text_sm().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().truncate().child(value))
+                .child(probed(
+                    format!("nc-edit-{}", label.to_lowercase()),
+                    div()
+                        .id(("nc-edit", ix))
+                        .text_sm()
+                        .text_color(brand::fox_orange())
+                        .cursor_pointer()
+                        .hover(|this| this.underline())
+                        .child("Edit")
+                        .on_click(cx.listener(move |this, _, window, cx| this.new_company_step(step, window, cx))),
+                ))
+        });
+        div()
+            .max_w(px(620.0))
+            .flex()
+            .flex_col()
+            .gap(px(18.0))
+            .children(awake)
+            .child(div().flex().flex_col().rounded(px(10.0)).border_1().border_color(theme.border).bg(theme.card).children(summary))
+            .into_any_element()
+    }
+
     /// The company as it will look: a mini rail, sidebar and Home, the part just changed outlined.
     fn new_company_preview(&self, new: &NewCo, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let name = new.name.read(cx).text().trim().to_string();
@@ -1136,6 +1319,7 @@ impl Shell {
         let quiet = theme.muted_foreground.opacity(0.6);
         let label = |text: &'static str| div().px_2().pt(px(10.0)).pb(px(2.0)).text_size(px(10.5)).text_color(theme.muted_foreground).child(text);
         let item = |text: String, color: Hsla| div().px_2().py(px(3.0)).text_size(px(12.5)).text_color(color).child(text);
+        let ceo = ceo_name(&new.ceo.read(cx).text());
         // The team shows once the step that picks it is reached.
         let team = match new.team {
             _ if new.step < 2 => item("Just you".into(), quiet),
@@ -1147,23 +1331,13 @@ impl Shell {
                 .py_1()
                 .text_size(px(12.5))
                 .child(img(crate::shell::molecules::portraits::sample_image(0)).size(px(16.0)).rounded(px(4.0)))
-                .child(CEO_NAME)
+                .child(ceo.clone())
                 .child(div().flex_1())
                 .child(div().text_size(px(11.0)).text_color(theme.muted_foreground).child("CEO")),
             TeamChoice::Pick => item("You pick the team".into(), theme.muted_foreground),
             TeamChoice::JustMe => item("Just you".into(), quiet),
         };
-        let projects: Vec<String> = if new.work_skipped {
-            Vec::new()
-        } else {
-            self.companies
-                .iter()
-                .flat_map(|company| company.projects.iter())
-                .filter(|project| new.projects.contains(&project.path))
-                .map(|project| project.name.clone())
-                .chain(new.folders.iter().filter_map(|path| path.file_name().map(|name| name.to_string_lossy().to_string())))
-                .collect()
-        };
+        let projects = self.new_company_projects(new);
         let sidebar = div()
             .w(px(150.0))
             .flex_none()
@@ -1195,15 +1369,30 @@ impl Shell {
             })
             .child(label("Team"))
             .child(outline(div(), Spot::Team).child(team));
-        let connectors: Vec<AnyElement> = if new.work_skipped {
-            Vec::new()
-        } else {
-            loomfox_core::worker::catalog()
-                .iter()
-                .filter(|entry| new.connectors.contains(&entry.id))
-                .map(|entry| crate::shell::atoms::logos::connector_mark(&entry.id, &entry.name, 18.0).into_any_element())
-                .collect()
-        };
+        let connectors: Vec<AnyElement> = Self::new_company_connectors(new)
+            .into_iter()
+            .map(|(id, name)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_xs()
+                    .child(crate::shell::atoms::logos::connector_mark(&id, &name, 14.0))
+                    .child(name)
+                    .into_any_element()
+            })
+            .collect();
+        // This month's spend against the budget, once the step that sets it is reached.
+        let spend = self.new_company_budget(cx).ok().filter(|_| new.step >= TEAM).map(|budget| {
+            outline(div().px_1().flex().flex_col().gap_1(), Spot::Team)
+                .child(div().h(px(4.0)).rounded(px(2.0)).bg(theme.card))
+                .child(div().text_size(px(11.0)).text_color(theme.muted_foreground).child(budget_line(budget)))
+        });
         let card = match new.team {
             TeamChoice::Ceo if !goal.is_empty() && new.step >= 2 => div()
                 .flex()
@@ -1221,7 +1410,7 @@ impl Shell {
                         .line_height(px(17.0))
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "{CEO_NAME} will draft the first tasks for “{goal}”{}.",
+                            "{ceo} will draft the first tasks for “{goal}”{}.",
                             if channel.is_empty() { String::new() } else { format!(" and post them in #{channel}") }
                         )),
                 ),
@@ -1260,8 +1449,9 @@ impl Shell {
                 }
             }))
             .child(card)
+            .children(spend)
             .when(!connectors.is_empty(), |this| {
-                this.child(outline(div().flex().gap_1().p_1(), Spot::Connectors).children(connectors))
+                this.child(outline(div().flex().flex_wrap().gap_1().p_1(), Spot::Connectors).children(connectors))
             })
             .child(div().h(px(8.0)).rounded(px(4.0)).bg(theme.card))
             .child(div().h(px(8.0)).w(gpui::relative(0.7)).rounded(px(4.0)).bg(theme.card));
@@ -1275,13 +1465,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(
-                div()
-                    .text_xs()
-                    .font_family(self.mono.clone())
-                    .text_color(theme.muted_foreground)
-                    .child("PREVIEW · updates as you type"),
-            )
+            // The preview: it updates as you type.
             .child(
                 div()
                     .flex_1()
@@ -1298,6 +1482,98 @@ impl Shell {
             )
             .into_any_element()
     }
+}
+
+/// The CEO's name as typed, else Reed.
+fn ceo_name(typed: &str) -> String {
+    match typed.trim() {
+        "" => CEO_NAME.to_string(),
+        name => name.to_string(),
+    }
+}
+
+/// `name`, or `fallback` while nothing is typed.
+fn name_or<'a>(name: &'a str, fallback: &'a str) -> &'a str {
+    if name.is_empty() { fallback } else { name }
+}
+
+/// Whole dollars without cents: `$100`, `$12.50`.
+fn dollars(amount: f64) -> String {
+    if amount.fract() == 0.0 { format!("${amount:.0}") } else { format!("${amount:.2}") }
+}
+
+/// The preview's spend line: nothing spent yet, against the budget.
+fn budget_line(budget: Option<f64>) -> String {
+    match budget {
+        Some(limit) => format!("$0 of {} this month", dollars(limit)),
+        None => "No monthly limit".into(),
+    }
+}
+
+/// Under "{name} is ready.": what happens after Create.
+fn review_line(team: TeamChoice, ceo: &str, has_goal: bool) -> String {
+    match team {
+        TeamChoice::Ceo if has_goal => {
+            format!("After you create it, {ceo} drafts the first tasks and the people you need. Nothing runs until you approve.")
+        },
+        TeamChoice::Ceo => format!("After you create it, give {ceo} a goal and {ceo} drafts the first tasks. Nothing runs until you approve."),
+        TeamChoice::Pick => "After you create it, Hire opens with your goal filled in.".into(),
+        TeamChoice::JustMe => "Nothing is made until you create it. You can hire anyone later.".into(),
+    }
+}
+
+/// What the review step lists.
+struct Summary {
+    name: String,
+    copied_from: Option<String>,
+    goal: String,
+    channel: String,
+    team: TeamChoice,
+    ceo: String,
+    agent: String,
+    budget: Option<f64>,
+    work_skipped: bool,
+    projects: Vec<String>,
+    clone_url: Option<String>,
+    connectors: Vec<String>,
+}
+
+/// The review rows: a label, what was picked, and the step its Edit goes back to.
+fn summary_rows(summary: &Summary) -> Vec<(&'static str, String, usize)> {
+    let name = match &summary.copied_from {
+        Some(from) => format!("{} · settings copied from {from}", summary.name),
+        None => summary.name.clone(),
+    };
+    let goal = match (summary.goal.as_str(), summary.channel.as_str()) {
+        ("", _) => "Skipped".to_string(),
+        (goal, "") => goal.to_string(),
+        (goal, channel) => format!("{goal} · #{channel}"),
+    };
+    let who = match summary.team {
+        TeamChoice::Ceo => format!("CEO {} on {}", summary.ceo, summary.agent),
+        TeamChoice::Pick => "You pick bots after creating".into(),
+        TeamChoice::JustMe => "Just you for now".into(),
+    };
+    let budget = match summary.budget {
+        Some(limit) => format!("{} a month", dollars(limit)),
+        None => "no monthly limit".into(),
+    };
+    let listed = |items: Vec<String>| if items.is_empty() { "None".to_string() } else { items.join(", ") };
+    let (work, connectors) = if summary.work_skipped {
+        ("Skipped".to_string(), "Skipped".to_string())
+    } else {
+        (
+            listed(summary.projects.iter().cloned().chain(summary.clone_url.clone()).collect()),
+            listed(summary.connectors.clone()),
+        )
+    };
+    vec![
+        ("Name", name, 0),
+        ("Goal", goal, 1),
+        ("Team", format!("{who} · {budget}"), TEAM),
+        ("Work", work, WORK),
+        ("Connectors", connectors, WORK),
+    ]
 }
 
 fn swatch_icon(swatch: Option<usize>) -> Option<ProjectIcon> {
@@ -1337,4 +1613,81 @@ fn chip(id: impl Into<gpui::ElementId>, label: &str, on: bool, theme: &Theme) ->
             }
         })
         .child(label.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary() -> Summary {
+        Summary {
+            name: "Northwind".into(),
+            copied_from: None,
+            goal: "Launch our online store".into(),
+            channel: "launch-online".into(),
+            team: TeamChoice::Ceo,
+            ceo: "Morgan".into(),
+            agent: "Claude Code".into(),
+            budget: Some(100.0),
+            work_skipped: false,
+            projects: vec!["storefront".into()],
+            clone_url: None,
+            connectors: vec!["GitHub".into(), "Stripe".into()],
+        }
+    }
+
+    #[test]
+    fn the_ceo_is_reed_until_another_name_is_typed() {
+        assert_eq!(ceo_name(""), "Reed");
+        assert_eq!(ceo_name("   "), "Reed");
+        assert_eq!(ceo_name(" Morgan "), "Morgan");
+    }
+
+    #[test]
+    fn the_preview_spends_nothing_yet_against_the_budget() {
+        assert_eq!(budget_line(Some(100.0)), "$0 of $100 this month");
+        assert_eq!(budget_line(Some(12.5)), "$0 of $12.50 this month");
+        assert_eq!(budget_line(None), "No monthly limit");
+    }
+
+    #[test]
+    fn review_lists_each_step_with_an_edit_back_to_it() {
+        let rows = summary_rows(&summary());
+        let labels: Vec<_> = rows.iter().map(|(label, _, step)| (*label, *step)).collect();
+        assert_eq!(labels, [("Name", 0), ("Goal", 1), ("Team", TEAM), ("Work", WORK), ("Connectors", WORK)]);
+        assert_eq!(rows[0].1, "Northwind");
+        assert_eq!(rows[1].1, "Launch our online store · #launch-online");
+        assert_eq!(rows[2].1, "CEO Morgan on Claude Code · $100 a month");
+        assert_eq!(rows[3].1, "storefront");
+        assert_eq!(rows[4].1, "GitHub, Stripe");
+        assert!(STEPS.len() == REVIEW + 1, "Create is on the review step");
+    }
+
+    #[test]
+    fn review_says_what_was_skipped_or_left_empty() {
+        let skipped = Summary { goal: String::new(), channel: String::new(), work_skipped: true, ..summary() };
+        let rows = summary_rows(&skipped);
+        assert_eq!(rows[1].1, "Skipped");
+        assert_eq!((rows[3].1.as_str(), rows[4].1.as_str()), ("Skipped", "Skipped"));
+        let empty = Summary {
+            team: TeamChoice::JustMe,
+            budget: None,
+            projects: Vec::new(),
+            clone_url: Some("https://github.com/you/repo.git".into()),
+            connectors: Vec::new(),
+            copied_from: Some("Kitsune".into()),
+            ..summary()
+        };
+        let rows = summary_rows(&empty);
+        assert_eq!(rows[0].1, "Northwind · settings copied from Kitsune");
+        assert_eq!(rows[2].1, "Just you for now · no monthly limit");
+        assert_eq!(rows[3].1, "https://github.com/you/repo.git");
+        assert_eq!(rows[4].1, "None");
+    }
+
+    #[test]
+    fn the_review_line_follows_the_team() {
+        assert!(review_line(TeamChoice::Ceo, "Morgan", true).starts_with("After you create it, Morgan drafts the first tasks"));
+        assert!(review_line(TeamChoice::Pick, "Morgan", true).contains("Hire opens with your goal filled in"));
+    }
 }
