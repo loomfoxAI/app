@@ -341,27 +341,20 @@ pub(in crate::shell) struct CompaniesUi {
     pub bot: crate::shell::pages::bot_page::BotPage,
     /// The org chart's open reporting-line picker, by worker id.
     pub reports_menu: Option<String>,
-    /// The org chart hides live tasks (Show live tasks unchecked).
-    pub org_hide_tasks: bool,
     /// The org chart's selected worker, by id; None: the one that needs you most.
     pub org_selected: Option<String>,
     /// Answering a waiting session from the org chart's panel: its session file and the answer.
     pub org_answer: Option<(PathBuf, Entity<TextInput>)>,
     /// What happened to the last answer sent from the org chart's panel.
     pub org_notice: Option<String>,
-    /// The org chart's zoom (−, +, Fit); None at 100%.
-    pub org_fit: Option<f32>,
     /// The org chart card whose ⋯ menu is open, by worker id.
     pub org_menu: Option<String>,
     /// Remove {name} from the company?: the worker, and Keep its skills and memory.
     pub org_remove: Option<(String, bool)>,
     /// A card dropped on another, waiting for Change manager: (worker, new manager).
     pub org_move: Option<(String, String)>,
-    /// The org chart canvas's last drawn size, for centering and Fit.
+    /// The org chart's last drawn width (and height), to fit a wide chart.
     pub org_view: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
-    /// The org chart canvas's scroll, and the chart width it was last centered on You for.
-    pub org_scroll: gpui::ScrollHandle,
-    pub org_centered: std::rc::Rc<std::cell::Cell<f32>>,
     /// Hard stops already written (or tried) this month, by (month, company, worker): a write
     /// that fails isn't retried on every refresh.
     pub budget_tried: HashSet<(String, PathBuf, String)>,
