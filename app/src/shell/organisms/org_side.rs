@@ -352,8 +352,9 @@ fn weekday_hm(at: &str) -> Option<String> {
     Some(format!("{} {}", DAYS.get(at.weekday).copied().unwrap_or_default(), at.hm))
 }
 
+/// A group's heading in the panel: "Live tasks 3", "Today".
 fn section(text: impl Into<SharedString>, theme: &Theme) -> Div {
-    div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(text.into())
+    div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(text.into())
 }
 
 impl Shell {

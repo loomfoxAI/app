@@ -1126,6 +1126,11 @@ address and title).
     (`summon::stop`); only a working step has Stop, so a run waiting on you is stopped by
     declining its approval. In a stopped or failed run, the steps after it read "Not reached",
     not "Queued · will land in Needs you".
+    From five steps a run's pips on the Workflows list fold (done steps in one check, the step
+    it is on, the next, "+N") over a bar of how far it got, and the step after a step under way
+    reads "Queued · waits for <bot>". On New workflow a bot dragged from the chart onto a step
+    (Steps card or Step list) does that step, or joins a one-of-several step's choices; dropped
+    on Add a step it gets a new step. Runs when has no event or monthly trigger (no back end).
   - Channels: the header's Tasks N and Files each open their own view at the right (only the
     tasks, or only the folders); the faces and ⋯ › Show details open everything. Files lists the
     channel's folder (and its project's) rather than files posted there; posts carry no
@@ -1144,6 +1149,9 @@ address and title).
     or any bot's, and beside a channel) offers your skills as in a channel: sending `/name …`
     saves it in your notes and runs it there, never to the bot, and an unknown `/name` is
     refused.
+    Each draft step's line shows who does it and its rule (a one-of-several step: how it picks,
+    with each choice's face); there is no per-step connector data, so connectors show only when
+    the rule names them.
   - Skills: Review changes and See the diff are not built (an update shows only the new version
     or the commits behind). skills.sh results show the name, repository and installs; `npx
     skills find` gives no description or version. Used by doesn't say how often a bot used a
@@ -1167,7 +1175,8 @@ address and title).
     isn't kept. First project names the first project, its channels and the workflow that works
     in it; the design's per-project budget isn't shown (no such data). Approve team approves
     each proposed hire, then the statement, and stops at the first that fails.
-  - Org chart: the strip over the chart counts each bot once, by its pause or hire first, then
+  - Org chart: the header has New workflow, and the side panel's ⋯ has the same actions as a
+    bot's card. The strip over the chart counts each bot once, by its pause or hire first, then
     its most pressing live session (needs you, failed, interrupted, working, monitoring), then a
     task in review, else idle. Clicking a bot selects it for the side panel (with none picked,
     the one that needs you most); Open profile opens its page, and the panel's ⋯ has the same items as a

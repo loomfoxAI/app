@@ -267,7 +267,7 @@ impl Shell {
                             && before.as_ref() != Some(after)
                         {
                             this.direct.changed = workflow_chat::changed_steps(before.as_ref(), after);
-                            this.direct.budget_changed = before.as_ref().map(|before| before.budget_per_run) != Some(after.budget_per_run);
+                            this.direct.budget_changed = workflow_chat::budget_changed(before.as_ref(), after);
                             this.direct.dry = false;
                         }
                     },
@@ -538,19 +538,17 @@ impl Shell {
     pub(in crate::shell) fn direct_draft_panel(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let dm = &self.direct;
+        // The draft's heading: its name, then whether it is saved, in a line under it.
         let note = match &dm.draft {
-            Some(draft) if !draft.id.is_empty() => "Saved. It updates as you talk; save again to keep the changes.",
-            _ => "Not saved yet. It updates as you talk.",
+            Some(draft) if !draft.id.is_empty() => "Saved · updates as you talk; save again to keep them",
+            _ => "Not saved yet · updates as you talk",
         };
-        let head = div()
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .child(probed("dm-draft-note", div().text_xs().text_color(theme.muted_foreground).child(note)));
+        let note = probed("dm-draft-note", div().text_sm().text_color(theme.muted_foreground).child(note));
         let Some(draft) = &dm.draft else {
             return panel(theme)
                 .w_full()
-                .child(head)
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Workflow draft"))
+                .child(note)
                 .child(div().text_sm().text_color(theme.muted_foreground).child("Nothing drafted yet. It appears here once there is enough to go on."))
                 .into_any_element();
         };
@@ -590,8 +588,21 @@ impl Shell {
                         .profile(id)
                         .map(|fox| crate::shell::molecules::foxes::fox_avatar(&fox.name, fox.portrait.as_ref(), 20.0)),
                     workflow::Who::You => Some(self.user_avatar(20.0, theme)),
-                    workflow::Who::ByWhere { .. } => None,
+                    workflow::Who::ByWhere { options, .. } => (!options.is_empty()).then(|| {
+                        // The bots it may go to, overlapping.
+                        div()
+                            .flex()
+                            .children(options.iter().enumerate().map(|(at, id)| {
+                                let fox = company.profile(id);
+                                let name = fox.map(|fox| fox.name.as_str()).unwrap_or(id);
+                                div()
+                                    .when(at > 0, |this| this.ml(px(-6.0)))
+                                    .child(crate::shell::molecules::foxes::fox_avatar(name, fox.and_then(|fox| fox.portrait.as_ref()), 20.0))
+                            }))
+                            .into_any_element()
+                    }),
                 };
+                let rule = step_rule(&step.who, &step.rule);
                 let title: AnyElement = if dm.editing == Some(ix) {
                     probed(
                         format!("dm-step-input-{ix}"),
@@ -663,7 +674,18 @@ impl Shell {
                         .when(!changed, |this| this.border_color(theme.border))
                         .child(div().flex_none().w(px(14.0)).pt_0p5().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child((ix + 1).to_string()))
                         .children(face.map(|face| div().flex_none().child(face)))
-                        .child(div().flex_1().min_w_0().flex().flex_col().gap_0p5().child(title).child(div().flex().child(who)))
+                        .child(
+                            div().flex_1().min_w_0().flex().flex_col().gap_0p5().child(title).child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .min_w_0()
+                                    .child(who)
+                                    .when_some(rule, |this, rule| {
+                                        this.child(div().min_w_0().text_xs().text_color(theme.muted_foreground).truncate().child(format!(" · {rule}")))
+                                    }),
+                            ),
+                        )
                         .when(changed, |this| this.child(changed_pill(format!("dm-changed-{ix}"))))
                         .child(probed(
                             format!("dm-step-remove-{ix}"),
@@ -761,9 +783,12 @@ impl Shell {
             .flex_col()
             .gap_3()
             .child(
-                head.child(
-                    div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if draft.name.is_empty() { "Untitled workflow".to_string() } else { draft.name.clone() }),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(if draft.name.is_empty() { "Untitled workflow".to_string() } else { draft.name.clone() }))
+                    .child(note),
             )
             .child(probed("dm-when", when))
             .children(steps)
@@ -819,6 +844,17 @@ impl Shell {
     }
 }
 
+/// What a draft step's line says after who does it: how a one-of-several step picks, else the
+/// step's rule; None when there is neither. Only its first line, as the rule may run on.
+fn step_rule(who: &workflow::Who, rule: &str) -> Option<String> {
+    let text = match who {
+        workflow::Who::ByWhere { rule: pick, .. } if !pick.trim().is_empty() => pick.as_str(),
+        _ => rule,
+    };
+    let line = text.trim().lines().next().unwrap_or_default().trim();
+    (!line.is_empty()).then(|| line.to_string())
+}
+
 /// `text` without its leading @-mention of the lead (by id or name).
 fn strip_mention(text: &str, id: &str, name: &str) -> String {
     let mut out = text.trim().to_string();
@@ -840,6 +876,17 @@ mod tests {
         assert_eq!(strip_mention("@reed every Monday, send the numbers", "reed", "Reed"), "every Monday, send the numbers");
         assert_eq!(strip_mention("@Reed: a weekly report", "reed", "Reed"), "a weekly report");
         assert_eq!(strip_mention("please @reed set it up", "reed", "Reed"), "please @reed set it up");
+    }
+
+    #[test]
+    fn a_draft_step_says_how_it_picks_else_its_rule() {
+        let by = workflow::Who::ByWhere { options: vec!["fern".into(), "wren".into()], rule: "backend fixes go to Fern, shop page to Wren".into() };
+        assert_eq!(step_rule(&by, "Fix it").as_deref(), Some("backend fixes go to Fern, shop page to Wren"));
+        let one = workflow::Who::Worker { id: "morgan".into() };
+        assert_eq!(step_rule(&one, "uses Gmail and Stripe connectors\nthen more").as_deref(), Some("uses Gmail and Stripe connectors"));
+        assert_eq!(step_rule(&one, "  "), None);
+        let unpicked = workflow::Who::ByWhere { options: vec![], rule: String::new() };
+        assert_eq!(step_rule(&unpicked, "Fix it").as_deref(), Some("Fix it"));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use loomfox_core::workflow::{DAYS, When, Who};
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
-use crate::shell::organisms::workflow_chart::{StepDrag, step_number};
+use crate::shell::organisms::workflow_chart::{BotDrag, StepDrag, step_number};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::templates::companies::probed_wide;
 use crate::shell::pages::org_chart::{hex, line_color};
@@ -207,6 +207,8 @@ impl Shell {
                     .on_drag(drag, |drag: &StepDrag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<StepDrag>(|style, _, _, _| style.bg(hex(0x2a1a10)))
                     .on_drop(cx.listener(move |this, drag: &StepDrag, window, cx| this.wf_move_step(drag.ix, ix, window, cx)))
+                    .drag_over::<BotDrag>(|style, _, _, _| style.bg(hex(0x2a1a10)))
+                    .on_drop(cx.listener(move |this, bot: &BotDrag, window, cx| this.wf_drop_bot(ix, &bot.id, window, cx)))
                     .child(
                         div()
                             .w(px(16.0))

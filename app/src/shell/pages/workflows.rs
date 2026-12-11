@@ -350,6 +350,18 @@ impl Shell {
         cx.notify();
     }
 
+    /// A bot dropped on step `ix` (from the chart): it does that step, or joins its choices.
+    pub(in crate::shell) fn wf_drop_bot(&mut self, ix: usize, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.wf.editing {
+            return;
+        }
+        let Some(step) = self.wf.draft.steps.get_mut(ix) else { return };
+        step.who = dropped_on(&step.who, id);
+        self.wf.selected = Some(ix);
+        self.wf_fill_step(window, cx);
+        cx.notify();
+    }
+
     /// Then for step `ix`: step `next` comes right after it (moved up), or (None) it ends the
     /// run (moved last). The selection follows step `ix`.
     pub(in crate::shell) fn wf_set_then(&mut self, ix: usize, next: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
@@ -801,6 +813,21 @@ impl Shell {
     }
 }
 
+/// Who does a step once bot `id` is dropped on it: that bot, or (a one-of-several step) its
+/// choices with the bot added.
+fn dropped_on(who: &Who, id: &str) -> Who {
+    match who {
+        Who::ByWhere { options, rule } => {
+            let mut options = options.clone();
+            if !options.iter().any(|option| option == id) {
+                options.push(id.to_string());
+            }
+            Who::ByWhere { options, rule: rule.clone() }
+        },
+        _ => Who::Worker { id: id.to_string() },
+    }
+}
+
 /// A right-hand card.
 pub(in crate::shell) fn panel(theme: &Theme) -> gpui::Div {
     div().flex().flex_col().gap_3().p_4().rounded_lg().border_1().border_color(theme.border).bg(brand::panel_raised())
@@ -809,6 +836,16 @@ pub(in crate::shell) fn panel(theme: &Theme) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bot_dropped_on_a_step_takes_it_or_joins_its_choices() {
+        let fern = Who::Worker { id: "fern".into() };
+        assert_eq!(dropped_on(&Who::You, "fern"), fern);
+        assert_eq!(dropped_on(&Who::Worker { id: "wren".into() }, "fern"), fern);
+        let by = Who::ByWhere { options: vec!["wren".into()], rule: "where the fix is".into() };
+        assert_eq!(dropped_on(&by, "fern"), Who::ByWhere { options: vec!["wren".into(), "fern".into()], rule: "where the fix is".into() });
+        assert_eq!(dropped_on(&dropped_on(&by, "fern"), "fern"), dropped_on(&by, "fern"), "once");
+    }
 
     #[test]
     fn then_moves_the_chosen_step_up_or_this_one_last() {
