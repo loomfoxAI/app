@@ -211,6 +211,12 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 - `Project::code_worktrees(&foxes)` lists the main checkout (`repo/`) first, then the worktrees
   git knows, then folders under `worktrees/` that git doesn't know. Those are flagged
   `WorktreeKind::NotGit`. Each one records its branch, HEAD and whether its folder exists.
+- `cleanup` is Settings › Storage's automatic cleanup (`cleanup.toml` in the Loomfox folder).
+  The inactive rule's "Then:" menu stores `inactive_then`: `"archive"` (the default, also for
+  files written before it) clears a matching worktree like any other rule, the folder going and
+  the task and its branch staying; `"list"` only lists it under the rule's matches, so `run`
+  (the hourly check and Run now) leaves it and only Clear on the match (`clear_one`) removes it.
+  A project's own rules follow the Loomfox-wide choice.
 - `waitlist` is the Market waitlist behind Storefront's paywall. `joined(globe)` reads
   `globes/{account}/waitlist.toml` and `remember(globe, sent)` writes it:
 
@@ -794,6 +800,10 @@ and an Add MCP server button (the month's tokens are on Spend):
 - **Hosting** reads `finance/subscription/plan.toml`: `runs_on` (`"this-mac"`, the default, or
   `"loomfox"` for Loomfox servers), `plan` and `billing`. A missing or broken file reads as this
   Mac and no plan.
+- The page never reads a file while drawing: `Shell::load_connectors` reads the connectors,
+  pricing and plan files off the UI thread when the page opens (also on switching to Companies
+  or to another company) and on every refresh while it is shown, which follows each change made
+  on it. Until the first read lands the cards say Loading….
 
 ### Keyboard
 
@@ -857,7 +867,7 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `task:<id>`, or `project:<n>` (the
+  `skills`, `connectors`, `spend`, `storefront`, `discovery`, `activity`, `task:<id>`, `task-activity:<id>` (its Activity tab), or `project:<n>` (the
   nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
   `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>`, `new-channel` (Home
   with the New channel dialog open) or `new-company[:<name>]` (New company, the name typed in;
@@ -1075,8 +1085,13 @@ address and title).
     schedule. A git skill nested inside a bigger checkout counts as Local, and a skill copied
     from a folder doesn't remember where it came from. Open folder was not run in the screenshot
     build.
-  - Needs you shows one Answer per question: an agent's question records only its text, not its
-    choices, so there are no per-choice buttons.
+  - Needs you shows one Answer per question, except on a project's page: there a question on a
+    task shows its quick replies, a button per choice its agent offered, and Reply…, which opens
+    a box. Either answer goes into the task's chat (taking a block on you off) and is typed into
+    the session, as the org chart's Answer does (`Shell::answer_session`). The choices are read
+    back from the question's text, `Question? (A / B)` as the hook writes it
+    (`task_page::quick_replies`); a question cut short or asking more (`+N more`) gets only
+    Reply….
   - A project's bots are the bots with an unfinished task or a run there; there is no project
     membership list, so a bot with nothing open on the project isn't listed. The Bots tab's
     Agent column shows a bot's agent only when its profile names one. "+ Add" on Bots on
@@ -1100,9 +1115,11 @@ address and title).
   - Home follows the design's board: the goal line with "N of M tasks done", the pause banner,
     the task box, then Tasks on the left (the status bar and a row per open task with its state
     badge and one button) and the four tiles, Needs you and Recent activity on the right. Live
-    runs show in their task's row; there is no separate Working now card. Left out: Reconnect
-    (Loomfox can't tell that a connector's sign-in ran out), the connectors count in Waiting on
-    you, and Recent activity's Full log link (there is no full log page). A hire waiting for
+    runs show in their task's row; there is no separate Working now card. Recent activity's
+    Full log → opens Activity (`Page::Activity`, Home stays lit in the sidebar): every event in
+    the company's `activity.jsonl`, newest first, read off the UI thread on opening and on each
+    refresh, in Home's row style. Left out: Reconnect (Loomfox can't tell that a connector's
+    sign-in ran out) and the connectors count in Waiting on you. A hire waiting for
     you keeps its Decline, See plan and Approve, and other approvals keep Approve, where the
     design shows one Review button.
   - Code's activity list still draws its own status pills; Companies mode uses the shared
@@ -1129,6 +1146,18 @@ address and title).
   no data; Plan reads only a checklist written in the description, and Files lists the branch's
   changes, not uploads. A run card's cost is the usage the agent recorded; runs without usage
   show none. Activity and Related keep their earlier data (runs, history, mentions, overlaps).
+- **Task page, live run**: the card of the run working now counts its steps and shows its
+  latest three ("read  shop/notes/studio.md", "edit  shop/about.md  +18", paths inside the
+  worktree), then what the agent last said if it came after its last step. They come from the
+  Claude Code transcripts its session file names (`usage::session_steps`: each tool call once,
+  side chains left out), read off the UI thread when the page opens and on every refresh
+  (`Shell::load_task_steps`). Agents without such a transcript (Codex, Devin) keep the one line
+  their hooks report and no count. There is no Open terminal button: Code is reached from the
+  top bar.
+- **Task page, Activity › History**: All and Changes also list the files the task changed:
+  each file of the branch's diff ("Sam changed shop/home.md +42 −3", timed by the last edit to
+  it in a run's transcript, else the latest run's last report), then files an agent edited
+  that the diff doesn't show (no repository, or the edit was undone), without counts.
 - **Task Browser tab**: offscreen screenshots can't embed a web view, so the page area there is
   blank or names the last page. Always on this site can't be undone from the app yet; remove the
   line from `always` in the bot's `fox.toml`. Live cost per browser step isn't recorded, only the

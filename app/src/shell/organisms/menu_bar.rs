@@ -492,6 +492,7 @@ impl Shell {
         if mode == CODE_MODE {
             self.focus_active(window, cx);
         }
+        self.load_page_data(cx);
         cx.notify();
     }
 

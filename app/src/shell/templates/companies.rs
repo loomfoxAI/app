@@ -245,6 +245,8 @@ pub(in crate::shell) enum Page {
     Project(String),
     /// A new company's first plan: the lead's problem statement and proposed team.
     Discovery,
+    /// Every event in the company's activity log (Home's Full log →).
+    Activity,
 }
 
 /// What the Needs you inbox lists.
@@ -341,6 +343,14 @@ pub(in crate::shell) struct CompaniesUi {
     pub spend_month_open: bool,
     /// Where Export CSV last saved.
     pub spend_saved: Option<String>,
+    /// Connectors & finance's files, as last read.
+    pub connectors: Option<crate::shell::pages::connectors::ConnectorsData>,
+    /// Reply… on the Project page's Needs you: the waiting session's file and the answer.
+    pub project_answer: Option<(PathBuf, Entity<TextInput>)>,
+    /// What happened to the last answer sent from the Project page.
+    pub project_notice: Option<String>,
+    /// The Activity page's events, as last read: (company, newest first).
+    pub activity_log: Option<(PathBuf, Vec<loomfox_core::activity::Event>)>,
 }
 
 /// A worker past its hard stop, in any company. `write`: `paused_reason` still has to become
@@ -511,6 +521,7 @@ impl Shell {
             Page::Direct(fox) => self.direct_page(company, fox, theme, cx),
             Page::Project(id) => self.company_project_page(company, id, theme, cx),
             Page::Discovery => self.discovery_page(company, theme, cx),
+            Page::Activity => self.activity_page(company, theme, cx),
         };
         div()
             .flex_1()
@@ -545,7 +556,22 @@ impl Shell {
         self.co.page = page;
         self.co.error = None;
         self.co.reports_menu = None;
+        self.load_page_data(cx);
         cx.notify();
+    }
+
+    /// Reads what the shown page draws from files off the UI thread: when it opens, and on every
+    /// refresh while it is shown.
+    pub(in crate::shell) fn load_page_data(&mut self, cx: &mut Context<Self>) {
+        if self.mode != crate::shell::COMPANIES_MODE {
+            return;
+        }
+        match self.co.page {
+            Page::Connectors => self.load_connectors(cx),
+            Page::Activity => self.load_activity_log(cx),
+            Page::Task => self.load_task_steps(cx),
+            _ => {},
+        }
     }
 
     fn companies_sidebar(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -559,7 +585,8 @@ impl Shell {
                 || (target == Page::Inbox && matches!(page, Page::Approval(_)))
                 || (target == Page::Workers && matches!(page, Page::Worker(_)))
                 || (target == Page::Skills && matches!(page, Page::Skill(_)))
-                || (target == Page::Workflows && page == Page::Workflow);
+                || (target == Page::Workflows && page == Page::Workflow)
+                || (target == Page::Home && page == Page::Activity);
             probed(
                 format!("co-nav-{id}"),
                 div()

@@ -611,6 +611,7 @@ impl Shell {
         self.mark_read(&page.iter().collect::<Vec<_>>());
         // A worker's answer lands in messages.jsonl from its own process.
         self.load_channel(cx);
+        self.load_page_data(cx);
         cx.notify();
     }
 
@@ -642,6 +643,7 @@ impl Shell {
     fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.company = ix;
         self.sync_agents(cx);
+        self.load_page_data(cx);
         let first = self.rows().first().map(|row| row.path.clone());
         self.select_worktree(first, window, cx);
         if self.company_find.open {
@@ -1316,6 +1318,11 @@ impl Shell {
         let (kind, arg) = spec.split_once(':').unwrap_or((spec, ""));
         match kind {
             "task" => self.open_task_id(arg, window, cx),
+            // `task-activity:<id>` opens the task on its Activity tab.
+            "task-activity" => {
+                self.open_task_id(arg, window, cx);
+                self.tp.tab = crate::shell::pages::task_page::TaskTab::Activity;
+            },
             // Hire a bot; on a first hire its dialog opens on its own. `hire-goal:<template>`
             // opens the dialog with that template picked, `hire-face:<template>` goes on to Make
             // it yours, and `hire-page:<template>` fills the page from it.
@@ -1414,6 +1421,7 @@ impl Shell {
                     "connectors" => Page::Connectors,
                     "storefront" => Page::Storefront,
                     "discovery" => Page::Discovery,
+                    "activity" => Page::Activity,
                     _ => Page::Home,
                 };
                 self.go(page, cx);
