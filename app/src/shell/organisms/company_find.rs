@@ -82,11 +82,22 @@ pub(in crate::shell) struct CompanyFind {
     pub query: String,
     /// Counts searches, so one that finishes after a newer one started is dropped.
     pub generation: u64,
+    /// Opened by Message a bot…: picking a bot opens your chat with them, not their page.
+    pub to_message: bool,
 }
 
 impl CompanyFind {
     pub fn new(input: Entity<TextInput>) -> Self {
-        Self { open: false, filter: Filter::All, highlight: 0, input, hits: Vec::new(), query: String::new(), generation: 0 }
+        Self {
+            open: false,
+            filter: Filter::All,
+            highlight: 0,
+            input,
+            hits: Vec::new(),
+            query: String::new(),
+            generation: 0,
+            to_message: false,
+        }
     }
 }
 
@@ -201,6 +212,7 @@ impl Shell {
         let find = &mut self.company_find;
         find.open = true;
         find.filter = Filter::All;
+        find.to_message = false;
         find.highlight = 0;
         find.input.update(cx, |input, cx| {
             input.set_placeholder(format!("Search {name}"), cx);
@@ -224,7 +236,9 @@ impl Shell {
         self.company_find.generation += 1;
         let generation = self.company_find.generation;
         let path = self.current_company().map(|company| company.path.clone());
-        let (Some(path), false) = (path, query.is_empty()) else {
+        // With nothing typed, the Bots filter lists every bot; the others wait for a query.
+        let every_bot = query.is_empty() && self.company_find.filter == Filter::Bots;
+        let (Some(path), false) = (path, query.is_empty() && !every_bot) else {
             self.company_find.hits.clear();
             self.company_find.query = query;
             cx.notify();
@@ -232,7 +246,11 @@ impl Shell {
         };
         let task = cx.background_executor().spawn({
             let query = query.clone();
-            async move { loomfox_core::Company::open(&path).map(|company| find::find(&company, &query)).unwrap_or_default() }
+            async move {
+                loomfox_core::Company::open(&path)
+                    .map(|company| if every_bot { find::bots(&company) } else { find::find(&company, &query) })
+                    .unwrap_or_default()
+            }
         });
         cx.spawn(async move |this, cx| {
             let hits = task.await;
@@ -277,9 +295,24 @@ impl Shell {
         format!("{:?}:{}:{:?}:{}", self.company_find.filter, self.company_find.highlight, self.company_find_text(cx), rows.len())
     }
 
-    fn set_find_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+    /// Message a bot…: the search, listing the company's bots; picking one opens your chat.
+    #[cfg(any(target_os = "macos", test, feature = "screenshot"))]
+    pub(in crate::shell) fn open_message_bot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_company_find(window, cx);
+        let Some(name) = self.current_company().map(|company| company.name.clone()) else { return };
+        self.company_find.to_message = true;
+        self.company_find.input.update(cx, |input, cx| input.set_placeholder(format!("Message a bot in {name}"), cx));
+        self.set_find_filter(Filter::Bots, cx);
+    }
+
+    pub(in crate::shell) fn set_find_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        let was = self.company_find.filter;
         self.company_find.filter = filter;
         self.company_find.highlight = 0;
+        // Bots lists every bot before anything is typed: fetch them, or let them go.
+        if self.company_find_text(cx).is_empty() && (filter == Filter::Bots) != (was == Filter::Bots) {
+            self.company_find_changed(cx);
+        }
         cx.notify();
     }
 
@@ -306,6 +339,9 @@ impl Shell {
 
     /// Opens a row's page: a task's, a bot's, a channel's, or the page itself.
     fn find_open(&mut self, row: &FindRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.company_find.to_message && matches!(row, FindRow::Hit(hit) if matches!(hit.target, Target::Bot(_))) {
+            return self.find_reply(row, window, cx);
+        }
         self.close_company_find(cx);
         match row {
             FindRow::Hit(hit) => match &hit.target {

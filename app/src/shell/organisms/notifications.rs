@@ -20,7 +20,7 @@ impl Shell {
         &self.projects.state.notifications
     }
 
-    fn change_notifications(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut NotificationSettings)) {
+    pub(in crate::shell) fn change_notifications(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut NotificationSettings)) {
         change(&mut self.projects.state.notifications);
         self.projects.state.save();
         cx.notify();
@@ -126,6 +126,14 @@ impl Shell {
             ),
         ];
         let behaviour = vec![
+            row(
+                "notify-dnd",
+                settings.do_not_disturb,
+                "Do Not Disturb",
+                "Hold every notification until you turn this off. The Loomfox icon in the menu bar has it too.",
+                |settings, value| settings.do_not_disturb = value,
+                cx,
+            ),
             row(
                 "notify-dock",
                 settings.dock_badge,

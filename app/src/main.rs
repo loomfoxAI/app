@@ -14,6 +14,9 @@ mod panes;
 mod plan_usage;
 mod platform;
 mod probe;
+// The menu bar fox's menu: macOS draws it; tests and the screenshot harness read it.
+#[cfg(any(target_os = "macos", test, feature = "screenshot"))]
+mod fox_menu;
 mod search;
 mod shell;
 #[cfg(target_os = "macos")]
@@ -319,6 +322,24 @@ mod screenshot {
             }
             // `menus` prints every menu bar item and whether it applies now (has a handler on the
             // focused element's path); `menu:File › New Task…` runs one, as choosing it would.
+            // `fox:<item>` does what picking that item of the menu bar fox's menu does
+            // (`fox:list` names them all), with the menu as the app has it now.
+            if let Some(wanted) = step.strip_prefix("fox:") {
+                redraw(window, cx);
+                let _ = any.update(cx, |_, window, cx| {
+                    let Some(shell) = window.root::<Shell>().flatten() else { return };
+                    let picked = shell.update(cx, |shell, cx| shell.pick_fox_menu_item(wanted, window, cx));
+                    match picked {
+                        Ok(text) => eprintln!("loomfox: menu bar item {text}"),
+                        Err(error) => {
+                            eprintln!("loomfox: FAIL {error}");
+                            failed = true;
+                        },
+                    }
+                });
+                redraw(window, cx);
+                continue;
+            }
             if step == "menus" || step.starts_with("menu:") {
                 redraw(window, cx);
                 let wanted = step.strip_prefix("menu:");
