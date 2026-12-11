@@ -195,9 +195,28 @@ pub(in crate::shell) fn plural(n: usize, one: &str, many: &str) -> String {
 /// The Companies sidebar's line under the company name: "2 bots · 1 working", leaving out
 /// the zeros (None for a company with no workers).
 pub(in crate::shell) fn companies_subtitle(company: &CompanyView) -> Option<String> {
-    let states: Vec<WorkerState> = company.profiles.iter().map(|fox| worker_state(fox, &company.home)).collect();
-    let working = states.iter().filter(|state| matches!(state, WorkerState::Working | WorkerState::Browsing | WorkerState::NeedsYou)).count();
-    counts(&[(states.len(), "bot", "bots"), (working, "working", "working")])
+    let now = loomfox_core::time::now_secs();
+    let working = company
+        .profiles
+        .iter()
+        .filter(|fox| {
+            let runs: Vec<&loomfox_core::task_state::TaskState> =
+                company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str())).map(|run| &run.state).collect();
+            counts_as_working(worker_state(fox, &company.home), &runs, now)
+        })
+        .count();
+    counts(&[(company.profiles.len(), "bot", "bots"), (working, "working", "working")])
+}
+
+/// Whether a bot counts in "N working": browsing, or one of its sessions running by the same
+/// task state its badges show (a question still asked counts; stopped without reporting,
+/// failed or interrupted doesn't).
+fn counts_as_working(state: WorkerState, runs: &[&loomfox_core::task_state::TaskState], now: u64) -> bool {
+    match state {
+        WorkerState::Browsing => true,
+        WorkerState::Working | WorkerState::NeedsYou => runs.iter().any(|run| run.face(now).running),
+        _ => false,
+    }
 }
 
 /// Counts joined with " · ", leaving out the zero ones: "2 bots · 1 working", never
@@ -1832,7 +1851,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_raise, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
+    use super::{and_list, budget_raise, budget_stops, counts, counts_as_working, dollars, elapsed, month_name, write_budget_stops};
 
     #[test]
     fn counts_leave_out_zeros() {
@@ -1843,6 +1862,23 @@ mod tests {
             counts(&[(1, "project", "projects"), (3, "bot", "bots")]).as_deref(),
             Some("1 project · 3 bots")
         );
+    }
+
+    #[test]
+    fn only_a_running_session_counts_a_bot_as_working() {
+        use super::WorkerState;
+        use loomfox_core::task_state::TaskState;
+        let now = 1_800_000_000;
+        let stopped = TaskState::StoppedNoReport { since: now - 60, last_message: None };
+        let asking = TaskState::NeedsYou { question: "Which plan?".into(), since: now - 60 };
+        let working = TaskState::Working { detail: None };
+        // Its only task stopped without reporting: it needs you, but it isn't working.
+        assert!(!counts_as_working(WorkerState::NeedsYou, &[&stopped], now));
+        assert!(counts_as_working(WorkerState::NeedsYou, &[&asking], now));
+        assert!(counts_as_working(WorkerState::Working, &[&stopped, &working], now));
+        assert!(counts_as_working(WorkerState::Browsing, &[], now));
+        assert!(!counts_as_working(WorkerState::Idle, &[], now));
+        assert!(!counts_as_working(WorkerState::Paused, &[&working], now));
     }
 
     #[test]
