@@ -454,13 +454,25 @@ fn attach_into(dir: &std::path::Path, files: &[std::path::PathBuf]) -> Result<Ve
             Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
             None => (name.clone(), String::new()),
         };
+        // create_new: never write through something already there, a symlink a bot left
+        // included (it would point the copy outside the folder).
         let mut target = dir.join(&name);
         let mut n = 2;
-        while target.exists() {
-            target = dir.join(format!("{stem}-{n}{ext}"));
-            n += 1;
+        let mut out = loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+                Ok(out) => break out,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => {
+                    target = dir.join(format!("{stem}-{n}{ext}"));
+                    n += 1;
+                },
+                Err(error) => return Err(format!("Couldn't attach {shown}: {error}")),
+            }
+        };
+        let copied = std::fs::File::open(file).and_then(|mut from| std::io::copy(&mut from, &mut out));
+        if let Err(error) = copied {
+            let _ = std::fs::remove_file(&target);
+            return Err(format!("Couldn't attach {shown}: {error}"));
         }
-        std::fs::copy(file, &target).map_err(|error| format!("Couldn't attach {shown}: {error}"))?;
         names.push(target.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default());
     }
     Ok(names)
@@ -3453,6 +3465,20 @@ mod tests {
         assert_eq!(attach_into(&channel, &[file]).unwrap(), ["plan-v2-2.md"]);
         assert_eq!(std::fs::read_to_string(channel.join("plan-v2.md")).unwrap(), "one");
         assert_eq!(std::fs::read_to_string(channel.join("plan-v2-2.md")).unwrap(), "two");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_never_writes_through_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plan.md");
+        std::fs::write(&file, "mine").unwrap();
+        let channel = dir.path().join("channel");
+        std::fs::create_dir_all(&channel).unwrap();
+        let outside = dir.path().join("outside.md");
+        std::os::unix::fs::symlink(&outside, channel.join("plan.md")).unwrap();
+        assert_eq!(attach_into(&channel, std::slice::from_ref(&file)).unwrap(), ["plan-2.md"]);
+        assert!(!outside.exists(), "the copy went through the link");
     }
 
     #[test]
