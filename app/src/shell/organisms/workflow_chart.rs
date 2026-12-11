@@ -259,7 +259,7 @@ impl Shell {
         };
         let badges = |steps: &[usize], fox: Option<&str>, mono: SharedString| {
             let size = BADGE * scale.max(0.8);
-            div().absolute().left(k(-8.0)).top(k(-10.0)).flex().gap(k(4.0)).children(steps.iter().map(|ix| match state_on(*ix, fox) {
+            div().absolute().left(k(12.0)).top(k(-10.0)).flex().gap(px(6.0)).children(steps.iter().map(|ix| match state_on(*ix, fox) {
                 Some(cell) => div()
                     .flex_none()
                     .size(px(size))
