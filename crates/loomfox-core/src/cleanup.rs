@@ -81,6 +81,7 @@ pub fn workflow_runs(loomfox: &Loomfox, live: Live) -> Vec<WorkflowRun> {
     let mut found = Vec::new();
     for company in loomfox.globes().iter().flat_map(|globe| globe.companies()) {
         let projects = company.projects();
+        let conflicts = crate::dispatch::conflicts(&company);
         for (run, folder) in crate::workflow_run::finished(&company) {
             let project = run.project.as_ref().and_then(|id| projects.iter().find(|project| project.id == *id));
             let code = project.filter(|project| project.kind == ProjectKind::Code && !project.removed);
@@ -89,10 +90,13 @@ pub fn workflow_runs(loomfox: &Loomfox, live: Live) -> Vec<WorkflowRun> {
                 (Some(folder), Some((project, repo))) => {
                     let task = run.task.as_deref().and_then(|key| crate::orchestrate::find_task(project, &[], key).ok());
                     let base = task.as_ref().and_then(|task| task.base.clone()).or_else(|| git::current_branch(&repo)).unwrap_or_else(|| "HEAD".into());
-                    let keep = holds(&project.path, &folder, &repo, live).or_else(|| {
-                        let done = task.as_ref().is_some_and(|task| task.status == TaskStatus::Done && task.merged_commit.is_none());
-                        (done && head_in(&folder, &repo, &base) != Some(true)).then(|| format!("its branch isn't in {base} yet"))
-                    });
+                    let merging = task.as_ref().is_some_and(|task| unresolved_merge(&conflicts, &project.id, task));
+                    let keep = holds(&project.path, &folder, &repo, live)
+                        .or_else(|| merging.then(|| "a run in it has an unresolved memory merge".into()))
+                        .or_else(|| {
+                            let done = task.as_ref().is_some_and(|task| task.status == TaskStatus::Done && task.merged_commit.is_none());
+                            (done && head_in(&folder, &repo, &base) != Some(true)).then(|| format!("its branch isn't in {base} yet"))
+                        });
                     (Some(folder), keep)
                 },
                 _ => (None, None),
@@ -399,6 +403,7 @@ pub fn scan(loomfox: &Loomfox, rules: &Rules, live: Live) -> Vec<Candidate> {
         for company in globe.companies() {
             let foxes: Vec<String> = company.foxes().into_iter().map(|fox| fox.id).collect();
             let approvals = crate::approval::list(&company.path);
+            let conflicts = crate::dispatch::conflicts(&company);
             for project in company.projects() {
                 if project.kind != ProjectKind::Code || project.removed {
                     continue;
@@ -430,7 +435,8 @@ pub fn scan(loomfox: &Loomfox, rules: &Rules, live: Live) -> Vec<Candidate> {
                         on: false,
                         custom,
                     };
-                    evaluate_task(&mut candidate, task, &repo, &approvals, rules, live);
+                    let merging = unresolved_merge(&conflicts, &project.id, task);
+                    evaluate_task(&mut candidate, task, &repo, &approvals, rules, live, merging);
                     found.push(candidate);
                 }
                 for (name, path) in crate::subdirs(&project.path.join("worktrees")) {
@@ -478,6 +484,7 @@ fn evaluate_task(
     approvals: &[crate::approval::Approval],
     rules: &Rules,
     live: Live,
+    merging: bool,
 ) {
     let base = task.base.clone().or_else(|| git::current_branch(repo)).unwrap_or_else(|| "HEAD".into());
     let in_base = || task.merged_commit.is_some() || head_in(&candidate.path, repo, &base) == Some(true);
@@ -500,6 +507,7 @@ fn evaluate_task(
             _ => None,
         })
         .or_else(|| task.blocked.as_ref().map(|_| "the task is blocked".into()))
+        .or_else(|| merging.then(|| "a run in it has an unresolved memory merge".into()))
         .or_else(|| {
             approvals
                 .iter()
@@ -515,6 +523,13 @@ fn evaluate_task(
             (candidate.rule != Some(Rule::Cancelled) && head_in(&candidate.path, repo, &base) != Some(true))
                 .then(|| format!("its branch isn't in {base} yet"))
         });
+}
+
+/// A run of `task` in the project `project_id` left a memory merge nobody has settled yet.
+fn unresolved_merge(conflicts: &[crate::dispatch::Run], project_id: &str, task: &crate::task::Task) -> bool {
+    conflicts.iter().any(|run| {
+        run.project == project_id && run.task.as_deref().is_some_and(|key| key == task.key || task.id.as_deref() == Some(key))
+    })
 }
 
 fn evaluate_own(candidate: &mut Candidate, repo: &Path, rules: &Rules, live: Live) {
@@ -861,6 +876,44 @@ pub fn history(root: &Path) -> Vec<Outcome> {
         .unwrap_or_default()
 }
 
+/// What the last cleanup did, as Storage's "Last run" line tells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LastRun {
+    /// When it ran, in seconds since the epoch.
+    pub at: u64,
+    /// Worktrees (and workflow runs) it cleared.
+    pub cleared: usize,
+    /// What clearing them freed.
+    pub bytes: u64,
+}
+
+/// How far apart two lines of one run's log can be: a run logs each worktree as it clears it.
+const RUN_WINDOW_SECS: u64 = 600;
+
+/// The last run in `log` (newest last): its last line and every line just before it no more than
+/// [`RUN_WINDOW_SECS`] apart from the next. None when nothing was logged.
+pub fn last_run(log: &[Outcome]) -> Option<LastRun> {
+    let mut lines = log.iter().rev().filter_map(|outcome| time::parse_rfc3339(&outcome.at).map(|at| (at, outcome)));
+    let (at, first) = lines.next()?;
+    let mut run = LastRun { at, ..LastRun::default() };
+    let mut add = |outcome: &Outcome| {
+        if outcome.outcome == "cleared" {
+            run.cleared += 1;
+            run.bytes += outcome.bytes;
+        }
+    };
+    add(first);
+    let mut next = at;
+    for (at, outcome) in lines {
+        if next.saturating_sub(at) > RUN_WINDOW_SECS {
+            break;
+        }
+        add(outcome);
+        next = at;
+    }
+    Some(run)
+}
+
 /// Disk use by kind, for the Storage page.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
@@ -868,6 +921,10 @@ pub struct Usage {
     pub own_worktrees: u64,
     pub claude_history: u64,
     pub codex_history: u64,
+    /// Run records: each project's `sessions/runs` and each workflow's `runs`.
+    pub run_logs: u64,
+    /// Bots that were let go and kept, in each company's `archive/foxes`.
+    pub archived_bots: u64,
     /// Everything else in the Loomfox folder.
     pub other: u64,
     /// Free space on the disk holding the Loomfox folder.
@@ -876,7 +933,7 @@ pub struct Usage {
 
 impl Usage {
     pub fn loomfox_total(&self) -> u64 {
-        self.task_worktrees + self.own_worktrees + self.other
+        self.task_worktrees + self.own_worktrees + self.run_logs + self.archived_bots + self.other
     }
 }
 
@@ -888,16 +945,64 @@ pub fn measure(loomfox: &Loomfox, home: Option<&Path>) -> Usage {
             for project in company.projects() {
                 usage.task_worktrees += dir_size(&project.path.join("work"));
                 usage.own_worktrees += dir_size(&project.path.join("worktrees"));
+                usage.run_logs += dir_size(&crate::dispatch::runs_dir(&project));
             }
+            for (_, workflow) in crate::subdirs(&crate::workflow::root(&company.path)) {
+                usage.run_logs += dir_size(&workflow.join("runs"));
+            }
+            usage.archived_bots += dir_size(&company.path.join("archive").join("foxes"));
         }
     }
-    usage.other = dir_size(loomfox.root()).saturating_sub(usage.task_worktrees + usage.own_worktrees);
+    let parts = usage.task_worktrees + usage.own_worktrees + usage.run_logs + usage.archived_bots;
+    usage.other = dir_size(loomfox.root()).saturating_sub(parts);
     if let Some(home) = home {
         usage.claude_history = dir_size(&home.join(".claude/projects"));
         usage.codex_history = dir_size(&home.join(".codex/sessions"));
     }
     usage.free = free_space(loomfox.root());
     usage
+}
+
+/// A folder Storage's "Show biggest folders" lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+/// The `limit` biggest folders in `loomfox`, biggest first, from a fixed set that never overlaps:
+/// every worktree (`work/*`, `worktrees/*`), every other folder in a project (its checkout,
+/// sessions…), every folder in a company but `projects`, every folder in a globe but `companies`,
+/// and every folder in the Loomfox folder but `globes`. Empty folders are left out.
+pub fn biggest_folders(loomfox: &Loomfox, limit: usize) -> Vec<Folder> {
+    let others = |dir: &Path, skip: &[&str]| -> Vec<PathBuf> {
+        crate::subdirs(dir)
+            .into_iter()
+            // A linked folder's contents live elsewhere.
+            .filter(|(name, path)| !skip.contains(&name.as_str()) && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+            .map(|(_, path)| path)
+            .collect()
+    };
+    let mut folders = others(loomfox.root(), &["globes"]);
+    for globe in loomfox.globes() {
+        folders.extend(others(&globe.path, &["companies"]));
+        for company in globe.companies() {
+            folders.extend(others(&company.path, &["projects"]));
+            for project in company.projects() {
+                folders.extend(others(&project.path, &["work", "worktrees"]));
+                for kind in ["work", "worktrees"] {
+                    folders.extend(others(&project.path.join(kind), &[]));
+                }
+            }
+        }
+    }
+    folders.sort();
+    folders.dedup();
+    let mut sized: Vec<Folder> =
+        folders.into_iter().map(|path| Folder { bytes: dir_size(&path), path }).filter(|folder| folder.bytes > 0).collect();
+    sized.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+    sized.truncate(limit);
+    sized
 }
 
 /// Free bytes on the disk holding `path`.
@@ -1124,6 +1229,104 @@ mod tests {
         assert_eq!(delete_claude_history(&home, &worktree), Ok(true));
         assert!(!mine.exists() && neighbour.is_dir(), "only that folder");
         assert!(home.join(".claude").is_dir());
+    }
+
+    #[test]
+    fn an_unresolved_memory_merge_keeps_its_worktree() {
+        let (_dir, loomfox, project) = setup();
+        let task = started(&project, "Add a cart");
+        crate::task::set_status(&project, &task, TaskStatus::Done).unwrap();
+        let runs = crate::dispatch::runs_dir(&project);
+        std::fs::create_dir_all(&runs).unwrap();
+        let conflict = runs.join("1.memory-conflict.md");
+        std::fs::write(&conflict, "<<<<<<<").unwrap();
+        let record = crate::dispatch::Run {
+            n: 1,
+            project: project.id.clone(),
+            task: Some(task.key.clone()),
+            worker: Some("sam".into()),
+            by: None,
+            goal: None,
+            channel: None,
+            agent: "claude".into(),
+            session_id: "s1".into(),
+            session_file: project.sessions_dir().join("s1.jsonl"),
+            started: String::new(),
+            ended: Some(time::now()),
+            memory_base: None,
+            memory: None,
+            memory_conflict: Some(conflict.clone()),
+            file: runs.join("1.toml"),
+        };
+        crate::dispatch::save(&record).unwrap();
+        let found = scan(&loomfox, &all_on(), Some(&[]));
+        assert_eq!(found[0].keep.as_deref(), Some("a run in it has an unresolved memory merge"));
+        run_and_keep(&loomfox, &task);
+        // Settled: the next run clears it.
+        std::fs::remove_file(&conflict).unwrap();
+        let outcomes = run(&loomfox, &all_on(), Some(&[]), &Places { trash: None, home: None }, false);
+        assert_eq!(outcomes[0].outcome, "cleared", "{outcomes:?}");
+        assert!(!task.dir.exists());
+    }
+
+    fn run_and_keep(loomfox: &Loomfox, task: &crate::task::Task) {
+        let outcomes = run(loomfox, &all_on(), Some(&[]), &Places { trash: None, home: None }, false);
+        assert_eq!(outcomes[0].outcome, "kept", "{outcomes:?}");
+        assert!(task.dir.is_dir());
+    }
+
+    #[test]
+    fn the_parts_on_disk_add_up_and_the_biggest_folders_never_overlap() {
+        let (_dir, loomfox, project) = setup();
+        let task = started(&project, "Add a cart");
+        std::fs::write(task.dir.join("big.bin"), vec![1u8; 200_000]).unwrap();
+        let runs = crate::dispatch::runs_dir(&project);
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("1.toml"), vec![b'#'; 50_000]).unwrap();
+        let company = project.path.parent().unwrap().parent().unwrap().to_path_buf();
+        let archived = company.join("archive/foxes/sam");
+        std::fs::create_dir_all(&archived).unwrap();
+        std::fs::write(archived.join("fox.toml"), vec![b'#'; 30_000]).unwrap();
+        let usage = measure(&loomfox, None);
+        assert!(usage.task_worktrees >= 200_000 && usage.run_logs >= 50_000 && usage.archived_bots >= 30_000, "{usage:?}");
+        assert_eq!(usage.loomfox_total(), dir_size(loomfox.root()), "{usage:?}");
+
+        let biggest = biggest_folders(&loomfox, 10);
+        assert_eq!(biggest[0].path, task.dir, "{biggest:?}");
+        assert!(biggest.windows(2).all(|pair| pair[0].bytes >= pair[1].bytes));
+        for a in &biggest {
+            for b in &biggest {
+                assert!(a.path == b.path || !a.path.starts_with(&b.path), "{} is inside {}", a.path.display(), b.path.display());
+            }
+        }
+        assert!(biggest.iter().any(|folder| folder.path == company.join("archive")), "{biggest:?}");
+        assert_eq!(biggest_folders(&loomfox, 1).len(), 1);
+    }
+
+    #[test]
+    fn the_last_run_is_the_last_lines_close_together() {
+        let line = |at: &str, outcome: &str, bytes: u64| Outcome {
+            at: at.into(),
+            path: String::new(),
+            project: String::new(),
+            task: None,
+            rule: None,
+            outcome: outcome.into(),
+            reason: String::new(),
+            bytes,
+            trashed: Vec::new(),
+            history: false,
+        };
+        assert_eq!(last_run(&[]), None);
+        let log = [
+            line("2026-01-01T08:00:00Z", "cleared", 999),
+            line("2026-01-01T10:00:00Z", "cleared", 100),
+            line("2026-01-01T10:00:30Z", "kept", 0),
+            line("2026-01-01T10:01:00Z", "cleared", 50),
+        ];
+        let last = last_run(&log).unwrap();
+        assert_eq!((last.cleared, last.bytes), (2, 150));
+        assert_eq!(last.at, time::parse_rfc3339("2026-01-01T10:01:00Z").unwrap());
     }
 
     #[test]

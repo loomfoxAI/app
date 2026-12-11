@@ -856,7 +856,11 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
   `skills`, `connectors`, `spend`, `storefront`, `discovery`, `task:<id>`, or `project:<n>` (the
   nth shown project's page, 0 first; `project:<n>:bots` opens its Bots tab, likewise `tasks`,
-  `runs` and `spend`). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
+  `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>` or `new-channel` (Home
+  with the New channel dialog open). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's
+  or your notes' box first, so `@` or `/` opens its picker. `skills:check` opens Skills and runs
+  Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill
+  (`skill-add:<query>` searches skills.sh for the query). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
   and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
