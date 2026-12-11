@@ -755,6 +755,37 @@ Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key 
 organization from its own environment and the key never lands in a file. A key in more than one
 organization needs `DEVIN_ORG_ID` set.
 
+**Connectors & finance** (`pages/connectors.rs`, the company's Connectors page) has three cards
+and an Add MCP server button (the month's tokens are on Spend):
+
+- **Connectors**: the company's own servers (`companies/{c}/connectors.toml`), each with the
+  bots that have it, Share and Remove, then the globe's (`globes/{account}/connectors.toml`, the
+  same `[[connector]]` tables). A globe connector is off in every company until switched on
+  there: its pill (Switched on / Off here) adds or removes its id in the company's
+  `shared_on = ["id", ...]`, at the top of the company's `connectors.toml`. Share moves a company
+  connector to the globe and switches it on here; it refuses an id the globe already has.
+  `worker::usable_connectors(company)` is the company's own plus the globe's switched on (the
+  company's winning on the same id); a bot still gets only those listed in its `fox.toml`
+  `connectors`, with its `[connector_access]`, and gives them out in Settings › a bot ›
+  Connectors as before. Switching one off here takes it from the bots' next sessions. No key is
+  written: a server reads its keys from the shell (`bearer_env`, `header_env`, `env` name
+  variables) or signs in through the agent.
+- **Add MCP server** opens a card with the custom server form (a name, and a command or an
+  https:// URL) and the built-in list. Probes: `connectors-add-mcp`, `connectors-share-N`,
+  `connectors-remove-N`, `connectors-shared-N`, `pricing-edit`, `pricing-input`,
+  `pricing-output`.
+- **Pricing for buyers** reads `finance/pricing.toml` (`loomfox_core::finance`):
+  `input_per_m` and `output_per_m` in credits per 1M tokens and `[[package]]` tables (`name`,
+  `credits`, `what`) for one-time packages. Edit sets or clears the two prices
+  (`finance::set_prices`, which keeps the packages and the rest of the file); a price that isn't
+  a number 0 or more is refused, and reads as not set when hand-written (the other price and
+  the packages still read). A file that doesn't parse is left alone: Edit says to fix it first and doesn't
+  open, and a save that finds it broken closes the editor.
+  The editor is tied to the company it was opened in.
+- **Hosting** reads `finance/subscription/plan.toml`: `runs_on` (`"this-mac"`, the default, or
+  `"loomfox"` for Loomfox servers), `plan` and `billing`. A missing or broken file reads as this
+  Mac and no plan.
+
 ### Keyboard
 
 - ⌘T: a new terminal for the selected row (you or a fox).
@@ -975,9 +1006,13 @@ address and title).
 - **Companies pages**:
   - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
     from your own sessions count only in the total; they have no row. Connectors shows no usage.
-  - Connectors lists only the company's `connectors.toml`; there are no globe-level connectors,
-    and Loomfox can't tell whether a server's sign-in is done, so a row says who uses it, not
-    "connected". Pricing for buyers and hosting are not shown: the app has no data for them.
+  - Connectors & finance: Loomfox can't tell whether a server's sign-in is done (the agent holds
+    it), so a row says which bots have it (Given / No bot), not "connected". Nothing charges a
+    buyer: the prices, packages and plan are what the company says, Market isn't open, and
+    there is no count of buyers' copies running, so Hosting leaves Buyers out. Packages and the
+    plan are edited in their files; the page edits only the two prices. Globe connectors are
+    added by sharing a company's (or in the globe's `connectors.toml`); the globe has no page of
+    its own for them. Hire a bot still offers only the company's own connectors.
   - Storefront is only the Pro paywall (design board 25) with the Market waitlist in place of
     Upgrade to Pro: Market isn't open, so there are no packages, orders, releases, payments or
     accounts, and the cards behind the paywall are empty. Publish and New package are disabled.
