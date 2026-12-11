@@ -209,7 +209,7 @@ impl BotData {
 
 /// A connector's access levels on the Connectors tab: Ask first tells the bot to ask you in
 /// Needs you before it changes anything through it.
-const ACCESS_LEVELS: [(&str, &str); 3] = [("write", "Read and write"), ("ask", "Ask first"), ("read", "Read only")];
+pub(in crate::shell) const ACCESS_LEVELS: [(&str, &str); 3] = [("write", "Read and write"), ("ask", "Ask first"), ("read", "Read only")];
 
 /// One of the bot's rules on Profile's "What {name} may do": its words, whether it holds, and
 /// what its switch writes. Its switch turns it off and back on.

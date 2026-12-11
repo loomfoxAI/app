@@ -994,16 +994,21 @@ fn over_budget_in(company: &Path, fox: &str, month: &str) -> bool {
     settings.stops(spent)
 }
 
-/// Ask me first's Allow once: lets `fox` spend past its limit this month by a raise's worth
-/// ([`suggested_raise`]) beyond what it has spent, without changing the limit. Next month the
-/// limit holds again.
+/// What Allow once adds past the spend: a raise's worth ([`suggested_raise`]), and never less
+/// than half the limit (a small limit's raise rounds to nothing).
+pub fn allow_step(limit: f64) -> f64 {
+    (suggested_raise(limit) - limit).max(limit * 0.5)
+}
+
+/// Ask me first's Allow once: lets `fox` spend past its limit this month by [`allow_step`]
+/// beyond what it has spent, without changing the limit. Next month the limit holds again.
 pub fn allow_once(company: &Path, fox: &str) -> Result<(), String> {
     let path = crate::fox::fox_dir(company, fox)?.join("fox.toml");
     let month = this_month();
     let settings = budget_settings_in(&path, &month).ok_or("It has no monthly budget.")?;
     let spent = spend_by_fox(company, &month).get(fox).copied().unwrap_or(0.0);
     let limit = settings.monthly_usd;
-    let extra = (spent - limit).max(0.0) + (suggested_raise(limit) - limit);
+    let extra = (spent - limit).max(0.0) + allow_step(limit);
     crate::fox::set_table_value(&path, "budget", "extra_month", toml::Value::String(month))?;
     crate::fox::set_table_value(&path, "budget", "extra_usd", toml::Value::Float((extra * 100.0).round() / 100.0))
 }
@@ -1298,6 +1303,13 @@ mod tests {
         assert_eq!(settings.extra_usd, 31.4, "past the spend by a raise's worth");
         assert_eq!(budget_settings_in(&toml, "1999-01").unwrap().extra_usd, 0.0, "this month only");
         assert!(allow_once(company, "nobody").is_err());
+        // A small limit, whose raise rounds to nothing, still lets it go on.
+        std::fs::write(&toml, "name = \"Sora\"\n\n[budget]\nmonthly_usd = 0.25\nhard_stop = \"ask\"\n").unwrap();
+        assert!(over_budget(company, "sora"));
+        allow_once(company, "sora").unwrap();
+        assert!(!over_budget(company, "sora"));
+        assert_eq!(allow_step(0.25), 0.125);
+        assert_eq!(allow_step(60.0), 30.0);
     }
 
     #[test]

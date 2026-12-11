@@ -887,7 +887,7 @@ impl Shell {
                 let failed = self.co.pause_failed.get(&(company.path.clone(), fox.id.clone())).cloned();
                 // Ask me first asks to allow more spend; the row opens Budget to raise the limit.
                 if fox.budget.is_some_and(|budget| budget.on_limit == loomfox_core::usage::OnLimit::Ask) {
-                    let more = loomfox_core::usage::suggested_raise(limit) - limit;
+                    let more = loomfox_core::usage::allow_step(limit);
                     (
                         fox.name.clone(),
                         fox.portrait.clone(),
@@ -1043,7 +1043,11 @@ impl Shell {
                 }
             },
             NeedAction::Raise(id, limit) => self.raise_and_resume(&id, loomfox_core::usage::suggested_raise(limit), cx),
-            NeedAction::Allow(id) => self.change_budget_and_resume(&id, String::new(), cx, loomfox_core::usage::allow_once),
+            NeedAction::Allow(id) => {
+                let name = self.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone());
+                let refused = format!("{name} is still over budget; raise the budget on its Budget tab.");
+                self.change_budget_and_resume(&id, refused, cx, loomfox_core::usage::allow_once)
+            },
             NeedAction::Reply(mail) => {
                 let input = cx.new(|cx| TextInput::new(cx).placeholder("Your answer"));
                 window.focus(&input.focus_handle(cx), cx);
