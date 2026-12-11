@@ -236,7 +236,8 @@ pub fn read_steps(text: &str) -> Steps {
                     let target = ["file_path", "notebook_path", "path", "command", "url", "pattern", "query", "description"]
                         .iter()
                         .find_map(|key| text_of(key))
-                        .map(|text| one_line(text, 80));
+                        // Long enough for a whole path, so the app can show it inside the worktree.
+                        .map(|text| one_line(text, 400));
                     let (file, added) = match tool.as_str() {
                         "Edit" => (text_of("file_path"), lines("new_string").saturating_sub(lines("old_string"))),
                         "MultiEdit" => {

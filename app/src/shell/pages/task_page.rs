@@ -1247,7 +1247,7 @@ impl Shell {
                                     div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line)
                                 }))
                                 .children(steps.and_then(|steps| steps.said.clone()).map(|said| {
-                                    div().text_xs().text_color(theme.muted_foreground).italic().truncate().child(format!("{}…", said.trim_end_matches('…')))
+                                    div().text_xs().text_color(theme.muted_foreground).italic().truncate().child(if said.ends_with(['.', '!', '?', ':', '…']) { said } else { format!("{said}…") })
                                 }))
                                 .when(steps.is_none(), |this| {
                                     this.when_some(session.detail.clone(), |this, detail| {
