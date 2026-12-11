@@ -1061,7 +1061,10 @@ address and title).
     `/name` is refused rather than posted. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot
     is not added to the channel by itself. A bot's status in the picker is its worker state,
     not what it is doing.
-  - Direct: notes have no "skills in this note" pinning beyond Pin on a skill's answer. The
+  - Direct: every note and every skill's answer in your notes has Pin and Make a task. Make a
+    task makes a To do task for you (no bot) in the first listed project at once, titled by the
+    note's first line with the whole note as its description, and Loomfox notes "Made ALX-14
+    from this note" in the note's thread, which shows the task's card under the note. The
     workflow draft's steps can be renamed, reassigned, removed and added by hand, but not
     reordered, and a step's rule is edited only in the editor.
   - Skills: Review changes and See the diff are not built (an update shows only the new version

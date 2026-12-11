@@ -1862,17 +1862,32 @@ impl Shell {
                         .into_any_element()
                 },
             });
+            // Tasks made from the note (or its answers): Loomfox's line under it names each.
+            let made: Vec<AnyElement> = posts
+                .iter()
+                .filter(|item| item.thread.as_deref() == Some(post.id.as_str()) && item.by == channel::LOOMFOX)
+                .flat_map(|item| channel::task_ids(&item.text))
+                .filter_map(|id| task_row(company, &id).map(|row| (id, row)))
+                .enumerate()
+                .map(|(k, (id, row))| self.post_task_card(company, row, &id, &format!("nt-{ix}-{k}"), theme, cx))
+                .collect();
+            let made_line = (!made.is_empty()).then(|| {
+                probed(format!("nt-made-{ix}"), div().mt_1().text_xs().text_color(theme.muted_foreground).child("Made a task from this note · assigned to you, not a bot"))
+            });
             let footer = div()
                 .flex()
                 .flex_col()
                 .children(answers)
                 .children(state)
+                .children(made)
+                .children(made_line)
                 .child(
                     div()
                 .flex()
                 .items_center()
                 .gap_3()
                 .mt_1()
+                .child(self.answer_actions(post, &format!("note-{ix}"), &pinned, theme, cx))
                 .children((!sent_to.is_empty()).then(|| {
                     div().text_xs().text_color(theme.muted_foreground).child(format!("{} got this as a message", sent_to.join(", ")))
                 }))
@@ -1907,11 +1922,12 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Under a skill's answer in notes: Pin (or Unpin) and Make a task. Probes `nt-pin-{key}`
-    /// and `nt-task-{key}`.
+    /// Under a note or a skill's answer in notes: Pin (or Unpin) and Make a task. Probes
+    /// `nt-pin-{key}` and `nt-task-{key}`.
     fn answer_actions(&self, answer: &Post, key: &str, pinned: &[String], theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let is_pinned = pinned.contains(&answer.id);
-        let (id, text) = (answer.id.clone(), answer.text.clone());
+        let id = answer.id.clone();
+        let made = answer.clone();
         let link = |probe: String, label: &'static str| {
             div()
                 .id(SharedString::from(probe))
@@ -1943,25 +1959,42 @@ impl Shell {
             ))
             .child(probed(
                 format!("nt-task-{key}"),
-                link(format!("nt-task-{key}"), "Make a task")
-                    .on_click(cx.listener(move |this, _, window, cx| this.task_from_answer(&text, window, cx))),
+                link(format!("nt-task-{key}"), "Make a task").on_click(cx.listener(move |this, _, _, cx| this.task_from_note(&made, cx))),
             ))
             .into_any_element()
     }
 
-    /// Make a task: New task, its title the answer's first line and its note the whole answer.
-    fn task_from_answer(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.listed_projects().first().copied() else {
+    /// Make a task: a queued task for you (no bot) in the first project, its title the note's
+    /// first line and its description the whole note. Loomfox notes it under the note, which
+    /// shows it as a task card.
+    fn task_from_note(&mut self, note: &Post, cx: &mut Context<Self>) {
+        let Some(company) = self.current_company() else { return };
+        let Some(project) = self.listed_projects().first().and_then(|ix| company.projects.get(*ix)) else {
             self.ch.notice = Some("Add a project first: a task is made in one.".to_string());
             cx.notify();
             return;
         };
-        self.open_new_task(project, window, cx);
-        let title: String = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(80).collect();
-        let form = &self.tasks.new_task;
-        form.title.update(cx, |input, cx| input.set_text(title, window, cx));
-        form.body.update(cx, |input, cx| input.set_text(text.trim(), window, cx));
-        cx.notify();
+        let (project_path, company_path) = (project.path.clone(), company.path.clone());
+        let title: String = note.text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().chars().take(80).collect();
+        let new = loomfox_core::task::NewTask { title, body: note.text.trim().to_string(), ..Default::default() };
+        // A skill's answer: under the note it answers.
+        let root = note.thread.clone().unwrap_or_else(|| note.id.clone());
+        let job = cx.background_executor().spawn(async move {
+            let made = loomfox_core::task::create(&loomfox_core::Project::open(project_path), &new)?;
+            let id = made.id.clone().unwrap_or_else(|| made.key.clone());
+            channel::note(&channel::notes(&company_path), &root, &format!("Made {id} from this note"))?;
+            Ok::<_, String>(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.ch.notice = result.err();
+                this.reload(cx);
+                this.load_channel(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// "Fern is reading the thread…" for workers woken in `channel` (in `thread`, when given).
