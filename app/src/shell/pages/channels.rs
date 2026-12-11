@@ -145,8 +145,7 @@ pub(in crate::shell) struct Finished {
 fn finished_tasks(company: &CompanyView) -> Vec<(String, std::path::PathBuf, String, String)> {
     use loomfox_core::task::TaskStatus;
     let mut out: Vec<(String, std::path::PathBuf, String, String)> = company
-        .rows
-        .iter()
+        .task_rows()
         .filter_map(|row| {
             let task = row.task.as_ref().filter(|task| matches!(task.status, TaskStatus::Review | TaskStatus::Done))?;
             let project = company.projects.get(row.project)?;
@@ -227,8 +226,9 @@ pub(in crate::shell) struct ChannelUi {
 
 impl ChannelUi {
     pub fn new(cx: &mut Context<Shell>) -> Self {
-        let composer = cx.new(|cx| Textarea::new(cx).placeholder("Message the channel"));
-        let reply = cx.new(|cx| Textarea::new(cx).placeholder("Reply in the thread"));
+        // Bare: the composer's card around them is the frame, as on the board.
+        let composer = cx.new(|cx| Textarea::new(cx).bare().placeholder("Message the channel"));
+        let reply = cx.new(|cx| Textarea::new(cx).bare().placeholder("Reply in the thread"));
         // The @ picker follows what is typed.
         for input in [&composer, &reply] {
             cx.subscribe(input, |this: &mut Shell, _, event: &InputEvent, cx| {
@@ -304,7 +304,7 @@ pub(in crate::shell) fn picks(bots: &[(&str, &str)], word: &str, notes: bool) ->
 
 /// The company's task with short id `id` (`ALX-11`), with its project and bot.
 fn task_row<'a>(company: &'a CompanyView, id: &str) -> Option<&'a WorktreeRow> {
-    company.rows.iter().find(|row| row.task.as_ref().and_then(|task| task.id.as_deref()) == Some(id))
+    company.task_rows().find(|row| row.task.as_ref().and_then(|task| task.id.as_deref()) == Some(id))
 }
 
 /// The company's tasks that `posts` name, each once, first named first.
@@ -339,6 +339,25 @@ pub(in crate::shell) fn card_owners<'a>(posts: impl IntoIterator<Item = &'a Post
 }
 
 /// "─── Today ───" between days.
+/// A small outlined chip, as the board draws a note's actions (Make a task, Pin, Send to…).
+fn action_chip(id: impl Into<SharedString>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .items_center()
+        .gap_1()
+        .px(px(10.0))
+        .py(px(3.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .text_color(theme.foreground)
+        .hover(|this| this.bg(theme.accent))
+}
+
 fn day_divider(day: &str, theme: &Theme) -> AnyElement {
     div()
         .w_full()
@@ -1267,7 +1286,6 @@ impl Shell {
         let Some(item) = company.channels.iter().find(|item| item.name == name) else {
             return quiet("This channel is gone.", theme);
         };
-        let mono = self.mono.clone();
         let now = loomfox_core::time::now_secs();
         let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == name).map(|data| data.posts.as_slice()).unwrap_or(&[]);
         changes::note_items(&self.post_scope(company), posts.iter().map(|post| post.id.as_str()));
@@ -1290,7 +1308,7 @@ impl Shell {
         let sessions = self.ch.data.as_ref().filter(|data| data.name == name).map(|data| data.sessions.as_slice()).unwrap_or(&[]);
         line.extend(invited_line(item.members.len(), sessions.len()));
         let link_label = match project {
-            Some(project) => format!("project: {}", project.name),
+            Some(project) => format!("project {}", project.name),
             None => "Link project…".to_string(),
         };
         let mut link = DropdownMenu::new("ch-link-menu", self.ch.link_menu)
@@ -1303,7 +1321,6 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .text_xs()
-                    .font_family(mono.clone())
                     .cursor_pointer()
                     .text_color(if project.is_some() { theme.muted_foreground } else { brand::fox_orange() })
                     .hover(|this| this.text_color(theme.foreground))
@@ -1563,6 +1580,7 @@ impl Shell {
                 ScrollArea::new("ch-scroll")
                     .flex_1()
                     .min_h_0()
+                    // Few posts sit at the bottom, by the composer, as in a chat.
                     .child(div().flex().flex_col().gap_3().px_6().py_4().children(body)),
             )
             .child(
@@ -2068,15 +2086,7 @@ impl Shell {
                 .width(px(220.0))
                 .trigger(probed(
                     format!("nt-send-{ix}"),
-                    div()
-                        .id(("nt-send", ix))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_xs()
-                        .cursor_pointer()
-                        .text_color(theme.muted_foreground)
-                        .hover(|this| this.text_color(theme.foreground))
+                    action_chip(SharedString::from(format!("nt-send-{ix}")), theme)
                         .child("Send to a channel")
                         .child(icon(CHEVRON_DOWN).size(px(11.0))),
                 ))
@@ -2101,11 +2111,16 @@ impl Shell {
                     if let Some(micros) = answer.usd_micros {
                         line.push_str(&format!(" · {}", crate::shell::templates::companies::dollars(micros as f64 / 1_000_000.0)));
                     }
+                    // The answer is a card under the note, as on the board.
                     div()
                         .mt_2()
-                        .pl_3()
-                        .border_l_2()
+                        .max_w(px(560.0))
+                        .px_3()
+                        .py(px(10.0))
+                        .rounded_lg()
+                        .border_1()
                         .border_color(theme.border)
+                        .bg(brand::panel_raised())
                         .flex()
                         .flex_col()
                         .gap_1()
@@ -2156,6 +2171,8 @@ impl Shell {
             let made_line = (!made.is_empty()).then(|| {
                 probed(format!("nt-made-{ix}"), div().mt_1().text_xs().text_color(theme.muted_foreground).child("Made a task from this note · assigned to you, not a bot"))
             });
+            // A skill's note with its answer: the answer card carries Pin and Make a task.
+            let answered = !answers.is_empty();
             let footer = div()
                 .flex()
                 .flex_col()
@@ -2163,7 +2180,7 @@ impl Shell {
                 .children(state)
                 .children(made)
                 .children(made_line)
-                .child(
+                .when(!answered, |this| this.child(
                     div()
                 .flex()
                 .items_center()
@@ -2172,7 +2189,7 @@ impl Shell {
                 .child(self.answer_actions(post, &format!("note-{ix}"), &pinned, theme, cx))
                 .children(sent_line(&sent_to).map(|line| probed(format!("nt-sent-{ix}"), div().text_xs().text_color(theme.muted_foreground).child(line))))
                 .when(!company.channels.is_empty(), |this| this.child(menu)),
-                )
+                ))
                 .into_any_element();
             body.push((format!("post-{}", post.id), None, self.post_row(company, post, ix, false, &known, &owners, Some(footer), theme, cx)));
         }
@@ -2208,19 +2225,16 @@ impl Shell {
         let is_pinned = pinned.contains(&answer.id);
         let id = answer.id.clone();
         let made = answer.clone();
-        let link = |probe: String, label: &'static str| {
-            div()
-                .id(SharedString::from(probe))
-                .text_xs()
-                .cursor_pointer()
-                .text_color(theme.muted_foreground)
-                .hover(|this| this.text_color(theme.foreground))
-                .child(label)
-        };
+        let link = |probe: String, label: &'static str| action_chip(SharedString::from(probe), theme).child(label);
+        let task = probed(
+            format!("nt-task-{key}"),
+            link(format!("nt-task-{key}"), "Make a task").on_click(cx.listener(move |this, _, _, cx| this.task_from_note(&made, cx))),
+        );
         div()
             .flex()
             .items_center()
-            .gap_3()
+            .gap(px(6.0))
+            .child(task)
             .child(probed(
                 format!("nt-pin-{key}"),
                 link(format!("nt-pin-{key}"), if is_pinned { "Unpin" } else { "Pin" }).on_click(cx.listener(move |this, _, _, cx| {
@@ -2236,10 +2250,6 @@ impl Shell {
                         cx,
                     );
                 })),
-            ))
-            .child(probed(
-                format!("nt-task-{key}"),
-                link(format!("nt-task-{key}"), "Make a task").on_click(cx.listener(move |this, _, _, cx| this.task_from_note(&made, cx))),
             ))
             .into_any_element()
     }
@@ -2956,6 +2966,30 @@ impl Shell {
                     window.focus(&handle, cx);
                 })),
         );
+        // `/` starts a command (one of your skills) in an empty box.
+        let slash_input = input.clone();
+        let slash_button = (!in_thread).then(|| {
+            probed(
+                format!("{place}-slash"),
+                div()
+                    .id(if notes { "nt-slash" } else { "ch-slash" })
+                    .flex_none()
+                    .px_1()
+                    .rounded_sm()
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(theme.muted_foreground)
+                    .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
+                    .child("/")
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        if slash_input.read(cx).text().trim().is_empty() {
+                            slash_input.update(cx, |input, cx| input.set_text("/", window, cx));
+                        }
+                        let handle = slash_input.focus_handle(cx);
+                        window.focus(&handle, cx);
+                    })),
+            )
+        });
         let also = (in_thread && !notes).then(|| {
             probed(
                 "ch-also",
@@ -2996,6 +3030,7 @@ impl Shell {
                             .items_center()
                             .gap_2()
                             .child(at)
+                            .children(slash_button)
                             .when_some(also, |this, also| this.child(also))
                             .when(!in_thread, |this| {
                                 this.child(div().min_w_0().truncate().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(if notes {

@@ -142,7 +142,7 @@ impl Shell {
                     .when_some(self.co.error.clone(), |this, error| this.child(error_line(error, theme)))
                     .children(self.brief_editor(theme, cx))
                     // The setup line is first-run only: a company with tasks is past it.
-                    .when(!company.rows.iter().any(|row| row.task.is_some()), |this| this.children(self.setup_line(company, theme, cx)))
+                    .when(!company.task_rows().any(|row| row.task.is_some()), |this| this.children(self.setup_line(company, theme, cx)))
                     .children(self.cleanup_offer(true, theme, cx))
                     .when(!proposed.is_empty() || drafting, |this| this.children(self.ceo_card(company, theme, cx)))
                     .children(banners)
@@ -456,7 +456,7 @@ impl Shell {
                         },
                     )));
                 }
-                let has_tasks = company.rows.iter().any(|row| row.task.is_some());
+                let has_tasks = company.task_rows().any(|row| row.task.is_some());
                 let goal_chip = self.goal_picker(company, theme, cx);
                 let becomes = has_tasks.then(|| {
                     div()
@@ -571,7 +571,7 @@ impl Shell {
             let drafting = self.drafting_ceo(&company.path) == Some(fox.id.as_str());
             let status = match state {
                 _ if drafting => "drafting first tasks".to_string(),
-                WorkerState::Idle if !company.rows.iter().any(|row| row.fox.as_deref() == Some(fox.id.as_str()) && row.task.is_some()) => {
+                WorkerState::Idle if !company.task_rows().any(|row| row.fox.as_deref() == Some(fox.id.as_str()) && row.task.is_some()) => {
                     "waiting for your direction".to_string()
                 },
                 state => state.label().to_string(),
