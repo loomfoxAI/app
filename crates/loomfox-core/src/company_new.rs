@@ -56,6 +56,9 @@ pub struct Made {
     pub ceo: Option<String>,
 }
 
+/// The share of the monthly budget that alerts, unless a copied company has its own.
+pub const SOFT_ALERT_PCT: u64 = 80;
+
 /// The CEO's brief: the goal, in its memory, where onboarding's "Send to Reed" puts it.
 pub const BRIEF_FILE: &str = "brief.md";
 
@@ -122,7 +125,9 @@ fn fill(dir: &Path, new: &NewCompany) -> Result<Made, String> {
         copy_settings(from, dir)?;
     }
     if let Some(monthly) = new.monthly_usd {
-        crate::usage::set_company_budget(dir, monthly, 80)?;
+        // A copied alert share stays; only the amount is the one typed.
+        let pct = crate::usage::budget_settings(&file).map_or(SOFT_ALERT_PCT, |budget| budget.soft_alert_pct);
+        crate::usage::set_company_budget(dir, monthly, pct)?;
     }
     let goal = match new.goal.trim() {
         "" => None,
@@ -452,6 +457,26 @@ mod tests {
         let brief = made.dir.join("foxes").join(&ceo).join("memories").join(BRIEF_FILE);
         assert!(std::fs::read_to_string(brief).unwrap().contains("Launch the mug shop"));
         assert_eq!(crate::worker::connectors(&made.dir)[0].catalog, "github");
+    }
+
+    #[test]
+    fn a_new_budget_alerts_at_the_usual_share() {
+        let (_dir, globe) = globe();
+        let new = NewCompany { name: "Northwind".into(), monthly_usd: Some(100.0), ..NewCompany::default() };
+        let made = create(&globe, &new).unwrap();
+        let budget = crate::usage::budget_settings(&made.dir.join("company.toml")).unwrap();
+        assert_eq!((budget.monthly_usd, budget.soft_alert_pct), (100.0, SOFT_ALERT_PCT));
+    }
+
+    #[test]
+    fn a_copied_alert_share_stays_when_the_amount_is_typed() {
+        let (_dir, globe) = globe();
+        let from = crate::project::create_company(&globe, "Kitsune Studio").unwrap();
+        crate::usage::set_company_budget(&from, 250.0, 70).unwrap();
+        let new = NewCompany { name: "Harbor".into(), copy_from: Some(from), monthly_usd: Some(300.0), ..NewCompany::default() };
+        let made = create(&globe, &new).unwrap();
+        let budget = crate::usage::budget_settings(&made.dir.join("company.toml")).unwrap();
+        assert_eq!((budget.monthly_usd, budget.soft_alert_pct), (300.0, 70));
     }
 
     #[test]
