@@ -170,8 +170,17 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
 - `channel` reads and writes `companies/{company}/channels/{name}/` (`channel.toml` and
   `messages.jsonl`):
   - `channel.toml` has `name`, `purpose`, `goal`, `project`, `members`, `created` and
-    `unmentioned`: `"lead"` (the default, left out of the file) sends a post that @-mentions no
-    one to the company's lead; `"nobody"` leaves it alone, so bots act only when called.
+    `unmentioned`: `"lead"` (the default, left out of the file) sends your post that
+    @-mentions no one, outside a thread, to the channel's lead; `"called"` leaves it alone, so
+    bots act only when called. An old `"nobody"` reads as `"lead"`: the app used to write it
+    for every channel made before the company had a CEO, so those channels never answered.
+    The lead is `channel::pick_lead`, the one rule core, the composer and workflow chat share:
+    the channel's project's `lead` when that is a hired bot, else your top bot (reporting to
+    you, or to a bot that isn't there), a CEO first. Your reply in a thread that @-mentions
+    no one goes to the bots in that thread (`channel::thread_bots`: those who posted in it,
+    else those called in it), whatever `unmentioned` says. The composer says who will answer
+    before you send ("Morgan answers"; in a thread, under the box), and in orange when no one
+    will ("Nobody answers this: @-mention a bot").
     `task_updates = true` (New channel's "Post task updates here", left out when off) has
     Loomfox post "ALX-11 is in review: <title>" there when a task starts, goes to review or is
     done (`task_update`, called where `task` logs those to the activity feed), for tasks of the

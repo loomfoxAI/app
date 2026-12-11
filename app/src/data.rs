@@ -284,6 +284,9 @@ pub struct ProjectView {
     pub hooks_off: bool,
     /// The editor Open in Settings uses, if one was picked.
     pub editor: Option<String>,
+    /// `lead` in `project.toml`: the bot who answers this project's channels (see
+    /// [`CompanyView::lead`]).
+    pub lead: Option<String>,
 }
 
 /// A row of a code project in the sidebar: "You" (the repo checkout) or a task.
@@ -340,6 +343,19 @@ impl CompanyView {
     /// Every row Companies mode lists: code projects' rows, then folder projects' tasks.
     pub fn task_rows(&self) -> impl Iterator<Item = &WorktreeRow> {
         self.rows.iter().chain(self.folder_rows.iter())
+    }
+
+    /// Who answers a post that @-mentions nobody in a channel of `project` (or the company's
+    /// lead, with none): `channel::pick_lead`, the one rule core and the app share.
+    pub fn lead(&self, project: Option<&str>) -> Option<&FoxView> {
+        let project_lead = project.and_then(|id| self.projects.iter().find(|p| p.id == id)).and_then(|p| p.lead.as_deref());
+        let bots: Vec<loomfox_core::channel::LeadBot> = self
+            .profiles
+            .iter()
+            .map(|fox| loomfox_core::channel::LeadBot { id: &fox.id, role: fox.role.as_deref(), reports_to: &fox.reports_to, pending: fox.pending })
+            .collect();
+        let id = loomfox_core::channel::pick_lead(project_lead, &bots)?;
+        self.profile(id)
     }
 
     pub fn profile(&self, fox: &str) -> Option<&FoxView> {
@@ -622,6 +638,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             hidden: project.hidden,
             icon: project.icon.clone(),
             editor: project.editor.clone(),
+            lead: project.lead.clone(),
             detached,
         });
     }

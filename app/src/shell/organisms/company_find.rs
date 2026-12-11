@@ -897,6 +897,7 @@ mod tests {
             detached: None,
             hooks_off: false,
             editor: None,
+            lead: None,
         });
         let task = |key: &str, status| TaskRow {
             key: key.into(),

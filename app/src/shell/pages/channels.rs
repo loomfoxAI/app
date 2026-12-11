@@ -1119,7 +1119,7 @@ impl Shell {
             members,
             goal_menu: false,
             project_menu: false,
-            unmentioned: if channel_lead(company).is_some() { Unmentioned::Lead } else { Unmentioned::Nobody },
+            unmentioned: Unmentioned::Lead,
             task_updates: false,
             error: None,
         });
@@ -1313,7 +1313,7 @@ impl Shell {
                     this.open_hire(None, window, cx);
                 })),
         );
-        let lead = channel_lead(company);
+        let lead = company.lead(form.project.as_deref());
         let radio = |id: &'static str, on: bool, face: Option<AnyElement>, text: String, choice: Unmentioned, cx: &mut Context<Self>| {
             probed(
                 id,
@@ -1352,16 +1352,19 @@ impl Shell {
             .gap_1p5()
             .child(label("When nobody is @-mentioned"))
             .child(radio("nch-nobody", form.unmentioned == Unmentioned::Nobody, None, "Nobody answers. Bots only act when called.".into(), Unmentioned::Nobody, cx));
-        if let Some(lead) = lead {
-            unmentioned = unmentioned.child(radio(
-                "nch-lead",
-                form.unmentioned == Unmentioned::Lead,
-                Some(crate::shell::molecules::foxes::fox_avatar(&lead.name, lead.portrait.as_ref(), 16.0)),
-                format!("{} reads and hands work to the right person", lead.name),
-                Unmentioned::Lead,
-                cx,
-            ));
-        }
+        // The lead is picked when you post (see `channel::pick_lead`), so this choice is there
+        // before anyone is hired.
+        unmentioned = unmentioned.child(radio(
+            "nch-lead",
+            form.unmentioned == Unmentioned::Lead,
+            lead.map(|lead| crate::shell::molecules::foxes::fox_avatar(&lead.name, lead.portrait.as_ref(), 16.0)),
+            match lead {
+                Some(lead) => format!("{} reads and hands work to the right person", lead.name),
+                None => "Your top bot reads and hands work out, once you hire one".into(),
+            },
+            Unmentioned::Lead,
+            cx,
+        ));
         let footer = div()
             .flex()
             .gap_2()
@@ -3024,6 +3027,29 @@ impl Shell {
         let tint: Vec<(Range<usize>, gpui::Hsla, gpui::Hsla)> =
             marks.into_iter().map(|range| (range, brand::apricot(), brand::fox_orange().opacity(0.12))).collect();
         input.update(cx, |input, cx| input.set_highlights(tint, cx));
+        // Who will answer, before you send (your notes call nobody this way): beside Send, or
+        // under the box in a thread, where the row has no room for it.
+        let answers = (!notes)
+            .then(|| {
+                let key = self.shown_key()?;
+                let item = company.channels.iter().find(|item| item.name == key)?;
+                let posts: &[Post] = self.ch.data.as_ref().filter(|data| data.name == key).map(|data| data.posts.as_slice()).unwrap_or(&[]);
+                let thread = if in_thread { self.ch.thread.as_deref() } else { None };
+                Some(who_answers(company, item, posts, thread, &text))
+            })
+            .flatten()
+            .map(|answers| {
+                let nobody = answers == Answers::Nobody;
+                probed(
+                    format!("{place}-answers"),
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(if nobody { brand::apricot() } else { theme.muted_foreground })
+                        .child(answers_line(company, &answers)),
+                )
+            });
+        let (beside, under) = if in_thread { (None, answers) } else { (answers, None) };
         let picker = trailing_mention(&text).map(|(_, word)| {
             let bots: Vec<(&str, &str)> =
                 company.profiles.iter().filter(|fox| !fox.pending).map(|fox| (fox.id.as_str(), fox.name.as_str())).collect();
@@ -3302,6 +3328,7 @@ impl Shell {
                                 }))
                             })
                             .child(div().flex_1())
+                            .children(beside)
                             .child(probed(
                                 id,
                                 crate::shell::pages::onboarding::pill_button(
@@ -3317,7 +3344,65 @@ impl Shell {
                             )),
                     ),
             )
+            .children(under.map(|under| div().mt_1p5().px(px(12.0)).child(under)))
             .into_any_element()
+    }
+}
+
+/// Who answers what is typed in a channel's composer, as `channel::post` will call them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) enum Answers {
+    /// These bots, by id: the ones it @-mentions, else the lead or the thread's bots.
+    Bots(Vec<String>),
+    /// `@channel` and no bot: the members get it as a message.
+    Members,
+    /// Nobody: no lead, the channel set to bots-only-when-called, or a thread with no bot.
+    Nobody,
+}
+
+/// Who answers `text` sent in `channel` (in the thread under `thread`, if any).
+pub(in crate::shell) fn who_answers(company: &CompanyView, channel: &channel::Channel, posts: &[Post], thread: Option<&str>, text: &str) -> Answers {
+    let bots: Vec<(&str, &str)> = company.profiles.iter().map(|fox| (fox.id.as_str(), fox.name.as_str())).collect();
+    let named = channel::mentions_among(&bots, text);
+    let workers: Vec<String> = named
+        .iter()
+        .filter_map(|mention| match mention {
+            channel::Mention::Worker(id) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    if !workers.is_empty() {
+        return Answers::Bots(workers);
+    }
+    if named.contains(&channel::Mention::Channel) {
+        return Answers::Members;
+    }
+    if !named.is_empty() {
+        return Answers::Nobody;
+    }
+    let hired = |id: &str| company.profile(id).is_some_and(|fox| !fox.pending);
+    let called = match thread {
+        Some(root) => channel::thread_bots(posts, root, hired),
+        None if channel.unmentioned == Unmentioned::Lead => company.lead(channel.project.as_deref()).map(|fox| vec![fox.id.clone()]).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    if called.is_empty() { Answers::Nobody } else { Answers::Bots(called) }
+}
+
+/// The composer's line for [`Answers`]: "Morgan answers", "Wren and Fern answer".
+pub(in crate::shell) fn answers_line(company: &CompanyView, answers: &Answers) -> String {
+    match answers {
+        Answers::Bots(ids) => {
+            let names: Vec<String> = ids.iter().map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone())).collect();
+            let who = match names.as_slice() {
+                [one] => return format!("{one} answers"),
+                [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+                [] => String::new(),
+            };
+            format!("{who} answer")
+        },
+        Answers::Members => "The channel's bots get it".into(),
+        Answers::Nobody => "Nobody answers this: @-mention a bot".into(),
     }
 }
 
@@ -3383,14 +3468,77 @@ fn relay_line(id: &str, lead: String, arrived: bool, theme: &Theme, cx: &App) ->
         .into_any_element()
 }
 
-/// Who a channel's unmentioned posts go to, as `channel::lead` picks them: the hired CEO.
-fn channel_lead(company: &CompanyView) -> Option<&crate::data::FoxView> {
-    company.profiles.iter().find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.trim().eq_ignore_ascii_case("ceo")))
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A company of Morgan (CEO), Piper and Wren under Morgan, and a project led by Piper.
+    fn studio() -> CompanyView {
+        let bot = |id: &str, name: &str, role: Option<&str>, reports_to: &str| crate::data::FoxView {
+            id: id.into(),
+            name: name.into(),
+            role: role.map(str::to_string),
+            reports_to: reports_to.into(),
+            ..Default::default()
+        };
+        CompanyView {
+            profiles: vec![
+                bot("morgan", "Morgan", Some("CEO"), loomfox_core::fox::GOD),
+                bot("piper", "Piper", Some("Publishing"), "morgan"),
+                bot("wren", "Wren", None, "morgan"),
+            ],
+            projects: vec![crate::data::ProjectView {
+                id: "weekly-video".into(),
+                name: "weekly-video".into(),
+                path: std::path::PathBuf::from("/p/weekly-video"),
+                repo: None,
+                external: None,
+                hidden: false,
+                icon: None,
+                detached: None,
+                hooks_off: false,
+                editor: None,
+                lead: Some("piper".into()),
+            }],
+            ..CompanyView::default()
+        }
+    }
+
+    fn said(id: &str, by: &str, thread: Option<&str>) -> Post {
+        Post { id: id.into(), by: by.into(), thread: thread.map(str::to_string), ..Post::default() }
+    }
+
+    /// The composer says who answers: who the text names, else the lead (the project's, else
+    /// the CEO), else the bots in the thread; nobody, when no one will.
+    #[test]
+    fn the_composer_says_who_answers() {
+        let company = studio();
+        let general = Channel { name: "general".into(), ..Channel::default() };
+        let video = Channel { name: "episode-15".into(), project: Some("weekly-video".into()), ..Channel::default() };
+        let quiet = Channel { unmentioned: Unmentioned::Nobody, ..general.clone() };
+        let bots = |ids: &[&str]| Answers::Bots(ids.iter().map(|id| id.to_string()).collect());
+        assert_eq!(who_answers(&company, &general, &[], None, "ship it"), bots(&["morgan"]), "the CEO, with no project");
+        assert_eq!(who_answers(&company, &video, &[], None, "ship it"), bots(&["piper"]), "the project's lead");
+        assert_eq!(who_answers(&company, &general, &[], None, "@Wren and @piper look"), bots(&["wren", "piper"]));
+        assert_eq!(who_answers(&company, &general, &[], None, "@channel heads up"), Answers::Members);
+        assert_eq!(who_answers(&company, &quiet, &[], None, "ship it"), Answers::Nobody);
+        assert_eq!(who_answers(&company, &quiet, &[], None, "@wren ship it"), bots(&["wren"]));
+        // In a thread: the bots who posted there, whatever the channel's setting.
+        let posts = [said("p1", loomfox_core::fox::GOD, None), said("p2", "wren", Some("p1")), said("p3", loomfox_core::fox::GOD, Some("p1"))];
+        assert_eq!(who_answers(&company, &quiet, &posts, Some("p1"), "thanks"), bots(&["wren"]));
+        assert_eq!(who_answers(&company, &general, &posts[..1], Some("p1"), "thanks"), Answers::Nobody, "a thread no bot is in");
+        assert_eq!(who_answers(&CompanyView::default(), &general, &[], None, "hello"), Answers::Nobody, "no bots yet");
+    }
+
+    #[test]
+    fn the_answers_line_names_them() {
+        let company = studio();
+        assert_eq!(answers_line(&company, &Answers::Bots(vec!["morgan".into()])), "Morgan answers");
+        assert_eq!(answers_line(&company, &Answers::Bots(vec!["wren".into(), "piper".into()])), "Wren and Piper answer");
+        assert_eq!(answers_line(&company, &Answers::Bots(vec!["morgan".into(), "wren".into(), "piper".into()])), "Morgan, Wren and Piper answer");
+        assert_eq!(answers_line(&company, &Answers::Nobody), "Nobody answers this: @-mention a bot");
+    }
 
     #[test]
     fn a_slash_command_runs_a_skill_of_yours_and_refuses_any_other() {
