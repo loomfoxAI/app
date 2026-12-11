@@ -1308,7 +1308,8 @@ impl Shell {
     /// Opens a Companies page for a screenshot: `home`, `inbox`, `workers`, `worker:{id}`, `org`,
     /// `workflows`, `workflow`, `spend`, `skills`, `skills:check`, `skill:{name}`,
     /// `skill-add[:{query}]`, `task:{short id}`, `channel:{name}`, `notes`, `direct:{worker id}`,
-    /// `new-channel`, `discovery` or `project:{n}[:{tab}]` (the nth project, 0 first).
+    /// `new-channel`, `new-company[:{name}]`, `discovery` or `project:{n}[:{tab}]` (the nth
+    /// project, 0 first).
     pub fn show_company_page(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         use templates::companies::Page;
         self.set_mode(COMPANIES_MODE, window, cx);
@@ -1360,6 +1361,13 @@ impl Shell {
                 }
             },
             "direct" => self.open_direct(arg.to_string(), cx),
+            // New company, with `new-company:<name>` typed as its name.
+            "new-company" => {
+                self.open_new_company(window, cx);
+                if let Some(new) = self.new_co.as_ref().filter(|_| !arg.is_empty()) {
+                    new.name.clone().update(cx, |input, cx| input.set_text(arg.to_string(), window, cx));
+                }
+            },
             // `skills:check` runs Check for updates; `skill:<name>` opens a skill's page;
             // `skill-add` opens Add skill, `skill-add:<query>` searching skills.sh for the query.
             "skills" if arg == "check" => {
