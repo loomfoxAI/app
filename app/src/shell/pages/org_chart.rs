@@ -617,31 +617,35 @@ impl Shell {
             .when(!empty, |this| this.child(div().mb(px(18.0)).child(self.org_status_strip(company, theme, cx))))
             .child(measured);
 
+        // The panel runs the page's full height, beside the header and the chart.
         div()
             .flex_1()
+            .w_full()
+            .min_h_0()
             .min_w_0()
             .flex()
-            .flex_col()
-            .child(self.org_header(company, theme, cx))
             .child(
                 div()
                     .flex_1()
-                    .min_h_0()
+                    .min_w_0()
+                    .h_full()
                     .flex()
+                    .flex_col()
+                    .child(self.org_header(company, theme, cx))
                     .child(
                         div()
                             .id("org-content")
                             .flex_1()
-                            .min_w_0()
+                            .min_h_0()
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
                             .when_some(self.co.error.clone(), |this, error| this.child(div().px_4().py_3().child(error_line(error, theme))))
                             .child(probed("org-chart", card))
                             .children(self.org_workflow_strip(company, theme, cx)),
-                    )
-                    .children(selected.map(|fox| self.org_panel(company, fox, theme, cx))),
+                    ),
             )
+            .children(selected.map(|fox| self.org_panel(company, fox, theme, cx)))
             .into_any_element()
     }
 

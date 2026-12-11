@@ -6,61 +6,30 @@
 
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px};
 use loomfox_core::approval::{Approval, Status as Decision};
-use loomfox_core::workflow::{Step, Who, Workflow};
+use loomfox_core::workflow::{Step, When, Who, Workflow};
 use loomfox_core::workflow_run::{self, Run, Status, StepRun, StepState};
 
 use crate::data::CompanyView;
-use crate::shell::Shell;
+use crate::shell::organisms::org_side::{PANEL_W, StepCell, action_pill, step_cells, strip_glyph};
+use crate::shell::molecules::task_state::glyph_badge;
+use crate::shell::{Shell, glyph_mark};
 use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::organisms::workflow_chart::step_number;
 use crate::shell::organisms::workflow_chat::{lead_of, role_label};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::workflows::{panel, who_label};
-use crate::shell::templates::companies::{Page, card, page_scroll, probed_wide};
+use crate::shell::templates::companies::{Page, page_scroll, probed_wide};
 use crate::tokens::brand;
-use crate::tokens::icons::{CHECK, CIRCLE_HELP, PLUS, icon};
+use crate::tokens::icons::{CHECK, CIRCLE_HELP, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::switch::Switch;
 
-/// The width of the steps column: room for a folded run's four pips.
-const STEPS_W: f32 = 200.0;
-
-/// The Workflows list's filter chips.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(in crate::shell) enum WfFilter {
-    #[default]
-    All,
-    /// Its latest run hasn't finished.
-    Working,
-    /// Its latest run failed.
-    Failed,
-    /// Switched off.
-    Paused,
-}
-
-impl WfFilter {
-    pub const ALL: [Self; 4] = [Self::All, Self::Working, Self::Failed, Self::Paused];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "All",
-            Self::Working => "Working",
-            Self::Failed => "Failed",
-            Self::Paused => "Paused",
-        }
-    }
-
-    /// Whether `workflow`, whose newest run is `latest`, shows under this chip.
-    pub fn matches(self, workflow: &Workflow, latest: Option<&Run>) -> bool {
-        match self {
-            Self::All => true,
-            Self::Working => latest.is_some_and(|run| !run.status.finished()),
-            Self::Failed => latest.is_some_and(|run| run.status == Status::Failed),
-            Self::Paused => workflow.paused,
-        }
-    }
-}
+/// The Workflows table's columns: the workflow, its status and its progress (the steps take
+/// the rest).
+const NAME_W: f32 = 172.0;
+const STATUS_W: f32 = 112.0;
+const PROGRESS_W: f32 = 92.0;
 
 /// Seconds since the Unix epoch of an RFC 3339 stamp.
 /// How many past runs a workflow's page lists before All.
@@ -117,30 +86,6 @@ fn step_color(state: StepState, theme: &Theme) -> Hsla {
     if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) }
 }
 
-/// The list's Last run: "Working · step 2 of 5" while it runs, "Done 31m ago · $0.40" or
-/// "Failed 6d ago · tests failed" once it has ended. `cost` is what its steps spent, if known.
-pub(in crate::shell) fn last_run_text(run: &Run, steps: usize, now: u64, cost: Option<f64>) -> String {
-    let at = (run.step + 1).min(steps.max(1));
-    if !run.status.finished() {
-        return format!("{} · step {at} of {steps}", status_word(run.status));
-    }
-    let when = run.ended.as_deref().or(Some(run.started.as_str())).and_then(secs).map(|then| loomfox_core::time::ago(then, now));
-    let mut text = match when {
-        Some(when) => format!("{} {when}", status_word(run.status)),
-        None => status_word(run.status).to_string(),
-    };
-    match run.status {
-        Status::Done => {
-            if let Some(cost) = cost.filter(|cost| *cost > 0.0) {
-                text.push_str(&format!(" · {}", usd(cost)));
-            }
-        },
-        _ if !run.reason.is_empty() => text.push_str(&format!(" · {}", run.reason.trim_end_matches('.'))),
-        _ => {},
-    }
-    text
-}
-
 /// One step's line in a run: "Done in 6m", "Working · 12m", "Needs you · waiting 8m",
 /// "Queued · will land in Needs you"; "Not reached" once the run has ended (`over`: stopped or
 /// failed) before it, so nothing promises Needs you.
@@ -192,6 +137,70 @@ fn took(run: &Run, ix: usize) -> Option<&StepRun> {
     run.steps.iter().rev().find(|step| step.step == ix)
 }
 
+/// When a workflow runs, as its row says: "Every Monday 09:00", "Every day 02:00", "1st of
+/// the month 08:00", "On demand".
+pub(in crate::shell) fn when_line(when: &When) -> String {
+    match when {
+        When::Weekly { day, time } => {
+            let mut day = day.clone();
+            if let Some(first) = day.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            format!("Every {day} {time}")
+        },
+        When::Daily { time } => format!("Every day {time}"),
+        When::Monthly { day, time } => format!("{} of the month {time}", loomfox_core::workflow::ordinal(*day)),
+        When::Manual => "On demand".into(),
+    }
+}
+
+/// How far a run got, as the Progress column says: "Your review", "Step 2 of 5", "Exit 1 at
+/// 02:04", "Dec 1 · 38m".
+pub(in crate::shell) fn progress_text(run: &Run, steps: usize) -> String {
+    let hm = |stamp: Option<&str>| stamp.and_then(secs).map(|at| loomfox_core::time::local(at).hm);
+    match run.status {
+        Status::WaitingYou => "Your review".into(),
+        Status::Done => {
+            let started = secs(&run.started);
+            match (started, run.ended.as_deref().and_then(secs)) {
+                (Some(from), Some(end)) => {
+                    format!("{} · {}", month_day(&loomfox_core::time::local(from).date), loomfox_core::time::short_age(end.saturating_sub(from).max(60)))
+                },
+                _ => "Done".into(),
+            }
+        },
+        Status::Failed | Status::Stopped => {
+            let mut why = run.reason.trim_end_matches('.').to_string();
+            if let Some(first) = why.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            let why = if why.is_empty() { status_word(run.status).to_string() } else { why };
+            match hm(run.ended.as_deref()) {
+                Some(at) => format!("{why} at {at}"),
+                None => why,
+            }
+        },
+        _ => format!("Step {} of {steps}", (run.step + 1).min(steps.max(1))),
+    }
+}
+
+/// The workflow the run panel shows until you pick one: the one whose latest run needs you
+/// most (asks you, then failed or cut off, then working), else the first.
+fn most_urgent(company: &CompanyView) -> Option<&Workflow> {
+    let now = loomfox_core::time::now_secs();
+    let rank = |workflow: &Workflow| {
+        let Some(run) = company.workflow_runs.get(&workflow.id).and_then(|runs| runs.first()) else { return 5 };
+        match strip_glyph(run, &step_cells(workflow, Some(run), company, now)) {
+            Glyph::NeedsYou | Glyph::Stopped => 0,
+            Glyph::Failed | Glyph::Interrupted => 1,
+            Glyph::Working | Glyph::Monitoring => 2,
+            Glyph::Paused => 3,
+            _ => 4,
+        }
+    };
+    company.workflows.iter().min_by_key(|workflow| rank(workflow))
+}
+
 /// What a run's steps spent this month, None when none of them has a known cost.
 fn run_cost(run: &Run, company: &CompanyView) -> Option<f64> {
     let costs: Vec<f64> = run.steps.iter().filter_map(|step| step.dispatch).filter_map(|n| company.dispatch_usd.get(&n).copied()).collect();
@@ -240,112 +249,6 @@ fn step_face(who: &Who, took: Option<&StepRun>, company: &CompanyView, theme: &T
     }
 }
 
-/// From this many steps a run's pips fold: its done steps in one, the step it is on, the next,
-/// and "+N" for the rest.
-const FOLD_FROM: usize = 5;
-
-/// One pip of "Steps · this run".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::shell) enum Pip {
-    /// This many done steps, as one check.
-    Done(usize),
-    /// Step `ix`, its face and state.
-    Step(usize),
-    /// This many steps after the ones shown.
-    More(usize),
-}
-
-/// The pips for a run's step `states`: every step while there are fewer than [`FOLD_FROM`],
-/// else the done ones folded, the one it is on (the first not done), the next and "+N".
-pub(in crate::shell) fn pips(states: &[StepState]) -> Vec<Pip> {
-    let len = states.len();
-    if len < FOLD_FROM {
-        return (0..len).map(Pip::Step).collect();
-    }
-    let Some(on) = states.iter().position(|state| *state != StepState::Done) else {
-        return vec![Pip::Done(len)];
-    };
-    let mut out = Vec::new();
-    if on > 0 {
-        out.push(Pip::Done(on));
-    }
-    out.push(Pip::Step(on));
-    if on + 1 < len {
-        out.push(Pip::Step(on + 1));
-    }
-    if on + 2 < len {
-        out.push(Pip::More(len - on - 2));
-    }
-    out
-}
-
-/// A pip's frame: a pill.
-fn pip(theme: &Theme) -> Div {
-    div().flex().flex_none().items_center().gap_1().pl(px(3.0)).pr(px(6.0)).py(px(2.0)).rounded_full().border_1().border_color(theme.border).bg(brand::panel_raised())
-}
-
-/// "Steps · this run": each step's face and state (a run's, else all queued) with › between;
-/// from five steps the done ones fold into one check, then the step it is on, the next and
-/// "+N", over a bar of how far it got.
-fn step_dots(workflow: &Workflow, run: Option<&Run>, company: &CompanyView, theme: &Theme, mono: SharedString) -> Div {
-    let states = match run {
-        Some(run) => workflow_run::step_states(run, workflow.steps.len()),
-        None => vec![StepState::Queued; workflow.steps.len()],
-    };
-    let plan = pips(&states);
-    let folded = states.len() >= FOLD_FROM;
-    let mut row = div().flex().items_center().gap_1();
-    for (at, item) in plan.iter().enumerate() {
-        if at > 0 {
-            row = row.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child("›"));
-        }
-        row = row.child(match *item {
-            Pip::Step(ix) => {
-                let taken = run.and_then(|run| took(run, ix));
-                pip(theme).child(step_face(&workflow.steps[ix].who, taken, company, theme, 16.0)).child(state_glyph(states[ix], theme))
-            },
-            Pip::Done(n) => pip(theme)
-                .px(px(6.0))
-                .child(state_glyph(StepState::Done, theme))
-                .child(div().text_xs().font_family(mono.clone()).child(n.to_string())),
-            Pip::More(n) => pip(theme).px(px(6.0)).text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("+{n}")),
-        });
-    }
-    if !folded {
-        return row;
-    }
-    // How far it got: the done steps, then the one it is on in its state's colour.
-    let total = states.len() as f32;
-    let done = states.iter().filter(|state| **state == StepState::Done).count();
-    let on = states.iter().find(|state| **state != StepState::Done).copied();
-    let bar = div()
-        .relative()
-        .h(px(3.0))
-        .w_full()
-        .rounded_full()
-        .bg(theme.border)
-        .overflow_hidden()
-        .child(div().absolute().left_0().top_0().h_full().w(gpui::relative(done as f32 / total)).bg(step_glyph(StepState::Done).tint().opacity(0.55)))
-        .children(on.filter(|state| run.is_some() && *state != StepState::Queued).map(|state| {
-            div().absolute().top_0().h_full().left(gpui::relative(done as f32 / total)).w(gpui::relative(1.0 / total)).bg(step_glyph(state).tint())
-        }));
-    div().flex().flex_col().gap_1().child(row).child(bar)
-}
-
-fn chip(id: String, label: String, on: bool, theme: &Theme) -> gpui::Stateful<Div> {
-    div()
-        .id(SharedString::from(id))
-        .px_3()
-        .py_1()
-        .rounded_full()
-        .border_1()
-        .text_sm()
-        .cursor_pointer()
-        .when(on, |this| this.border_color(brand::fox_orange()).bg(brand::fox_orange().opacity(0.14)).text_color(theme.foreground))
-        .when(!on, |this| this.border_color(theme.border).text_color(theme.muted_foreground).hover(|this| this.text_color(theme.foreground)))
-        .child(label)
-}
-
 /// A workflow template: its name and line on the card, and what Describe it is filled with.
 struct Template {
     name: &'static str,
@@ -373,64 +276,24 @@ const TEMPLATES: [Template; 3] = [
 ];
 
 impl Shell {
-    /// The Workflows page: the list, and (with a run open) the run status panel beside it.
+    /// The Workflows page: every workflow with how its latest run stands, and the selected
+    /// one's run on the right (the one that needs you most until you pick one).
     pub(in crate::shell) fn workflows_page(&self, company: &CompanyView, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
         let latest = |workflow: &Workflow| company.workflow_runs.get(&workflow.id).and_then(|runs| runs.first());
-        let lead = lead_of(company).map(|fox| (fox.id.clone(), fox.name.clone(), fox.portrait.clone()));
-        let status = self.wf.status.as_ref().and_then(|id| company.workflows.iter().find(|workflow| workflow.id == *id));
-        let waiting: Vec<&Workflow> = company.workflows.iter().filter(|workflow| latest(workflow).is_some_and(|run| run.status == Status::WaitingYou)).collect();
-
-        let new = probed(
-            "wf-new",
-            Button::new("wf-new", "New workflow")
-                .size(ButtonSize::Sm)
-                .rounded_full()
-                .leading(icon(PLUS).size(px(14.0)))
-                .on_click(cx.listener(|this, _, window, cx| this.new_workflow(window, cx))),
-        );
-        let ask = lead.clone().map(|(id, name, portrait)| {
-            probed(
-                "wf-ask-lead",
-                Button::new("wf-ask-lead", format!("Ask {name} to set one up"))
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
-                    .rounded_full()
-                    .leading(crate::shell::molecules::foxes::fox_badge(&name, portrait.as_ref(), 16.0))
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_direct(id.clone(), cx))),
-            )
-        });
-        let subtitle = match status {
-            Some(_) => {
-                let count = |is: &dyn Fn(Status) -> bool| company.workflows.iter().filter(|workflow| latest(workflow).is_some_and(|run| is(run.status))).count();
-                format!(
-                    "{} workflows · {} working · {} need you · {} failed",
-                    company.workflows.len(),
-                    count(&|status| status == Status::Running),
-                    count(&|status| matches!(status, Status::WaitingYou | Status::Paused)),
-                    count(&|status| status == Status::Failed),
-                )
-            },
-            None => "Repeatable work your team runs on its own, on a schedule or when you start it.".to_string(),
-        };
-        let header = div()
-            .flex()
-            .items_start()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Workflows"))
-                    .child(probed("wf-subtitle", div().text_sm().text_color(theme.muted_foreground).child(subtitle))),
-            )
-            .children(ask)
-            .child(new);
 
         if company.workflows.is_empty() {
+            let lead = lead_of(company).map(|fox| (fox.id.clone(), fox.name.clone(), fox.portrait.clone()));
+            let ask = lead.map(|(id, name, portrait)| {
+                probed(
+                    "wf-ask-lead",
+                    Button::new("wf-ask-lead", format!("Ask {name} to set one up"))
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Sm)
+                        .rounded_full()
+                        .leading(crate::shell::molecules::foxes::fox_badge(&name, portrait.as_ref(), 16.0))
+                        .on_click(cx.listener(move |this, _, _, cx| this.open_direct(id.clone(), cx))),
+                )
+            });
             let empty = probed(
                 "wf-empty",
                 div().text_color(theme.muted_foreground).child(
@@ -438,135 +301,114 @@ impl Shell {
                      a weekly report, or a fix that waits for your approval. Describe one and Loomfox drafts the steps.",
                 ),
             );
-            let body = div().flex().flex_col().gap_6().max_w(px(1100.0)).child(header).child(empty).child(self.wf_templates(company, theme, cx));
-            return page_scroll("workflows-scroll", body);
-        }
-
-        // Runs waiting on you: one line that opens the first.
-        let banner = waiting.first().filter(|_| status.is_none()).map(|first| {
-            let id = first.id.clone();
-            probed(
-                "wf-waiting",
-                div()
-                    .id("wf-waiting")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_2()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(brand::apricot().opacity(0.4))
-                    .bg(brand::apricot().opacity(0.08))
-                    .text_sm()
-                    .cursor_pointer()
-                    .child(div().size(px(8.0)).rounded_full().bg(brand::apricot()))
-                    .child(div().flex_1().child(match waiting.len() {
-                        1 => format!("1 run is waiting on your approval: {}", first.name),
-                        n => format!("{n} runs are waiting on your approval"),
-                    }))
-                    .child(div().text_color(brand::apricot()).child("See run status →"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.wf.status = Some(id.clone());
-                        cx.notify();
-                    })),
-            )
-        });
-
-        let body = match status {
-            Some(open) => {
-                let table = self.wf_status_table(company, open, theme, mono.clone(), cx);
-                let side = self.wf_run_panel(company, open, theme, mono.clone(), window, cx);
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .child(header)
-                    .child(div().w_full().flex().items_start().gap_4().child(div().flex_1().min_w_0().child(table)).child(div().w(px(340.0)).flex_none().overflow_hidden().child(side)))
-            },
-            None => div()
+            let body = div().flex().flex_col().gap_6().max_w(px(1100.0)).child(empty).children(ask.map(|ask| div().flex().child(ask))).child(self.wf_templates(company, theme, cx));
+            return div()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .gap_5()
-                .max_w(px(1180.0))
-                .child(header)
-                .children(banner)
-                .child(self.wf_filter_chips(company, theme, cx))
-                .child(self.wf_list_table(company, theme, mono.clone(), cx))
-                .child(self.wf_templates(company, theme, cx)),
-        };
-        page_scroll("workflows-scroll", body)
-    }
+                .child(self.wf_header("Repeatable work your team runs on its own, on a schedule or when you start it.".into(), theme, cx))
+                .child(page_scroll("workflows-scroll", body))
+                .into_any_element();
+        }
 
-    fn wf_filter_chips(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let latest = |workflow: &Workflow| company.workflow_runs.get(&workflow.id).and_then(|runs| runs.first());
-        let chips = WfFilter::ALL.into_iter().map(|filter| {
-            let count = company.workflows.iter().filter(|workflow| filter.matches(workflow, latest(workflow))).count();
-            let name = format!("wf-filter-{}", filter.label().to_lowercase());
-            probed(
-                name.clone(),
-                chip(name, format!("{} {count}", filter.label()), self.wf.filter == filter, theme).on_click(cx.listener(move |this, _, _, cx| {
-                    this.wf.filter = filter;
-                    cx.notify();
-                })),
-            )
-        });
-        div().flex().items_center().gap_2().children(chips).into_any_element()
-    }
-
-    /// The Workflows table: Workflow, Runs when, Steps · this run, Last run, Next, On.
-    fn wf_list_table(&self, company: &CompanyView, theme: &Theme, mono: SharedString, cx: &mut Context<Self>) -> AnyElement {
-        let now = loomfox_core::time::now_secs();
-        let local = crate::shell::organisms::workflow_runs::local_now();
-        let head = |text: &'static str, w: Option<f32>| {
-            let cell = div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
-            match w {
-                Some(w) => cell.w(px(w)).flex_none(),
-                None => cell.flex_1().min_w_0(),
-            }
-        };
-        let header = div()
+        let count = |is: &dyn Fn(Status) -> bool| company.workflows.iter().filter(|workflow| latest(workflow).is_some_and(|run| is(run.status))).count();
+        let summary = crate::shell::templates::companies::counts(&[
+            (company.workflows.len(), "workflow", "workflows"),
+            (count(&|status| status == Status::Running), "working", "working"),
+            (count(&|status| matches!(status, Status::WaitingYou | Status::Paused)), "needs you", "need you"),
+            (count(&|status| status == Status::Failed), "failed", "failed"),
+        ])
+        .unwrap_or_default();
+        let open = self
+            .wf
+            .status
+            .as_ref()
+            .and_then(|id| company.workflows.iter().find(|workflow| workflow.id == *id))
+            .or_else(|| most_urgent(company));
+        let table = self.wf_status_table(company, open, theme, cx);
+        // The panel runs the page's full height, beside the header and the table.
+        div()
+            .flex_1()
             .w_full()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.wf_header(summary, theme, cx))
+                    .child(div().id("workflows-scroll").flex_1().min_h_0().overflow_y_scroll().child(table)),
+            )
+            .children(open.map(|open| self.wf_run_panel(company, open, theme, window, cx)))
+            .into_any_element()
+    }
+
+    /// "Workflows", a line under it, and New workflow.
+    fn wf_header(&self, summary: String, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_none()
+            .h(px(64.0))
+            .px(px(22.0))
             .flex()
             .items_center()
-            .gap_4()
-            .px_4()
-            .py_2()
-            .child(head("Workflow", None))
-            .child(head("Runs when", Some(150.0)))
-            .child(head("Steps · this run", Some(STEPS_W)))
-            .child(head("Last run", Some(200.0)))
-            .child(head("Next", Some(110.0)))
-            .child(head("On", Some(44.0)));
-        let mut rows: Vec<AnyElement> = vec![header.into_any_element()];
-        let shown: Vec<(usize, &Workflow)> = company
-            .workflows
-            .iter()
-            .enumerate()
-            .filter(|(_, workflow)| self.wf.filter.matches(workflow, company.workflow_runs.get(&workflow.id).and_then(|runs| runs.first())))
-            .collect();
-        if shown.is_empty() {
-            rows.push(probed("wf-filter-empty", div().px_4().py_3().text_sm().text_color(theme.muted_foreground).child("No workflows here.")));
-        }
-        for (ix, item) in shown {
+            .gap(px(12.0))
+            .border_b_1()
+            .border_color(gpui::rgb(0x303032))
+            .child(div().flex_none().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child("Workflows"))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(summary))
+            .child(probed(
+                "wf-new",
+                action_pill("wf-new", "New workflow", true)
+                    .h(px(34.0))
+                    .px(px(14.0))
+                    .text_size(px(13.5))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_workflow(window, cx))),
+            ))
+            .into_any_element()
+    }
+
+    /// The workflows: Workflow (its name and when it runs), Steps (each step's face and state),
+    /// Status and Progress. A row shows its run on the right.
+    fn wf_status_table(&self, company: &CompanyView, open: Option<&Workflow>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let now = loomfox_core::time::now_secs();
+        let row = || div().w_full().flex().items_center().gap(px(14.0)).px(px(16.0));
+        let head = row()
+            .py(px(10.0))
+            .border_b_1()
+            .border_color(gpui::rgb(0x303032))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(gpui::rgb(0x8e8d91))
+            .child(div().w(px(NAME_W)).flex_none().child("Workflow"))
+            .child(div().flex_1().min_w_0().child("Steps"))
+            .child(div().w(px(STATUS_W)).flex_none().child("Status"))
+            .child(div().w(px(PROGRESS_W)).flex_none().child("Progress"));
+        let mut rows: Vec<AnyElement> = vec![head.into_any_element()];
+        let last = company.workflows.len().saturating_sub(1);
+        for (ix, item) in company.workflows.iter().enumerate() {
             let run = company.workflow_runs.get(&item.id).and_then(|runs| runs.first());
-            let open = item.clone();
-            let line = item.steps.iter().map(|step| step.title.as_str()).collect::<Vec<_>>().join(", ");
-            let last = match run {
-                _ if item.paused => "Paused by you".to_string(),
-                Some(run) => last_run_text(run, item.steps.len(), now, run_cost(run, company)),
-                None => "Never run".to_string(),
+            let cells = step_cells(item, run, company, now);
+            let started = run.and_then(|run| secs(&run.started)).map(loomfox_core::time::local);
+            let line = match (&item.when, &started) {
+                (When::Manual, Some(at)) => format!("{} · last run {}", when_line(&item.when), at.hm),
+                _ => when_line(&item.when),
             };
-            let last_color = run.map(|run| status_color(run.status, theme)).filter(|_| run.is_some_and(|run| run.status != Status::Done)).unwrap_or(theme.muted_foreground);
-            let next = workflow_run::next(item, &local).unwrap_or_else(|| "—".into());
-            let id = item.id.clone();
-            // Stops the click here: the row's own click would open the workflow.
-            let toggle = Switch::new(("wf-on", ix), !item.paused).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
-                cx.stop_propagation();
-                this.wf_set_on(id.clone(), *on, cx);
-            }));
-            let status_id = item.id.clone();
+            let status = match run {
+                Some(run) => {
+                    let glyph = strip_glyph(run, &cells);
+                    glyph_badge(glyph, glyph.word(), format!("wf-list-{ix}"), theme, cx)
+                },
+                None => div().text_size(px(12.5)).text_color(theme.muted_foreground).child("Never run").into_any_element(),
+            };
+            let progress = match run {
+                None => "—".to_string(),
+                Some(run) => progress_text(run, item.steps.len()),
+            };
             let missed = crate::shell::organisms::workflow_runs::missed_of(item, company).map(|(_, label)| {
                 let id = item.id.clone();
                 crate::shell::organisms::workflow_runs::missed_line(format!("wf-missed-{ix}"), &label, theme, cx.listener(move |this, _, window, cx| {
@@ -574,209 +416,241 @@ impl Shell {
                     this.wf_run(id.clone(), window, cx);
                 }))
             });
-            rows.push(probed_wide(
-                format!("wf-row-{ix}"),
-                div()
-                    .id(("wf-row", ix))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .px_4()
-                    .py_3()
-                    .cursor_pointer()
-                    .hover(|this| this.bg(theme.accent))
-                    .when(item.paused, |this| this.opacity(0.6))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_0p5()
-                            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(item.name.clone()))
-                            .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(if line.is_empty() { item.summary() } else { line }))
-                            .children(missed),
-                    )
-                    .child(div().w(px(150.0)).flex_none().text_sm().text_color(theme.muted_foreground).child(item.when.runs_when()))
-                    .child(div().w(px(STEPS_W)).flex_none().child(step_dots(item, run, company, theme, mono.clone())))
-                    .child(probed(
-                        format!("wf-last-{ix}"),
-                        div()
-                            .id(("wf-last", ix))
-                            .w(px(200.0))
-                            .flex_none()
-                            .text_sm()
-                            .text_color(if item.paused { theme.muted_foreground } else { last_color })
-                            .line_clamp(2)
-                            .when(run.is_some(), |this| this.hover(|this| this.underline()))
-                            .child(last)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.wf.status = Some(status_id.clone());
-                                cx.notify();
-                            })),
-                    ))
-                    .child(div().w(px(120.0)).flex_none().whitespace_nowrap().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(next))
-                    .child(div().w(px(44.0)).flex_none().child(probed(format!("wf-on-{ix}"), toggle)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.wf_open(open.clone(), window, cx))),
-            ));
-        }
-        card(rows, theme)
-    }
-
-    /// The run status table: Workflow, Steps, Status, Progress; a row opens its latest run.
-    fn wf_status_table(&self, company: &CompanyView, open: &Workflow, theme: &Theme, mono: SharedString, cx: &mut Context<Self>) -> AnyElement {
-        let head = |text: &'static str, w: Option<f32>| {
-            let cell = div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
-            match w {
-                Some(w) => cell.w(px(w)).flex_none(),
-                None => cell.flex_1().min_w_0(),
-            }
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_4()
-            .px_4()
-            .py_2()
-            .child(head("Workflow", None))
-            .child(head("Steps", Some(STEPS_W)))
-            .child(head("Status", Some(96.0)))
-            .child(head("Progress", Some(110.0)));
-        let mut rows: Vec<AnyElement> = vec![header.into_any_element()];
-        for (ix, item) in company.workflows.iter().enumerate() {
-            let run = company.workflow_runs.get(&item.id).and_then(|runs| runs.first());
-            let started = run.and_then(|run| secs(&run.started)).map(loomfox_core::time::local);
-            let line = match &started {
-                Some(at) => format!("{} · last run {}", item.when.runs_when(), at.hm),
-                None => item.when.runs_when(),
-            };
-            let status = match run {
-                Some(run) => {
-                    crate::shell::molecules::task_state::glyph_badge(Glyph::of_run(run.status), status_word(run.status), format!("wf-list-{ix}"), theme, cx)
-                },
-                None => div().text_sm().text_color(theme.muted_foreground).child("Never run").into_any_element(),
-            };
-            let progress = match run {
-                None => "—".to_string(),
-                Some(run) if run.status == Status::WaitingYou => "Your review".to_string(),
-                Some(run) if run.status == Status::Done => match (started.as_ref(), run.ended.as_deref().and_then(secs), secs(&run.started)) {
-                    (Some(at), Some(end), Some(from)) => format!("{} · {}", month_day(&at.date), loomfox_core::time::short_age(end.saturating_sub(from).max(60))),
-                    _ => "Done".to_string(),
-                },
-                Some(run) => format!("Step {} of {}", (run.step + 1).min(item.steps.len().max(1)), item.steps.len()),
-            };
             let id = item.id.clone();
-            let selected = item.id == open.id;
+            let selected = open.is_some_and(|open| open.id == item.id);
             rows.push(probed_wide(
                 format!("wf-srow-{ix}"),
-                div()
+                row()
                     .id(("wf-srow", ix))
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .px_4()
-                    .py_3()
+                    .py(px(13.0))
+                    .when(ix != last, |this| this.border_b_1().border_color(gpui::rgb(0x232326)))
+                    .when(selected, |this| this.bg(gpui::rgb(0x1f1610)).border_1().border_color(gpui::rgb(0x6a4430)))
+                    .when(!selected, |this| this.hover(|this| this.bg(gpui::rgb(0x1a1a1c))))
+                    .when(item.paused, |this| this.opacity(0.6))
                     .cursor_pointer()
-                    .when(selected, |this| this.bg(theme.accent))
-                    .hover(|this| this.bg(theme.accent))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .w(px(NAME_W))
+                            .flex_none()
                             .flex()
                             .flex_col()
-                            .gap_0p5()
-                            .child(div().font_weight(FontWeight::MEDIUM).truncate().child(item.name.clone()))
-                            .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(line)),
+                            .gap(px(2.0))
+                            .child(div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xf6f5f4)).truncate().child(item.name.clone()))
+                            .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).truncate().child(if item.paused { "Paused by you".to_string() } else { line }))
+                            .children(missed),
                     )
-                    .child(div().w(px(STEPS_W)).flex_none().child(step_dots(item, run, company, theme, mono.clone())))
-                    .child(div().w(px(96.0)).flex_none().flex().child(status))
-                    .child(div().w(px(110.0)).flex_none().text_sm().text_color(theme.muted_foreground).truncate().child(progress))
+                    .child(div().flex_1().min_w_0().overflow_hidden().child(self.wf_pips(company, item, run, &cells, ix, theme, cx)))
+                    .child(div().w(px(STATUS_W)).flex_none().flex().child(status))
+                    .child(div().w(px(PROGRESS_W)).flex_none().text_size(px(12.5)).text_color(theme.muted_foreground).truncate().child(progress))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.wf.status = Some(id.clone());
                         cx.notify();
                     })),
             ));
         }
-        card(rows, theme)
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .rounded(px(12.0))
+            .border_1()
+            .border_color(gpui::rgb(0x303032))
+            .bg(gpui::rgb(0x161618))
+            .overflow_hidden()
+            .children(rows)
+            .into_any_element()
     }
 
-    /// The run status panel: workflow `open`'s latest run, its steps, and what it waits on.
-    fn wf_run_panel(&self, company: &CompanyView, open: &Workflow, theme: &Theme, mono: SharedString, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let close = probed(
-            "wf-status-close",
-            div()
-                .id("wf-status-close")
-                .px_2()
-                .text_color(theme.muted_foreground)
-                .cursor_pointer()
-                .hover(|this| this.text_color(theme.foreground))
-                .child("×")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.wf.status = None;
-                    cx.notify();
-                })),
-        );
+    /// Each step as a pill, the face of who does it and its state, with › between.
+    #[allow(clippy::too_many_arguments)]
+    fn wf_pips(&self, company: &CompanyView, workflow: &Workflow, run: Option<&Run>, cells: &[StepCell], row: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut out = div().flex().items_center().gap(px(4.0));
+        for (ix, (step, cell)) in workflow.steps.iter().zip(cells).enumerate() {
+            if ix > 0 {
+                out = out.child(div().flex_none().text_size(px(11.0)).text_color(gpui::rgb(0x4a4a4e)).child("›"));
+            }
+            out = out.child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.0))
+                    .pl(px(4.0))
+                    .pr(px(7.0))
+                    .py(px(3.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(gpui::rgb(0x303032))
+                    .bg(brand::panel())
+                    .child(step_face(&step.who, run.and_then(|run| took(run, ix)), company, theme, 16.0))
+                    .child(glyph_mark(cell.glyph, 12.0, format!("wf-pip-{row}-{ix}"), theme, cx)),
+            );
+        }
+        out.into_any_element()
+    }
+
+    /// The selected workflow's latest run: where it stands, its steps one under another, what it
+    /// waits on from you, and the workflow's file.
+    fn wf_run_panel(&self, company: &CompanyView, open: &Workflow, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let now = loomfox_core::time::now_secs();
         let runs = company.workflow_runs.get(&open.id).map(Vec::as_slice).unwrap_or_default();
-        let title = div().flex().items_center().gap_2().child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).truncate().child(open.name.clone())).child(close);
-        let Some(run) = runs.first() else {
-            return probed(
+        let shown = open.clone();
+        let title = probed(
+            "wf-panel-title",
+            div()
+                .id("wf-panel-title")
+                .text_size(px(18.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(brand::cream())
+                .cursor_pointer()
+                .hover(|this| this.text_color(brand::apricot()))
+                .child(open.name.clone())
+                .on_click(cx.listener(move |this, _, window, cx| this.wf_open(shown.clone(), window, cx))),
+        );
+        let file = div()
+            .text_size(px(13.0))
+            .text_color(theme.foreground)
+            .truncate()
+            .child(format!("workflows/{}/workflow.toml", open.id));
+        let frame = |body: Div| {
+            probed(
                 "wf-run-panel",
-                panel(theme).child(title).child(div().text_sm().text_color(theme.muted_foreground).child("No runs yet. Run it from its page, or wait for its schedule.")),
+                div()
+                    .id("wf-run-panel")
+                    .flex_none()
+                    .w(px(PANEL_W))
+                    .h_full()
+                    .overflow_y_scroll()
+                    .border_l_1()
+                    .border_color(gpui::rgb(0x303032))
+                    .px(px(16.0))
+                    .py(px(18.0))
+                    .child(body.flex().flex_col().gap(px(14.0))),
+            )
+        };
+        let Some(run) = runs.first() else {
+            return frame(
+                div()
+                    .child(title)
+                    .child(div().text_size(px(13.0)).text_color(theme.muted_foreground).child("No runs yet. Run it from its page, or wait for its schedule."))
+                    .child(file),
             );
         };
-        let now = loomfox_core::time::now_secs();
         let number = workflow_run::number(runs, &run.id).unwrap_or(1);
-        let started = secs(&run.started);
         let mut line = format!("Run {number}");
-        if let Some(from) = started {
+        if let Some(from) = secs(&run.started) {
             line.push_str(&format!(" · started {}", loomfox_core::time::local(from).hm));
             if !run.status.finished() {
                 line.push_str(&format!(" · {} so far", loomfox_core::time::age(from, now)));
             }
         }
+        let cells = step_cells(open, Some(run), company, now);
         let states = workflow_run::step_states(run, open.steps.len());
         let done = states.iter().filter(|state| **state == StepState::Done).count();
-        let total = open.steps.len().max(1);
-        let progress = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("{done} of {} steps done", open.steps.len())))
-            .child(
+        let glyph = strip_glyph(run, &cells);
+        let approval = run.approval.and_then(|n| company.home.approvals.iter().find(|item| item.n == n)).filter(|item| item.status == Decision::Pending);
+
+        let last = open.steps.len().saturating_sub(1);
+        let steps = open.steps.iter().zip(cells.iter()).enumerate().map(|(ix, (step, cell))| {
+            let taken = took(run, ix);
+            let attention = matches!(cell.glyph, Glyph::Interrupted | Glyph::NeedsYou | Glyph::Failed | Glyph::Stopped);
+            // The live word where the run's own record says less: a step cut off, or done at a time.
+            let live = cell.glyph == Glyph::Done || cell.glyph != step_glyph(states[ix]);
+            let words = if live && !cell.note.is_empty() { cell.note.clone() } else { run_step_text(&states, ix, run, open, company, now) };
+            let meta = match &step.who {
+                Who::You => words,
+                _ => format!("{} · {words}", who_name(step, taken, company)),
+            };
+            let color = if attention || states[ix] == StepState::WaitingYou { cell.glyph.color(theme) } else { theme.muted_foreground };
+            let stop = (states[ix] == StepState::Working && !attention).then(|| {
+                let (workflow, run) = (open.id.clone(), run.id.clone());
+                probed(format!("wf-stop-{ix}"), action_pill(("wf-stop", ix), "Stop", false).on_click(cx.listener(move |this, _, _, cx| this.wf_stop_run(workflow.clone(), run.clone(), cx))))
+            });
+            probed_wide(
+                format!("wf-rstep-{ix}"),
                 div()
-                    .h(px(4.0))
-                    .w_full()
-                    .rounded_full()
-                    .bg(theme.border)
-                    .child(div().h_full().rounded_full().bg(status_color(run.status, theme)).w(gpui::relative(done as f32 / total as f32))),
-            );
-        let approval = run.approval.and_then(|n| company.home.approvals.iter().find(|item| item.n == n));
-        let steps = self.wf_run_steps(company, open, run, approval, true, theme, mono.clone(), window, cx);
-        let body = panel(theme)
-            .child(title)
-            .child(
-                div()
+                    .relative()
                     .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().text_sm().text_color(theme.muted_foreground).child(line))
-                    .child(div().text_sm().text_color(status_color(run.status, theme)).child(status_word(run.status))),
+                    .gap(px(10.0))
+                    .pb(px(14.0))
+                    // The line down to the next step.
+                    .when(ix != last, |this| this.child(div().absolute().left(px(8.0)).top(px(20.0)).bottom(px(2.0)).w(px(1.0)).bg(gpui::rgb(0x303032))))
+                    .child(div().w(px(18.0)).flex_none().pt(px(2.0)).flex().justify_center().child(glyph_mark(cell.glyph, 14.0, format!("wf-rstep-glyph-{ix}"), theme, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(gpui::rgb(0xf6f5f4)).child(step.title.clone()))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .text_size(px(12.5))
+                                    .text_color(color)
+                                    .when(step.who != Who::You, |this| this.child(step_face(&step.who, taken, company, theme, 16.0)))
+                                    .child(div().min_w_0().truncate().child(meta)),
+                            ),
+                    )
+                    .children(stop),
             )
-            .when(!run.reason.is_empty() && run.status != Status::WaitingYou, |this| this.child(div().text_sm().text_color(theme.muted_foreground).child(run.reason.clone())))
-            .child(progress)
-            .child(steps)
-            .child(
-                div()
-                    .text_xs()
-                    .font_family(mono)
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(format!("workflows/{}/workflow.toml", open.id)),
-            );
-        probed_wide("wf-run-panel", body)
+        });
+
+        let ask = approval.map(|item| {
+            let n = item.n;
+            let (project, task) = (run.project.clone(), run.task.clone());
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .px(px(12.0))
+                .py(px(11.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(gpui::rgb(0x6a4430))
+                .bg(gpui::rgb(0x1f1610))
+                .when(!item.summary.is_empty(), |this| this.child(div().text_size(px(13.5)).line_height(px(19.5)).text_color(brand::cream()).child(item.summary.clone())))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(probed("wf-approve", action_pill("wf-approve", "Approve", true).on_click(cx.listener(move |this, _, _, cx| this.decide(n, Decision::Approved, None, cx)))))
+                        .child(probed("wf-send-back", action_pill("wf-send-back", "Send back", false).on_click(cx.listener(move |this, _, window, cx| this.open_changes(n, window, cx)))))
+                        // The run's task page, in Companies (its Files tab shows the diff); else the approval.
+                        .child(probed(
+                            "wf-open-approval",
+                            action_pill("wf-open-approval", if task.is_some() { "Open task" } else { "Open" }, false).on_click(cx.listener(move |this, _, window, cx| {
+                                match (&project, &task) {
+                                    (Some(project), Some(task)) => this.open_task_by_ref(project, task, window, cx),
+                                    _ => this.go(Page::Approval(n), cx),
+                                }
+                            })),
+                        )),
+                )
+        });
+
+        frame(
+            div()
+                .child(div().flex().flex_col().gap(px(2.0)).child(title).child(div().text_size(px(13.0)).text_color(theme.muted_foreground).child(line)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(glyph_badge(glyph, glyph.word(), "wf-run-status", theme, cx))
+                        .child(div().text_size(px(13.0)).text_color(theme.muted_foreground).child(format!("{done} of {} steps done", open.steps.len()))),
+                )
+                .when(!run.reason.is_empty() && run.status != Status::WaitingYou, |this| this.child(div().text_size(px(13.0)).text_color(theme.muted_foreground).child(run.reason.clone())))
+                .child(div().h(px(1.0)).my(px(2.0)).bg(gpui::rgb(0x303032)))
+                .child(div().flex().flex_col().children(steps))
+                .children(ask)
+                .child(file),
+        )
     }
 
     /// A run's steps, one row each: who, how it stands, what it cost; the one waiting on you
@@ -884,6 +758,20 @@ impl Shell {
             )
         });
         div().flex().flex_col().children(rows).into_any_element()
+    }
+
+    /// Opens a run's task page by its key or short id ("KTS-4"), in Companies.
+    fn open_task_by_ref(&mut self, project: &str, task: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.current_company().and_then(|company| {
+            company
+                .rows
+                .iter()
+                .filter(|row| company.projects.get(row.project).is_some_and(|p| p.id == project))
+                .filter_map(|row| row.task.as_ref())
+                .find(|row| row.key == task || row.id.as_deref() == Some(task))
+                .map(|row| row.key.clone())
+        });
+        self.open_task_page(project, key.as_deref().unwrap_or(task), window, cx);
     }
 
     /// Start from a template: a card each, opening New workflow with Describe it filled in.
