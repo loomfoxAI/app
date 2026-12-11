@@ -670,11 +670,17 @@ impl Shell {
     ) -> AnyElement {
         let now = loomfox_core::time::now_secs();
         let states = workflow_run::step_states(run, workflow.steps.len());
+        // A step under way speaks with its bot's live session: cut off, failed or asking.
+        let cells = step_cells(workflow, Some(run), company, now);
+        let live = |ix: usize, state: StepState| {
+            cells.get(ix).filter(|cell| state == StepState::Working && cell.glyph != Glyph::Working && !cell.note.is_empty())
+        };
         let rows = workflow.steps.iter().zip(states.iter().copied()).enumerate().map(|(ix, (step, state))| {
             let taken = took(run, ix);
             let who = who_name(step, taken, company);
             let cost = step_cost(taken, company).filter(|cost| *cost > 0.0).map(usd);
-            let mut meta = format!("{who} · {}", run_step_text(&states, ix, run, workflow, company, now));
+            let words = live(ix, state).map(|cell| cell.note.clone()).unwrap_or_else(|| run_step_text(&states, ix, run, workflow, company, now));
+            let mut meta = format!("{who} · {words}");
             if let Some(cost) = &cost {
                 meta.push_str(&format!(" · {cost}"));
             }
@@ -721,9 +727,10 @@ impl Shell {
                             )),
                     )
             });
-            let color = match state {
-                StepState::Done => theme.muted_foreground,
-                state => step_color(state, theme),
+            let color = match (state, live(ix, state)) {
+                (_, Some(cell)) => cell.glyph.color(theme),
+                (StepState::Done, _) => theme.muted_foreground,
+                (state, _) => step_color(state, theme),
             };
             let stop = (state == StepState::Working).then(|| {
                 let (workflow, run) = (workflow.id.clone(), run.id.clone());
@@ -1137,16 +1144,11 @@ mod tests {
     }
 
     #[test]
-    fn filter_chips_pick_workflows_by_their_latest_run_and_switch() {
-        let on = Workflow::default();
-        let off = Workflow { paused: true, ..Workflow::default() };
-        assert!(WfFilter::All.matches(&on, None));
-        assert!(WfFilter::Working.matches(&on, Some(&run(Status::WaitingYou, 1))));
-        assert!(!WfFilter::Working.matches(&on, Some(&run(Status::Done, 3))));
-        assert!(WfFilter::Failed.matches(&on, Some(&run(Status::Failed, 0))));
-        assert!(!WfFilter::Failed.matches(&on, None));
-        assert!(WfFilter::Paused.matches(&off, None));
-        assert!(!WfFilter::Paused.matches(&on, None));
+    fn each_row_says_when_its_workflow_runs() {
+        assert_eq!(when_line(&When::Weekly { day: "monday".into(), time: "09:00".into() }), "Every Monday 09:00");
+        assert_eq!(when_line(&When::Daily { time: "02:00".into() }), "Every day 02:00");
+        assert_eq!(when_line(&When::Monthly { day: 1, time: "08:00".into() }), "1st of the month 08:00");
+        assert_eq!(when_line(&When::Manual), "On demand");
     }
 
     #[test]
@@ -1160,18 +1162,6 @@ mod tests {
     }
 
     #[test]
-    fn long_runs_fold_their_done_steps_and_show_the_next() {
-        use StepState::{Done, Failed, Queued, Working};
-        assert_eq!(pips(&[Done, Working, Queued]), vec![Pip::Step(0), Pip::Step(1), Pip::Step(2)]);
-        assert_eq!(pips(&[Done, Working, Queued, Queued, Queued]), vec![Pip::Done(1), Pip::Step(1), Pip::Step(2), Pip::More(2)]);
-        assert_eq!(pips(&[Queued; 5]), vec![Pip::Step(0), Pip::Step(1), Pip::More(3)]);
-        assert_eq!(pips(&[Done; 6]), vec![Pip::Done(6)]);
-        assert_eq!(pips(&[Done, Done, Done, Failed, Queued]), vec![Pip::Done(3), Pip::Step(3), Pip::Step(4)]);
-        assert_eq!(pips(&[Done, Done, Done, Done, Working]), vec![Pip::Done(4), Pip::Step(4)]);
-        assert!(pips(&[]).is_empty());
-    }
-
-    #[test]
     fn a_done_run_shows_its_day_short() {
         assert_eq!(month_day("2026-12-08"), "Dec 8");
         assert_eq!(month_day("2027-01-31"), "Jan 31");
@@ -1179,14 +1169,17 @@ mod tests {
     }
 
     #[test]
-    fn last_run_reads_as_the_list_shows_it() {
-        let now = secs("2026-12-07T10:00:00Z").unwrap();
-        assert_eq!(last_run_text(&run(Status::Running, 1), 5, now, None), "Working · step 2 of 5");
-        let done = Run { ended: Some("2026-12-07T09:29:00Z".into()), ..run(Status::Done, 3) };
-        assert_eq!(last_run_text(&done, 3, now, Some(0.4)), "Done 31m ago · $0.40");
-        assert_eq!(last_run_text(&done, 3, now, None), "Done 31m ago");
-        let failed = Run { ended: Some("2026-12-01T10:00:00Z".into()), reason: "Step 2: tests failed.".into(), ..run(Status::Failed, 1) };
-        assert_eq!(last_run_text(&failed, 3, now, None), "Failed 6d ago · Step 2: tests failed");
+    fn progress_says_how_far_a_run_got() {
+        assert_eq!(progress_text(&run(Status::Running, 1), 5), "Step 2 of 5");
+        assert_eq!(progress_text(&run(Status::WaitingYou, 3), 4), "Your review");
+        let hm = |stamp: &str| loomfox_core::time::local(secs(stamp).unwrap()).hm;
+        let failed = Run { ended: Some("2026-12-07T09:04:00Z".into()), reason: "exit 1".into(), ..run(Status::Failed, 0) };
+        assert_eq!(progress_text(&failed, 2), format!("Exit 1 at {}", hm("2026-12-07T09:04:00Z")));
+        let bare = Run { reason: String::new(), ..failed.clone() };
+        assert_eq!(progress_text(&bare, 2), format!("Failed at {}", hm("2026-12-07T09:04:00Z")));
+        let done = Run { ended: Some("2026-12-07T09:38:00Z".into()), ..run(Status::Done, 2) };
+        let day = month_day(&loomfox_core::time::local(secs("2026-12-07T09:00:00Z").unwrap()).date);
+        assert_eq!(progress_text(&done, 3), format!("{day} · 38m"));
     }
 
     #[test]

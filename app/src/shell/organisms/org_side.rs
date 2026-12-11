@@ -894,7 +894,7 @@ mod tests {
     use loomfox_core::workflow::{Step, Who, Workflow};
     use loomfox_core::workflow_run::{Run, Status, StepRun};
 
-    use super::{LiveTask, Standing, live_tasks, selected_worker, standing_counts, step_cells, today};
+    use super::{LiveTask, NodeLine, Standing, live_tasks, node_line, selected_worker, standing_counts, step_cells, strip_glyph, today};
     use crate::data::{CompanyView, DayRuns, FoxView, ProjectView, RunView, TaskRow, WorktreeRow};
     use crate::shell::atoms::glyphs::Glyph;
 
@@ -1001,6 +1001,24 @@ mod tests {
     }
 
     #[test]
+    fn each_node_says_what_its_bot_is_on_in_one_line() {
+        let company = studio(loomfox_core::time::now_secs());
+        let line = |id: &str| node_line(company.profile(id).unwrap(), &company);
+        let title = |id: &str| company.home.runs.iter().find(|run| run.fox.as_deref() == Some(id)).and_then(|run| run.task.clone()).unwrap();
+        // A live session: its shape and what it works on.
+        assert_eq!(line("fern"), NodeLine { glyph: Some(Glyph::Working), text: title("fern") });
+        assert_eq!(line("scout").glyph, Some(Glyph::NeedsYou));
+        assert_eq!(line("bram").glyph, Some(Glyph::Interrupted));
+        assert_eq!(line("wren"), NodeLine { glyph: Some(Glyph::Failed), text: title("wren") });
+        // No session: a task in review, a pause, or nothing.
+        let reed = line("reed");
+        assert_eq!(reed.glyph, Some(Glyph::Review));
+        assert!(!reed.text.is_empty() && reed.text != "Idle");
+        assert_eq!(line("ash"), NodeLine { glyph: Some(Glyph::Paused), text: "Paused".into() });
+        assert_eq!(line("piper"), NodeLine { glyph: Some(Glyph::Idle), text: "Idle".into() });
+    }
+
+    #[test]
     fn the_strip_counts_each_bot_once_by_what_it_is_doing() {
         let company = studio(loomfox_core::time::now_secs());
         assert_eq!(
@@ -1096,6 +1114,8 @@ mod tests {
         assert_eq!(glyphs, [Glyph::Done, Glyph::Failed, Glyph::Queued, Glyph::Queued]);
         assert!(cells[0].note.starts_with("Done "), "{}", cells[0].note);
         assert_eq!(cells[1].note, "Failed 10m ago");
+        // The strip's badge says the step that went wrong, not just "Working".
+        assert_eq!(strip_glyph(&run, &cells), Glyph::Failed);
         assert_eq!((cells[3].who.as_str(), cells[3].fox.as_deref()), ("You", None));
         // A session the worker had going before the step began is another task's.
         let later = Run { steps: vec![run.steps[0].clone(), StepRun { started: loomfox_core::time::rfc3339(std::time::SystemTime::now()), ..run.steps[1].clone() }], ..run.clone() };
@@ -1109,6 +1129,7 @@ mod tests {
         };
         let cells = step_cells(&workflow, Some(&declined), &company, now);
         assert_eq!(cells.iter().map(|cell| cell.glyph).collect::<Vec<_>>(), [Glyph::Done, Glyph::Done, Glyph::Done, Glyph::Stopped]);
+        assert_eq!(strip_glyph(&declined, &cells), Glyph::of_run(Status::Stopped));
         let never = step_cells(&workflow, None, &company, now);
         assert!(never.iter().all(|cell| cell.glyph == Glyph::Queued && cell.note.is_empty()));
     }

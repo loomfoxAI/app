@@ -1336,6 +1336,21 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_wider_than_its_card_is_drawn_smaller_to_fit() {
+        assert_eq!(fit_scale(800.0, 0.0), 1.0, "not measured yet");
+        assert_eq!(fit_scale(600.0, 800.0), 1.0, "never larger than life");
+        assert!((fit_scale(1000.0, 800.0) - 0.8).abs() < 1e-6);
+        assert_eq!(fit_scale(4000.0, 800.0), MIN_SCALE);
+        // The org chart's compact cards: four side by side fit a 780px card at full size.
+        let mut items = vec![item("morgan", None)];
+        items.extend(["a", "b", "c", "d"].map(|id| Item { w: ORG_W, ..item(id, Some("morgan")) }));
+        items[0].w = ORG_W;
+        let tree = layout_with(&items, &Metrics::ORG);
+        assert!(tree.width <= 4.0 * ORG_W + 3.0 * 14.0 + 0.01);
+        assert_eq!(fit_scale(tree.width, 780.0), 1.0);
+    }
+
+    #[test]
     fn a_reporting_loop_still_shows_everyone_once() {
         let items = vec![item("a", Some("b")), item("b", Some("a")), item("c", None)];
         let tree = layout(&items);
