@@ -28,6 +28,16 @@ use crate::ui::dropdown_menu::{DropdownMenu, MenuItem, Submenu};
 use crate::ui::popover::{Align, Side};
 use crate::ui::scroll_area::ScrollArea;
 
+/// The narrowest a name (a bot's, a project's, a task's) gets: about six letters, never "…".
+const NAME_MIN: f32 = 60.0;
+/// Six letters or fewer: always shown whole.
+fn short_name(name: &str) -> bool {
+    name.chars().count() <= 6
+}
+
+/// How much faster than a name a role shrinks: it gives way first.
+const GIVES_WAY: f32 = 1000.0;
+
 /// The panel's quiet greys and fills, after the Code boards.
 fn line() -> Hsla {
     rgb(0x232326).into()
@@ -720,7 +730,7 @@ impl Shell {
             .text_color(theme.foreground)
             .child(div().flex_none().w(px(16.0)).flex().justify_center().child(icon(CHEVRON_RIGHT).size(px(14.0)).text_color(chevron())))
             .child(crate::shell::molecules::project_tile::tile(&name, None, 22.0))
-            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(div().flex_1().min_w(px(NAME_MIN)).truncate().child(name))
             .child(crate::shell::glyph_mark(Glyph::Working, 12.0, "cloning-row".to_string(), theme, cx));
         let under = div()
             .pl(px(34.0))
@@ -824,7 +834,7 @@ impl Shell {
                         .child(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(14.0)).text_color(chevron())),
                 )
                 .child(project_tile(project, 22.0))
-                .child(div().flex_shrink(1.0).min_w_0().truncate().child(project.name.clone()))
+                .child(div().flex_shrink(1.0).min_w(px(NAME_MIN)).truncate().child(project.name.clone()))
                 .child(div().flex_1())
                 // The counts give way to the row's buttons on hover.
                 .children(roll.map(|roll| {
@@ -1057,8 +1067,18 @@ impl Shell {
             .gap(px(8.0))
             .min_w_0()
             .child(face)
-            .child(div().flex_none().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(name))
-            .children(role.map(|role| div().min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(role)))
+            // The name keeps its full text, or at least six letters: the role gives way first.
+            .child(
+                div()
+                    .map(|this| if short_name(&name) { this.flex_none() } else { this.flex_shrink(1.0).min_w(px(NAME_MIN)).truncate() })
+                    .text_size(px(13.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(brand::cream())
+                    .child(name),
+            )
+            .children(role.map(|role| {
+                div().flex_shrink(GIVES_WAY).min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(role)
+            }))
             .child(div().flex_1())
             .children(tab_count(tabs.len()).map(|n| {
                 div()
@@ -1219,7 +1239,7 @@ impl Shell {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(div().flex_1().min_w_0().truncate().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(title))
+                                .child(div().flex_1().min_w(px(NAME_MIN)).truncate().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(title))
                                 .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(age)),
                         )
                         .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(branch)),
@@ -1312,6 +1332,14 @@ mod tests {
         let counts = roll_up([Glyph::Working, Glyph::Idle, Glyph::NeedsYou, Glyph::Working, Glyph::Review]);
         assert_eq!(counts, vec![(Glyph::NeedsYou, 1), (Glyph::Working, 2), (Glyph::Review, 1), (Glyph::Idle, 1)]);
         assert!(roll_up([]).is_empty());
+    }
+
+    #[test]
+    fn short_names_never_shrink_and_long_ones_keep_six_letters() {
+        assert!(short_name("Fern") && short_name("Sorrel"));
+        assert!(!short_name("Juniper") && !short_name("Wilhelmina"));
+        // Six letters of a semibold 13.5px name, and the ellipsis, fit the floor.
+        const { assert!(NAME_MIN >= 6.0 * 7.5) };
     }
 
     #[test]

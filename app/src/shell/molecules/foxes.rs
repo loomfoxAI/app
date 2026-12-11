@@ -5,21 +5,16 @@ use loomfox_core::platform::RealPath;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, Window, div, img, prelude::*, px};
-use loomfox_agents::SessionStatus;
+use gpui::{AnyElement, Context, Entity, FontWeight, Window, div, img, prelude::*, px};
 use loomfox_core::fox::{self, GOD, NewFox};
 use loomfox_core::WorktreeKind;
 
 use crate::shell::Shell;
 use crate::tokens::brand;
-use crate::data::{self, FoxView, WorktreeRow};
-use crate::tokens::icons::{CHEVRON_DOWN, icon};
-use crate::tabs::OpenTab;
+use crate::data::{self, FoxView};
 use crate::tokens::theme::Theme;
-use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::input::TextInput;
 use crate::ui::textarea::Textarea;
-use crate::ui::tooltip::Tooltip;
 
 pub(in crate::shell) struct NewFoxForm {
     pub open: bool,
@@ -151,7 +146,7 @@ pub(in crate::shell) fn suggested_name(taken: &[String]) -> String {
         .unwrap_or_else(|| (2..).map(|n| format!("Agent {n}")).find(|name| free(name)).unwrap_or_default())
 }
 
-fn plural(count: usize, one: &str, many: &str) -> String {
+pub(in crate::shell) fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
@@ -295,171 +290,6 @@ impl Shell {
 /// The display name of fox `id`, from its profile when loaded.
 pub(in crate::shell) fn display(profile: Option<&FoxView>, id: &str) -> String {
     profile.map(|profile| profile.name.clone()).unwrap_or_else(|| id.to_string())
-}
-
-// The fox header above the tabs.
-impl Shell {
-    pub(in crate::shell) fn fox_header(&self, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let company = self.current_company();
-        let project = self.project_of(row).map(|project| project.name.clone()).unwrap_or_default();
-        let profile: Option<&FoxView> = row.fox.as_deref().and_then(|fox| company.and_then(|c| c.profile(fox)));
-        let (git_line, git_color): (String, Hsla) = if row.kind == WorktreeKind::NotGit {
-            ("not a git folder".into(), brand::apricot())
-        } else {
-            match self.git.get(&row.path) {
-                Some(status) => (status.summary(), theme.muted_foreground),
-                None => ("…".into(), theme.muted_foreground),
-            }
-        };
-        // What the agent said with its last status, such as Claude's permission prompt.
-        let detail = self.active_tab().and_then(OpenTab::terminal).and_then(|view| {
-            let view = view.read(cx);
-            (view.status() == SessionStatus::NeedsYou).then(|| view.status_detail().map(str::to_string)).flatten()
-        });
-        let (cwd, missing) = self.cwd(row);
-        let note = missing.map(str::to_string).or(detail);
-        let muted = |text: String| div().flex_none().text_color(theme.muted_foreground).child(text);
-
-        // After the name: the agent at work in the tab (its own, or one started in its shell),
-        // else a worker's role; a bare shell of yours says nothing more.
-        let agent = self.active_tab().and_then(OpenTab::terminal).and_then(|view| {
-            let view = view.read(cx);
-            match view.launch() {
-                crate::shell::organisms::terminal_view::Launch::Agent(spec) => Some(spec.name.clone()),
-                crate::shell::organisms::terminal_view::Launch::Shell => view.front_agent().map(|spec| spec.name.clone()),
-            }
-        });
-        let (face, name, role) = match (&row.fox, profile) {
-            (Some(fox), profile) => (
-                fox_avatar(&display(profile, fox), profile.and_then(|p| p.portrait.as_ref()), 28.0),
-                display(profile, fox),
-                agent.or_else(|| profile.and_then(|p| p.role.clone())),
-            ),
-            (None, _) => (self.user_avatar(28.0, theme), self.user_label(), agent),
-        };
-        let who = match &row.fox {
-            Some(fox) => {
-                let fox = fox.clone();
-                let avatar =
-                    Tooltip::new("fox-portrait-tip", "Edit profile…").trigger(
-                        div().id("fox-portrait").flex_none().cursor_pointer().child(face).on_click(
-                            cx.listener(move |this, _, window, cx| this.open_profile(fox.clone(), window, cx)),
-                        ),
-                    );
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("fox-who-", &bounds))
-                    .child(avatar)
-                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
-            },
-            None => div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(face)
-                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name)),
-        };
-        let path_tip = Tooltip::new("fox-path-tip", crate::shell::display_path(&cwd)).trigger(
-            div()
-                .id("fox-branch")
-                .flex_none()
-                .font_family(self.mono.clone())
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(row.label.clone()),
-        );
-
-        // A fox's own skills and memories; for You, the company's and globe's (an empty id).
-        let counts = match (&row.fox, profile) {
-            (Some(_), Some(profile)) => Some((
-                profile.id.clone(),
-                if profile.skills.is_empty() && profile.memories.is_empty() {
-                    "Add skills".to_string()
-                } else {
-                    format!(
-                        "{} · {}",
-                        plural(profile.skills.len(), "skill", "skills"),
-                        plural(profile.memories.len(), "memory", "memories")
-                    )
-                },
-            )),
-            (None, _) => company.map(|_| (String::new(), "Skills & memories".to_string())),
-            (Some(_), None) => None,
-        };
-        let counts = counts.map(|(id, label)| {
-            Tooltip::new("fox-counts-tip", "Manage skills & memories").trigger(
-                div()
-                    .on_children_prepainted(|bounds, _, _| {
-                        if let Some(bounds) = bounds.first() {
-                            crate::probe::record("fox-counts", *bounds);
-                        }
-                    })
-                    .child(
-                        div()
-                            .id("fox-counts")
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .pl_2()
-                            .pr_1()
-                            .py(px(2.0))
-                            .rounded(px(999.0))
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .cursor_pointer()
-                            .hover(|style| style.bg(brand::panel_raised()).text_color(theme.foreground))
-                            .child(label)
-                            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_skills_sheet(id.clone(), window, cx)
-                            })),
-                    ),
-            )
-        });
-
-        div()
-            .flex_none()
-            .h(px(52.0))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_4()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(who)
-            .when_some(role, |this, role| this.child(muted(format!("· {role}"))))
-            .child(muted(format!("· {project}")))
-            .child(path_tip)
-            .child(div().flex_none().text_xs().text_color(git_color).child(git_line))
-            .child(div().flex_1().min_w(px(8.0)))
-            .children(counts)
-            // Shrinks first, so the IDE button always fits.
-            .when_some(note, |this, note| {
-                this.child(
-                    div()
-                        .flex_shrink(1.0)
-                        .min_w(px(80.0))
-                        .max_w(px(320.0))
-                        .truncate()
-                        .text_xs()
-                        .text_color(brand::apricot())
-                        .child(note),
-                )
-            })
-            .child(
-                div().flex_none().child(
-                    Button::new("ide", "IDE")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .trailing(icon(CHEVRON_DOWN).size(px(14.0)).text_color(theme.foreground)),
-                ),
-            )
-    }
 }
 
 #[cfg(test)]

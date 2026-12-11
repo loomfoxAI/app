@@ -16,7 +16,7 @@ use loomfox_core::agents::{AgentEntry, AgentsFile, agent_id};
 use crate::shell::{NewTabKind, Shell};
 use crate::tokens::brand;
 use crate::tokens::icons::{
-    CHEVRON_RIGHT, COMMAND, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, SMARTPHONE, SPARKLES, TERMINAL,
+    CHEVRON_DOWN, CHEVRON_RIGHT, COMMAND, FILE, FILE_TEXT, GLOBE, PENCIL, PLUS, SEARCH, SETTINGS, SMARTPHONE, SPARKLES, TERMINAL,
     TRASH, icon,
 };
 use crate::search::{self, Candidate, Group};
@@ -28,11 +28,13 @@ use crate::ui::label::Label;
 use crate::ui::switch::{Switch, SwitchSize};
 use crate::ui::tooltip::Tooltip;
 
-const MENU_WIDTH: f32 = 300.0;
-const SUBMENU_WIDTH: f32 = 220.0;
-const ROW: f32 = 32.0;
+const MENU_WIDTH: f32 = 360.0;
+const SUBMENU_WIDTH: f32 = 250.0;
+const ROW: f32 = 36.0;
 /// Heights above the agent list, so the submenu lines up with its row.
-const SEARCH_HEIGHT: f32 = 44.0;
+const SEARCH_HEIGHT: f32 = 48.0;
+/// Bots the Run as submenu lists before "All N bots…".
+const FIRST_BOTS: usize = 4;
 const QUICK_HEIGHT: f32 = 44.0;
 const LIST_PADDING: f32 = 4.0;
 /// Files indexed for search: a cap, so a big folder can't stall the menu.
@@ -107,6 +109,10 @@ pub(in crate::shell) struct Menu {
     /// The agent whose submenu is open.
     pub submenu: Option<String>,
     pub run_as: Option<String>,
+    /// Other agent CLIs (the ones not installed) shown under their row.
+    pub others: bool,
+    /// The submenu lists every bot, not only the first few.
+    pub all_bots: bool,
     pub files: Vec<FileEntry>,
     /// The `+` button's bounds, so clicking it toggles instead of closing and reopening.
     pub trigger: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -184,10 +190,6 @@ pub(in crate::shell) fn agent_mark(id: &str, name: &str, size: f32) -> Div {
     crate::shell::atoms::logos::agent_mark(id, name, size)
 }
 
-/// A short muted note at the end of a row.
-fn hint_text(text: &'static str, theme: &Theme) -> Div {
-    div().flex_none().text_xs().text_color(theme.muted_foreground).child(text)
-}
 
 /// A shortcut hint such as ⌘⌥T.
 fn hint(keys: &str, theme: &Theme) -> Div {
@@ -315,6 +317,8 @@ impl Shell {
         self.menu.open = true;
         self.menu.highlight = 0;
         self.menu.submenu = None;
+        self.menu.others = false;
+        self.menu.all_bots = false;
         self.menu.files = self.current_company().map(|company| index_files(&company.path)).unwrap_or_default();
         self.menu.search.update(cx, |input, cx| input.set_text("", window, cx));
         let handle = self.menu.search.read(cx).focus_handle(cx);
@@ -537,7 +541,11 @@ impl Shell {
                         deferred(
                             anchored()
                                 .anchor(Anchor::TopLeft)
-                                .offset(point(px(4.0), px(34.0)))
+                                // With the submenu open to the left, the menu itself stays put.
+                                .offset(point(
+                                    px(if self.menu.submenu.is_some() { -SUBMENU_WIDTH } else { 4.0 }),
+                                    px(36.0),
+                                ))
                                 .snap_to_window_with_margin(px(8.0))
                                 .child(self.menu_overlay(theme, cx)),
                         )
@@ -597,23 +605,17 @@ impl Shell {
             .border_b_1()
             .border_color(theme.border)
             .child(
-                div()
-                    .id("menu-new-terminal")
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .h(px(28.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.accent))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.close_menu(cx);
-                        this.new_tab(Launch::Shell, window, cx);
-                    }))
-                    .child(icon(TERMINAL).size(px(15.0)).text_color(theme.foreground))
-                    .child("Terminal")
-                    .child(hint("⌘T", theme)),
+                Tooltip::new("menu-new-terminal-tip", "Terminal ⌘T").trigger(
+                    Button::new("menu-new-terminal", "")
+                        .variant(ButtonVariant::Ghost)
+                        .size(ButtonSize::Sm)
+                        .icon_only()
+                        .leading(icon(TERMINAL).size(px(15.0)).text_color(theme.foreground))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_menu(cx);
+                            this.new_tab(Launch::Shell, window, cx);
+                        })),
+                ),
             )
             .child(quick("menu-browser", GLOBE, "Browser", NewTabKind::Browser, cx))
             .child(quick("menu-new-file", FILE_TEXT, "Markdown file…", NewTabKind::Markdown, cx))
@@ -645,8 +647,10 @@ impl Shell {
             Some(div().mt(px(top.max(0.0))).child(panel(SUBMENU_WIDTH).child(self.submenu(&id, theme, cx))))
         });
 
+        // The submenu opens to the menu's left, toward the tabs.
         div()
             .flex()
+            .flex_row_reverse()
             .items_start()
             .gap_1()
             .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -748,13 +752,6 @@ impl Shell {
                             .child(div().flex_1().text_color(theme.muted_foreground).child("Agent settings…"))
                             .into_any_element(),
                     );
-                    rows.push(
-                        self.row_base("setup-row", false, theme)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_setup(0, window, cx)))
-                            .child(icon(SPARKLES).size(px(15.0)).text_color(theme.muted_foreground))
-                            .child(div().flex_1().text_color(theme.muted_foreground).child("Set up Loomfox…"))
-                            .into_any_element(),
-                    );
                 },
                 _ => {},
             }
@@ -775,18 +772,29 @@ impl Shell {
         if missing.is_empty() {
             return Vec::new();
         }
+        // One row, Other agent CLIs, that shows them under it.
+        let open = self.menu.others;
         let mut rows = vec![
-            div()
-                .mt_1()
-                .px_3()
-                .h(px(22.0))
-                .flex()
-                .items_center()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("Not installed · click to install")
+            self.row_base("other-agents", false, theme)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu.others = !this.menu.others;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .size(px(18.0))
+                        .flex_none()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(theme.muted_foreground),
+                )
+                .child(div().flex_1().child("Other agent CLIs"))
+                .child(icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }).size(px(14.0)).text_color(theme.muted_foreground))
                 .into_any_element(),
         ];
+        if !open {
+            return rows;
+        }
         for spec in missing {
             let install = spec.install.clone().unwrap_or_else(|| format!("Put `{}` on your PATH", spec.command));
             let installable = catalog::install_method(&spec.id).is_some();
@@ -937,40 +945,28 @@ impl Shell {
         div().py(px(LIST_PADDING)).flex().flex_col().children(rows).into_any_element()
     }
 
-    /// Run as: None (your shell) or a fox. Choosing one starts the agent right away, in the
-    /// fox's folder on this project (made first if the fox has none).
+    /// "Claude, as a bot": this worktree's bot first, then the project's, then the rest (the first
+    /// few, then All N bots…), and No bot, plain Claude. Choosing one starts the agent right
+    /// away, in this worktree, as that bot; a bot past its budget's alert shows how far.
     fn submenu(&self, id: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let company = self.current_company();
-        let foxes = company.map(|company| company.foxes.clone()).unwrap_or_default();
-        let project = self.selected_row().map(|row| row.project);
+        let spec_name = self.agent(id).map(|spec| spec.name.clone()).unwrap_or_else(|| id.to_string());
+        let row = self.selected_row();
+        let here = row.and_then(|row| row.fox.clone());
+        let open_here = self.layout().map_or(0, |set| set.tabs().count());
+        let project = row.map(|row| row.project);
         let on_project: Vec<String> =
             self.rows().iter().filter(|row| Some(row.project) == project).filter_map(|row| row.fox.clone()).collect();
-        let mut choices: Vec<Option<String>> = vec![None];
-        choices.extend(foxes.into_iter().map(Some));
-        let rows = choices.into_iter().enumerate().map(|(ix, fox)| {
-            let highlighted = self.menu.run_as == fox;
-            let (face, label, hint) = match &fox {
-                Some(fox) => {
-                    let profile = company.and_then(|c| c.profile(fox));
-                    let portrait = profile.and_then(|p| p.portrait.clone());
-                    let hint = (!on_project.contains(fox)).then_some("new folder");
-                    let name = crate::shell::molecules::foxes::display(profile, fox);
-                    (crate::shell::molecules::foxes::fox_avatar(&name, portrait.as_ref(), 18.0), name, hint)
-                },
-                None => (
-                    div()
-                        .size(px(18.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(TERMINAL).size(px(13.0)).text_color(theme.muted_foreground))
-                        .into_any_element(),
-                    "None".to_string(),
-                    Some("your shell"),
-                ),
-            };
+        let budgets = self.bot_budgets();
+        let mut bots: Vec<String> = company.map(|company| company.foxes.clone()).unwrap_or_default();
+        bots.sort_by_key(|fox| (Some(fox) != here.as_ref(), !on_project.contains(fox)));
+        let total = bots.len();
+        if !self.menu.all_bots {
+            bots.truncate(FIRST_BOTS);
+        }
+        let choice = |ix: usize, fox: Option<String>, face: AnyElement, label: String, hint: Option<String>, cx: &mut Context<Self>| {
             let spec_id = id.to_string();
+            let highlighted = self.menu.run_as == fox;
             self.row_base(("run-as", ix), highlighted, theme)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let (Some(spec), Some(project)) = (this.agent(&spec_id), project) else { return };
@@ -981,13 +977,61 @@ impl Shell {
                 }))
                 .child(face)
                 .child(div().flex_1().truncate().child(label))
-                .when_some(hint, |this, hint| this.child(hint_text(hint, theme)))
-        });
+                .when_some(hint, |this, hint| this.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(hint)))
+                .into_any_element()
+        };
+        let mut rows: Vec<AnyElement> = bots
+            .into_iter()
+            .enumerate()
+            .map(|(ix, fox)| {
+                let profile = company.and_then(|c| c.profile(&fox));
+                let portrait = profile.and_then(|p| p.portrait.clone());
+                let name = crate::shell::molecules::foxes::display(profile, &fox);
+                let budget = budgets.iter().find(|bot| bot.id == fox).filter(|bot| bot.warns).and_then(|bot| bot.percent);
+                let hint = if Some(&fox) == here.as_ref() {
+                    Some(format!("this worktree · {open_here} open"))
+                } else {
+                    budget.map(|pct| format!("{pct}%"))
+                };
+                let face = crate::shell::molecules::foxes::fox_avatar(&name, portrait.as_ref(), 20.0);
+                choice(ix + 1, Some(fox), face, name, hint, cx)
+            })
+            .collect();
+        if total > FIRST_BOTS && !self.menu.all_bots {
+            rows.push(
+                div()
+                    .id("run-as-all")
+                    .mx_1()
+                    .px_2()
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.accent).text_color(theme.foreground))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu.all_bots = true;
+                        cx.notify();
+                    }))
+                    .child(format!("All {total} bots…"))
+                    .into_any_element(),
+            );
+        }
+        rows.push(div().my_1().mx_2().h(px(1.0)).bg(theme.border).into_any_element());
+        let plain = div()
+            .size(px(20.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(TERMINAL).size(px(14.0)).text_color(theme.muted_foreground))
+            .into_any_element();
+        rows.push(choice(0, None, plain, format!("No bot, plain {spec_name}"), None, cx));
         div()
             .py(px(LIST_PADDING))
             .flex()
             .flex_col()
-            .child(div().px_3().pt_2().pb_1().text_xs().text_color(theme.muted_foreground).child("Run as"))
+            .child(div().px_3().pt_2().pb_1().text_sm().font_weight(FontWeight::MEDIUM).child(format!("{spec_name}, as a bot")))
             .child(
                 div()
                     .flex()

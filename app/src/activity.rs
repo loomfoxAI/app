@@ -314,6 +314,19 @@ pub fn group(threads: Vec<Thread>, by: ActivityGroup) -> Vec<(String, Vec<Thread
     groups
 }
 
+/// Whether an answer typed from a card may go to its agent now: the thread (read again at the
+/// click) still needs you, with the same prompt the card showed, asked at the same moment.
+/// Anything else (it moved on, asked something new, or is gone) is answered in its terminal.
+pub fn answer_still_fits(shown: &Thread, now: Option<&Thread>) -> bool {
+    now.is_some_and(|now| {
+        now.key == shown.key
+            && now.status == SessionStatus::NeedsYou
+            && shown.status == SessionStatus::NeedsYou
+            && now.detail == shown.detail
+            && now.at == shown.at
+    })
+}
+
 /// Rows whose status counts as done, for Clear completed.
 pub fn completed(thread: &Thread) -> bool {
     matches!(thread.status, SessionStatus::Ready | SessionStatus::Idle)
@@ -465,6 +478,22 @@ mod tests {
             at,
             unread: false,
         }
+    }
+
+    #[test]
+    fn an_answer_is_refused_once_the_prompt_changed() {
+        let mut shown = thread("a", SessionStatus::NeedsYou, 10);
+        shown.detail = "Claude needs your permission to use Bash".into();
+        assert!(answer_still_fits(&shown, Some(&shown.clone())), "the same prompt: typed");
+        let mut asked_again = shown.clone();
+        asked_again.detail = "Claude needs your permission to use Write".into();
+        assert!(!answer_still_fits(&shown, Some(&asked_again)), "a different prompt: refused");
+        let mut later = shown.clone();
+        later.at = 12;
+        assert!(!answer_still_fits(&shown, Some(&later)), "the same words asked later: refused");
+        let moved_on = Thread { status: SessionStatus::Working, ..shown.clone() };
+        assert!(!answer_still_fits(&shown, Some(&moved_on)), "no longer waiting: refused");
+        assert!(!answer_still_fits(&shown, None), "gone: refused");
     }
 
     #[test]

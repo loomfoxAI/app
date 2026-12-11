@@ -26,8 +26,10 @@ use loomfox_term::{
 };
 
 const FONT_SIZE: f32 = 13.0;
-const LINE_HEIGHT: f32 = 18.0;
-const PADDING: f32 = 12.0;
+const LINE_HEIGHT: f32 = 20.0;
+/// Room around the grid: wider at the sides than above and below.
+const PADDING_X: f32 = 20.0;
+const PADDING_Y: f32 = 16.0;
 /// After a burst of output, wait this long before the next redraw, so a flood of output
 /// redraws at most ~120 times a second.
 const REDRAW_THROTTLE: Duration = Duration::from_millis(8);
@@ -887,7 +889,8 @@ impl Render for TerminalView {
         if let Some(error) = &self.error {
             return root.child(
                 div()
-                    .p(px(PADDING))
+                    .px(px(PADDING_X))
+                    .py(px(PADDING_Y))
                     .font_family(self.mono.clone())
                     .text_size(px(FONT_SIZE))
                     .text_color(hsla(self.palette.ansi[3]))
@@ -917,7 +920,7 @@ impl Render for TerminalView {
                     move |bounds, window, cx| prepaint(&view, &mono, bounds, window, cx),
                     // No cursor once the program is gone.
                     move |bounds, frame, window, cx| {
-                        grid.set(Some((bounds.origin + point(px(PADDING), px(PADDING)), frame.cell_width)));
+                        grid.set(Some((bounds.origin + point(px(PADDING_X), px(PADDING_Y)), frame.cell_width)));
                         paint(frame, &palette, focused, exit.is_some(), bounds, window, cx)
                     },
                 )
@@ -929,7 +932,7 @@ impl Render for TerminalView {
                 this.child(
                     div()
                         .flex_none()
-                        .px(px(PADDING))
+                        .px(px(PADDING_X))
                         .py_1()
                         .border_t_1()
                         .border_color(hsla(self.palette.ansi[0]))
@@ -961,7 +964,7 @@ fn prepaint(
     let font_id = text_system.resolve_font(&font);
     let cell_width =
         text_system.advance(font_id, px(FONT_SIZE), 'm').map(|advance| advance.width).unwrap_or(px(FONT_SIZE * 0.6));
-    let usable = size(bounds.size.width - px(PADDING * 2.0), bounds.size.height - px(PADDING * 2.0));
+    let usable = size(bounds.size.width - px(PADDING_X * 2.0), bounds.size.height - px(PADDING_Y * 2.0));
     let cols = (f32::from(usable.width) / f32::from(cell_width)).floor().max(1.0) as u16;
     let rows = (f32::from(usable.height) / LINE_HEIGHT).floor().max(1.0) as u16;
     let snapshot = view.update(cx, |view, _| {
@@ -991,7 +994,7 @@ fn paint(
     };
     let cell_width = frame.cell_width;
     let line_height = px(LINE_HEIGHT);
-    let origin = bounds.origin + point(px(PADDING), px(PADDING));
+    let origin = bounds.origin + point(px(PADDING_X), px(PADDING_Y));
     let cell_origin = |col: usize, row: usize| origin + point(cell_width * col as f32, line_height * row as f32);
 
     // Backgrounds: one quad per run of cells with the same non-default background.

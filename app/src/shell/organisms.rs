@@ -8,6 +8,7 @@ pub(super) mod clone_github;
 pub(super) mod code_sidebar;
 pub(crate) mod browser;
 pub(crate) mod browser_bridge;
+pub(super) mod budgets;
 pub(super) mod commands_menu;
 pub(super) mod company_find;
 pub(super) mod company_search;

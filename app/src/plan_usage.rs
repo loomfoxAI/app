@@ -394,27 +394,9 @@ pub fn until(resets_at: u64, now: u64) -> String {
     }
 }
 
-/// The status bar's text for one agent: "✳ 38% 4d 7h · 0% Fable", "Codex 0% 4h 56m · 1% 6d 15h".
-pub fn segment(agent: Agent, meters: &[Meter], now: u64) -> String {
-    let lead = match agent {
-        Agent::Claude => "✳",
-        Agent::Codex => "Codex",
-    };
-    let parts: Vec<String> = meters
-        .iter()
-        .map(|meter| {
-            let pct = format!("{}%", meter.used.round() as i64);
-            if meter.per_model() {
-                format!("{pct} {}", meter.label)
-            } else {
-                match meter.resets_at {
-                    Some(at) => format!("{pct} {}", until(at, now)),
-                    None => pct,
-                }
-            }
-        })
-        .collect();
-    format!("{lead} {}", parts.join(" · "))
+/// The footer's meter for an agent: its most used window, leaving out per-model windows.
+pub fn footer_meter(meters: &[Meter]) -> Option<&Meter> {
+    meters.iter().filter(|meter| !meter.per_model()).max_by(|a, b| a.used.total_cmp(&b.used))
 }
 
 /// What a row says about its next reset: the soonest window's.
@@ -835,12 +817,13 @@ mod tests {
             Meter { label: "wk".into(), used: 38.0, resets_at: Some(now + 4 * 86_400 + 7 * 3600 + 5) },
             Meter { label: "Fable".into(), used: 0.0, resets_at: Some(now + 86_400) },
         ];
-        assert_eq!(segment(Agent::Claude, &claude, now), "✳ 38% 4d 7h · 0% Fable");
+        // The footer shows the most used window, never a model's.
+        assert_eq!(footer_meter(&claude).map(|meter| meter.label.as_str()), Some("wk"));
         let codex = [
             Meter { label: "5h".into(), used: 0.0, resets_at: Some(now + 4 * 3600 + 56 * 60 + 5) },
             Meter { label: "wk".into(), used: 1.0, resets_at: Some(now + 6 * 86_400 + 15 * 3600 + 5) },
         ];
-        assert_eq!(segment(Agent::Codex, &codex, now), "Codex 0% 4h 56m · 1% 6d 15h");
+        assert_eq!(footer_meter(&codex).map(|meter| meter.label.as_str()), Some("wk"));
         assert_eq!(next_reset(&codex, now).as_deref(), Some("Resets in 4h 56m"));
     }
 

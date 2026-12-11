@@ -2,21 +2,26 @@
 //! column and the right panel, and what a mode or an empty main area shows instead.
 
 
-use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
+use loomfox_core::WorktreeKind;
+
+use crate::data::WorktreeRow;
 
 use crate::shell::organisms::terminal_view::Launch;
 use crate::shell::{
-    FOOTER, MODES, RAIL, Shell, TOP_BAR,
+    MODES, RAIL, Shell, TOP_BAR, profile_target,
 };
 use crate::tokens::brand;
-use crate::tokens::icons::{CHEVRON_DOWN, PLUS, icon};
+use crate::tokens::icons::{CHEVRON_RIGHT, GIT_BRANCH, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::kbd::Kbd;
 use crate::ui::scroll_area::ScrollArea;
-use crate::ui::separator::Separator;
 use crate::ui::tabs::Tabs;
 use crate::ui::tooltip::Tooltip;
+
+/// Code mode's top bar, as its boards draw it (Companies' stays at [`TOP_BAR`]).
+const CODE_TOP_BAR: f32 = 48.0;
 
 pub(in crate::shell) fn empty_state(title: &str, line: &str, theme: &Theme) -> Div {
     div()
@@ -34,7 +39,12 @@ pub(in crate::shell) fn empty_state(title: &str, line: &str, theme: &Theme) -> D
 
 // Top bar and modes.
 impl Shell {
+    /// Code's boards draw the new bar (segmented pill, wordmark, 48px); Companies' boards keep
+    /// the plain one (tab-style modes, Search ⌘K, 44px).
     pub(in crate::shell) fn top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        if self.mode == crate::shell::CODE_MODE {
+            return self.code_top_bar(theme, cx);
+        }
         let switcher = MODES.iter().fold(Tabs::new("mode", self.mode), |tabs, mode| tabs.tab(*mode)).on_select(
             cx.listener(|this, ix: &usize, window, cx| this.set_mode(*ix, window, cx)),
         );
@@ -72,6 +82,61 @@ impl Shell {
                             .child(Kbd::new("⌘K"))
                             .on_click(|_, window, cx| window.dispatch_action(Box::new(crate::app_menu::Search), cx)),
                     ),
+            )
+    }
+
+    fn code_top_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        // The mode switcher: a segmented pill, the current mode filled in fox orange.
+        let modes = MODES.iter().enumerate().map(|(ix, mode)| {
+            let on = ix == self.mode;
+            div()
+                .id(("mode", ix))
+                .px(px(16.0))
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .when(on, |this| this.bg(brand::fox_orange()).text_color(gpui::rgb(0x1a1410)))
+                .when(!on, |this| {
+                    this.text_color(theme.muted_foreground).hover(|style| style.text_color(theme.foreground))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.set_mode(ix, window, cx)))
+                .child(*mode)
+        });
+        let switcher = div()
+            .flex()
+            .gap(px(2.0))
+            .p(px(3.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(theme.border)
+            .bg(gpui::rgb(0x161618))
+            .children(modes);
+        div()
+            .flex_none()
+            .h(px(CODE_TOP_BAR))
+            .flex()
+            .items_center()
+            .justify_center()
+            .relative()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(brand::panel())
+            .child(crate::shell::pages::onboarding::probed("top-modes", switcher))
+            // The wordmark; ⌘K's search stays on its shortcut and in the menu.
+            .child(
+                div()
+                    .absolute()
+                    .right(px(16.0))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .text_size(px(14.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.foreground)
+                    .child("loomfox"),
             )
     }
 }
@@ -187,10 +252,7 @@ impl Shell {
             ));
         };
         let row = row.clone();
-        let header = match &row.task {
-            Some(task) => self.task_header(&row, task, theme, cx),
-            None => self.fox_header(&row, theme, cx),
-        };
+        let header = self.worktree_header(&row, theme, cx);
 
         div()
             .flex_1()
@@ -230,6 +292,151 @@ impl Shell {
     }
 }
 
+// The worktree header: the bot's face, the task (or the bot), its branch, project and tabs;
+// Review changes and Bot profile on the right.
+impl Shell {
+    pub(in crate::shell) fn worktree_header(&self, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let company = self.current_company();
+        let profile = row.fox.as_deref().and_then(|fox| company?.profile(fox));
+        let project = self.project_of(row).map(|project| project.name.clone()).unwrap_or_default();
+        let tabs = self.tab_sets.get(&row.path).map_or(0, |set| set.tabs().count());
+        let name = row.fox.as_deref().map(|fox| crate::shell::molecules::foxes::display(profile, fox)).unwrap_or_else(|| self.user_label());
+        let portrait = profile.and_then(|p| p.portrait.as_ref());
+        let face = match &row.fox {
+            Some(_) => crate::shell::molecules::foxes::fox_avatar(&name, portrait, 32.0),
+            None => self.user_avatar(32.0, theme),
+        };
+        let task = row.task.as_ref();
+        let title = task.map(|task| task.title.clone()).unwrap_or_else(|| name.clone());
+        // Under the title: the branch for a task (or your checkout), else the bot's role.
+        let branch = task.and_then(|task| task.branch.clone()).or_else(|| row.fox.is_none().then(|| row.label.clone()));
+        let role = profile.and_then(|p| p.role.clone()).filter(|role| !role.is_empty());
+        let mut rest: Vec<String> = Vec::new();
+        if branch.is_none() && row.fox.is_some() {
+            rest.push(role.map(|role| format!("{role} bot")).unwrap_or_else(|| "bot".into()));
+        }
+        if !project.is_empty() {
+            rest.push(project);
+        }
+        rest.push(format!("{tabs} tab{}", if tabs == 1 { "" } else { "s" }));
+        let rest = rest.join(" · ");
+        let (_, missing) = self.cwd(row);
+        let detail = missing.map(str::to_string);
+        let meta = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .min_w_0()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .when_some(branch.clone(), |this, branch| {
+                this.child(icon(GIT_BRANCH).size(px(13.0)).text_color(theme.muted_foreground)).child(
+                    div().flex_none().font_family(self.mono.clone()).text_color(theme.foreground).child(branch),
+                )
+            })
+            .child(div().truncate().child(if branch.is_some() { format!("· {rest}") } else { rest }));
+        let path = row.path.clone();
+        let reviewable = row.exists && row.kind != WorktreeKind::NotGit && row.kind != WorktreeKind::Main;
+        // Review changes takes the centre (organisms::review_changes); lit while it does.
+        let review = reviewable.then(|| {
+            let on = self.review_active(&path);
+            let totals = self.diff_totals(&path);
+            let path = path.clone();
+            header_pill("wt-review", theme)
+                .gap_2()
+                .when(on, |this| this.bg(theme.accent).border_color(brand::fox_orange()))
+                .child("Review changes")
+                .when_some(totals, |this, (added, removed)| {
+                    this.child(
+                        div()
+                            .flex()
+                            .gap_1p5()
+                            .font_family(self.mono.clone())
+                            .text_size(px(12.0))
+                            .child(div().text_color(brand::success()).child(format!("+{added}")))
+                            .child(div().text_color(brand::failed()).child(format!("−{removed}"))),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, window, cx| this.toggle_review(path.clone(), window, cx)))
+        });
+        // The bot's own skills and memories, on the way to its profile.
+        let carries = profile.map(|p| {
+            use crate::shell::molecules::foxes::plural;
+            format!("{} · {}", plural(p.skills.len(), "skill", "skills"), plural(p.memories.len(), "memory", "memories"))
+        });
+        let profile_button = row.fox.clone().map(|fox| {
+            let tip = match &carries {
+                Some(carries) => format!("{name}'s bot profile: {carries}"),
+                None => format!("{name}'s bot profile"),
+            };
+            let button = header_pill("wt-bot-profile", theme)
+                .gap(px(7.0))
+                .child(crate::shell::molecules::foxes::fox_badge(&name, portrait, 16.0))
+                .child("Bot profile")
+                .child(icon(CHEVRON_RIGHT).size(px(14.0)).text_color(theme.muted_foreground))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_profile(fox.clone(), window, cx)));
+            Tooltip::new("wt-bot-profile-tip", tip).trigger(button)
+        });
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px(px(22.0))
+                    .py(px(14.0))
+                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("wt-head-", &bounds))
+                    .child(profile_target("wt-face", row.fox.clone(), face, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(16.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(brand::done())
+                                    .child(title),
+                            )
+                            .child(meta),
+                    )
+                    .when_some(detail, |this, note| {
+                        this.child(div().flex_none().text_xs().text_color(brand::apricot()).child(note))
+                    })
+                    .child(div().flex_none().flex().gap_2().children(review.map(|pill| crate::shell::pages::onboarding::probed("wt-review", pill))).children(profile_button)),
+            )
+            .when_some(self.tasks.error.clone(), |this, error| {
+                this.child(div().px(px(22.0)).pb_2().child(crate::shell::organisms::tasks::error_box(error, theme)))
+            })
+    }
+}
+
+/// The header's outlined pill button, after the boards' `.btn`.
+fn header_pill(id: &'static str, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(px(36.0))
+        .px(px(14.0))
+        .rounded_full()
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.foreground)
+        .cursor_pointer()
+        .hover(|style| style.bg(brand::panel_raised()))
+}
+
 // Right panel: Files, Agents, Source control, Checks (organisms::right_panel).
 impl Shell {
     pub(in crate::shell) fn right_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -243,59 +450,6 @@ impl Shell {
     }
 
     pub(in crate::shell) fn footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let plans = self.plans_segment(theme, cx);
-        let Some(company) = self.current_company() else {
-            return div();
-        };
-        let needs: Vec<String> = company
-            .rows
-            .iter()
-            .filter(|row| self.worktree_status(&row.path, cx).needs_attention())
-            .map(|row| {
-                let project = company.projects.get(row.project).map(|project| project.name.as_str()).unwrap_or("");
-                format!(
-                    "{project} · {}",
-                    row.fox.as_deref().map(|fox| company.fox_name(fox)).unwrap_or_else(|| "you".into())
-                )
-            })
-            .collect();
-        // Nothing waiting and no workers show nothing: no "nothing", no "All 0 agents".
-        let needs = (!needs.is_empty()).then(|| needs.join(", "));
-        let foxes = company.foxes.len();
-        // Up to four faces, overlapping, in front of "All N foxes".
-        let faces = div().flex().children(company.profiles.iter().take(4).enumerate().map(|(ix, profile)| {
-            div()
-                .when(ix > 0, |this| this.ml(px(-4.0)))
-                .rounded_full()
-                .border_1()
-                .border_color(brand::panel())
-                .child(crate::shell::molecules::foxes::fox_badge(&profile.name, profile.portrait.as_ref(), 16.0))
-        }));
-        div()
-            .flex_none()
-            .h(px(FOOTER))
-            .flex()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .text_xs()
-            .bg(brand::panel())
-            .border_t_1()
-            .border_color(theme.border)
-            .child(plans)
-            .child(div().h(px(14.0)).child(Separator::vertical()))
-            .child(div().flex_1().min_w_0().flex().gap_1().overflow_hidden().when_some(needs, |this, needs| {
-                this.child(div().flex_none().text_color(theme.muted_foreground).child("Needs a look:"))
-                    .child(div().min_w_0().truncate().text_color(brand::fox_orange()).child(needs))
-            }))
-            .when(foxes > 0, |this| {
-                this.child(
-                    Button::new("all-foxes", format!("All {foxes} bot{}", if foxes == 1 { "" } else { "s" }))
-                        .leading(faces)
-                        .variant(ButtonVariant::Ghost)
-                        .size(ButtonSize::Xs)
-                        .trailing(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.foreground)),
-                )
-            })
+        self.token_footer(theme, cx)
     }
 }

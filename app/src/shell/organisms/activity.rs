@@ -583,8 +583,15 @@ impl Shell {
         out
     }
 
-    /// Types `text` into the tab behind `thread`.
-    fn answer_thread(&mut self, thread: &Thread, text: &str, cx: &mut Context<Self>) {
+    /// Types `text` into the tab behind `thread`, the card as drawn: only if the thread, read
+    /// again now, still asks the same thing (`activity::answer_still_fits`). Otherwise nothing
+    /// is typed: its terminal opens so the question is answered where it can be read.
+    fn answer_thread(&mut self, thread: &Thread, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let now = self.threads(false, cx).into_iter().find(|now| now.key == thread.key);
+        if !crate::activity::answer_still_fits(thread, now.as_ref()) {
+            self.open_thread(thread, window, cx);
+            return;
+        }
         if let Some((path, pane, ix)) = self.find_thread(&thread.key, cx)
             && let Some(view) = self.tab_sets.get(&path).and_then(|set| set.pane(pane)).and_then(|pane| pane.tabs.get(ix)).and_then(|tab| tab.terminal())
         {
@@ -683,16 +690,16 @@ impl Shell {
                 let (yes, no) = (thread.clone(), thread.clone());
                 buttons.push(probed(
                     format!("activity-allow-{n}"),
-                    button("activity-allow", "Allow once", true).on_click(cx.listener(move |this, _, _, cx| {
+                    button("activity-allow", "Allow once", true).on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.answer_thread(&yes, "1", cx);
+                        this.answer_thread(&yes, "1", window, cx);
                     })),
                 ));
                 buttons.push(probed(
                     format!("activity-deny-{n}"),
-                    button("activity-deny", "No", false).on_click(cx.listener(move |this, _, _, cx| {
+                    button("activity-deny", "No", false).on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.answer_thread(&no, "\u{1b}", cx);
+                        this.answer_thread(&no, "\u{1b}", window, cx);
                     })),
                 ));
             },
