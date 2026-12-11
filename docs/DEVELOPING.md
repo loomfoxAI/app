@@ -177,7 +177,13 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
   - `invite(company, channel, bot)` adds a hired bot to `members` once.
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
-    shows a card for each one the company has.
+    shows a card for each one the company has. While an agent's session runs on the task, the
+    card says "Working for 12 min · <what its hooks last said>" with Stop (the same confirm as
+    Home's Stop). Once it is in review or done, it says how many files its branch changed and
+    what its runs cost (`usage::task_runs`), each left out when unknown, with Diff, which opens
+    the task's page on its Files tab: the diff stays in Companies. Nothing records test
+    results, so the card never says whether tests pass. The counts are read off the UI thread
+    with the posts, again when a task finishes.
 - `workflow_chat::edit_step(company, fox, StepEdit)` edits the workflow draft a Direct chat with
   the lead keeps (`direct/{fox}/draft.toml`): rename a step, give it to a bot or to you, remove
   it, or add one (given to you). The next prompt to the lead carries the edited draft.

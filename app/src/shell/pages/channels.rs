@@ -38,6 +38,34 @@ pub(in crate::shell) struct ChannelData {
     pub name: String,
     pub posts: Vec<Post>,
     stamp: Option<(u64, SystemTime)>,
+    /// What each finished task (in review or done) the posts name changed and cost, by short id.
+    pub finished: std::collections::HashMap<String, Finished>,
+    /// The company's finished tasks when this was read: read again once that changes.
+    done: Vec<String>,
+}
+
+/// A finished task's work, as its card shows it: the files its branch changed (None when that
+/// can't be known) and what its runs cost (None when no run recorded a cost).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::shell) struct Finished {
+    pub files: Option<usize>,
+    pub usd: Option<f64>,
+}
+
+/// The company's tasks in review or done: (short id, project folder, project id, key).
+fn finished_tasks(company: &CompanyView) -> Vec<(String, std::path::PathBuf, String, String)> {
+    use loomfox_core::task::TaskStatus;
+    let mut out: Vec<(String, std::path::PathBuf, String, String)> = company
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let task = row.task.as_ref().filter(|task| matches!(task.status, TaskStatus::Review | TaskStatus::Done))?;
+            let project = company.projects.get(row.project)?;
+            Some((task.id.clone()?, project.path.clone(), project.id.clone(), task.key.clone()))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// A worker woken by your mention, until it answers in the thread or its run ends.
@@ -359,11 +387,15 @@ impl Shell {
         let company_path = company.path.clone();
         let now = stamp(&channel);
         let reading: Vec<Reading> = self.ch.reading.iter().filter(|item| item.channel == key).cloned().collect();
-        let same = self.ch.data.as_ref().is_some_and(|data| data.name == key && data.stamp == now);
+        let finished = finished_tasks(company);
+        let done: Vec<String> = finished.iter().map(|(id, ..)| id.clone()).collect();
+        let foxes: Vec<String> = company.profiles.iter().map(|fox| fox.id.clone()).collect();
+        let same = self.ch.data.as_ref().is_some_and(|data| data.name == key && data.stamp == now && data.done == done);
         if (same && reading.is_empty()) || self.ch.loading {
             return;
         }
         self.ch.loading = true;
+        let finished_ids = done;
         let job = cx.background_executor().spawn(async move {
             let posts = channel::posts(&channel);
             // A woken worker stops "reading" once it posts in the thread after the mention, or
@@ -385,7 +417,24 @@ impl Shell {
                 })
                 .map(|item| item.n)
                 .collect();
-            (ChannelData { name: key, posts, stamp: now }, done)
+            // Finished tasks the posts name: the files their branches changed and their runs' cost.
+            let named: BTreeSet<String> = posts.iter().flat_map(|post| channel::task_ids(&post.text)).collect();
+            let finished = finished
+                .into_iter()
+                .filter(|(id, ..)| named.contains(id))
+                .map(|(id, path, project_id, key)| {
+                    let project = loomfox_core::Project::open(path);
+                    let files = loomfox_core::task::get(&project, &foxes, &key)
+                        .ok()
+                        .filter(|task| task.base.is_some() && project.repo().is_some())
+                        .and_then(|task| loomfox_core::task::diff(&project, &task).ok())
+                        .map(|files| files.len());
+                    let runs = loomfox_core::usage::task_runs(&company_path, &project_id, &key);
+                    let usd = runs.iter().filter_map(|run| run.usd).reduce(|a, b| a + b);
+                    (id, Finished { files, usd })
+                })
+                .collect();
+            (ChannelData { name: key, posts, stamp: now, finished, done: finished_ids }, done)
         });
         cx.spawn(async move |this, cx| {
             let (data, done) = job.await;
@@ -2131,9 +2180,12 @@ impl Shell {
             .into_any_element()
     }
 
-    /// A task a post names: its id, title, bot and branch, its status, and Open task.
+    /// A task a post names: its id, title, bot and branch, its status, and Open task. Under it,
+    /// while an agent works on it, how long and what it is doing, with Stop; once it is in
+    /// review or done, what it changed and cost, with Diff (its changes on its page).
     fn post_task_card(&self, company: &CompanyView, row: &WorktreeRow, id: &str, key: &str, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(task) = row.task.as_ref() else { return div().into_any_element() };
+        let now = loomfox_core::time::now_secs();
         let who = match row.fox.as_deref() {
             Some(fox) => company.profile(fox).map(|profile| profile.name.clone()).unwrap_or_else(|| fox.to_string()),
             None => "no bot yet".into(),
@@ -2143,6 +2195,94 @@ impl Shell {
             line.push(format!("branch {branch}"));
         }
         let open = id.to_string();
+        let mono = self.mono.clone();
+        let project = company.projects.get(row.project).map(|project| project.id.as_str());
+        let run = company
+            .home
+            .runs
+            .iter()
+            .find(|run| run.task_key.as_deref() == Some(task.key.as_str()) && Some(run.project.as_str()) == project && run.running(now));
+        let small = |text: String| div().flex_1().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(text);
+        let live = run.map(|run| {
+            let mut words = format!("Working for {}", crate::shell::templates::companies::elapsed(run.started, now));
+            if let Some(detail) = run.detail.as_deref().map(str::trim).filter(|detail| !detail.is_empty()) {
+                words.push_str(&format!(" · {detail}"));
+            }
+            let stop = run.clone();
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_none().size(px(6.0)).rounded_full().bg(brand::working()))
+                .child(small(words))
+                .child(probed(
+                    format!("ch-task-stop-{key}"),
+                    Button::new(SharedString::from(format!("ch-task-stop-{key}")), "Stop")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .rounded_full()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.co.stop = Some(stop.clone());
+                            cx.notify();
+                        })),
+                ))
+        });
+        let finished = self.ch.data.as_ref().and_then(|data| data.finished.get(id)).filter(|_| run.is_none());
+        let done = finished.and_then(|work| {
+            let mut words: Vec<String> = Vec::new();
+            if let Some(files) = work.files {
+                words.push(crate::shell::templates::companies::plural(files, "file changed", "files changed"));
+            }
+            if let Some(usd) = work.usd {
+                words.push(crate::shell::templates::companies::dollars(usd));
+            }
+            // Diff only where its branch has changes to show.
+            let diff = work.files.is_some_and(|files| files > 0).then(|| {
+                let open = id.to_string();
+                probed(
+                    format!("ch-task-diff-{key}"),
+                    Button::new(SharedString::from(format!("ch-task-diff-{key}")), "Diff")
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
+                        .rounded_full()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_task_id(&open, window, cx);
+                            this.tp.panel = true;
+                            this.tp.panel_tab = crate::shell::pages::task_page::PanelTab::Files;
+                            cx.notify();
+                        })),
+                )
+            });
+            (!words.is_empty() || diff.is_some()).then(|| div().flex().items_center().gap_2().child(small(words.join(" · "))).children(diff))
+        });
+        let top = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().text_sm().truncate().child(task.title.clone()))
+                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line.join(" · "))),
+            )
+            .child(task_pill(task.status, theme))
+            .child(
+                Button::new(SharedString::from(format!("ch-task-open-{key}")), "Open task")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs)
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_task_id(&open, window, cx);
+                    })),
+            );
+        let under = live.or(done);
         probed(
             format!("ch-task-{key}"),
             div()
@@ -2151,35 +2291,16 @@ impl Shell {
                 .min_w_0()
                 .max_w(px(560.0))
                 .flex()
-                .items_center()
-                .gap_3()
+                .flex_col()
+                .gap_2()
                 .px_3()
                 .py_2()
                 .rounded_lg()
                 .border_1()
                 .border_color(theme.border)
                 .bg(brand::panel_raised())
-                .child(div().flex_none().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(id.to_string()))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_sm().truncate().child(task.title.clone()))
-                        .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).truncate().child(line.join(" · "))),
-                )
-                .child(task_pill(task.status, theme))
-                .child(
-                    Button::new(SharedString::from(format!("ch-task-open-{key}")), "Open task")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Xs)
-                        .rounded_full()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_task_id(&open, window, cx);
-                        })),
-                ),
+                .child(top)
+                .when_some(under, |this, under| this.child(div().pt_2().border_t_1().border_color(theme.border).child(under))),
         )
     }
 
