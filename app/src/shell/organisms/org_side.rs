@@ -463,7 +463,7 @@ impl Shell {
                         "org-panel-profile",
                         Button::new("org-panel-profile", "Open profile").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
                             cx.listener(move |this, _, _, cx| {
-                                this.co.worker_tab = 0;
+                                this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
                                 this.go(Page::Worker(profile.clone()), cx)
                             }),
                         ),

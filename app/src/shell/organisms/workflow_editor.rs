@@ -82,7 +82,7 @@ impl Shell {
         let Some((ix, step)) = self.wf.selected.and_then(|ix| draft.steps.get(ix).map(|step| (ix, step))) else {
             return panel(theme)
                 .child(div().font_weight(FontWeight::SEMIBOLD).child("Steps"))
-                .child(probed(
+                .child(crate::shell::templates::companies::probed_wide(
                     "wf-no-step",
                     div().text_sm().text_color(theme.muted_foreground).child("No step selected. Describe the workflow above, or click a bot on the chart to give them a step."),
                 ))

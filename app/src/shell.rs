@@ -1321,22 +1321,8 @@ impl Shell {
                     }
                 }
             },
-            // A channel (opened as its row does) or your notes; LOOMFOX_SCREENSHOT_COMPOSE types
-            // into the composer first, to show the @ or / picker.
-            "channel" | "notes" | "new-channel" => {
-                match kind {
-                    "channel" => self.open_channel(arg, cx),
-                    "notes" => self.open_notes(cx),
-                    _ => self.open_new_channel(cx),
-                }
-                if let Ok(text) = std::env::var("LOOMFOX_SCREENSHOT_COMPOSE") {
-                    let composer = self.ch.composer.clone();
-                    composer.update(cx, |input, cx| input.set_text(text, window, cx));
-                    let handle = gpui::Focusable::focus_handle(&composer, cx);
-                    window.focus(&handle, cx);
-                }
-            },
-            "direct" => self.open_direct(arg.to_string(), cx),
+            // `workflow:<id>` opens a saved workflow; `workflow-status:<id>` its run on Workflows.
+            "workflow" | "workflow-status" if !arg.is_empty() => self.show_workflow(arg, kind == "workflow-status", window, cx),
             "project" => {
                 let id = self.current_company().and_then(|company| {
                     company.projects.iter().filter(|project| !project.hidden).nth(arg.parse().unwrap_or(0)).map(|p| p.id.clone())

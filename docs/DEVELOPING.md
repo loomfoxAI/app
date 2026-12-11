@@ -796,10 +796,9 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
 - `LOOMFOX_SCREENSHOT_OPEN=<path>` opens a file as Files does.
 - `LOOMFOX_SCREENSHOT_PAGE=<page>` opens a Companies page: `inbox`, `workers`, `org`, `workflows`,
-  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, `project:<n>` (the nth shown
-  project's page), `channel:<name>`, `notes`, `direct:<worker id>` or `new-channel` (Home with
-  the New channel dialog open). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's or
-  your notes' box first, so `@` or `/` opens its picker. `hire` opens Hire a bot (its dialog opens by itself on a company's first
+  `skills`, `connectors`, `spend`, `storefront`, `task:<id>`, or `project:<n>` (the nth shown
+  project's page). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
+  and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first
   hire); `hire-goal:<template id>` opens the dialog with that template picked,
   `hire-face:<template id>` goes on to Make it yours, and `hire-page:<template id>` fills the
   page from the template. On `org`, `org-node-<n>` selects the nth bot for the side panel,
@@ -966,6 +965,14 @@ address and title).
   - Spend per project comes from each usage line's `project`; lines written before lines named
     their project count toward the company only. A task's spend in the tasks table is over every
     month, as on its page.
+  - Workflows: the On switch writes `paused = true` to `workflow.toml` (left out when on), and a
+    paused workflow's schedule starts no runs; Run now still works. "Next" is worked out from the
+    schedule only while Loomfox is open, so a day it was closed is not caught up. A step's cost
+    is its dispatch's spend this month, so a run whose steps haven't dispatched (or ran in an
+    earlier month) shows "—". There is no search box, no per-run timeline of handoff notes
+    (the design's labels between steps) and no "cost so far vs budget" bar: runs record only
+    the step, status and dispatch. Templates fill Describe it on New workflow; nothing is saved
+    until you save it. The run panel shows the latest run only.
   - Channels: Files opens the channel's folder (or its project's) rather than a list of files
     posted there; posts carry no attachments. Tasks N counts the tasks named in the channel's
     posts. "Hire someone for this…" and "+ Hire for this channel" open Hire a bot; the new bot

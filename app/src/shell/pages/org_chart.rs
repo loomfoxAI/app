@@ -462,7 +462,7 @@ impl Shell {
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // A hire waiting for you has no panel to show yet: its page says what's next.
                     if pending {
-                        this.co.worker_tab = 0;
+                        this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
                         return this.go(Page::Worker(id.clone()), cx);
                     }
                     if this.co.org_selected.as_deref() != Some(id.as_str()) {
