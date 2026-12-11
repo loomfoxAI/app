@@ -491,9 +491,9 @@ impl Shell {
         saved
     }
 
-    fn bot_budget_paused(&self) -> bool {
-        let id = &self.co.bot.fox;
-        self.current_company().and_then(|company| company.profile(id)).and_then(|fox| fox.paused_reason.as_deref()) == Some("budget")
+    /// Past its hard stop, whatever its pause reason says.
+    fn bot_over_budget(&self) -> bool {
+        self.current_company().is_some_and(|company| usage::over_budget(&company.path, &self.co.bot.fox))
     }
 
     pub(in crate::shell) fn worker_page(
@@ -1652,15 +1652,13 @@ impl Shell {
                     probed(
                         format!("worker-stop-{on}"),
                         pill_chip(("worker-stop", on as usize), words, budget.hard_stop == on, theme).on_click(cx.listener(move |this, _, _, cx| {
-                            let budget_paused = this.bot_budget_paused();
-                            let lifted = this.bot_save("what happens when it runs out", cx, move |co, id| {
-                                loomfox_core::fox::set_hard_stop(co, id, on)?;
-                                // Keep going ends a pause the budget made.
-                                if budget_paused && !on { loomfox_core::fox::set_paused_reason(co, id, None) } else { Ok(()) }
-                            });
-                            if lifted && budget_paused && !on {
+                            if !on && this.bot_over_budget() {
+                                // Keep going ends the stop the budget made.
                                 let id = this.co.bot.fox.clone();
-                                this.set_worker_paused(&id, false, cx);
+                                this.change_budget_and_resume(&id, String::new(), cx, |co, id| loomfox_core::fox::set_hard_stop(co, id, false));
+                                this.co.bot.data.replace(None);
+                            } else {
+                                this.bot_save("what happens when it runs out", cx, move |co, id| loomfox_core::fox::set_hard_stop(co, id, on));
                             }
                         })),
                     )
@@ -1674,7 +1672,7 @@ impl Shell {
             Button::new("worker-budget-save", "Save").size(ButtonSize::Xs).on_click(cx.listener(|this, _, _, cx| {
                 let Some(text) = this.co.bot.monthly.as_ref().map(|input| input.read(cx).text().trim().trim_start_matches('$').to_string()) else { return };
                 match text.parse::<f64>() {
-                    Ok(usd) if this.bot_budget_paused() => {
+                    Ok(usd) if this.bot_over_budget() => {
                         let id = this.co.bot.fox.clone();
                         this.raise_and_resume(&id, usd, cx);
                         this.co.bot.data.replace(None);
