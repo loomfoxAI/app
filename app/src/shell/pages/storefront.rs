@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, div, prelude::*, px};
 use loomfox_core::waitlist::{self, Joined};
 
 use crate::data::CompanyView;
@@ -19,7 +19,7 @@ use crate::tokens::icons::{CHECK, CIRCLE_CHECK, LOCK, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dialog::Dialog;
-use crate::ui::input::TextInput;
+use crate::ui::input::{InputEvent, TextInput};
 
 /// Storefront's waitlist form.
 pub(in crate::shell) struct StorefrontUi {
@@ -29,12 +29,25 @@ pub(in crate::shell) struct StorefrontUi {
     error: Option<String>,
     /// How selling works is open.
     how: bool,
+    /// Return in the email box presses Join.
+    _submit: Subscription,
 }
 
 impl StorefrontUi {
     pub(in crate::shell) fn new(cx: &mut Context<Shell>) -> Self {
-        Self { email: cx.new(|cx| TextInput::new(cx).placeholder("you@example.com")), joining: false, error: None, how: false }
+        let (email, _submit) = email_input(cx);
+        Self { email, joining: false, error: None, how: false, _submit }
     }
+}
+
+fn email_input(cx: &mut Context<Shell>) -> (Entity<TextInput>, Subscription) {
+    let email = cx.new(|cx| TextInput::new(cx).placeholder("you@example.com"));
+    let submit = cx.subscribe(&email, |this, _, event: &InputEvent, cx| {
+        if let InputEvent::Submit(_) = event {
+            this.join_waitlist(cx);
+        }
+    });
+    (email, submit)
 }
 
 /// What Pro will bring, as the paywall lists it.
@@ -260,6 +273,9 @@ impl Shell {
     /// Join: checks the email, sends it when the waitlist service is set up, and remembers the
     /// join in the globe. A failed send isn't remembered, so Join can be tried again.
     fn join_waitlist(&mut self, cx: &mut Context<Self>) {
+        if self.sf.joining {
+            return;
+        }
         let Some(globe) = self.current_company().map(|company| company.globe.clone()) else { return };
         let Some(email) = waitlist::email(&self.sf.email.read(cx).text()) else {
             self.sf.error = Some("Enter a valid email address.".into());
@@ -293,7 +309,7 @@ impl Shell {
     fn waitlist_joined(&mut self, globe: PathBuf, sent: bool, cx: &mut Context<Self>) {
         match waitlist::remember(&globe, sent) {
             Ok(_) => {
-                self.sf.email = cx.new(|cx| TextInput::new(cx).placeholder("you@example.com"));
+                (self.sf.email, self.sf._submit) = email_input(cx);
                 self.reload(cx);
             }
             Err(error) => self.sf.error = Some(error),
