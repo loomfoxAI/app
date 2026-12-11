@@ -10,7 +10,7 @@ use loomfox_core::task::TaskStatus;
 
 use crate::shell::templates::companies::{
     InboxFilter, Page, card, dollars, error_line, heading, limit_usd, list_row, manager_name, mark_label, month_name,
-    over_budget, page_scroll, probed_wide, quiet, run_line, status_label, worker_state,
+    over_budget, page_scroll, probed_wide, quiet, run_line, spend_line, status_label, token_count, worker_state,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
@@ -784,18 +784,10 @@ impl Shell {
             .into_iter()
             .enumerate()
             .map(|(ix, (fox, spent))| {
-                let (line, value) = match limit_usd(fox) {
-                    Some(limit) => (
-                        format!(
-                            "{} of {} · {}%",
-                            dollars(spent),
-                            dollars(limit),
-                            (spent / limit * 100.0).round() as u64
-                        ),
-                        (spent / limit * 100.0) as f32,
-                    ),
-                    None => (format!("{} · no budget", dollars(spent)), 0.0),
-                };
+                let limit = limit_usd(fox);
+                let tokens = home.tokens_by_fox.get(&Some(fox.id.clone())).copied().unwrap_or(0);
+                let line = spend_line(spent, limit, tokens);
+                let value = limit.map_or(0.0, |limit| (spent / limit * 100.0) as f32);
                 let id = fox.id.clone();
                 probed_wide(
                     format!("spend-row-{ix}"),
@@ -823,6 +815,8 @@ impl Shell {
             ),
             None => format!("{} · no company budget set", dollars(home.spend)),
         };
+        let all_tokens: u64 = home.tokens_by_fox.values().sum();
+        let total = format!("{total} · {} tokens", token_count(all_tokens));
         page_scroll(
             "spend-scroll",
             div()
@@ -844,8 +838,8 @@ impl Shell {
                     card(rows, theme)
                 })
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "API-equivalent dollars, from the bots' session transcripts. Plan usage (your Claude or Codex \
-                     subscription) is separate.",
+                    "API-equivalent dollars and model tokens, from the session transcripts; the total includes your \
+                     own sessions. Plan usage (your Claude or Codex subscription) is separate.",
                 )),
         )
     }

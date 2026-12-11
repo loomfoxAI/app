@@ -147,6 +147,20 @@ pub(in crate::shell) fn dollars(usd: f64) -> String {
     if usd >= 10.0 { format!("${usd:.0}") } else { format!("${usd:.2}") }
 }
 
+/// "18.4M", "118k", "950" tokens.
+pub(in crate::shell) fn token_count(n: u64) -> String {
+    if n >= 1_000_000 { format!("{:.1}M", n as f64 / 1_000_000.0) } else { crate::shell::pages::task_page::tokens(n) }
+}
+
+/// A bot's line on Spend: "$12 of $50 · 24% · 118k tokens", or "$0.38 · no budget · 950 tokens".
+pub(in crate::shell) fn spend_line(spent: f64, limit: Option<f64>, tokens: u64) -> String {
+    let money = match limit {
+        Some(limit) => format!("{} of {} · {}%", dollars(spent), dollars(limit), (spent / limit * 100.0).round() as u64),
+        None => format!("{} · no budget", dollars(spent)),
+    };
+    format!("{money} · {} tokens", token_count(tokens))
+}
+
 /// A worker's monthly limit in dollars.
 pub(in crate::shell) fn limit_usd(fox: &FoxView) -> Option<f64> {
     fox.budget.map(|budget| budget.limit as f64 / 100.0)
@@ -1703,7 +1717,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
     use std::path::PathBuf;
 
-    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, write_budget_stops};
+    use super::{and_list, budget_stops, counts, dollars, elapsed, month_name, spend_line, token_count, write_budget_stops};
 
     #[test]
     fn counts_leave_out_zeros() {
@@ -1727,6 +1741,15 @@ mod tests {
         assert_eq!(elapsed(0, 125 * 60), "2 h 5 min");
         assert_eq!(and_list(&["Piper".into(), "Reed".into()]), "Piper and Reed");
         assert_eq!(and_list(&["Kit".into(), "Mika".into(), "Ren".into()]), "Kit, Mika and Ren");
+    }
+
+    #[test]
+    fn spend_shows_tokens_beside_dollars() {
+        assert_eq!(token_count(18_420_000), "18.4M");
+        assert_eq!(token_count(118_200), "118k");
+        assert_eq!(token_count(950), "950");
+        assert_eq!(spend_line(12.0, Some(50.0), 118_200), "$12 of $50 · 24% · 118k tokens");
+        assert_eq!(spend_line(0.375, None, 950), "$0.38 · no budget · 950 tokens");
     }
 
     #[test]
