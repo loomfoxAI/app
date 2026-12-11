@@ -1,7 +1,6 @@
 //! Code mode's frame: the top bar with the mode switcher, the company rail, the sidebar, the main
 //! column and the right panel, and what a mode or an empty main area shows instead.
 
-use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px};
 use loomfox_core::WorktreeKind;
@@ -9,9 +8,8 @@ use loomfox_core::WorktreeKind;
 use crate::data::WorktreeRow;
 use crate::shell::organisms::terminal_view::Launch;
 use crate::shell::{
-    FOOTER, MODES, RAIL, RIGHT_PANEL, RIGHT_TABS, SIDEBAR, Shell, TOP_BAR, code_sidebar_subtitle, profile_target, status_color,
+    FOOTER, MODES, RAIL, SIDEBAR, Shell, TOP_BAR, code_sidebar_subtitle, profile_target, status_color,
 };
-use crate::tabs::Tab;
 use crate::tokens::brand;
 use crate::tokens::icons::{CHEVRON_DOWN, PLUS, SQUARE_TERMINAL, icon};
 use crate::tokens::theme::Theme;
@@ -426,7 +424,11 @@ impl Shell {
                 )
             })
             .children(self.first_task_banner(theme, cx))
-            .child(div().flex_1().min_h_0().flex().child(self.panes_view(theme, cx)))
+            // Review changes takes the tabs' place while it is on (organisms::review_changes).
+            .child(div().flex_1().min_h_0().flex().child(match self.review_body(&row.path) {
+                Some(review) => review,
+                None => self.panes_view(theme, cx).into_any_element(),
+            }))
     }
 
     pub(in crate::shell) fn new_tab(&mut self, launch: Launch, window: &mut Window, cx: &mut Context<Self>) {
@@ -440,107 +442,10 @@ impl Shell {
     }
 }
 
-// Right panel: Files, Agents, Source control, Checks.
+// Right panel: Files, Agents, Source control, Checks (organisms::right_panel).
 impl Shell {
     pub(in crate::shell) fn right_panel(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let tabs = RIGHT_TABS
-            .iter()
-            .enumerate()
-            .map(|(ix, (glyph, label))| {
-                let selected = ix == self.right_tab;
-                Tooltip::new(("right-tab-tip", ix), *label).trigger(
-                    Button::new(("right-tab", ix), "")
-                        .variant(if selected { ButtonVariant::Secondary } else { ButtonVariant::Ghost })
-                        .size(ButtonSize::Sm)
-                        .icon_only()
-                        .leading(icon(glyph).size(px(15.0)).text_color(if selected {
-                            brand::fox_orange()
-                        } else {
-                            theme.muted_foreground
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.right_tab = ix;
-                            cx.notify();
-                        })),
-                )
-            })
-            .collect::<Vec<_>>();
-        let title = RIGHT_TABS[self.right_tab].1;
-        let content = if self.right_tab == 0 {
-            self.files(theme, cx).into_any_element()
-        } else {
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .p_6()
-                .text_color(theme.muted_foreground)
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(title))
-                .child(div().text_xs().child("Not built yet."))
-                .into_any_element()
-        };
-        div()
-            .flex_none()
-            .w(px(RIGHT_PANEL))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(brand::panel())
-            .border_l_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_none()
-                    .h(px(40.0))
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .children(tabs)
-                    .child(div().flex_1())
-                    .child(div().text_xs().text_color(theme.muted_foreground).pr_1().child(title)),
-            )
-            .child(content)
-    }
-
-    pub(in crate::shell) fn files(&self, _theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let company = self.current_company().map(|company| company.path.clone());
-        let code = self.selected_row().filter(|row| row.exists).map(|row| row.path.clone());
-        let active = self.active_tab().and_then(|tab| match &tab.tab {
-            Tab::Viewer(view) => Some(view.read(cx).path().to_path_buf()),
-            Tab::Markdown(view) => Some(view.read(cx).path().to_path_buf()),
-            _ => None,
-        });
-        let known = self.current_company().map_or_else(Default::default, |company| {
-            let mut repos: Vec<PathBuf> = company.rows.iter().map(|row| row.path.clone()).collect();
-            let mains: Vec<PathBuf> = company.projects.iter().filter_map(|project| project.repo.clone()).collect();
-            repos.extend(mains.iter().cloned());
-            crate::shell::organisms::files_panel::Known { repos, managed: mains }
-        });
-        self.files.update(cx, |files, cx| files.sync(company, code, active, known, cx));
-        let old_git = self.selected_row().is_some_and(|row| self.hooks_off_on_old_git(row.project));
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .when(old_git, |this| {
-                this.child(
-                    div()
-                        .flex_none()
-                        .px_3()
-                        .py_2()
-                        .text_xs()
-                        .text_color(brand::apricot())
-                        .child(format!("{}.", loomfox_core::git::OLD_GIT_STATUS)),
-                )
-            })
-            .child(div().flex_1().min_h_0().child(self.files.clone()))
-            .into_any_element()
+        self.right_panel_view(theme, cx)
     }
 
     /// The project's repository isn't trusted and the installed git is too old to run there.

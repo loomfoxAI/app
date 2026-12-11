@@ -538,10 +538,37 @@ Integration tests run `/bin/sh` and check:
     painted one at a time, so they can't push a row out of line. Cursors are a block, beam or
     underline, with a hollow block when the tab is unfocused and no cursor after the process
     exits.
-- **Right panel** (300px): icon tabs for Files, Agents, Source control and Checks. Files shows the
-  real company folder tree; folders open and close on click, and clicking a file opens it in a
-  tab (see Tab kinds). `repo/` and the folders in `worktrees/` are not expanded. The other tabs
-  are placeholders.
+- **Right panel** (300px, `organisms/right_panel.rs`): icon tabs (Files, Agents, Source control,
+  Checks), the chosen one underlined in fox orange.
+  - **Files**: the real company folder tree, names in mono and folders ending in `/`; folders open
+    and close on click, and clicking a file opens it in a tab (see Tab kinds). Names / Contents
+    switch between finding by name and by content. `repo/` and the folders in `worktrees/` are
+    not expanded.
+  - **Agents**: the company's live sessions (from their session files), those that need you first,
+    then those running: agent · bot, its state glyph, its branch and task, what it last said,
+    and Answer / Open (both bring its tab to the front).
+  - **Source control**: the selected worktree's branch and how many commits it is ahead of its
+    base, a commit message (empty commits as the task's title), **Commit** (`git add -A` and
+    commit, in the background) and **Ask {bot} to commit** (a message in the task's chat), the
+    uncommitted files with their letters (each opens a diff tab at that file), and **Open pull
+    request** / **Merge** (the task's own flows). The header's +/− is the whole diff against the
+    base, new files included (`review::totals`), the same figure as Review changes.
+  - **Checks**: the commands under `[checks]` in the project's `project.toml` (`tests`, `types`,
+    `lint` first, then the rest by name), run in the worktree through `sh -c` (`core::checks`).
+    A check passes on exit 0 and shows its last line. They run by themselves, when the worktree's
+    diff changes, only in a trusted repository; otherwise only on **Run checks**.
+- **Review changes** (`organisms/review_changes.rs`, `organisms/diff_view.rs`): the worktree's diff
+  against its base, read by `core::review` into files, hunks and numbered lines; a run of added
+  and removed lines is one change. The diff tab (`Form.tsx · diff`) steps File ‹ 1 of 3 › and
+  Change ‹ 2 of 7 › (also `[` / `]` and ⌥↑ / ⌥↓), with a chip per file; the current change is
+  outlined and long files fold until expanded. Review changes proper takes the tabs' place in the
+  centre (`toggle_review`, `review_body`): Unified / Split, the steppers, how many files are
+  viewed, the bot's done report as its summary with the checks as chips, each file with a Viewed
+  box (only the current one open), comments on lines (click a line number), and **Request changes
+  from {bot}** (the comments as one message in the task's chat), **Commit** and **Merge into
+  {base}**. Viewed files (with the diff they were viewed at, so a changed file comes back
+  unviewed) and comments are kept in the worktree's own git folder (`loomfox-review.toml`), never
+  in the worktree.
 - **Skills** (Companies sidebar, `pages/skills_library.rs`): a table of the company's and the
   globe's skills (Loomfox's own are left out, with a note): Skill and description, Source with
   its key or folder, Version (else the commit, else when it was last edited) and any update,
