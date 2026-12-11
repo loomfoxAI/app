@@ -279,9 +279,31 @@ Integration tests run `/bin/sh` and check:
   globe brings nothing from the others, and Start a company / Open a code project
   (`empty-start-company`, `empty-open-project`). At launch it selects
   the first company that has a code project. Under the switcher, a search button (⌥⌘F, View ›
-  Find Company…) opens a 360px popover that filters the globe's companies by name (any case):
-  ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
+  Find Company…) opens a 360px popover that lists every company of the globe with its tile, the
+  current one lit, and a count line ("8 companies", "2 of 8 companies"); typing filters them by
+  name (any case). Each row's second line is the mode's count ("5 bots · 1 working" in
+  Companies, code projects and agents in Code). ↑/↓ move, ↵ or a click opens one, Esc closes. The company tiles scroll when they don't fit; the
   search button and `+` stay put. See "Globes" below.
+- **Search inside a company** (⌘K in Companies mode; in Code, ⌘K still opens the + menu and its
+  search): an 880px panel over the window, scoped to the company shown (its name is a chip in
+  the field). `loomfox_core::find::find` reads the company's tasks (title, short id, description,
+  labels), bots (name, id, role), messages (channel posts and task chats) and task reports
+  (`tasks/{stem}.report.md`, by name or text), off the UI thread on each change, nothing indexed.
+  Each kind is ranked (title starts with the query, a word in it does, the title contains it,
+  only the rest does), then newest first, 30 at most. Pages (the company's own, its channels and
+  its visible projects) match by name at once; an empty query lists them. Filters: All, Tasks,
+  Bots, Messages, Files, Pages, with counts (Tab / ⇧Tab cycle them). Rows are grouped, the
+  query is marked in orange. States follow the Task states design, as on every other screen: a
+  task shows its row badge (todo, in progress, needs you, interrupted, failed, in review, done,
+  in the task page's pill), a bot its session's shape and word. The selected row's preview on
+  the right has the badge, then the line under it (the state's shape and `TaskState::face`
+  words in its colour, "Interrupted 5m ago"), its details and Open task / Open bot / Open channel, Reply (the task's reply box,
+  the channel, or a bot's conversation as Message) and Open in Code (a task's folder, or a
+  report in a tab; off for a task with no folder). ↑/↓ move, ↵ opens, ⌘↵ opens in Code, Esc or
+  a click outside closes. When nothing matches: "Nothing in {company} matches", Give someone a
+  task (Home with the query in its composer, to pick who gets it and send; also ↵), who it
+  would go to and in which project, and Go to Needs you, Home, Bots. A Give someone a task row
+  also ends every non-empty result list.
 - **Sidebar** (260px): the company name and a "N code projects · N bots" line, then two
   sections.
   - **Bots ⌄** (foldable; sliders for Show idle bots, Sort by status or name, Show budget;
@@ -656,6 +678,7 @@ organization needs `DEVIN_ORG_ID` set.
 - ⌘W: close the current tab.
 - ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
 - ⌥⌘F: find a company in the rail.
+- ⌘K: in Companies mode, search inside the company; in Code, the + menu's search.
 - ⌥⌘N: New globe. ⌥⌘1–⌥⌘9: switch to that globe (in folder order). ⇧⌘N is already New project
   and ⌃⌘1–3 switch modes, so globes use ⌥⌘. The bindings are in `app_menu.rs`.
 
@@ -700,6 +723,10 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
   prints the tab list.
 - `LOOMFOX_SCREENSHOT_MENU=1` opens the + menu. Any other value is typed into its search.
+- `LOOMFOX_SCREENSHOT_FIND_COMPANY=1` opens Find a company in the rail. Any other value is typed
+  into it.
+- `LOOMFOX_SCREENSHOT_COMPANY_FIND=<text>` switches to Companies and opens ⌘K's search with that
+  text typed (`1`: empty).
   `LOOMFOX_SCREENSHOT_SUBMENU=<agent id>` also opens that agent's submenu.
 - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
 - `LOOMFOX_SCREENSHOT_SKILLS=<fox id>` opens that fox's Skills & memories sheet (`ss-…` names).
@@ -731,7 +758,11 @@ The screenshot run also understands these variables:
   `ng-name`, `ng-hue-N`, `ng-contents-N`, `ng-continue`, `ng-create`, `ng-back`, `ng-cancel`,
   `ng-start-company`, `ng-open-project` and `ng-done` in New globe; `setup-you-hue-N` and
   `setup-globe-name` in setup's first step; `company-search` and `company-find-row-N` for the
-  rail's company search (`state` prints `company_search=` as `row:"query"`, or `closed`). `state` prints `globe=`, `globe_menu=` and
+  rail's company search (`state` prints `company_search=` as `row:"query"`, or `closed`). `co-search`,
+  `co-search-row-N`, `co-search-filter-{all|tasks|bots|messages|files|pages}`, `co-search-open`,
+  `co-search-reply`, `co-search-code`, `co-search-give`, `co-search-give-row` and
+  `co-search-go-{inbox|home|bots}` for ⌘K's search inside a company (`state` prints
+  `company_find=` as `Filter:row:"query":rows`, or `closed`). `state` prints `globe=`, `globe_menu=` and
   `new_globe=` (the step, or None).
 - `LOOMFOX_SCREENSHOT_NEW_GLOBE=<name>` opens New globe with that name typed in.
 
@@ -761,6 +792,12 @@ address and title).
 
 ## Stubbed and known gaps
 
+- **Find a company**: the design's rows show a line about each company ("Design studio");
+  companies have no such field, so the rows show their counts instead.
+- **Search inside a company**: it reads files on every change of the query (no index), so a
+  company with many long chats searches more slowly. File results are task reports only, not
+  project files (Code's Files panel and ⌘F/⇧⌘F search those). Workflows, approvals, mail and
+  notes aren't searched yet, and a channel result opens the channel, not the post.
 - **Devin cloud**:
   - A session is followed only while its tab is open; closing the tab archives it. Reopening
     doesn't pick it up again, and pausing the tab doesn't pause Devin.

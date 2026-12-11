@@ -115,6 +115,8 @@ pub struct Shell {
     /// The globe switcher at the top of the rail.
     globe_menu: organisms::globes::GlobeMenu,
     company_search: organisms::company_search::CompanySearch,
+    /// ⌘K in Companies mode: search inside the company.
+    company_find: organisms::company_find::CompanyFind,
     globe_settings: pages::globe_settings::GlobeSettings,
     /// New globe, while it is open: a full page in place of the mode.
     new_globe: Option<pages::new_globe::NewGlobeUi>,
@@ -242,9 +244,15 @@ impl Shell {
         });
         let company_find = cx.new(|cx| TextInput::new(cx).bare());
         let company_find_events = cx.subscribe(&company_find, |this: &mut Self, _, event: &InputEvent, cx| {
-            if let InputEvent::Change(_) = event {
-                this.company_search.highlight = 0;
+            if let InputEvent::Change(text) = event {
+                this.company_search.highlight = organisms::company_search::first_row(text, this.company);
                 cx.notify();
+            }
+        });
+        let company_scope = cx.new(|cx| TextInput::new(cx).bare());
+        let company_scope_events = cx.subscribe(&company_scope, |this: &mut Self, _, event: &InputEvent, cx| {
+            if let InputEvent::Change(_) = event {
+                this.company_find_changed(cx);
             }
         });
         let globe_rename = cx.new(|cx| TextInput::new(cx).bare().placeholder("Globe name"));
@@ -264,6 +272,7 @@ impl Shell {
             globes,
             globe_menu: Default::default(),
             company_search: organisms::company_search::CompanySearch::new(company_find),
+            company_find: organisms::company_find::CompanyFind::new(company_scope),
             globe_settings: pages::globe_settings::GlobeSettings::new(globe_rename),
             new_globe: None,
             git,
@@ -327,7 +336,7 @@ impl Shell {
             pruned_once: false,
             seen_sessions: Default::default(),
             _watcher: None,
-            _subscriptions: vec![activation, search_events, company_find_events, globe_rename_events, file_events],
+            _subscriptions: vec![activation, search_events, company_find_events, company_scope_events, globe_rename_events, file_events],
             window_save: None,
             root_focus: cx.focus_handle(),
             refocus: false,
@@ -626,6 +635,11 @@ impl Shell {
         self.sync_agents(cx);
         let first = self.rows().first().map(|row| row.path.clone());
         self.select_worktree(first, window, cx);
+        if self.company_find.open {
+            self.company_find.hits.clear();
+            self.company_find.query.clear();
+            self.company_find_changed(cx);
+        }
     }
 
     fn select_worktree(&mut self, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1376,6 +1390,16 @@ impl Shell {
         self.browse_for_project(window, cx);
     }
 
+    /// Opens Find a company, typing `query` into it when given.
+    pub fn show_find_company(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_company_search(window, cx);
+        if let Some(query) = query {
+            let query = query.to_string();
+            self.company_search.input.update(cx, |input, cx| input.set_text(query, window, cx));
+        }
+        cx.notify();
+    }
+
     /// Opens the + menu, typing `query` into its search when given.
     pub fn show_menu(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.open_menu(window, cx);
@@ -1383,6 +1407,15 @@ impl Shell {
             let query = query.to_string();
             self.menu.search.update(cx, |input, cx| input.set_text(query, window, cx));
         }
+        cx.notify();
+    }
+
+    /// Companies mode with ⌘K's search open and `query` typed in it.
+    pub fn show_company_find(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.mode = COMPANIES_MODE;
+        self.open_company_find(window, cx);
+        let query = query.to_string();
+        self.company_find.input.update(cx, |input, cx| input.set_text(query, window, cx));
         cx.notify();
     }
 
@@ -1444,7 +1477,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             globe={:?} globe_menu={} gs={:?} company_search={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
+             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1537,6 +1570,7 @@ impl Shell {
             self.globe_menu.open,
             (&self.globe_settings.renaming, &self.globe_settings.trash, self.globes.len()),
             self.company_search.open.then(|| (self.company_search.highlight, self.company_search.input.read(cx).text().to_string())).map_or("closed".to_string(), |(row, query)| format!("{row}:{query:?}")),
+            self.company_find_state(cx),
             self.new_globe.as_ref().map(|new| new.step),
             self.tasks.assign_confirm.is_some(),
             self.onboarding.detail,
@@ -1731,6 +1765,7 @@ impl Render for Shell {
                 Some(card) => this.child(card),
                 None => this.when_some(self.setup_card(&theme, cx).filter(|_| code), |this, card| this.child(card)),
             })
+            .when_some(self.company_find_overlay(&theme, cx), |this, overlay| this.child(overlay))
             .when_some(self.setup_overlay(&theme, cx), |this, overlay| this.child(overlay))
             .child(self.install_sheet(&theme, cx))
     }
