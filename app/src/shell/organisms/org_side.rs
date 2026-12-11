@@ -301,19 +301,23 @@ pub(in crate::shell) fn step_cells(workflow: &Workflow, run: Option<&Run>, compa
             let (glyph, note) = match run {
                 None => (Glyph::Queued, String::new()),
                 Some(run) => match taken.and_then(|taken| taken.ended.as_deref()) {
+                    // Declined, or stopped on its budget: the step it stopped on didn't get done.
+                    Some(_) if ix == run.step && matches!(run.status, Status::Stopped | Status::Failed) => {
+                        (if run.status == Status::Failed { Glyph::Failed } else { Glyph::Stopped }, run.status.label().to_string())
+                    },
                     Some(ended) => (Glyph::Done, hm(ended).map(|hm| format!("Done {hm}")).unwrap_or_else(|| "Done".into())),
                     None if ix == run.step => match run.status {
                         Status::Running => {
-                            // The worker's own session on the run's project says how the step goes.
-                            let live = fox.as_ref().and_then(|id| {
+                            // The worker's own session on the run's project, started for this step, says how it goes.
+                            let since = taken.and_then(|taken| loomfox_core::time::parse_rfc3339(&taken.started));
+                            let live = fox.as_ref().zip(since).and_then(|(id, since)| {
                                 company
                                     .home
                                     .runs
                                     .iter()
-                                    .filter(|live| live.fox.as_deref() == Some(id.as_str()) && Some(&live.project) == run.project.as_ref())
+                                    .filter(|live| live.fox.as_deref() == Some(id.as_str()) && Some(&live.project) == run.project.as_ref() && live.started >= since)
                                     .min_by_key(|live| urgency(live))
                             });
-                            let since = taken.and_then(|taken| loomfox_core::time::parse_rfc3339(&taken.started));
                             match live.map(|live| (Glyph::of(&live.state), live)) {
                                 Some((glyph @ (Glyph::NeedsYou | Glyph::Stopped | Glyph::Failed | Glyph::Interrupted), live)) => {
                                     let label = Standing::of_glyph(glyph).label();
@@ -1050,6 +1054,18 @@ mod tests {
         assert!(cells[0].note.starts_with("Done "), "{}", cells[0].note);
         assert_eq!(cells[1].note, "Failed 10m ago");
         assert_eq!((cells[3].who.as_str(), cells[3].fox.as_deref()), ("You", None));
+        // A session the worker had going before the step began is another task's.
+        let later = Run { steps: vec![run.steps[0].clone(), StepRun { started: loomfox_core::time::rfc3339(std::time::SystemTime::now()), ..run.steps[1].clone() }], ..run.clone() };
+        assert_eq!(step_cells(&workflow, Some(&later), &company, now)[1].glyph, Glyph::Working);
+        // You declined the last step: it ended, but it isn't done.
+        let declined = Run {
+            status: Status::Stopped,
+            step: 3,
+            steps: vec![run.steps[0].clone(), StepRun { ended: Some("2026-12-07T01:00:00Z".into()), ..run.steps[1].clone() }, StepRun { step: 2, worker: Some("bram".into()), started: "2026-12-07T01:00:00Z".into(), ended: Some("2026-12-07T02:00:00Z".into()), ..StepRun::default() }, StepRun { step: 3, approval: Some(4), started: "2026-12-07T02:00:00Z".into(), ended: Some("2026-12-07T03:00:00Z".into()), ..StepRun::default() }],
+            ..run.clone()
+        };
+        let cells = step_cells(&workflow, Some(&declined), &company, now);
+        assert_eq!(cells.iter().map(|cell| cell.glyph).collect::<Vec<_>>(), [Glyph::Done, Glyph::Done, Glyph::Done, Glyph::Stopped]);
         let never = step_cells(&workflow, None, &company, now);
         assert!(never.iter().all(|cell| cell.glyph == Glyph::Queued && cell.note.is_empty()));
     }
