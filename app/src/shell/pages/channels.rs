@@ -18,6 +18,7 @@ use loomfox_host::summon::{self, Woken};
 
 use crate::shell::Shell;
 use crate::shell::atoms::changes;
+use crate::shell::atoms::glyphs::Glyph;
 use crate::ui::motion;
 use crate::shell::templates::companies::{Page, quiet};
 use crate::shell::pages::onboarding::probed;
@@ -165,6 +166,22 @@ pub(in crate::shell) struct Reading {
     pub thread: String,
     pub worker: String,
     pub n: u32,
+    /// When its run started (Unix seconds), for "Thinking · 12s".
+    pub since: u64,
+    /// Its agent has begun its session (the session file has something in it): until then it
+    /// is starting up.
+    pub talking: bool,
+}
+
+/// Your post on its way, shown in the stream until it is in the channel: "Sending…", or
+/// "Not sent · Retry" when it failed (the composer is cleared as it goes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct Pending {
+    pub channel: String,
+    pub thread: Option<String>,
+    pub also: bool,
+    pub text: String,
+    pub failed: bool,
 }
 
 /// A note's skill run, while it goes or after it failed (a finished one is in the notes).
@@ -203,6 +220,11 @@ pub(in crate::shell) struct ChannelUi {
     pub reply_files: Vec<std::path::PathBuf>,
     pub reading: Vec<Reading>,
     pub sending: bool,
+    pub pending: Option<Pending>,
+    /// The stream's scroll and the thread's: they go to the bottom when your post or a bot
+    /// you woke appears there.
+    pub scroll: gpui::ScrollHandle,
+    pub thread_scroll: gpui::ScrollHandle,
     pub link_menu: bool,
     /// The note whose Send to a channel menu is open.
     pub send_menu: Option<usize>,
@@ -253,6 +275,9 @@ impl ChannelUi {
             reply_files: Vec::new(),
             reading: Vec::new(),
             sending: false,
+            pending: None,
+            scroll: gpui::ScrollHandle::new(),
+            thread_scroll: gpui::ScrollHandle::new(),
             link_menu: false,
             send_menu: None,
             skills: Vec::new(),
@@ -577,6 +602,16 @@ impl Shell {
             // A woken worker stops "reading" once it posts in the thread after the mention, or
             // its run ends.
             let company = loomfox_core::Company::open(&company_path);
+            // Each woken run's start and whether its agent has begun.
+            let started: Vec<(u32, u64, bool)> = reading
+                .iter()
+                .filter_map(|item| {
+                    let run = loomfox_core::dispatch::get(company.as_ref()?, item.n)?;
+                    let since = loomfox_core::time::parse_rfc3339(&run.started).unwrap_or(item.since);
+                    let talking = std::fs::metadata(&run.session_file).is_ok_and(|meta| meta.len() > 0);
+                    Some((item.n, since, talking))
+                })
+                .collect();
             let done: Vec<u32> = reading
                 .iter()
                 .filter(|item| {
@@ -589,7 +624,9 @@ impl Shell {
                         .as_ref()
                         .and_then(|company| loomfox_core::dispatch::get(company, item.n))
                         .is_none_or(|run| run.ended.is_some());
-                    answered || ended
+                    // A screenshot's stand-in (no post, no run) stays.
+                    let stand_in = cfg!(feature = "screenshot") && item.post.is_empty();
+                    (answered || ended) && !stand_in
                 })
                 .map(|item| item.n)
                 .collect();
@@ -632,14 +669,20 @@ impl Shell {
                     (!found.is_empty()).then(|| (post.id.clone(), found))
                 })
                 .collect();
-            let started = started_at(&loomfox_core::activity::recent(&company_path, usize::MAX), &named);
-            (ChannelData { name: key, posts, stamp: now, finished, done: finished_ids, sessions, files, started }, done)
+            let started_tasks = started_at(&loomfox_core::activity::recent(&company_path, usize::MAX), &named);
+            let runs = started;
+            (ChannelData { name: key, posts, stamp: now, finished, done: finished_ids, sessions, files, started: started_tasks }, done, runs)
         });
         cx.spawn(async move |this, cx| {
-            let (data, done) = job.await;
+            let (data, done, runs) = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.ch.loading = false;
                 this.ch.reading.retain(|item| !done.contains(&item.n));
+                for item in &mut this.ch.reading {
+                    if let Some((_, since, talking)) = runs.iter().find(|(n, ..)| *n == item.n) {
+                        (item.since, item.talking) = (*since, *talking);
+                    }
+                }
                 if this.shown_key().as_deref() == Some(data.name.as_str()) {
                     this.ch.data = Some(data);
                 }
@@ -909,6 +952,13 @@ impl Shell {
         self.ch.notice = None;
         self.ch.heads_up = None;
         let in_thread = thread.is_some();
+        // A post you typed shows in the stream as it goes, and the box is free for the next.
+        let shown = skill.is_none() && key != NOTES && clear.is_some();
+        self.ch.pending = shown.then(|| Pending { channel: key.clone(), thread: thread.clone(), also, text: text.clone(), failed: false });
+        if shown && let Some(input) = &clear {
+            input.update(cx, |input, cx| input.prefill("", cx));
+            if in_thread { &self.ch.thread_scroll } else { &self.ch.scroll }.scroll_to_bottom();
+        }
         let job = cx.background_executor().spawn(async move {
             let company = loomfox_core::Company::open(&company_path).ok_or("The company's folder is gone.")?;
             let live = crate::shell::live_session_files();
@@ -966,6 +1016,7 @@ impl Shell {
                 this.ch.sending = false;
                 match result {
                     Ok((key, post, woke, failed, busy)) => {
+                        this.ch.pending = None;
                         let names: Vec<String> = match this.current_company() {
                             Some(company) => busy.iter().map(|id| company.fox_name(id)).collect(),
                             None => busy,
@@ -977,7 +1028,16 @@ impl Shell {
                         }
                         let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
                         for (worker, n) in woke {
-                            this.ch.reading.push(Reading { channel: key.clone(), post: post.id.clone(), thread: thread.clone(), worker, n });
+                            this.ch.reading.push(Reading {
+                                channel: key.clone(),
+                                post: post.id.clone(),
+                                thread: thread.clone(),
+                                worker,
+                                n,
+                                since: loomfox_core::time::now_secs(),
+                                talking: false,
+                            });
+                            if in_thread { &this.ch.thread_scroll } else { &this.ch.scroll }.scroll_to_bottom();
                         }
                         let mut notice = (!failed.is_empty()).then(|| failed.join(" "));
                         match (&skill, known) {
@@ -997,7 +1057,12 @@ impl Shell {
                         }
                         this.ch.notice = notice;
                     },
-                    Err(error) => this.ch.notice = Some(error),
+                    Err(error) => {
+                        if let Some(pending) = &mut this.ch.pending {
+                            pending.failed = true;
+                        }
+                        this.ch.notice = Some(error);
+                    },
                 }
                 this.load_channel(cx);
                 cx.notify();
@@ -1734,10 +1799,12 @@ impl Shell {
                 .then(|| div().flex().flex_col().gap_1().children(replies_line).children(draft_chip.map(|chip| div().mt_1().child(chip))).into_any_element());
             body.push(self.post_row(company, post, ix, open, &known, &owners, footer, theme, cx));
         }
+        // Your post on its way, then the bots your mention woke, at the foot of the stream.
+        body.extend(self.pending_row(company, name, None, theme, cx));
+        body.extend(self.waking_rows(company, name, None, theme, cx));
         if body.is_empty() {
             body.push(quiet("No messages yet. @-mention a bot to hand them work.", theme));
         }
-        let reading = self.reading_line(company, name, None, theme);
         let asks = self.channel_asks(company, name, now, theme, cx);
         let main = div()
             .flex_1()
@@ -1748,6 +1815,7 @@ impl Shell {
             .child(header)
             .child(
                 ScrollArea::new("ch-scroll")
+                    .track_scroll(&self.ch.scroll)
                     .flex_1()
                     .min_h_0()
                     // Few posts sit at the bottom, by the composer, as in a chat.
@@ -1762,7 +1830,6 @@ impl Shell {
                     .flex_col()
                     .gap_2()
                     .children(asks)
-                    .children(reading)
                     .children(self.heads_up(false, theme))
                     .children(self.ch.notice.clone().map(|notice| probed("ch-notice", div().text_xs().text_color(brand::fox_orange()).child(notice))))
                     .child(self.channel_composer(company, false, &format!("Message #{} · @ to call a bot", item.name), theme, cx)),
@@ -2465,34 +2532,152 @@ impl Shell {
             .then(|| probed(if in_thread { "ch-thread-heads-up" } else { "ch-heads-up" }, div().text_xs().text_color(theme.muted_foreground).child(line)))
     }
 
-    fn reading_line(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme) -> Option<AnyElement> {
-        let names: Vec<String> = self
-            .ch
+    /// The bots your mention woke, each as a row where its answer will come: "Starting up ·
+    /// reading #channel" until its agent begins (the Waking state on the Chat elements board),
+    /// then "Thinking · 12s" (Thinking), until it posts in the thread or its run ends. In a
+    /// thread, only those reading it.
+    fn waking_rows(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+        let now = loomfox_core::time::now_secs();
+        let mut seen = BTreeSet::new();
+        self.ch
             .reading
             .iter()
             .filter(|item| item.channel == channel && thread.is_none_or(|thread| item.thread == thread))
-            .map(|item| company.profile(&item.worker).map(|fox| fox.name.clone()).unwrap_or_else(|| item.worker.clone()))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if names.is_empty() {
-            return None;
-        }
-        let who = match names.as_slice() {
-            [one] => format!("{one} is"),
-            many => format!("{} are", many.join(", ")),
-        };
-        Some(probed(
-            "ch-reading",
+            .filter(|item| seen.insert(item.worker.clone()))
+            .map(|item| {
+                let fox = company.profile(&item.worker);
+                let name = fox.map(|fox| fox.name.clone()).unwrap_or_else(|| item.worker.clone());
+                let face = crate::shell::molecules::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 28.0);
+                let key = format!("ch-waking-{}-{}", if thread.is_some() { "thread" } else { "main" }, item.worker);
+                let (mark, words) = if item.talking {
+                    (thinking_dots(&key, theme, cx), format!("Thinking · {}", thinking_for(now.saturating_sub(item.since))))
+                } else {
+                    let place = if thread.is_some() { "the thread".to_string() } else { format!("#{channel}") };
+                    (crate::shell::glyph_mark(Glyph::Working, 10.0, key.clone(), theme, cx), format!("Starting up · reading {place}"))
+                };
+                probed(
+                    key,
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_3()
+                        .px_2()
+                        .py_1()
+                        .child(face)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_baseline()
+                                        .gap_2()
+                                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
+                                        .child(div().text_xs().px_1().rounded_sm().border_1().border_color(theme.border).text_color(theme.muted_foreground).child("AI")),
+                                )
+                                .child(div().flex().items_center().gap_2().text_sm().text_color(theme.muted_foreground).child(mark).child(words)),
+                        ),
+                )
+            })
+            .collect()
+    }
+
+    /// Your post on its way to `channel` (in `thread`, or the channel itself), dimmed, with
+    /// "Sending…" under it; "Not sent · Retry" once it failed. Retry sends it again.
+    fn pending_row(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pending = self.ch.pending.as_ref().filter(|pending| pending.channel == channel && pending.thread.as_deref() == thread)?;
+        let place = if thread.is_some() { "ch-thread-pending" } else { "ch-pending" };
+        let status = if pending.failed {
             div()
                 .flex()
-                .items_center()
-                .gap_2()
+                .gap_1()
                 .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(div().size(px(6.0)).rounded_full().bg(brand::fox_orange()))
-                .child(format!("{who} reading the thread…")),
+                .font_family(self.mono.clone())
+                .text_color(Glyph::Failed.color(theme))
+                .child("Not sent ·")
+                .child(probed(
+                    format!("{place}-retry"),
+                    div()
+                        .id(SharedString::from(format!("{place}-retry")))
+                        .cursor_pointer()
+                        .text_color(brand::apricot())
+                        .hover(|this| this.underline())
+                        .child("Retry")
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_pending(cx))),
+                ))
+                .into_any_element()
+        } else {
+            div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("Sending…").into_any_element()
+        };
+        Some(probed(
+            place,
+            div()
+                .flex()
+                .items_start()
+                .gap_3()
+                .px_2()
+                .py_1()
+                .child(self.user_avatar(28.0, theme))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap_2()
+                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(self.user_label()))
+                                .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("now")),
+                        )
+                        .child(div().text_sm().line_height(px(21.0)).opacity(0.55).child({
+                            let known: Vec<String> = company.profiles.iter().flat_map(|fox| [fox.id.clone(), fox.name.clone()]).collect();
+                            let tint = mention_ranges(&pending.text, &known)
+                                .into_iter()
+                                .map(|range| (range, HighlightStyle { color: Some(brand::fox_orange()), ..Default::default() }));
+                            StyledText::new(SharedString::from(pending.text.clone())).with_highlights(tint)
+                        }))
+                        .child(div().mt_0p5().child(status)),
+                ),
         ))
+    }
+
+    /// For screenshots: `waking` bots (`id` or `id:thinking`) woken in the open channel or
+    /// thread, and your post `pending` on its way there (`!text`: failed). Nothing runs.
+    #[cfg(feature = "screenshot")]
+    pub(crate) fn screenshot_chat_states(&mut self, waking: Option<&str>, pending: Option<&str>, cx: &mut Context<Self>) {
+        let Some(channel) = self.shown_key() else { return };
+        let thread = self.ch.thread.clone();
+        let now = loomfox_core::time::now_secs();
+        for (n, word) in waking.unwrap_or_default().split(',').filter(|word| !word.is_empty()).enumerate() {
+            let (worker, state) = word.split_once(':').unwrap_or((word, ""));
+            self.ch.reading.push(Reading {
+                channel: channel.clone(),
+                post: String::new(),
+                thread: thread.clone().unwrap_or_default(),
+                worker: worker.to_string(),
+                n: 900_000 + n as u32,
+                since: now - 12,
+                talking: state == "thinking",
+            });
+        }
+        if let Some(text) = pending {
+            let (failed, text) = match text.strip_prefix('!') {
+                Some(text) => (true, text),
+                None => (false, text),
+            };
+            self.ch.pending = Some(Pending { channel, thread: thread.clone(), also: false, text: text.to_string(), failed });
+        }
+        if thread.is_some() { &self.ch.thread_scroll } else { &self.ch.scroll }.scroll_to_bottom();
+        cx.notify();
+    }
+
+    /// Sends the post that failed again, from where it was written.
+    fn retry_pending(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.ch.pending.clone().filter(|pending| pending.failed) else { return };
+        let input = if pending.thread.is_some() { self.ch.reply.clone() } else { self.ch.composer.clone() };
+        self.post_text(pending.channel, pending.text, pending.thread, pending.also, Some(input), cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2886,6 +3071,8 @@ impl Shell {
         for (n, reply) in replies.iter().enumerate() {
             rows.push(self.post_row(company, reply, 10_001 + n, false, known, &owners, None, theme, cx));
         }
+        rows.extend(self.pending_row(company, &item.name, Some(&first.id), theme, cx));
+        rows.extend(self.waking_rows(company, &item.name, Some(&first.id), theme, cx));
         div()
             .flex_none()
             .w(px(400.0))
@@ -2928,7 +3115,7 @@ impl Shell {
                             })),
                     )),
             )
-            .child(ScrollArea::new("ch-thread-scroll").flex_1().min_h_0().child(div().flex().flex_col().gap_3().px_3().py_3().children(rows)))
+            .child(ScrollArea::new("ch-thread-scroll").track_scroll(&self.ch.thread_scroll).flex_1().min_h_0().child(div().flex().flex_col().gap_3().px_3().py_3().children(rows)))
             .child(
                 div()
                     .flex_none()
@@ -2937,7 +3124,6 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .children(self.reading_line(company, &item.name, Some(&first.id), theme))
                     .children(self.heads_up(true, theme))
                     .child(self.channel_composer(company, true, "Reply in the thread", theme, cx)),
             )
@@ -3409,6 +3595,44 @@ pub(in crate::shell) fn answers_line(company: &CompanyView, answers: &Answers) -
 /// What sending `text` does with a `/name` command at its start: `None` when it names no
 /// skill (an ordinary message), else the skill's name if it is one of your `skills`, or why it
 /// is refused.
+/// How long a woken bot has been thinking: "12s", "2m", "1h 5m".
+pub(in crate::shell) fn thinking_for(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        _ => format!("{}h {}m", secs / 3600, secs / 60 % 60),
+    }
+}
+
+/// Three dots that brighten in turn (the Thinking state); still under Reduce Motion.
+fn thinking_dots(key: &str, theme: &Theme, cx: &App) -> AnyElement {
+    let reduced = motion::reduced(cx);
+    let color = theme.muted_foreground;
+    div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .children((0..3).map(|k| {
+            let dot = div().size(px(5.0)).rounded_full().bg(color);
+            if reduced {
+                return dot.opacity(0.6).into_any_element();
+            }
+            dot.with_animation(
+                SharedString::from(format!("{key}-dot-{k}")),
+                Animation::new(std::time::Duration::from_millis(1200)).repeat(),
+                move |dot, t| {
+                    // Each dot peaks 0.15s after the one before it.
+                    let phase = (t - k as f32 * 0.125).rem_euclid(1.0);
+                    let lit = if phase < 0.4 { phase / 0.4 } else if phase < 0.8 { 1.0 - (phase - 0.4) / 0.4 } else { 0.0 };
+                    dot.opacity(0.25 + 0.75 * lit)
+                },
+            )
+            .into_any_element()
+        }))
+        .into_any_element()
+}
+
 pub(in crate::shell) fn slash_command<'a>(text: &'a str, skills: &[(String, String)]) -> Option<Result<&'a str, String>> {
     let (name, _) = loomfox_core::notes_skill::parse(text)?;
     Some(if skills.iter().any(|(skill, _)| skill == name) { Ok(name) } else { Err(format!("No skill named /{name}")) })
@@ -3529,6 +3753,16 @@ mod tests {
         assert_eq!(who_answers(&company, &quiet, &posts, Some("p1"), "thanks"), bots(&["wren"]));
         assert_eq!(who_answers(&company, &general, &posts[..1], Some("p1"), "thanks"), Answers::Nobody, "a thread no bot is in");
         assert_eq!(who_answers(&CompanyView::default(), &general, &[], None, "hello"), Answers::Nobody, "no bots yet");
+    }
+
+    #[test]
+    fn thinking_time_reads_short() {
+        assert_eq!(thinking_for(0), "0s");
+        assert_eq!(thinking_for(12), "12s");
+        assert_eq!(thinking_for(59), "59s");
+        assert_eq!(thinking_for(60), "1m");
+        assert_eq!(thinking_for(3599), "59m");
+        assert_eq!(thinking_for(3900), "1h 5m");
     }
 
     #[test]
