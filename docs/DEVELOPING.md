@@ -180,7 +180,11 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     no one goes to the bots in that thread (`channel::thread_bots`: those who posted in it,
     else those called in it), whatever `unmentioned` says. The composer says who will answer
     before you send ("Morgan answers"; in a thread, under the box), and in orange when no one
-    will ("Nobody answers this: @-mention a bot").
+    will ("Nobody answers this: @-mention a bot"). Your post shows in the stream as it goes
+    (dimmed, "Sending…"; the box clears at once) and stays there with "Not sent · Retry" if it
+    fails. A bot your mention woke shows where its answer will come: "Starting up · reading
+    #name" until its run's session file has something in it, then "Thinking · 12s" from the
+    run's start, until it posts in the thread or its run ends.
     `task_updates = true` (New channel's "Post task updates here", left out when off) has
     Loomfox post "ALX-11 is in review: <title>" there when a task starts, goes to review or is
     done (`task_update`, called where `task` logs those to the activity feed), for tasks of the
@@ -984,7 +988,10 @@ The screenshot run also understands these variables:
   `runs` and `spend`), `channel:<name>`, `notes`, `direct:<worker id>`, `new-channel` (Home
   with the New channel dialog open) or `new-company[:<name>]` (New company, the name typed in;
   its steps' names are `nc-…`, Create is `nc-next` on the Review step). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's,
-  your notes' or a DM's box first, so `@` or `/` opens its picker. `skills:check` opens Skills and runs
+  your notes' or a DM's box first, so `@` or `/` opens its picker. After the clicks,
+  `LOOMFOX_SCREENSHOT_WAKING=piper,wren:thinking` shows those bots woken in the open channel or
+  thread (starting up, or thinking for 12s) and `LOOMFOX_SCREENSHOT_PENDING=<text>` your post
+  sending there (`!<text>`: not sent); neither runs or posts anything. `skills:check` opens Skills and runs
   Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill
   (`skill-add:<query>` searches skills.sh for the query). `workflow:<id>` opens a saved workflow's page (read-only until Edit steps),
   and `workflow-status:<id>` opens Workflows with that workflow's latest run in the side panel. `hire` opens Hire a bot (its dialog opens by itself on a company's first

@@ -657,6 +657,10 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_COMPANY_FIND=text` opens ⌘K's search in Companies mode with `text`
     ///   typed (`1`: empty).
     /// - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
+    /// - `LOOMFOX_SCREENSHOT_WAKING=piper,wren:thinking` shows those bots woken in the open
+    ///   channel (or its open thread), starting up or thinking for 12s; no run is started.
+    /// - `LOOMFOX_SCREENSHOT_PENDING=text` shows your post `text` sending there (`!text`: not
+    ///   sent, with Retry); nothing is posted.
     /// - `LOOMFOX_SCREENSHOT_SETUP=auto` turns first-run setup on (screenshot builds leave it off,
     ///   so other checks never read the user's shell); `=settings` also opens Settings › Setup,
     ///   and `=0` to `=6` the setup flow at that step. Setup writes only into a home of the
@@ -926,6 +930,10 @@ mod screenshot {
             let mut failed = false;
             if let Some(steps) = env("LOOMFOX_SCREENSHOT_CLICKS") {
                 failed = !clicks(window, &steps, cx).await;
+            }
+            let (waking, pending) = (env("LOOMFOX_SCREENSHOT_WAKING"), env("LOOMFOX_SCREENSHOT_PENDING"));
+            if waking.is_some() || pending.is_some() {
+                let _ = window.update(cx, |shell, _, cx| shell.screenshot_chat_states(waking.as_deref(), pending.as_deref(), cx));
             }
             // Session polling and typed output need a moment.
             cx.background_executor().timer(Duration::from_millis(2000)).await;
