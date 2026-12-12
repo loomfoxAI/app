@@ -493,9 +493,10 @@ pub struct Step {
     pub note: String,
 }
 
-/// The folder a driver's browser files are in: a bot's own, or `you/` for [`GOD`] (made the
-/// first time, and refused when it is a link or not a folder).
-fn driver_dir(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
+/// The folder a driver's browser files are in: a bot's own, or `you/` for [`GOD`] (refused when
+/// it is a link or not a folder; with `make`, made when it isn't there yet, so reading never
+/// makes it).
+fn driver_dir(company: &Path, id: &str, make: bool) -> Result<std::path::PathBuf, String> {
     if id != GOD {
         return fox_dir(company, id);
     }
@@ -503,18 +504,19 @@ fn driver_dir(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
     match std::fs::symlink_metadata(&dir) {
         Ok(meta) if meta.file_type().is_dir() => {},
         Ok(_) => return Err(format!("{} isn't a plain folder.", dir.display())),
-        Err(_) => std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?,
+        Err(_) if make => std::fs::create_dir_all(&dir).map_err(|error| format!("{}: {error}", dir.display()))?,
+        Err(_) => {},
     }
     Ok(dir)
 }
 
-fn steps_file(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
-    Ok(driver_dir(company, id)?.join("browser.jsonl"))
+fn steps_file(company: &Path, id: &str, make: bool) -> Result<std::path::PathBuf, String> {
+    Ok(driver_dir(company, id, make)?.join("browser.jsonl"))
 }
 
 /// Adds `step` to worker `id`'s browser log.
 pub fn log_step(company: &Path, id: &str, step: &Step) -> Result<(), String> {
-    let path = steps_file(company, id)?;
+    let path = steps_file(company, id, true)?;
     let mut line = serde_json::to_vec(step).map_err(|error| error.to_string())?;
     line.push(b'\n');
     crate::fs::append_line(&path, &line).map_err(|error| format!("{}: {error}", path.display()))
@@ -522,7 +524,7 @@ pub fn log_step(company: &Path, id: &str, step: &Step) -> Result<(), String> {
 
 /// Worker `id`'s browser steps, oldest first; with `task`, only that task's.
 pub fn steps(company: &Path, id: &str, task: Option<&str>) -> Vec<Step> {
-    let Some(text) = steps_file(company, id).ok().and_then(|path| crate::read_regular(&path)) else { return Vec::new() };
+    let Some(text) = steps_file(company, id, false).ok().and_then(|path| crate::read_regular(&path)) else { return Vec::new() };
     text.lines()
         .filter_map(|line| serde_json::from_str::<Step>(line).ok())
         .filter(|step| task.is_none_or(|task| step.task.as_deref() == Some(task)))
@@ -568,13 +570,17 @@ fn worker_ids(company: &Path) -> Vec<String> {
 
 /// The file a driver's `[browser]` rules are in: a bot's `fox.toml`, or `you/browser.toml`.
 fn fox_toml(company: &Path, id: &str) -> Result<std::path::PathBuf, String> {
-    Ok(driver_dir(company, id)?.join(if id == GOD { "browser.toml" } else { "fox.toml" }))
+    rules_file(company, id, true)
+}
+
+fn rules_file(company: &Path, id: &str, make: bool) -> Result<std::path::PathBuf, String> {
+    Ok(driver_dir(company, id, make)?.join(if id == GOD { "browser.toml" } else { "fox.toml" }))
 }
 
 /// Reads worker `id`'s browser rules. Unknown or missing values take their defaults, and a stored
 /// "on its own" for paying or for unlisted sites is read as "ask".
 pub fn browser(company: &Path, id: &str) -> Result<Browser, String> {
-    let path = fox_toml(company, id)?;
+    let path = rules_file(company, id, false)?;
     let fox: toml::Table = crate::read_regular(&path).and_then(|text| text.parse().ok()).unwrap_or_default();
     let mut out = Browser::default();
     let Some(table) = fox.get("browser").and_then(|v| v.as_table()) else { return Ok(out) };
@@ -1234,6 +1240,7 @@ mod tests {
     fn you_browse_under_your_own_rules_log_and_approvals_in_the_you_folder() {
         let (_dir, co) = company();
         assert_eq!(browser(&co, GOD).unwrap(), Browser::default(), "you start with the bots' defaults");
+        assert!(!co.join("you").exists(), "reading your rules makes nothing");
         add_site(&co, GOD, "kilnsupply.example.com").unwrap();
         assert!(co.join("you/browser.toml").is_file());
         assert!(browser(&co, "rae").unwrap().sites.is_empty(), "your rules are yours alone");

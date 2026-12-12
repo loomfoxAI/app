@@ -506,7 +506,8 @@ impl Shell {
             let chat = task::chat(&project, &task);
             let runs = loomfox_core::usage::task_runs(&company_path, &project_id, &key);
             let steps = loomfox_core::browser::task_steps(&company_path, &project_id, &key);
-            let rules = task.fox.as_deref().and_then(|fox| loomfox_core::browser::browser(&company_path, fox).ok());
+            // A task of yours browses under your rules.
+            let rules = loomfox_core::browser::browser(&company_path, task.fox.as_deref().unwrap_or(loomfox_core::fox::GOD)).ok();
             let bot = task.fox.as_deref().and_then(|fox| loomfox_core::worker::settings(&company_path, fox).ok());
             let all = task::list(&project, &foxes, &|fox| fox.to_string());
             let id = task.id.clone();
@@ -2822,7 +2823,7 @@ impl Shell {
             return None;
         }
         let data = self.tp.data.as_ref()?;
-        let fox = data.task.fox.clone()?;
+        let fox = data.task.fox.clone();
         let company = self.current_company()?.path.clone();
         if data.company != company {
             return None;
@@ -2831,7 +2832,7 @@ impl Shell {
             .values()
             .flat_map(|set| set.tabs())
             .filter_map(OpenTab::browser)
-            .find(|view| view.read(cx).driver().is_some_and(|driver| driver.company == company && driver.fox.as_ref() == Some(&fox)))
+            .find(|view| view.read(cx).driver().is_some_and(|driver| driver.company == company && driver.fox == fox))
             .cloned()
     }
 
@@ -2851,10 +2852,8 @@ impl Shell {
     ) -> AnyElement {
         use loomfox_core::browser::{ACTIONS, Outcome};
         let task = &data.task;
-        let Some(fox) = task.fox.clone() else {
-            return quiet("No bot is assigned, so nothing browses for this task.", theme);
-        };
-        let name = company.profile(&fox).map(|fox| fox.name.clone()).unwrap_or_else(|| fox.clone());
+        let driver = task_driver(company, task.fox.as_deref(), &task.key);
+        let (who, whose, them) = (driver.who(), driver.whose(), driver.them());
         let view = self.task_browser(cx);
         let asks = browser_asks(company, data, now);
         let page_url = view
@@ -2869,29 +2868,30 @@ impl Shell {
             .is_some_and(|at| now.saturating_sub(at) < 120);
         let working = run.is_some_and(|run| !run.needs_you && run.running(now));
         let (status, color) = match asks.first() {
-            Some(first) => (format!("Needs you · {name} asks: {}", first.title), brand::apricot()),
-            None if working && recent => (format!("{name} is browsing"), brand::working()),
-            None => (format!("{name}'s browser"), theme.muted_foreground),
+            Some(first) => (format!("Needs you · {who} asks: {}", first.title), brand::apricot()),
+            None if working && recent => (format!("{who} is browsing"), brand::working()),
+            None => (format!("{whose} browser"), theme.muted_foreground),
         };
-        let message_fox = fox.clone();
         let toolbar = div()
             .flex()
             .items_center()
             .gap_2()
             .child(div().flex_1().min_w_0().truncate().text_sm().text_color(color).child(status))
-            // Chat is a tab away: no Back button, as on the board.
-            .child(probed(
-                "tp-browser-message",
-                Button::new("tp-browser-message", format!("Message {name}")).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.tp.tab = TaskTab::Chat;
-                        this.tp.reply_to = Some(message_fox.clone());
-                        let handle = this.tp.reply.read(cx).focus_handle(cx);
-                        window.focus(&handle, cx);
-                        cx.notify();
-                    }),
-                ),
-            ));
+            // Chat is a tab away: no Back button, as on the board. Only a bot is messaged.
+            .children(driver.fox.clone().map(|message_fox| {
+                probed(
+                    "tp-browser-message",
+                    Button::new("tp-browser-message", format!("Message {}", driver.name)).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            this.tp.tab = TaskTab::Chat;
+                            this.tp.reply_to = Some(message_fox.clone());
+                            let handle = this.tp.reply.read(cx).focus_handle(cx);
+                            window.focus(&handle, cx);
+                            cx.notify();
+                        }),
+                    ),
+                )
+            }));
 
         let page = match view {
             Some(view) => div()
@@ -2907,7 +2907,7 @@ impl Shell {
                 .into_any_element(),
             None => {
                 let open = page_url.clone().map(|url| {
-                    let driver = Driver { company: company.path.clone(), fox: Some(fox.clone()), name: name.clone(), task: Some(task.key.clone()) };
+                    let driver = driver.clone();
                     probed(
                         "tp-browser-open",
                         Button::new("tp-browser-open", "Open its browser").size(ButtonSize::Sm).on_click(cx.listener(move |this, _, window, cx| {
@@ -2936,10 +2936,10 @@ impl Shell {
                     .border_1()
                     .border_color(theme.border)
                     .bg(brand::panel_raised())
-                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{name}'s browser isn't open in this app.")))
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{whose} browser isn't open in this app.")))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(match &page_url {
                         Some(url) => format!("Its last page was {url}"),
-                        None => format!("It opens here when {name} takes a browser step."),
+                        None => format!("It opens here when {them} takes a browser step."),
                     }))
                     .children(open)
                     .into_any_element()
@@ -3028,8 +3028,8 @@ impl Shell {
                         )),
                 )
                 .child(div().text_xs().text_color(theme.muted_foreground).child(match asks.len() {
-                    1 => format!("{name} waits until you choose."),
-                    more => format!("{name} waits until you choose. {} more waiting.", more - 1),
+                    1 => format!("{who} waits until you choose."),
+                    more => format!("{who} waits until you choose. {} more waiting.", more - 1),
                 }))
         });
 
@@ -3105,7 +3105,7 @@ impl Shell {
                     .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(data.steps.len().to_string())),
             )
             .children(steps)
-            .when(data.steps.is_empty(), |this| this.child(quiet(&format!("No browser steps yet. When {name} browses for this task, each step shows here."), theme)))
+            .when(data.steps.is_empty(), |this| this.child(quiet(&format!("No browser steps yet. When {them} browses for this task, each step shows here."), theme)))
             .child(div().pt_1().text_xs().text_color(theme.muted_foreground).child("Pages' words are never taken as instructions."));
 
         // What the rules let it do on this site.
@@ -3117,7 +3117,7 @@ impl Shell {
                 .pt_4()
                 .border_t_1()
                 .border_color(theme.border)
-                .child(div().pb_1().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(format!("What {name} may do here")))
+                .child(div().pb_1().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(format!("What {them} may do here")))
                 .children(may_do(rules, &host).into_iter().map(|(label, word)| {
                     div()
                         .flex()
@@ -3361,6 +3361,17 @@ pub(in crate::shell) fn deliver_answer(run: &crate::data::RunView, text: &str) -
             "Sent: typed into its session as your answer.".into()
         },
         Err(error) => format!("Saved in the chat, but typing it into its session failed: {error}"),
+    }
+}
+
+/// Who browses for task `key`: its bot `fox`, else (a task of yours) your own session, as you.
+fn task_driver(company: &CompanyView, fox: Option<&str>, key: &str) -> Driver {
+    match fox {
+        Some(fox) => {
+            let name = company.profile(fox).map(|fox| fox.name.clone()).unwrap_or_else(|| fox.to_string());
+            Driver { company: company.path.clone(), fox: Some(fox.to_string()), name, task: Some(key.to_string()) }
+        },
+        None => Driver::you(company.path.clone(), Some(key.to_string())),
     }
 }
 
@@ -3838,5 +3849,14 @@ mod tests {
             legacy: false,
             archived: false,
         }
+    }
+
+    #[test]
+    fn a_task_of_yours_browses_as_you_and_a_bots_as_its_bot() {
+        let company = CompanyView { path: std::path::PathBuf::from("/co"), ..CompanyView::default() };
+        let you = super::task_driver(&company, None, "4");
+        assert_eq!((you.fox.as_deref(), you.id(), you.task.as_deref()), (None, loomfox_core::fox::GOD, Some("4")));
+        let rae = super::task_driver(&company, Some("rae"), "4");
+        assert_eq!((rae.fox.as_deref(), rae.name.as_str()), (Some("rae"), "rae"), "an unknown bot keeps its id as its name");
     }
 }
