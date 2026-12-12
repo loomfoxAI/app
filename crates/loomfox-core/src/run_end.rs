@@ -181,6 +181,11 @@ impl LiveSet {
         self.files.len()
     }
 
+    /// The files, canonical.
+    pub fn files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.files.iter().cloned()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
     }

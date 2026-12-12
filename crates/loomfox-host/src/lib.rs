@@ -546,6 +546,9 @@ mod tests {
             let (one, info) = first.spawn(&spec, GridSize::default(), meta).unwrap();
             let second = connect(&dir);
             let two = second.attach(&second.list().unwrap()[0]).unwrap();
+            // The attach goes out on the second app's own connection: once it answers a list,
+            // the host has taken the attach that came before it on that connection.
+            second.list().unwrap();
             // The second app attached last: the first only watches, and its stray input (say,
             // an answer to a query) is dropped.
             first.send_input_for_test(info.id, b"stray\r");

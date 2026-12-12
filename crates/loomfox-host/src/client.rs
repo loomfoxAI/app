@@ -320,8 +320,10 @@ impl Backend for Remote {
     }
 }
 
-/// How long a [`Link`] waits between tries to reach a host that went away.
+/// How long a [`Link`] waits before trying again to reach a host that went away; each try that
+/// fails doubles it, up to [`RETRY_MAX`], so a host that can't start never stalls the app.
 pub const RETRY: Duration = Duration::from_secs(2);
+pub const RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// What starts a session host for a folder.
 pub type Starter = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
@@ -340,6 +342,7 @@ pub struct Link {
 struct LinkState {
     host: Option<Arc<Host>>,
     tried: Option<Instant>,
+    wait: Duration,
     generation: u64,
 }
 
@@ -361,7 +364,7 @@ impl Link {
         if let Some(host) = state.host.as_ref().filter(|host| !host.is_closed()) {
             return Some(host.clone());
         }
-        if state.tried.is_some_and(|at| at.elapsed() < RETRY) {
+        if state.tried.is_some_and(|at| at.elapsed() < state.wait.max(RETRY)) {
             return None;
         }
         state.tried = Some(Instant::now());
@@ -376,9 +379,11 @@ impl Link {
             Ok(host) => {
                 state.generation += 1;
                 state.host = Some(host.clone());
+                state.wait = RETRY;
                 Some(host)
             },
             Err(error) => {
+                state.wait = (state.wait * 2).clamp(RETRY, RETRY_MAX);
                 if state.host.take().is_some() || state.generation == 0 {
                     eprintln!("loomfox: no session host in {} ({error})", self.dir.display());
                 }

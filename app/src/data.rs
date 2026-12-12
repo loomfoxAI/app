@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use loomfox_core::approval::{self, Approval};
 use loomfox_core::git::{self, GitStatus};
 use loomfox_core::task::{self, TaskStatus};
+use loomfox_core::run_end::LiveSet;
 use loomfox_core::task_state::{self, Liveness, SessionFacts, TaskState};
 use loomfox_core::usage::{self, BudgetSettings};
 use loomfox_core::{Globe, Level, Loomfox, Scope, SkillEntry, WorktreeKind};
@@ -221,26 +222,76 @@ impl RunView {
 }
 
 /// The session files whose programs the session host runs, as of its latest list; None before
-/// the host answered (or with no host).
-static HOST_SESSIONS: std::sync::RwLock<Option<std::collections::HashSet<PathBuf>>> = std::sync::RwLock::new(None);
+/// the host answered, while it doesn't (it went away, or there is none), and in screenshot runs.
+static HOST_SESSIONS: std::sync::RwLock<Option<LiveSet>> = std::sync::RwLock::new(None);
+/// Since when (Unix seconds) the host hasn't answered; 0: since this app started.
+static UNKNOWN_SINCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The session files of the programs this app runs itself (no host, or the host couldn't start
+/// one): live while their tab's program runs.
+static APP_SESSIONS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 /// When this app started: session evidence from before it is told as such until confirmed.
 static APP_STARTED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+/// How long a host that doesn't answer leaves sessions Unknown before they are
+/// [`Liveness::Unreachable`]: neither running nor asking.
+pub const UNKNOWN_GRACE: u64 = 15;
 
 /// Records the session host's list: the session files of the programs it runs. Whether it
-/// changed what the host runs.
+/// changed what the host runs (or the host answered again after not answering).
 pub fn set_host_sessions(sessions: &[loomfox_host::Info]) -> bool {
     if stub_sessions() {
         return false;
     }
-    let files: std::collections::HashSet<PathBuf> = sessions
-        .iter()
-        .filter(|info| info.exited.is_none())
-        .filter_map(|info| info.meta["session"].as_str().map(PathBuf::from))
-        .collect();
+    let files = LiveSet::new(loomfox_host::settle::live_files(sessions));
     let Ok(mut known) = HOST_SESSIONS.write() else { return false };
     let changed = known.as_ref() != Some(&files);
     *known = Some(files);
     changed
+}
+
+/// The host didn't answer (it went away, or none can be reached): what it runs is unknown, not
+/// what it last said. Whether that changed anything.
+pub fn host_unknown() -> bool {
+    let Ok(mut known) = HOST_SESSIONS.write() else { return false };
+    if known.take().is_none() {
+        return false;
+    }
+    UNKNOWN_SINCE.store(loomfox_core::time::now_secs(), std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
+/// A tab's own program (not the host's) started for `file`.
+pub fn app_session_started(file: &std::path::Path) {
+    if let Ok(mut files) = APP_SESSIONS.lock() {
+        files.push(file.to_path_buf());
+    }
+}
+
+/// A tab's own program for `file` is over (it exited, or its tab went).
+pub fn app_session_ended(file: &std::path::Path) {
+    if let Ok(mut files) = APP_SESSIONS.lock()
+        && let Some(ix) = files.iter().position(|known| known == file)
+    {
+        files.swap_remove(ix);
+    }
+}
+
+/// What runs, when it can be said: the host's live sessions and this app's own programs. None
+/// while the host hasn't answered (only exit lines count then), and in screenshot runs.
+pub fn live_now() -> Option<LiveSet> {
+    let host = HOST_SESSIONS.read().ok()?.clone()?;
+    let mine = APP_SESSIONS.lock().map(|files| files.clone()).unwrap_or_default();
+    Some(LiveSet::new(host.files().chain(mine)))
+}
+
+/// Settles the runs under `root` that are over though their records say otherwise
+/// ([`loomfox_core::run_end::reconcile_root`]): with the host's word, those whose program it
+/// doesn't run; always, those whose session file says they exited. Reads every run's record, so
+/// off the UI thread. Never in screenshot runs (their sessions are fixtures). How many it ended.
+pub fn reconcile(root: &std::path::Path) -> usize {
+    if stub_sessions() {
+        return 0;
+    }
+    loomfox_core::run_end::reconcile_root(root, live_now().as_ref()).len()
 }
 
 /// Screenshot runs show session files no program stands behind (the fixtures' stand-in agents):
@@ -250,13 +301,45 @@ fn stub_sessions() -> bool {
     cfg!(feature = "screenshot") && std::env::var_os("LOOMFOX_SCREENSHOT_LIVE_HOST").is_none()
 }
 
+/// What runs `file`'s program, by one rule everywhere: this app's own terminal, else the host's
+/// latest list (paths compared canonically). With no word from the host it is Unknown for
+/// [`UNKNOWN_GRACE`], then Unreachable: no state lasts on a host nobody can reach.
 fn liveness(file: &std::path::Path) -> Liveness {
-    match HOST_SESSIONS.read().ok().as_deref() {
-        Some(Some(files)) if files.contains(file) => Liveness::Alive,
-        Some(Some(_)) => Liveness::Gone,
-        _ => Liveness::Unknown,
+    if stub_sessions() {
+        return Liveness::Unknown;
+    }
+    let mine = APP_SESSIONS.lock().map(|files| files.clone()).unwrap_or_default();
+    let host = HOST_SESSIONS.read().ok().and_then(|host| host.clone());
+    let now = loomfox_core::time::now_secs();
+    let unknown_for = match UNKNOWN_SINCE.load(std::sync::atomic::Ordering::SeqCst) {
+        // Unit tests have no app that started: nothing is overdue.
+        0 if cfg!(test) => 0,
+        0 => now.saturating_sub(app_started(now)),
+        since => now.saturating_sub(since),
+    };
+    liveness_in(file, &mine, host.as_ref(), unknown_for)
+}
+
+/// [`liveness`] from what it reads: this app's own programs' session files, the host's live
+/// set (None: no answer) and how long the host hasn't answered, in seconds.
+fn liveness_in(file: &std::path::Path, mine: &[PathBuf], host: Option<&LiveSet>, unknown_for: u64) -> Liveness {
+    if !mine.is_empty() && LiveSet::new(mine.iter().cloned()).contains(file) {
+        return Liveness::Alive;
+    }
+    match host {
+        Some(files) if files.contains(file) => Liveness::Alive,
+        Some(_) => Liveness::Gone,
+        None if unknown_for < UNKNOWN_GRACE => Liveness::Unknown,
+        None => Liveness::Unreachable,
     }
 }
+
+/// Whether a program with this liveness may still run (a reply typed in can reach it).
+fn may_run(liveness: Liveness) -> bool {
+    matches!(liveness, Liveness::Alive | Liveness::Unknown)
+}
+
+
 
 #[derive(Clone, Default)]
 pub struct FoxView {
@@ -711,7 +794,11 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         .collect();
     let home = home(&company.path, &rows, &titles, &statuses, &moved, &dispatched);
     note_task_states(&company.path, &home.runs, &ids);
-    let live: Vec<_> = dispatched.into_iter().filter(|run| run.ended.is_none()).collect();
+    // Live by the one rule: not ended, and its program not known to be gone.
+    let live: Vec<_> = dispatched
+        .into_iter()
+        .filter(|run| run.ended.is_none() && !matches!(liveness(&run.session_file), Liveness::Gone | Liveness::Unreachable))
+        .collect();
     let runs = live
         .iter()
         .map(|run| {
@@ -840,7 +927,10 @@ fn home(
     let by_session = usage::spend_by_session(company, &month);
     let now = loomfox_core::time::now_secs();
     let app_started = app_started(now);
-    let sessions: Vec<usage::Session> = usage::sessions(company).into_iter().filter(|session| session.agent != "shell").collect();
+    // A shell tab counts once an agent in it has said something (its hooks, or the host seeing
+    // a choice on its screen), as the Code sidebar shows it; a plain shell never does.
+    let sessions: Vec<usage::Session> =
+        usage::sessions(company).into_iter().filter(|session| session.agent != "shell" || session.status.is_some()).collect();
     // Each open task's latest session speaks for it; older ones and those of finished tasks are over.
     let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
     for session in &sessions {
@@ -889,7 +979,7 @@ fn home(
                 agent: session.agent.clone(),
                 started: session.started,
                 needs_you: face.needs_you,
-                reachable: !session.exited && liveness(&session.file) != Liveness::Gone,
+                reachable: !session.exited && may_run(liveness(&session.file)),
                 state,
                 detail: session.detail.clone(),
                 status: tasked.then_some(task_status),
@@ -993,7 +1083,7 @@ pub fn rederive(companies: &mut [CompanyView]) -> bool {
                 run.state = state;
                 changed = true;
             }
-            run.reachable = !run.session.exited && liveness != Liveness::Gone;
+            run.reachable = !run.session.exited && may_run(liveness);
             shown(run.status.is_some(), &run.state, now)
         });
         changed |= company.home.runs.len() != before;
@@ -1006,7 +1096,7 @@ pub fn rederive(companies: &mut [CompanyView]) -> bool {
 fn facts(session: &usage::Session) -> SessionFacts<'_> {
     let liveness = liveness(&session.file);
     let turn_ended = matches!(session.status.as_deref(), Some("ready") | Some("idle"));
-    let open_jobs = if turn_ended && !session.exited && liveness != Liveness::Gone {
+    let open_jobs = if turn_ended && !session.exited && may_run(liveness) {
         loomfox_agents::jobs::transcript(&session.file)
             .map(|transcript| loomfox_agents::jobs::Scan::new(&transcript).update().iter().map(|job| job.label.clone()).collect())
             .unwrap_or_default()
@@ -1375,6 +1465,48 @@ mod tests {
 #[cfg(test)]
 mod rederive_tests {
     use super::*;
+
+    /// One liveness rule: the app's own terminals and the host's list, compared canonically (a
+    /// root reached through a symlink is one root); no word from the host is Unknown only for a
+    /// short grace, then Unreachable, and a question on such a session is not shown.
+    #[cfg(unix)]
+    #[test]
+    fn liveness_is_one_rule_through_symlinks_and_without_a_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let file = sessions.join("s.jsonl");
+        std::fs::write(&file, "").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&sessions, &link).unwrap();
+        let linked = link.join("s.jsonl");
+        let other = sessions.join("other.jsonl");
+        // The host lists the real path; the session is asked for through the link, and back.
+        let host = LiveSet::new([file.clone()]);
+        assert_eq!(liveness_in(&linked, &[], Some(&host), 0), Liveness::Alive);
+        assert_eq!(liveness_in(&other, &[], Some(&host), 0), Liveness::Gone);
+        let host = LiveSet::new([linked.clone()]);
+        assert_eq!(liveness_in(&file, &[], Some(&host), 0), Liveness::Alive);
+        // The app's own terminal is live whatever the host says.
+        assert_eq!(liveness_in(&file, std::slice::from_ref(&linked), Some(&LiveSet::default()), 0), Liveness::Alive);
+        assert_eq!(liveness_in(&file, std::slice::from_ref(&linked), None, 3600), Liveness::Alive);
+        // No word from the host: Unknown for its grace, then Unreachable.
+        assert_eq!(liveness_in(&file, &[], None, 0), Liveness::Unknown);
+        assert_eq!(liveness_in(&file, &[], None, UNKNOWN_GRACE - 1), Liveness::Unknown);
+        assert_eq!(liveness_in(&file, &[], None, UNKNOWN_GRACE), Liveness::Unreachable);
+        assert!(!may_run(Liveness::Unreachable) && !may_run(Liveness::Gone));
+        // A question asked by a session nobody can reach anymore is not on Home.
+        let now = loomfox_core::time::now_secs();
+        let asking = usage::Session { agent: "claude".into(), started: now - 600, last: now - 600, status: Some("needs_you".into()), ..usage::Session::default() };
+        for (liveness, listed) in [(Liveness::Alive, true), (Liveness::Unknown, true), (Liveness::Gone, false), (Liveness::Unreachable, false)] {
+            let facts = SessionFacts { session: &asking, liveness, open_jobs: Vec::new() };
+            let state = task_state::derive(TaskStatus::Doing, &[facts], 0, now);
+            assert_eq!(state.face(now).needs_you && matches!(state, TaskState::NeedsYou { .. }), listed, "{liveness:?}: {state:?}");
+            if !listed {
+                assert!(!shown(false, &state, now), "{liveness:?}: a session of no task that is over leaves Home");
+            }
+        }
+    }
 
     fn run(status: Option<TaskStatus>, session_status: &str, last: u64, state: TaskState) -> RunView {
         let session = usage::Session {

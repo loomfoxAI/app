@@ -68,6 +68,8 @@ pub(in crate::shell) struct TabChip {
     pub status: SessionStatus,
     /// The agent's catalog id and name; None for a shell.
     pub agent: Option<(String, String)>,
+    /// Its program runs (not exited, not failed to start): what "N tabs" counts.
+    pub live: bool,
 }
 
 /// The order state counts read in: what needs you first, what is quiet last.
@@ -214,7 +216,8 @@ impl Shell {
                     Launch::Agent(spec) => Some((spec.id.clone(), spec.name.clone())),
                     Launch::Shell => view.front_agent().map(|spec| (spec.id.clone(), spec.name.clone())),
                 };
-                out.push(TabChip { pane, ix, status: view.status(), agent });
+                let live = view.exit().is_none() && view.has_terminal();
+                out.push(TabChip { pane, ix, status: view.status(), agent, live });
             }
         }
         out
@@ -1086,7 +1089,7 @@ impl Shell {
                 div().flex_shrink(GIVES_WAY).min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(role)
             }))
             .child(div().flex_1())
-            .children(tab_count(tabs.len()).map(|n| {
+            .children(tab_count(tabs.iter().filter(|tab| tab.live).count()).map(|n| {
                 div()
                     .flex_none()
                     .text_xs()

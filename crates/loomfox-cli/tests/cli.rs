@@ -1787,7 +1787,7 @@ fn host_pid(env: &Env) -> i32 {
 /// A session host for `env` with its Loomfox folder at `root`, as `loomfox session-host`.
 #[cfg(unix)]
 fn start_host(env: &Env, root: &Path) {
-    Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
+    let mut child = Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
         .arg("session-host")
         .env("HOME", &env.home)
         .env("LOOMFOX_ROOT", root)
@@ -1797,6 +1797,8 @@ fn start_host(env: &Env, root: &Path) {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    // Reaped once it leaves (the test's end kills it).
+    std::thread::spawn(move || child.wait());
 }
 
 #[cfg(unix)]
@@ -1871,7 +1873,9 @@ fn when_the_host_is_killed_the_app_reconnects_and_its_runs_end() {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
-                .map(|_| ())
+                .map(|mut child| {
+                    std::thread::spawn(move || child.wait());
+                })
         })
     };
     let link = loomfox_host::client::Link::with_starter(&env.host, Some(starter));

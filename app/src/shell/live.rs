@@ -15,21 +15,33 @@ use super::Shell;
 /// How often the app looks for folder changes (batched) and for new host sessions.
 const TICK: Duration = Duration::from_millis(500);
 const SESSIONS_EVERY: u32 = 3;
+/// How often runs are settled against the host's word even when nothing seemed to change
+/// (every 15s): a safety net under the watcher and the host's exits.
+const SETTLE_EVERY: u32 = 30;
 /// How often task states are worked out again from the clock alone (every 60s), so one that
 /// goes quiet reads "No update in 1h" without a file changing.
 const REDERIVE_EVERY: u32 = 120;
 
 /// Whether a change at `path` can change what the app shows. The code in repositories and task
-/// folders, git's files and session logs change all the time and don't.
+/// folders and git's files change all the time and don't. Session files (`sessions/*.jsonl`:
+/// a turn ending, a question, an exit) and run records (`sessions/runs/*.toml`: a run ending)
+/// do: the many writes of a busy session are batched into one reload per tick.
 pub(super) fn relevant(root: &Path, path: &Path) -> bool {
     let Ok(rel) = path.strip_prefix(root) else { return false };
     let parts: Vec<&str> = rel.iter().filter_map(|part| part.to_str()).collect();
     if parts.contains(&".git") {
         return false;
     }
+    let ext = |name: &str, ext: &str| Path::new(name).extension().is_some_and(|found| found == ext);
     match parts.iter().position(|part| *part == "projects") {
-        // Inside a project: only its task files and project.toml (and the project folder itself).
-        Some(ix) => matches!(&parts[ix + 1..], [] | [_] | [_, "project.toml"] | [_, "tasks", ..]),
+        // Inside a project: its task files, project.toml, session files and run records (and the
+        // project folder itself).
+        Some(ix) => match &parts[ix + 1..] {
+            [] | [_] | [_, "project.toml"] | [_, "tasks", ..] => true,
+            [_, "sessions", file] => ext(file, "jsonl"),
+            [_, "sessions", "runs", file] => ext(file, "toml"),
+            _ => false,
+        },
         None => true,
     }
 }
@@ -81,13 +93,37 @@ impl Shell {
                 if !tick.is_multiple_of(SESSIONS_EVERY) {
                     continue;
                 }
-                let Some(host) = crate::host::shared() else { continue };
-                let Ok(sessions) = cx.background_executor().spawn(async move { host.list() }).await else { continue };
+                // The host, connected again (and started again) if it went away. Connecting may
+                // wait for a new host to listen: off the UI thread.
+                let listed = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let host = crate::host::shared()?;
+                        Some((host.host_pid, crate::host::generation(), host.list()))
+                    })
+                    .await;
                 let gone = this
                     .update(cx, |this, cx| {
+                        let Some((pid, generation, Ok(sessions))) = listed else {
+                            // No word from the host: what it runs is unknown, not what it last
+                            // said. Its sessions go Unknown, then Unreachable (see data.rs).
+                            if crate::data::host_unknown() || !crate::host::used() {
+                                this.rederive(cx);
+                            }
+                            if tick.is_multiple_of(SETTLE_EVERY) {
+                                this.settle_runs(cx);
+                            }
+                            return;
+                        };
                         // A program the host stopped running changes where its task stands.
                         let changed = crate::data::set_host_sessions(&sessions);
-                        let new = sessions.iter().any(|info| !this.seen_sessions.contains(&info.id));
+                        // A new host (the old one went away): the runs the old one took with it
+                        // are settled against this one's list.
+                        let reconnected = std::mem::replace(&mut this.host_generation, generation) != generation;
+                        let new = sessions.iter().any(|info| !this.seen_sessions.contains(&(pid, info.id)));
+                        if changed || reconnected || tick.is_multiple_of(SETTLE_EVERY) {
+                            this.settle_runs(cx);
+                        }
                         if changed && !new {
                             this.refresh(cx);
                         }
@@ -127,10 +163,15 @@ mod tests {
         ] {
             assert!(relevant(root, Path::new(&path)), "{path}");
         }
+        // A session's file and its run's record: a turn, a question, an exit, an end.
+        for path in [format!("{project}/sessions/2026-12-04-101500-a1b2c3.jsonl"), format!("{project}/sessions/runs/4.toml")] {
+            assert!(relevant(root, Path::new(&path)), "{path}");
+        }
         for path in [
             format!("{project}/repo/src/server.js"),
             format!("{project}/work/5-add-sms-reminders/reminders.js"),
-            format!("{project}/sessions/2026-12-04-101500-a1b2c3.jsonl"),
+            format!("{project}/sessions/runs/4.memory-base.md"),
+            format!("{project}/sessions/2026-12-04-101500-a1b2c3.jsonl.prompt"),
             format!("{project}/worktrees/kit-booking-calendar/calendar.js"),
             "/l/globes/demo/companies/kitsune_studio/foxes/ren/.git/index".into(),
             "/elsewhere/project.toml".into(),
