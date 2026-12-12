@@ -101,15 +101,12 @@ impl Target {
         TARGETS.into_iter().find(|target| target.id == agent || target.agents.contains(&agent))
     }
 
-    /// The skills folder: `{home}/{dir}`; for Claude Code `$CLAUDE_CONFIG_DIR/skills` when that
-    /// is set to a folder inside `home` (so a test's home never leads to the user's files).
+    /// The skills folder: `{home}/{dir}`; for Claude Code `skills` in its own folder
+    /// ([`crate::agents::claude_home`]: `$CLAUDE_CONFIG_DIR` when that is set to a folder inside
+    /// `home`, so a test's home never leads to the user's files).
     pub fn root(&self, home: &Path) -> PathBuf {
-        if self.id == "claude"
-            && let Some(config) = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from)
-            && config.is_absolute()
-            && config.starts_with(home)
-        {
-            return config.join("skills");
+        if self.id == "claude" {
+            return crate::agents::claude_home(home).join("skills");
         }
         home.join(self.dir)
     }

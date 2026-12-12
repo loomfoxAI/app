@@ -26,20 +26,28 @@ pub const QUIET_FOR: Duration = Duration::from_secs(3);
 /// sent along with it.
 pub const RETRY_QUIET: Duration = Duration::from_secs(30);
 
-/// The Needs you line while an agent shows a choice: its mail waits until the screen is back at
-/// the prompt.
-pub const ASKING: &str = "Claude Code is asking something";
+/// The end of the Needs you line while an agent shows a choice, after its name ("Claude Code is
+/// asking something"): its mail waits until the screen is back at the prompt.
+pub const ASKING_SUFFIX: &str = " is asking something";
 /// The same for Codex: a command approval (Codex reports nothing when it asks).
 pub const CODEX_ASKING: &str = "Codex asks to run a command. Open the session to answer.";
 
-/// What a session at a choice says it needs, by agent.
-pub fn asking_detail(agent: &str) -> &'static str {
-    if agent == "codex" { CODEX_ASKING } else { ASKING }
+/// What a session at a choice says it needs: the agent's catalog name ([`catalog::name_of`]),
+/// asking; Codex's command approval says so.
+pub fn asking_detail(agent: &str) -> String {
+    use loomfox_agents::catalog;
+    let codex = catalog::builtins().into_iter().any(|spec| spec.id == agent && spec.hooks == catalog::Hooks::Codex);
+    match agent.trim() {
+        _ if codex => CODEX_ASKING.to_string(),
+        // A session that never said which agent it runs.
+        "" => format!("The agent{ASKING_SUFFIX}"),
+        agent => format!("{}{ASKING_SUFFIX}", catalog::name_of(agent)),
+    }
 }
 
 /// Whether `detail` is one [`asking_detail`] wrote.
 pub fn is_asking(detail: &str) -> bool {
-    detail == ASKING || detail == CODEX_ASKING
+    detail.ends_with(ASKING_SUFFIX) || detail == CODEX_ASKING
 }
 
 /// Whether `screen` (a terminal's text) shows a choice the agent is waiting on: numbered options
@@ -66,7 +74,7 @@ pub enum Delivery {
     /// Typed in: this many messages.
     Typed(usize),
     /// Left waiting, for the reason given.
-    Waiting(usize, &'static str),
+    Waiting(usize, std::borrow::Cow<'static, str>),
     /// Nothing to deliver, or the session isn't a running dispatch.
     Nothing,
 }
@@ -157,9 +165,9 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
     if waiting == 0 {
         return Delivery::Nothing;
     }
-    let Ok(host) = Host::connect(host_dir) else { return Delivery::Waiting(waiting, "no session host") };
+    let Ok(host) = Host::connect(host_dir) else { return Delivery::Waiting(waiting, "no session host".into()) };
     let Some(info) = live_session(&host, session_file) else {
-        return Delivery::Waiting(waiting, "the session isn't open");
+        return Delivery::Waiting(waiting, "the session isn't open".into());
     };
     let records = session::read(session_file).unwrap_or_default();
     let mut turn = Turn::of(&records);
@@ -167,11 +175,11 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
     let held = turn.status == Some(SessionStatus::NeedsYou) && latest_detail(&records).as_deref().is_some_and(is_asking);
     let mut seen: Option<(loomfox_term::Terminal, String)> = None;
     if held {
-        let Ok(mut terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host") };
+        let Ok(mut terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host".into()) };
         let screen = settled_text(&mut terminal);
         if shows_choice(&screen) {
             host.close();
-            return Delivery::Waiting(waiting, asking_detail(agent_of(&records)));
+            return Delivery::Waiting(waiting, asking_detail(agent_of(&records)).into());
         }
         let _ = session::append(session_file, session::SessionEvent::Status { status: SessionStatus::Ready, detail: None });
         turn = Turn::of(&session::read(session_file).unwrap_or_default());
@@ -179,14 +187,14 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
     }
     if let Err(reason) = may_type_after(&info, turn, interrupt, quiet) {
         host.close();
-        return Delivery::Waiting(waiting, reason);
+        return Delivery::Waiting(waiting, reason.into());
     }
     // A choice on screen (a dialog, a menu): never typed into, as Enter would pick an option.
     // The session is Needs you until the screen is back at the prompt; then the mail goes in.
     let (_terminal, screen) = match seen {
         Some(seen) => seen,
         None => {
-            let Ok(mut terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host") };
+            let Ok(mut terminal) = host.attach(&info) else { return Delivery::Waiting(waiting, "no session host".into()) };
             let screen = settled_text(&mut terminal);
             (terminal, screen)
         },
@@ -195,14 +203,14 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
         let asking = asking_detail(agent_of(&records));
         let _ = session::append(session_file, session::SessionEvent::Status {
             status: SessionStatus::NeedsYou,
-            detail: Some(asking.into()),
+            detail: Some(asking.clone()),
         });
         host.close();
-        return Delivery::Waiting(waiting, asking);
+        return Delivery::Waiting(waiting, asking.into());
     }
     if interrupt {
         if host.inject(info.id, b"\x1b").is_err() {
-            return Delivery::Waiting(waiting, "no session host");
+            return Delivery::Waiting(waiting, "no session host".into());
         }
         std::thread::sleep(Duration::from_millis(500));
     }
@@ -278,7 +286,7 @@ fn type_mail(
         Delivery::Typed(mails.len())
     } else {
         mail::put_back(company, mailbox, &mails);
-        Delivery::Waiting(mails.len(), "it couldn't be typed in")
+        Delivery::Waiting(mails.len(), "it couldn't be typed in".into())
     }
 }
 
@@ -306,6 +314,16 @@ pub fn deliver_all_except(host_dir: &Path, company: &Path, interrupt: bool, skip
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn asking_names_the_agent() {
+        assert_eq!(super::asking_detail("claude"), "Claude Code is asking something");
+        assert_eq!(super::asking_detail("gemini"), "Gemini CLI is asking something");
+        assert_eq!(super::asking_detail("my-agent"), "my-agent is asking something");
+        assert_eq!(super::asking_detail("codex"), super::CODEX_ASKING);
+        assert!(["claude", "gemini", "", "codex"].iter().all(|agent| super::is_asking(&super::asking_detail(agent))));
+        assert!(!super::is_asking("the agent is busy"));
+    }
+
     #[cfg(unix)]
     /// Socket paths are limited to about 100 bytes: `/tmp` on Unix, the temp folder on Windows.
     fn short_tmp() -> std::path::PathBuf {
@@ -353,7 +371,7 @@ mod tests {
         post(dir.path(), &mailbox, new()).unwrap();
         post(dir.path(), &mailbox, new()).unwrap();
         // The host goes away while typing: nothing is lost, both still wait.
-        assert_eq!(type_mail(dir.path(), &mailbox, |_| false, || true), Delivery::Waiting(2, "it couldn't be typed in"));
+        assert_eq!(type_mail(dir.path(), &mailbox, |_| false, || true), Delivery::Waiting(2, "it couldn't be typed in".into()));
         assert_eq!(waiting(dir.path(), &mailbox).len(), 2);
         assert!(delivered(dir.path(), &mailbox).is_empty());
         // The next try types them in, once.
@@ -539,11 +557,11 @@ mod tests {
         )
         .unwrap();
         std::thread::sleep(QUIET_FOR);
-        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, ASKING));
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "The agent is asking something".into()));
         let records = session::read(&file).unwrap();
-        assert_eq!((session::latest_status(&records), latest_detail(&records).as_deref()), (Some(SessionStatus::NeedsYou), Some(ASKING)));
+        assert_eq!((session::latest_status(&records), latest_detail(&records).as_deref()), (Some(SessionStatus::NeedsYou), Some("The agent is asking something")));
         // Still showing it: still waiting, and Needs you isn't written twice.
-        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, ASKING));
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "The agent is asking something".into()));
         assert_eq!(session::read(&file).unwrap().len(), records.len());
         // Someone answers it; once the keys are quiet the mail goes in.
         terminal.write(b"3\r".to_vec());
@@ -631,10 +649,10 @@ mod tests {
         // The agent is mid-turn: the mail waits for its Stop hook or a later try.
         status(SessionStatus::Working);
         std::thread::sleep(QUIET_FOR);
-        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "the agent is busy"));
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "the agent is busy".into()));
         // Someone sends a prompt; until its turn ends the mail waits.
         terminal.write(b"hi\r".to_vec());
-        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "the agent is busy"));
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "the agent is busy".into()));
         // The turn ends (in a later second than the typing), but the keys were just used.
         std::thread::sleep(Duration::from_millis(1_100));
         status(SessionStatus::Ready);
@@ -643,10 +661,10 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1_100));
         terminal.write(b"dra".to_vec());
         std::thread::sleep(QUIET_FOR + Duration::from_millis(200));
-        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "someone has started a message"));
+        assert_eq!(deliver(&host_dir, &file, false), Delivery::Waiting(1, "someone has started a message".into()));
         assert_eq!(
             deliver_after(&host_dir, &file, false, RETRY_QUIET),
-            Delivery::Waiting(1, "someone is typing"),
+            Delivery::Waiting(1, "someone is typing".into()),
             "the retry's own wait comes first"
         );
         // The draft is sent and its turn ends: typed in, and delivered once.

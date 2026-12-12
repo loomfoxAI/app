@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use loomfox_core::agents::AgentsFile;
+use loomfox_core::agents::{self as caps, AgentsFile, Caps};
 
 /// How an agent reports its state back to Loomfox.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,11 @@ pub struct AgentSpec {
     pub enabled: bool,
     /// The install command from the agent's docs, shown when it isn't on the PATH.
     pub install: Option<String>,
+    /// What its CLI can be handed (model, instructions, MCP servers, skills, one-shot calls),
+    /// from its own flags. Custom agents: none.
+    pub caps: &'static Caps,
+    /// Recommended, in this order (1 first), when it is installed; None: not recommended.
+    pub recommended: Option<u8>,
 }
 
 impl AgentSpec {
@@ -50,8 +55,35 @@ impl AgentSpec {
             hooks,
             builtin: true,
             enabled: true,
+            caps: builtin_caps(id),
+            recommended: recommended_rank(id),
         }
     }
+}
+
+/// Each built-in's capabilities ([`Caps`]), from its CLI's own flags; see each constant in
+/// [`loomfox_core::agents`] for where they were checked. Built-ins whose flags haven't been
+/// checked get none: their workers' instructions come with the first prompt.
+fn builtin_caps(id: &str) -> &'static Caps {
+    match id {
+        "claude" | "claude-teams" => &caps::CLAUDE,
+        "codex" => &caps::CODEX,
+        "gemini" => &caps::GEMINI,
+        "cursor-agent" => &caps::CURSOR,
+        "grok" => &caps::GROK,
+        _ => &caps::NONE,
+    }
+}
+
+/// The agents Loomfox recommends, in order, when they are installed.
+fn recommended_rank(id: &str) -> Option<u8> {
+    Some(match id {
+        "claude" => 1,
+        "codex" => 2,
+        "gemini" => 3,
+        "opencode" => 4,
+        _ => return None,
+    })
 }
 
 /// The built-in agents, in menu order.
@@ -261,9 +293,63 @@ pub fn agents(file: &AgentsFile) -> Vec<AgentSpec> {
             builtin: false,
             enabled: entry.enabled,
             install: None,
+            caps: &caps::NONE,
+            recommended: None,
         });
     }
     agents
+}
+
+/// The agents of `agents` that can start: switched on and found on the PATH (`found`, from
+/// [`detect`]).
+pub fn installed<'a>(agents: &'a [AgentSpec], found: &HashMap<String, Option<PathBuf>>) -> Vec<&'a AgentSpec> {
+    agents.iter().filter(|spec| spec.enabled && found.get(&spec.command).is_some_and(Option::is_some)).collect()
+}
+
+/// The agent a launch runs when none is named, for the app, the command and the host alike:
+/// `last` (the one last started) when it is installed, else the best recommended one installed,
+/// else the first installed in catalog order. None when no agent is installed: say
+/// [`no_agent_message`].
+pub fn default_agent(agents: &[AgentSpec], found: &HashMap<String, Option<PathBuf>>, last: Option<&str>) -> Option<AgentSpec> {
+    let installed = installed(agents, found);
+    last.and_then(|last| installed.iter().find(|spec| spec.id == last))
+        .or_else(|| installed.iter().filter(|spec| spec.recommended.is_some()).min_by_key(|spec| spec.recommended))
+        .or_else(|| installed.first())
+        .map(|spec| (*spec).clone())
+}
+
+/// The agent to recommend among `agents`: the best-ranked installed one, else the best-ranked.
+pub fn recommended<'a>(agents: &'a [AgentSpec], found: &HashMap<String, Option<PathBuf>>) -> Option<&'a AgentSpec> {
+    let ranked = |list: Vec<&'a AgentSpec>| list.into_iter().filter(|spec| spec.recommended.is_some()).min_by_key(|spec| spec.recommended);
+    ranked(installed(agents, found)).or_else(|| ranked(agents.iter().collect()))
+}
+
+/// What to say when no agent is installed, naming the one to start with.
+pub fn no_agent_message(agents: &[AgentSpec]) -> String {
+    match recommended(agents, &HashMap::new()) {
+        Some(spec) => format!("No agent is installed. Install one in Settings › Agents ({} is the one to start with).", spec.name),
+        None => "No agent is installed. Install one in Settings › Agents.".to_string(),
+    }
+}
+
+/// A built-in agent's name by its id; the id itself for one the catalog doesn't know.
+pub fn name_of(id: &str) -> String {
+    builtins().into_iter().find(|spec| spec.id == id).map(|spec| spec.name).unwrap_or_else(|| id.to_string())
+}
+
+/// The PATH agents are looked up on: the login shell's ([`login_path`], read once per process),
+/// with `LOOMFOX_AGENT_PATH`'s folders first (stub agents, for tests and screenshots).
+pub fn agent_path() -> String {
+    static LOGIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let login = LOGIN.get_or_init(|| login_path().unwrap_or_else(|| std::env::var("PATH").unwrap_or_default()));
+    with_stubs(login, std::env::var("LOOMFOX_AGENT_PATH").ok().as_deref())
+}
+
+fn with_stubs(path: &str, stubs: Option<&str>) -> String {
+    match stubs.filter(|stubs| !stubs.is_empty()) {
+        Some(stubs) => format!("{stubs}{}{path}", loomfox_core::platform::PATH_SEPARATOR),
+        None => path.to_string(),
+    }
 }
 
 /// The PATH of the user's login shell, the one agent tabs start through. Shell startup files
@@ -477,5 +563,58 @@ mod tests {
         let teams = agents.iter().find(|agent| agent.id == "claude-teams").unwrap();
         assert_eq!(teams.hooks, Hooks::Claude);
         assert_eq!(teams.env, [("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS".to_string(), "1".to_string())]);
+    }
+
+    /// `found` as [`detect`] gives it, with `on` the commands on the PATH.
+    fn found_with(agents: &[AgentSpec], on: &[&str]) -> HashMap<String, Option<PathBuf>> {
+        agents.iter().map(|spec| (spec.command.clone(), on.contains(&spec.command.as_str()).then(|| PathBuf::from("/bin").join(&spec.command)))).collect()
+    }
+
+    #[test]
+    fn the_default_agent_is_the_last_one_else_the_recommended_installed_one() {
+        let mut file = AgentsFile::default();
+        file.upsert(AgentEntry { id: "local".into(), name: Some("Local".into()), command: Some("llm".into()), args: vec![], enabled: true, model: None });
+        let agents = agents(&file);
+        let pick = |on: &[&str], last: Option<&str>| default_agent(&agents, &found_with(&agents, on), last).map(|spec| spec.id);
+
+        // None installed: nothing, and the message names the one to start with.
+        assert_eq!(pick(&[], None), None);
+        assert_eq!(pick(&[], Some("claude")), None, "the last one isn't installed any more");
+        assert_eq!(no_agent_message(&agents), "No agent is installed. Install one in Settings › Agents (Claude Code is the one to start with).");
+        // One: that one, Claude Code or not, a custom agent too.
+        assert_eq!(pick(&["grok"], None).as_deref(), Some("grok"));
+        assert_eq!(pick(&["llm"], None).as_deref(), Some("local"));
+        // Several: the last started, else the best recommended, else catalog order.
+        assert_eq!(pick(&["grok", "gemini", "codex"], None).as_deref(), Some("codex"));
+        assert_eq!(pick(&["grok", "gemini", "codex"], Some("grok")).as_deref(), Some("grok"));
+        assert_eq!(pick(&["claude", "codex"], None).as_deref(), Some("claude"));
+        assert_eq!(pick(&["grok", "llm"], None).as_deref(), Some("grok"));
+        // Switched off: never picked.
+        let mut off = agents.clone();
+        off.iter_mut().find(|spec| spec.id == "codex").unwrap().enabled = false;
+        assert_eq!(default_agent(&off, &found_with(&off, &["codex", "grok"]), Some("codex")).map(|spec| spec.id).as_deref(), Some("grok"));
+
+        // Recommended: the best installed, else the best of all.
+        assert_eq!(recommended(&agents, &found_with(&agents, &["gemini", "grok"])).map(|spec| spec.id.as_str()), Some("gemini"));
+        assert_eq!(recommended(&agents, &found_with(&agents, &["grok"])).map(|spec| spec.id.as_str()), Some("claude"));
+        assert_eq!(name_of("gemini"), "Gemini CLI");
+        assert_eq!(name_of("local"), "local");
+    }
+
+    #[test]
+    fn capabilities_come_from_the_catalog() {
+        let specs = builtins();
+        let caps_of = |id: &str| specs.iter().find(|spec| spec.id == id).unwrap().caps;
+        assert_eq!(caps_of("claude-teams"), caps_of("claude"));
+        assert_eq!(*caps_of("claude"), caps::CLAUDE);
+        assert_eq!(*caps_of("codex"), caps::CODEX);
+        assert_eq!(caps_of("grok").instructions, caps::Instructions::AppendFlag("--rules"));
+        assert_eq!(caps_of("gemini").model_flag, Some("-m"));
+        assert_eq!(caps_of("cursor-agent").model_flag, Some("--model"));
+        // Unchecked CLIs and custom agents: nothing assumed.
+        assert_eq!(*caps_of("aider"), Caps::default());
+        assert_eq!(Caps::default(), caps::NONE);
+        assert_eq!(with_stubs("/usr/bin", Some("/stubs")), format!("/stubs{}/usr/bin", loomfox_core::platform::PATH_SEPARATOR));
+        assert_eq!(with_stubs("/usr/bin", Some("")), "/usr/bin");
     }
 }

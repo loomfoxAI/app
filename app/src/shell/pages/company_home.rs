@@ -908,7 +908,7 @@ impl Shell {
             .or_else(|| self.agents.default_agent())
             .or_else(|| installed.first().cloned());
         let Some(spec) = spec else {
-            return refuse(self, "Install an agent first: Claude Code is the one to start with.".into(), cx);
+            return refuse(self, self.agents.no_agent(), cx);
         };
         let project = loomfox_core::Project::open(project.path.clone());
         let new =
@@ -933,9 +933,9 @@ impl Shell {
                     Ok((made, companies, git)) => {
                         this.apply(companies, git, cx);
                         let path = this.row_path(&made.dir).unwrap_or(made.dir.clone());
-                        let launch = Launch::Agent(crate::shell::organisms::tasks::with_prompt(spec, &made.title, &made.body));
+                        let prompt = crate::shell::organisms::tasks::task_prompt(&made.title, &made.body);
                         this.co.error = this.run_worktree_setup(&setup_project, &made, cx);
-                        this.open_tab(&path, launch, made.fox.clone(), cx);
+                        this.open_tab_with(&path, Launch::Agent(spec), made.fox.clone(), Some(prompt), cx);
                     },
                     Err(error) => this.co.error = Some(error),
                 }

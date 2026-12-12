@@ -11,6 +11,7 @@ use gpui::{
     AnyElement, Bounds, Context, Div, Entity, FontWeight, Pixels, ScrollHandle, SharedString, Window, div, img, point,
     prelude::*, px,
 };
+use loomfox_agents::catalog::AgentSpec;
 use loomfox_core::browser::{self, ACTIONS, Policy};
 use loomfox_core::fox::{self, GOD};
 use loomfox_core::skills::{self, LevelSkill, Mode};
@@ -35,16 +36,26 @@ use crate::ui::tooltip::Tooltip;
 /// The worker page's sections, in order, as its jump tabs name them.
 pub(in crate::shell) const SECTIONS: [&str; 8] = ["Identity", "Agent", "Skills", "Connectors", "Memory", "Budget", "Browser", "Remove"];
 
-/// Models offered for an agent: `""` is the agent's own default.
-pub(in crate::shell) fn models(agent: &str) -> &'static [(&'static str, &'static str)] {
-    match agent {
-        "claude" => &[("", "Default"), ("opus", "Opus"), ("sonnet", "Sonnet"), ("haiku", "Haiku")],
-        _ => &[("", "Default")],
+/// Models offered for an agent, from its catalog entry: `""` is the agent's own default. Empty
+/// for one whose models are typed in, or that can't be given one ([`model_typed`]).
+pub(in crate::shell) fn models(spec: Option<&AgentSpec>) -> &'static [(&'static str, &'static str)] {
+    spec.map_or(&[], |spec| spec.caps.models)
+}
+
+/// Claude Code's settings file under `home` ([`loomfox_core::agents::claude_home`]), as shown:
+/// `~/…` when it is under `home`.
+fn settings_shown(home: &std::path::Path) -> String {
+    let file = loomfox_core::agents::claude_home(home).join("settings.json");
+    match file.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => file.display().to_string(),
     }
 }
 
-/// The agents a worker can run, in the order the page shows them.
-pub(in crate::shell) const AGENTS: [&str; 5] = ["claude", "codex", "gemini", "cursor-agent", "grok"];
+/// The agent takes a model (a flag for it) but lists none: the model is typed in.
+pub(in crate::shell) fn model_typed(spec: Option<&AgentSpec>) -> bool {
+    spec.is_some_and(|spec| spec.caps.model_flag.is_some() && spec.caps.models.is_empty())
+}
 
 /// Skills a role usually wants, by a word in the role.
 pub(in crate::shell) fn suggested(role: &str) -> &'static [&'static str] {
@@ -69,6 +80,8 @@ pub(in crate::shell) struct WorkerSettingsUi {
     pub worker: String,
     pub name: Entity<TextInput>,
     pub role: Entity<TextInput>,
+    /// The model, for an agent whose models are typed in ([`model_typed`]).
+    pub model: Entity<TextInput>,
     pub instructions: Entity<TextInput>,
     /// Its SOUL.md. Saved when it loses focus, unless it holds a generated draft (Save does).
     pub soul: Entity<TextInput>,
@@ -124,6 +137,7 @@ impl WorkerSettingsUi {
             worker: String::new(),
             name: cx.new(|cx| TextInput::new(cx).placeholder("Any name")),
             role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. backend")),
+            model: cx.new(|cx| TextInput::new(cx).placeholder("The agent's default")),
             instructions: cx.new(|cx| {
                 Textarea::new(cx).placeholder("How this bot should work: what it owns, what to check, what to avoid.")
             }),
@@ -182,10 +196,12 @@ impl Shell {
         let rules = browser::browser(&company.path, &fox.id).unwrap_or_default();
         let budget = fox.budget.map(|budget| format!("{}", budget.limit / 100)).unwrap_or_default();
         let per_task = settings.per_task_usd.map(|usd| format!("{usd}")).unwrap_or_default();
+        let model = worker::model(&company.path, &fox.id);
         self.ws.picker = Picker::current(self.current_company(), &fox.id);
         let ws = &mut self.ws;
         ws.name.update(cx, |input, cx| input.set_text(fox.name.clone(), window, cx));
         ws.role.update(cx, |input, cx| input.set_text(fox.role.clone().unwrap_or_default(), window, cx));
+        ws.model.update(cx, |input, cx| input.set_text(model, window, cx));
         ws.instructions.update(cx, |input, cx| input.set_text(settings.instructions.trim().to_string(), window, cx));
         ws.soul.update(cx, |input, cx| input.set_text(settings.soul.trim().to_string(), window, cx));
         ws.soul_open = false;
@@ -253,6 +269,14 @@ impl Shell {
             "role" => {
                 let role = text(&self.ws.role, cx);
                 self.ws_save("the role", cx, move |co, id| fox::set_role(co, id, &role));
+            },
+            "model" => {
+                let model = text(&self.ws.model, cx);
+                let Some(company) = self.current_company() else { return };
+                if worker::model(&company.path, &self.ws.worker) == model {
+                    return;
+                }
+                self.ws_save("the model", cx, move |co, id| worker::set_model(co, id, &model));
             },
             "instructions" => {
                 let instructions = self.ws.instructions.read(cx).text().to_string();
@@ -705,15 +729,19 @@ impl Shell {
     }
 
     fn ws_agent(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let agent = if fox.agent.is_empty() { "claude".to_string() } else { fox.agent.clone() };
-        let chips = AGENTS.iter().enumerate().map(|(ix, id)| {
-            let label = self.agent_label(id);
-            agent_choice(("ws-agent", ix), id, &label, agent == *id, theme)
-                .when(*id == "claude", |this| {
-                    this.child(div().text_xs().text_color(brand::apricot()).child("Recommended"))
-                })
+        let agent = self.agents.worker_agent(&fox.agent);
+        let spec = self.agents.spec(&agent).cloned();
+        let recommended = self.agents.recommended().map(|spec| spec.id.clone());
+        let installed = self.installed_agents();
+        let chips = self.agents.for_workers(&agent).into_iter().enumerate().map(|(ix, choice)| {
+            let missing = self.agents.detected && !installed.iter().any(|spec| spec.id == choice.id);
+            let badge = recommended.as_deref() == Some(choice.id.as_str());
+            let id = choice.id.clone();
+            agent_choice(("ws-agent", ix), &choice.id, &choice.name, agent == choice.id, theme)
+                .when(badge, |this| this.child(div().text_xs().text_color(brand::apricot()).child("Recommended")))
+                .when(missing, |this| this.child(div().text_xs().text_color(theme.muted_foreground).child("Not installed")))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let id = id.to_string();
+                    let id = id.clone();
                     this.ws_save("the agent", cx, move |co, worker| {
                         worker::set_agent(co, worker, &id)?;
                         // A model of another agent's would not start.
@@ -721,16 +749,9 @@ impl Shell {
                     });
                 }))
         });
-        let model = self.current_company().and_then(|c| c.profile(&fox.id)).map(|_| {
-            loomfox_core::fox::fox_dir(&self.current_company().map(|c| c.path.clone()).unwrap_or_default(), &fox.id)
-                .ok()
-                .and_then(|dir| std::fs::read_to_string(dir.join("fox.toml")).ok())
-                .and_then(|text| text.parse::<toml::Table>().ok())
-                .and_then(|table| table.get("model").and_then(|v| v.as_str()).map(str::to_string))
-                .unwrap_or_default()
-        });
-        let model = model.unwrap_or_default();
-        let shown = models(&agent).iter().find(|(id, _)| *id == model).map(|(_, label)| label.to_string()).unwrap_or_else(|| model.clone());
+        let model = self.current_company().map(|c| worker::model(&c.path, &fox.id)).unwrap_or_default();
+        let listed = models(spec.as_ref());
+        let shown = listed.iter().find(|(id, _)| *id == model).map(|(_, label)| label.to_string()).unwrap_or_else(|| model.clone());
         let mut menu = DropdownMenu::new("ws-model-menu", self.ws.model_open)
             .full_width(true)
             .side(Side::Bottom)
@@ -740,12 +761,25 @@ impl Shell {
                 this.ws.model_open = *open;
                 cx.notify();
             }));
-        for (id, label) in models(&agent) {
+        for (id, label) in listed {
             menu = menu.item(MenuItem::new(*label).checked(model == *id).on_select(cx.listener(move |this, _, _, cx| {
                 this.ws.model_open = false;
                 this.ws_save("the model", cx, move |co, worker| worker::set_model(co, worker, id));
             })));
         }
+        // A list from the catalog; typed in for an agent that takes a model but lists none; for
+        // one that can't be given a model, its own default, said plainly.
+        let model_field = if !listed.is_empty() {
+            menu.into_any_element()
+        } else if model_typed(spec.as_ref()) {
+            probed("ws-model", self.ws.model.clone()).into_any_element()
+        } else {
+            probed(
+                "ws-model",
+                div().h(px(32.0)).flex().items_center().text_sm().text_color(theme.muted_foreground).child("Set in the agent itself"),
+            )
+            .into_any_element()
+        };
         let max = self.ws.settings.max_tasks.unwrap_or(1);
         let max_trigger = div().w(px(64.0)).child(select_trigger("ws-max", max.to_string(), theme));
         let mut max_menu = DropdownMenu::new("ws-max-menu", self.ws.max_open)
@@ -773,7 +807,7 @@ impl Shell {
             )
             .child(
                 field_row(3)
-                    .child(field("Model", None, menu, theme))
+                    .child(field("Model", None, model_field, theme))
                     .child(field(
                         "Runs at most",
                         None,
@@ -787,28 +821,30 @@ impl Shell {
                         theme,
                     )),
             )
-            // Interactive Codex reads the user's own config: with no model from Loomfox,
-            // whatever model is set there runs (and may not start).
+            // An agent whose interactive CLI reads the user's own config (Codex): with no model
+            // from Loomfox, whatever model is set there runs (and may not start).
             .when(
-                agent == "codex"
+                spec.as_ref().is_some_and(|spec| spec.caps.globe_model)
                     && model.is_empty()
-                    && self.current_company().is_none_or(|c| worker::codex_default_model(&c.path).is_none()),
+                    && self.current_company().is_none_or(|c| worker::globe_model(&c.path, &agent).is_none()),
                 |this| {
+                    let name = spec.as_ref().map(|spec| spec.name.clone()).unwrap_or_default();
                     this.child(probed(
                         "ws-codex-default",
-                        div().text_xs().text_color(theme.muted_foreground).child("Uses your Codex default model"),
+                        div().text_xs().text_color(theme.muted_foreground).child(format!("Uses your {name} default model")),
                     ))
                 },
             )
-            // Codex is unchanged by it: only Claude Code workers have the switch.
-            .when(agent == "claude", |this| {
+            // Only agents that start clean (Claude Code's settings sources) have the switch.
+            .when(spec.as_ref().is_some_and(|spec| spec.caps.clean_settings), |this| {
                 let on = self
                     .current_company()
                     .and_then(|c| worker::settings(&c.path, &fox.id).ok())
                     .is_some_and(|settings| settings.use_user_setup);
                 // Clean, and your settings can't be read: nothing of yours carries over.
-                let unreadable = !on
-                    && loomfox_core::platform::home().is_some_and(|home| worker::carried(std::path::Path::new(&home)).unreadable);
+                let home = loomfox_core::platform::home().map(std::path::PathBuf::from);
+                let unreadable = !on && home.as_deref().is_some_and(|home| worker::carried(home).unreadable);
+                let settings_file = home.as_deref().map(settings_shown).unwrap_or_else(|| "~/.claude/settings.json".into());
                 this.child(crate::shell::pages::hire_page::user_setup_toggle(
                     "ws-user-setup",
                     on,
@@ -824,7 +860,7 @@ impl Shell {
                         div()
                             .text_xs()
                             .text_color(brand::fox_orange())
-                            .child("Your ~/.claude/settings.json couldn't be read, so its sessions start in default mode, asking before each change."),
+                            .child(format!("Your {settings_file} couldn't be read, so its sessions start in default mode, asking before each change.")),
                     ))
                 })
             })

@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::time::SystemTime;
 
 use gpui::{Animation, AnimationExt, AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, img, prelude::*, px};
+use loomfox_agents::catalog::AgentSpec;
 use loomfox_core::channel::{self, Channel, NewChannel, Outcome, Post, Unmentioned};
 use loomfox_core::fox::GOD;
 use loomfox_core::orchestrate::{Sender, Sent};
@@ -2742,20 +2743,26 @@ impl Shell {
         )
     }
 
-    /// Runs the skill `note` names with Claude Code, off the UI thread. Its answer lands in your
-    /// notes; a failure is shown under the note with Try again. With only Codex the note stays a
-    /// plain note and says why (Codex can't yet be held to the company folder).
+    /// Runs the skill `note` names off the UI thread, with an installed agent that can be held to
+    /// reading the company folder ([`loomfox_core::agents::Caps::read_only_run`]): the default
+    /// agent when it can, else the first that can. Its answer lands in your notes; a failure is
+    /// shown under the note with Try again. With agents installed but none that can (Codex), the
+    /// note stays a plain note and says why.
     fn run_note_skill(&mut self, note: Post, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else { return };
         let (company_path, globe) = (company.path.clone(), company.globe.clone());
         let installed = self.installed_agents();
-        let agent = installed.iter().find(|spec| spec.id == "claude").cloned();
+        let able = |spec: &&AgentSpec| spec.caps.read_only_run;
+        let default = self.agents.default_agent().filter(|spec| spec.caps.read_only_run);
+        let agent = default.or_else(|| installed.iter().find(able).cloned());
         let id = note.id.clone();
         let Some(agent) = agent else {
-            if installed.iter().any(|spec| spec.id == "codex") {
-                self.ch.notice = Some(format!("{}.", loomfox_core::notes_skill::CODEX_LATER));
+            let names: Vec<String> = self.agents.specs.iter().filter(able).map(|spec| spec.name.clone()).take(1).collect();
+            let needs = names.first().cloned().unwrap_or_else(|| "an agent that can".into());
+            if installed.is_empty() {
+                self.ch.skill_runs.insert(id, SkillRun::Failed(format!("it needs {needs}; install it in Settings › Agents")));
             } else {
-                self.ch.skill_runs.insert(id, SkillRun::Failed("it needs Claude Code; install it in Settings › Agents".into()));
+                self.ch.notice = Some(format!("{}.", loomfox_core::notes_skill::CANT_READ_ONLY));
             }
             cx.notify();
             return;
@@ -2765,7 +2772,7 @@ impl Shell {
         cx.notify();
         let job = cx.background_executor().spawn(async move {
             let (program, path) = crate::shell::pages::hire_page::agent_program(&agent.command)?;
-            let runner = loomfox_core::notes_skill::Agent { id: &agent.id, program: &program, path: &path, model: "" };
+            let runner = loomfox_core::notes_skill::Agent { caps: agent.caps, program: &program, path: &path, model: "" };
             loomfox_core::notes_skill::run(&company_path, &globe, &note, &runner, &scratch, crate::shell::pages::hire_page::DRAFT_TIMEOUT)
         });
         cx.spawn(async move |this, cx| {

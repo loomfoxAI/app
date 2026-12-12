@@ -534,13 +534,13 @@ impl Shell {
                         this.tasks.new_task.open = false;
                         this.apply(companies, git, cx);
                         let path = this.row_path(&made.dir).unwrap_or(made.dir.clone());
-                        let launch = match spec {
-                            Some(spec) => Launch::Agent(with_prompt(spec, &made.title, &made.body)),
-                            None => Launch::Shell,
+                        let (launch, prompt) = match spec {
+                            Some(spec) => (Launch::Agent(spec), Some(task_prompt(&made.title, &made.body))),
+                            None => (Launch::Shell, None),
                         };
                         // Started from an older copy of origin: one line saying so.
                         this.tasks.error = this.run_worktree_setup(&setup_project, &made, cx).or(note);
-                        this.open_tab(&path, launch, made.fox.clone(), cx);
+                        this.open_tab_with(&path, launch, made.fox.clone(), prompt, cx);
                         this.select_worktree(Some(path), window, cx);
                     },
                     Err(error) => this.tasks.new_task.error = Some(error),
@@ -1621,13 +1621,9 @@ fn task_of(row: &WorktreeRow, info: &TaskRow) -> task::Task {
     }
 }
 
-/// `spec` with the task as its first prompt, for agents that take one as an argument.
-pub(in crate::shell) fn with_prompt(mut spec: AgentSpec, title: &str, body: &str) -> AgentSpec {
-    if loomfox_agents::catalog::takes_prompt(&spec.id) {
-        let prompt = if body.trim().is_empty() { title.to_string() } else { format!("{title}\n\n{}", body.trim()) };
-        spec.args.push(prompt);
-    }
-    spec
+/// A task's first prompt: its title, and its body when it has one.
+pub(in crate::shell) fn task_prompt(title: &str, body: &str) -> String {
+    if body.trim().is_empty() { title.to_string() } else { format!("{title}\n\n{}", body.trim()) }
 }
 
 /// The merge dialog's title: "Merge into main", or "Merge" while its base isn't known.

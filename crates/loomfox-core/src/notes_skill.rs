@@ -7,8 +7,8 @@
 //! nothing asked of you, ended past a timeout. Workers write in the company folder (posts, mail,
 //! memory, tasks), so what a skill reads there may try to steer it: it gets the folder only to
 //! read, through Claude Code's [`READ_TOOLS`] each allowed for paths under the company and
-//! refused anywhere else. Codex's read-only sandbox can't be held to one folder, so Codex runs no
-//! skills yet ([`CODEX_LATER`]). The answer only lands in your notes; a skill that wants
+//! refused anywhere else. An agent whose read-only mode can't be held to one folder (Codex's
+//! sandbox; [`crate::agents::Caps::read_only_run`]) runs no skills yet ([`CANT_READ_ONLY`]). The answer only lands in your notes; a skill that wants
 //! something changed says so and you act on it. It never starts a worker's run and never sends
 //! mail.
 
@@ -25,8 +25,9 @@ pub const CUT: &str = "\n…cut";
 /// The only tools a skill run gets from Claude Code: it can read the company, never change it.
 pub const READ_TOOLS: [&str; 3] = ["Read", "Grep", "Glob"];
 
-/// Why a note naming a skill stays a plain note when your agent is Codex.
-pub const CODEX_LATER: &str = "Skills in notes run with Claude Code for now";
+/// Why a note naming a skill stays a plain note when your agent can't be held to reading one
+/// folder ([`crate::agents::Caps::read_only_run`]).
+pub const CANT_READ_ONLY: &str = "Skills in notes need an agent that can be held to reading the company's folder";
 
 /// A skill run's only settings: no hooks, and nothing allowed, no extra folders and no mode
 /// beyond what its flags give. No settings file is loaded, so nobody's allow rules widen it.
@@ -51,14 +52,13 @@ pub fn yours(globe: &Path) -> Vec<LevelSkill> {
     level_skills(globe).into_iter().filter(|skill| !skill.broken && skill.path.is_file()).collect()
 }
 
-/// The one-shot arguments for Claude Code, before the prompt on stdin, for a run that may read
-/// `company` (its canonical path) and nothing else. It answers in JSON, so its cost can be read.
-/// Codex is refused with [`CODEX_LATER`].
-pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, String> {
-    match agent {
-        "claude" | "claude-teams" => {},
-        "codex" => return Err(CODEX_LATER.into()),
-        _ => return Err("Skills run with Claude Code. Install it in Settings › Agents.".into()),
+/// The one-shot arguments, before the prompt on stdin, for a run that may read `company` (its
+/// canonical path) and nothing else: Claude Code's, the one agent whose
+/// [`crate::agents::Caps::read_only_run`] holds. It answers in JSON, so its cost can be read.
+/// Any other agent is refused with [`CANT_READ_ONLY`].
+pub fn args(caps: &crate::agents::Caps, skill: &str, company: &Path) -> Result<Vec<String>, String> {
+    if !(caps.read_only_run && caps.one_shot == crate::agents::OneShot::Claude) {
+        return Err(CANT_READ_ONLY.into());
     }
     let company = company.to_str().filter(|path| path.starts_with('/')).ok_or("The company's folder has no usable path.")?;
     let mut args: Vec<String> =
@@ -77,10 +77,13 @@ pub fn args(agent: &str, skill: &str, company: &Path) -> Result<Vec<String>, Str
     Ok(args)
 }
 
-/// Asks for `model` when one is set; with none the agent's own default runs.
-pub fn with_model(args: &mut Vec<String>, model: &str) {
-    if !model.trim().is_empty() {
-        args.extend(["--model".to_string(), model.trim().to_string()]);
+/// Asks for `model` with the agent's model flag when one is set; with none the agent's own
+/// default runs.
+pub fn with_model(args: &mut Vec<String>, caps: &crate::agents::Caps, model: &str) {
+    if let Some(flag) = caps.model_flag
+        && !model.trim().is_empty()
+    {
+        args.extend([flag.to_string(), model.trim().to_string()]);
     }
 }
 
@@ -93,8 +96,8 @@ pub fn prompt(company: &Path, rest: &str) -> String {
 
 /// The answer and its cost from what the agent printed. Claude Code's JSON gives both (an
 /// error result is an error); anything else is the answer as text.
-pub fn read_reply(agent: &str, out: &str) -> Result<(String, Option<u64>), String> {
-    if matches!(agent, "claude" | "claude-teams")
+pub fn read_reply(caps: &crate::agents::Caps, out: &str) -> Result<(String, Option<u64>), String> {
+    if caps.one_shot == crate::agents::OneShot::Claude
         && let Ok(json) = serde_json::from_str::<serde_json::Value>(out.trim())
     {
         let text = json["result"].as_str().unwrap_or_default().trim().to_string();
@@ -120,9 +123,9 @@ pub fn cap(text: &str) -> String {
     format!("{}{CUT}", &text[..end])
 }
 
-/// How the agent is reached: its id, the program and the PATH to run it with.
+/// How the agent is reached: what it can do, the program and the PATH to run it with.
 pub struct Agent<'a> {
-    pub id: &'a str,
+    pub caps: &'a crate::agents::Caps,
     pub program: &'a Path,
     pub path: &'a str,
     /// The model to ask for (`--model`), or empty for the agent's own default.
@@ -136,10 +139,10 @@ pub fn run(company: &Path, globe: &Path, note: &Post, agent: &Agent, scratch: &P
     let skill = yours(globe).into_iter().find(|skill| skill.name == name).ok_or_else(|| format!("No skill named /{name}"))?;
     let body = std::fs::read_to_string(&skill.path).map_err(|error| format!("/{name}: {error}"))?;
     let canonical = crate::platform::real_path(company).map_err(|error| format!("{}: {error}", company.display()))?;
-    let mut args = args(agent.id, &body, &canonical)?;
-    with_model(&mut args, agent.model);
+    let mut args = args(agent.caps, &body, &canonical)?;
+    with_model(&mut args, agent.caps, agent.model);
     let out = crate::hire::run(agent.program, &args, &prompt(&canonical, rest), agent.path, scratch, timeout)?;
-    let (text, usd_micros) = read_reply(agent.id, &out)?;
+    let (text, usd_micros) = read_reply(agent.caps, &out)?;
     if text.is_empty() {
         return Err("it gave no answer".into());
     }
@@ -203,8 +206,8 @@ mod tests {
     fn a_skill_can_only_read_in_the_company() {
         const WRITES: [&str; 8] = ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "mcp__"];
         let company = Path::new("/home/me/loomfox/globes/me/companies/co");
-        for agent in ["claude", "claude-teams"] {
-            let args = args(agent, "skill", company).unwrap();
+        {
+            let args = args(&crate::agents::CLAUDE, "skill", company).unwrap();
             let after = |flag: &str| args.iter().position(|word| word == flag).map(|at| args[at + 1].as_str());
             assert_eq!(after("--tools"), Some("Read,Grep,Glob"));
             assert_eq!(after("--permission-mode"), Some("dontAsk"));
@@ -225,13 +228,13 @@ mod tests {
             assert_eq!(allowed, READ_TOOLS.map(|tool| format!("{tool}(//home/me/loomfox/globes/me/companies/co/**)")));
             assert!(!args.iter().any(|word| READ_TOOLS.contains(&word.as_str())), "{args:?}");
             for word in &args[..args.len() - 1] {
-                assert!(!WRITES.iter().any(|tool| word.contains(tool)), "{agent}: {word}");
-                assert!(!word.contains("bypassPermissions") && !word.contains("dangerously"), "{agent}: {word}");
+                assert!(!WRITES.iter().any(|tool| word.contains(tool)), "{word}");
+                assert!(!word.contains("bypassPermissions") && !word.contains("dangerously"), "{word}");
             }
         }
         // Codex's read-only sandbox reads the whole disk, so it runs no skills yet.
-        assert_eq!(args("codex", "skill", company).unwrap_err(), CODEX_LATER);
-        assert!(args("claude", "skill", Path::new("co")).is_err(), "only an absolute path");
+        assert_eq!(args(&crate::agents::CODEX, "skill", company).unwrap_err(), CANT_READ_ONLY);
+        assert!(args(&crate::agents::CLAUDE, "skill", Path::new("co")).is_err(), "only an absolute path");
     }
 
     #[test]
@@ -247,7 +250,7 @@ mod tests {
         std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
         let company_view = crate::Company::open(&company).unwrap();
         let note = channel::note_to_self(&company_view, "/summarize-week since Monday", &[]).unwrap().post;
-        let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin", model: "" };
+        let agent = Agent { caps: &crate::agents::CLAUDE, program: &program, path: "/usr/bin:/bin", model: "" };
         let answer = run(&company, &globe, &note, &agent, &scratch, Duration::from_secs(10)).unwrap();
         assert_eq!((answer.text.as_str(), answer.usd_micros, answer.thread.as_deref()), ("Gift cards shipped.", Some(40_000), Some(note.id.as_str())));
         assert_eq!(answer.by, "skill:summarize-week");
@@ -278,21 +281,21 @@ mod tests {
         std::fs::write(company.join("company.toml"), "name = \"Co\"\n").unwrap();
         let company_view = crate::Company::open(&company).unwrap();
         let program = stub(&bin, "", 1);
-        let agent = Agent { id: "claude", program: &program, path: "/usr/bin:/bin", model: "" };
+        let agent = Agent { caps: &crate::agents::CLAUDE, program: &program, path: "/usr/bin:/bin", model: "" };
         let unknown = channel::note_to_self(&company_view, "/nope hi", &[]).unwrap().post;
         assert_eq!(run(&company, &globe, &unknown, &agent, &scratch, Duration::from_secs(10)).unwrap_err(), "No skill named /nope");
         let failing = channel::note_to_self(&company_view, "/remind", &[]).unwrap().post;
         let error = run(&company, &globe, &failing, &agent, &scratch, Duration::from_secs(10)).unwrap_err();
         assert!(error.contains("not signed in"), "{error}");
         let refused = stub(&bin, r#"{"is_error":true,"result":"Credit balance is too low"}"#, 0);
-        let agent = Agent { id: "claude", program: &refused, path: "/usr/bin:/bin", model: "" };
+        let agent = Agent { caps: &crate::agents::CLAUDE, program: &refused, path: "/usr/bin:/bin", model: "" };
         assert_eq!(run(&company, &globe, &failing, &agent, &scratch, Duration::from_secs(10)).unwrap_err(), "Credit balance is too low");
         assert_eq!(channel::posts(&channel::notes(&company)).len(), 2, "only the two notes");
-        assert!(args("gemini", "x", &company).is_err());
+        assert!(args(&crate::agents::GEMINI, "x", &company).is_err());
         // Codex is refused before it runs: no note kept, nothing started.
-        let codex = Agent { id: "codex", program: &program, path: "/usr/bin:/bin", model: "" };
+        let codex = Agent { caps: &crate::agents::CODEX, program: &program, path: "/usr/bin:/bin", model: "" };
         std::fs::remove_file(bin.join("claude.args")).ok();
-        assert_eq!(run(&company, &globe, &failing, &codex, &scratch, Duration::from_secs(10)).unwrap_err(), CODEX_LATER);
+        assert_eq!(run(&company, &globe, &failing, &codex, &scratch, Duration::from_secs(10)).unwrap_err(), CANT_READ_ONLY);
         assert!(!bin.join("claude.args").exists());
     }
 }

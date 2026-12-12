@@ -871,6 +871,29 @@ installer now links `agent` and keeps `cursor-agent` as the older name; Loomfox 
 The agent-teams variable is from Claude Code's docs
 (https://code.claude.com/docs/en/agent-teams).
 
+What each agent's CLI can be handed is its catalog entry's `caps` (`loomfox_core::agents::Caps`),
+and every launch, one-shot call and page reads that, never the agent's id:
+
+| Agent | Model | Worker's instructions | Connectors (MCP) | Skills | One-shot / read-only run |
+|---|---|---|---|---|---|
+| Claude Code, Claude Agent Teams | `--model` (Opus, Sonnet, Haiku) | `--append-system-prompt` | `--mcp-config` | `--plugin-dir` | `claude -p` / yes |
+| Codex | `-m` (typed; Settings › Agents' default) | `-c developer_instructions` | `-c mcp_servers.…` | index in the instructions | `codex exec` / no |
+| Gemini CLI | `-m` (typed) | before the first prompt | none | index in the instructions | no |
+| Cursor Agent | `--model` (typed) | before the first prompt | none | index in the instructions | no |
+| Grok | `-m` (typed) | `--rules` | none | index in the instructions | no |
+| Others, custom agents | none | before the first prompt | none | index in the instructions | no |
+
+Gemini CLI (0.72.0), Cursor Agent (2026.01.23) and Grok (1.0.89) were checked with `--help`;
+none takes MCP servers on its command line (only its own `mcp` subcommand and settings files),
+so a worker's connectors don't reach them. "Before the first prompt" means the worker's
+instructions are put ahead of the task prompt (typed in, or the prompt argument), as
+Paperclip's gemini and cursor adapters do; a tab opened without a prompt gets them typed in.
+
+When a launch names no agent and the worker has none, `catalog::default_agent` picks: the last
+agent started (the app only), else the best recommended installed one (Claude Code, Codex,
+Gemini CLI, OpenCode, in that order: each spec's `recommended`), else the first installed.
+With none installed, the CLI, the host and the app say "No agent is installed…".
+
 Agent marks are each tool's own logo, used only to show which tool it is (files and sources in
 `app/assets/agents/SOURCES.md`; each logo is a trademark of its owner). One-colour marks from
 Simple Icons are tinted with the brand colour on a neutral tile (black brand colours are drawn
@@ -1167,6 +1190,11 @@ address and title).
     writes outside the repository (a task, a report), and that shows as "Codex asks to run a
     command. Open the session to answer." Routing those writes through the host is planned.
   - Other agents show working or exited.
+- **Agents other than Claude Code and Codex**: Gemini CLI, Cursor Agent and Grok get no
+  connectors (no MCP flag); no other built-in's flags have been checked, so they get no model
+  and their workers' instructions only with the first prompt. Skills in notes and dry runs need
+  a run held to the company's folder, which only Claude Code has; Generate needs a one-shot mode
+  (Claude Code, Codex). `takes_prompt` and Codex's trust arguments are still keyed by agent id.
   - A tab run by the app itself (`Terminal::spawn`: one-off commands, or when the session host
     can't start) reads no OSC 7501: alacritty's loop reads that PTY directly. Claude Code there
     keeps its title glyphs, which the title fallback reads.

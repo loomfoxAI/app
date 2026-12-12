@@ -28,7 +28,8 @@ pub(in crate::shell) enum Dry {
 /// reports to you), with the agent it runs and that agent's command.
 pub(in crate::shell) struct Lead {
     pub name: String,
-    pub agent: String,
+    /// What its agent can do (a dry run needs a read-only run held to one folder).
+    pub caps: &'static loomfox_core::agents::Caps,
     pub command: String,
     pub model: String,
 }
@@ -37,9 +38,12 @@ impl Shell {
     pub(in crate::shell) fn wf_lead(&self) -> Result<Lead, String> {
         let company = self.current_company().ok_or("Open a company first.")?;
         let lead = crate::shell::organisms::workflow_chat::lead_of(company).ok_or("A dry run is done by your lead bot. Hire one first.")?;
-        let agent = if lead.agent.is_empty() { "claude".to_string() } else { lead.agent.clone() };
-        let spec = self.agents.specs.iter().find(|spec| spec.id == agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", lead.name))?;
-        Ok(Lead { name: lead.name.clone(), agent, command: spec.command.clone(), model: loomfox_core::worker::model(&company.path, &lead.id) })
+        let agent = self.agents.worker_agent(&lead.agent);
+        if agent.is_empty() {
+            return Err(self.agents.no_agent());
+        }
+        let spec = self.agents.spec(&agent).ok_or_else(|| format!("{} runs an agent Loomfox doesn't know.", lead.name))?;
+        Ok(Lead { name: lead.name.clone(), caps: spec.caps, command: spec.command.clone(), model: loomfox_core::worker::model(&company.path, &lead.id) })
     }
 
     /// Dry run: the draft as it stands (saved or not) to the lead, off the UI thread.
@@ -60,8 +64,8 @@ impl Shell {
             Ok(lead) => lead,
             Err(why) => return fail(self, why, cx),
         };
-        // Codex can't be held to the company's folder yet: refused before anything runs.
-        if let Err(why) = workflow::dry_run_args(&lead.agent, &company_path) {
+        // An agent that can't be held to the company's folder (Codex): refused before anything runs.
+        if let Err(why) = workflow::dry_run_args(lead.caps, &company_path) {
             return fail(self, format!("{why}."), cx);
         }
         let draft = self.wf.draft.clone();
@@ -71,10 +75,10 @@ impl Shell {
         let seq = self.wf.dry_seq;
         self.wf.dry = Some(Dry::Running(lead.name.clone()));
         cx.notify();
-        let (agent, command, who, model) = (lead.agent, lead.command, lead.name, lead.model);
+        let (caps, command, who, model) = (lead.caps, lead.command, lead.name, lead.model);
         let job = cx.background_executor().spawn(async move {
             let (program, path) = crate::shell::pages::hire_page::agent_program(&command)?;
-            let runner = loomfox_core::notes_skill::Agent { id: &agent, program: &program, path: &path, model: &model };
+            let runner = loomfox_core::notes_skill::Agent { caps, program: &program, path: &path, model: &model };
             workflow::dry_run(&company_path, &draft, &offer, &runner, &scratch, crate::shell::pages::hire_page::DRAFT_TIMEOUT)
         });
         cx.spawn_in(window, async move |this, cx| {
