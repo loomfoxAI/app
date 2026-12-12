@@ -308,6 +308,9 @@ pub struct Session {
     /// The program's exit code, once it exited; `None` after a signal (closing its tab) or
     /// while it runs.
     pub exit_code: Option<i32>,
+    /// How it ended, as its exit line says ([`crate::run_end::How::word`]): `closed` (by you),
+    /// `host_lost`, `folder_gone`, ...; None when the line doesn't say.
+    pub exit_how: Option<String>,
     /// The last status its hooks reported (`working`, `needs_you`, …).
     pub status: Option<String>,
     pub detail: Option<String>,
@@ -315,10 +318,11 @@ pub struct Session {
 }
 
 impl Session {
-    /// How a run that isn't live any more ended: "failed (exit N)" for a non-zero exit, "failed"
-    /// when its agent said the turn failed, "blocked" on a question while its program runs,
-    /// "stopped" when a signal ended it mid-turn (a closed tab), "completed" after a clean exit or
-    /// a finished turn, else "ended".
+    /// How a run that isn't live any more ended, from its reconciled exit line ([`crate::run_end`]):
+    /// "failed (exit N)" for a non-zero exit, "failed" when its agent said the turn failed,
+    /// "closed" when you closed it, "stopped" when a signal ended it mid-turn, "interrupted" when
+    /// it went with the host or its folder, "completed" after a clean exit or a finished turn, else
+    /// "ended" (no exit line yet: never "blocked" on a question nobody is left to ask).
     pub fn outcome(&self) -> String {
         let status = self.status.as_deref();
         match self.exit_code {
@@ -326,11 +330,13 @@ impl Session {
             _ if status == Some("failed") => return "failed".to_string(),
             _ => {},
         }
-        match (self.exited, self.exit_code, status) {
-            (false, _, Some("needs_you")) => "blocked",
-            (true, None, Some("working")) => "stopped",
-            (true, _, _) => "completed",
-            (false, _, _) => "ended",
+        let turn_ended = matches!(status, Some("ready") | Some("idle"));
+        match (self.exited, self.exit_how.as_deref()) {
+            (false, _) => "ended",
+            (true, Some("closed")) => "closed",
+            (true, Some("host_lost") | Some("folder_gone") | Some("spawn_failed")) if !turn_ended => "interrupted",
+            (true, _) if self.exit_code.is_none() && matches!(status, Some("working") | Some("needs_you")) => "stopped",
+            (true, _) => "completed",
         }
         .to_string()
     }
@@ -374,6 +380,7 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
             Some("exit") => {
                 session.exited = true;
                 session.exit_code = value.get("code").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
+                session.exit_how = str_of("how");
             },
             _ => {},
         }
@@ -1188,8 +1195,13 @@ mod tests {
         assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "completed".into()));
         assert_eq!(run(&[working, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "stopped".into()));
         assert_eq!(run(&[failed]), (None, "failed".into()));
-        assert_eq!(run(&[asking]), (None, "blocked".into()));
+        // A question its program can no longer ask is not "blocked": it ended.
+        assert_eq!(run(&[asking]), (None, "ended".into()));
         assert_eq!(run(&[ready]), (None, "ended".into()));
+        // The reconciled end says how.
+        assert_eq!(run(&[asking, r#"{"ts":"t","event":"exit","code":null,"how":"closed"}"#]), (None, "closed".into()));
+        assert_eq!(run(&[working, r#"{"ts":"t","event":"exit","code":null,"how":"host_lost"}"#]), (None, "interrupted".into()));
+        assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":null,"how":"host_lost"}"#]), (None, "completed".into()));
     }
 
     #[test]

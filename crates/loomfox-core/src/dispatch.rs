@@ -46,6 +46,10 @@ pub struct Run {
     pub started: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<String>,
+    /// How it ended ([`crate::run_end::How::word`]): `done`, `exited`, `closed` (by you),
+    /// `host_lost`, `folder_gone` or `spawn_failed`. None from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_how: Option<String>,
     /// The worker's MEMORY.md when the run started, and the run's own copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_base: Option<PathBuf>,
@@ -125,6 +129,7 @@ pub fn start(company: &Path, new: NewRun) -> Result<Run, String> {
         session_file: new.session_file,
         started: time::now(),
         ended: None,
+        ended_how: None,
         memory_base,
         memory,
         memory_conflict: None,
@@ -384,6 +389,7 @@ mod tests {
             session_file: file,
             started: String::new(),
             ended: ended.map(str::to_string),
+            ended_how: None,
             memory_base: Some(base),
             memory: None,
             memory_conflict: conflict.then(|| runs.join(format!("{n}.conflict.md"))),

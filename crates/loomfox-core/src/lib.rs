@@ -51,6 +51,7 @@ pub mod pr;
 pub mod problem;
 pub mod project;
 pub mod review;
+pub mod run_end;
 mod resolve;
 pub mod session_skills;
 pub mod setup;

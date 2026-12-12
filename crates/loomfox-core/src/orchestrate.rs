@@ -411,9 +411,11 @@ pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live)
     if let Some(moved) = crate::workflow_run::step_done(company, run.n, &text) {
         let (workflow, flow, next) = moved?;
         run.ended = Some(crate::time::now());
+        run.ended_how = Some(crate::run_end::How::Done.word().into());
         // The workflow already advanced on disk; don't abort the hand-off if saving the old
         // dispatch fails, or the next worker would never be launched.
         let _ = dispatch::save(run);
+        crate::run_end::hand_back(&company.path, run);
         let sent_to = match &next {
             crate::workflow_run::Next::Dispatch { worker, .. } => format!("worker:{worker}"),
             crate::workflow_run::Next::Asked(_) => GOD.to_string(),
@@ -422,7 +424,9 @@ pub fn done(company: &Company, run: &mut Run, report: Option<&Path>, live: Live)
         return Ok(Done { task: run.task.clone(), report: kept, memory, sent_to, workflow: Some((workflow, flow, next)) });
     }
     run.ended = Some(crate::time::now());
+    run.ended_how = Some(crate::run_end::How::Done.word().into());
     dispatch::save(run)?;
+    crate::run_end::hand_back(&company.path, run);
     let to = upward(company, run, live);
     let subject = match &run.task {
         Some(key) => format!("{key} is ready for review"),
@@ -505,6 +509,7 @@ mod tests {
             session_file: file,
             started: String::new(),
             ended: None,
+            ended_how: None,
             memory_base: None,
             memory: None,
             memory_conflict: None,

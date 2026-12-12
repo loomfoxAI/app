@@ -163,9 +163,7 @@ pub fn start(host: &Arc<Host>, company: &Company, spec: AgentSpec, start: Start)
         task: task.map(|task| task.key.clone()),
     };
     let fail = |run: dispatch::Run, why: String| {
-        let mut run = run;
-        run.ended = Some(loomfox_core::time::now());
-        let _ = dispatch::save(&run);
+        loomfox_core::run_end::end(&company.path, run, loomfox_core::run_end::How::SpawnFailed);
         Err(why)
     };
     if let Err(error) = launch::record_start(&plan, &context) {

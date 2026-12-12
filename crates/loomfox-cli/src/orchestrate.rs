@@ -342,7 +342,10 @@ pub fn goal(global: &Global, command: GoalCommand) -> Result<Out> {
 pub fn dispatches(global: &Global, command: DispatchCommand) -> Result<Out> {
     let here = context::company(global)?;
     let DispatchCommand::List { live: only_live } = command;
-    let live = crate::agent::live_session_files();
+    let answered = crate::agent::host_live_files();
+    // What ended while nobody looked is recorded first (without a host, only exit lines count).
+    loomfox_core::run_end::reconcile(&here.company, answered.clone().map(loomfox_core::run_end::LiveSet::new).as_ref());
+    let live = answered.unwrap_or_default();
     let runs = dispatch::list(&here.company);
     let mut lines = Vec::new();
     let mut items = Vec::new();
@@ -353,7 +356,12 @@ pub fn dispatches(global: &Global, command: DispatchCommand) -> Result<Out> {
         }
         let waiting = mail::waiting(&here.company.path, &Mailbox::Dispatch(run.n)).len();
         let who = run.worker.as_deref().map(|id| here.fox_name(id)).unwrap_or_else(|| "you".into());
-        let state = if running { "running" } else if run.ended.is_some() { "done" } else { "stopped" };
+        let state = match (running, run.ended.is_some(), run.ended_how.as_deref()) {
+            (true, _, _) => "running",
+            (false, true, None | Some("done")) => "done",
+            (false, true, Some(how)) => how,
+            (false, false, _) => "stopped",
+        };
         lines.push(format!(
             "dispatch:{:<3} {state:<8} {who}  {}  {}{}",
             run.n,
@@ -366,6 +374,7 @@ pub fn dispatches(global: &Global, command: DispatchCommand) -> Result<Out> {
             "handle": run.handle(),
             "running": running,
             "ended": run.ended,
+            "how": run.ended_how,
             "worker": run.worker,
             "task": run.task,
             "project": run.project,

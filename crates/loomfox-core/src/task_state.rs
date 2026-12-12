@@ -32,6 +32,9 @@ pub enum Liveness {
     Gone,
     /// No answer from the host (yet): only the session file counts.
     Unknown,
+    /// No answer from the host for longer than a short grace (it is gone, or this app can't
+    /// reach it): its session is no longer told as running or asking.
+    Unreachable,
 }
 
 /// A task's session, as [`derive`] reads it.
@@ -65,8 +68,11 @@ pub enum TaskState {
     /// resumes it yet: its terminal is where to start it again.
     Interrupted { since: u64 },
     /// Working evidence is old (`after_restart`: from before this app started, not heard from
-    /// since). Only the last fact is told.
+    /// since) while its program may still run. Only the last fact is told.
     Unverified { since: u64, after_restart: bool },
+    /// Nothing stands behind it to say: no agent session on a task quiet for hours, or a
+    /// session whose host can't be reached. Not counted as running, and it doesn't ask.
+    Unheard { since: u64 },
     /// A report arrived; it waits for review.
     Review,
     /// Done or discarded.
@@ -112,6 +118,7 @@ pub enum Kind {
     Failed,
     Interrupted,
     Unverified,
+    Unheard,
     Review,
     Done,
     WaitingOnYou,
@@ -121,7 +128,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 15] = [
+    pub const ALL: [Kind; 16] = [
         Kind::Queued,
         Kind::NoSession,
         Kind::Working,
@@ -131,6 +138,7 @@ impl Kind {
         Kind::Failed,
         Kind::Interrupted,
         Kind::Unverified,
+        Kind::Unheard,
         Kind::Review,
         Kind::Done,
         Kind::WaitingOnYou,
@@ -240,6 +248,7 @@ impl TaskState {
             TaskState::Failed { .. } => Kind::Failed,
             TaskState::Interrupted { .. } => Kind::Interrupted,
             TaskState::Unverified { .. } => Kind::Unverified,
+            TaskState::Unheard { .. } => Kind::Unheard,
             TaskState::Review => Kind::Review,
             TaskState::Done => Kind::Done,
             TaskState::WaitingOnYou { .. } => Kind::WaitingOnYou,
@@ -259,6 +268,7 @@ impl TaskState {
             TaskState::Monitoring { .. } => "Monitoring",
             TaskState::Unverified { after_restart: false, .. } => "No update",
             TaskState::Unverified { after_restart: true, .. } => "After restart",
+            TaskState::Unheard { .. } => "No update",
             TaskState::NeedsYou { .. } => "Needs you",
             TaskState::StoppedNoReport { .. } => "Stopped without reporting",
             TaskState::Interrupted { .. } => "Interrupted",
@@ -365,6 +375,9 @@ impl TaskState {
                 true,
                 &[OpenTerminal],
             ),
+            TaskState::Unheard { since } => {
+                face(format!("No update in {}", crate::time::age(*since, now)), Tone::Quiet, false, false, &[CheckIn])
+            },
             TaskState::Review => face("In review".into(), Tone::Review, false, false, &[Review]),
             TaskState::Done => face("Done".into(), Tone::Finished, false, false, &[]),
             TaskState::WaitingOnYou { reason } => {
@@ -423,14 +436,13 @@ pub fn for_task(
     now: u64,
 ) -> TaskState {
     let state = match derive(status, sessions, app_started, now) {
-        TaskState::NoSession if updated > 0 && now.saturating_sub(updated) >= QUIET_TASK_AFTER => {
-            TaskState::Unverified { since: updated, after_restart: false }
-        },
+        // Nothing runs on it: no update, never "running".
+        TaskState::NoSession if updated > 0 && now.saturating_sub(updated) >= QUIET_TASK_AFTER => TaskState::Unheard { since: updated },
         state => state,
     };
     // Quiet for hours is no update; quiet because it waits is the wait.
     match state {
-        TaskState::Unverified { .. } if sessions.is_empty() => {
+        TaskState::Unheard { .. } if sessions.is_empty() => {
             let held = TaskState::NoSession.held_by(holds);
             if held == TaskState::NoSession { state } else { held }
         },
@@ -464,6 +476,11 @@ fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState 
     }
     if facts.liveness == Liveness::Gone {
         return if turn_ended { TaskState::StoppedNoReport { since, last_message: detail } } else { TaskState::Interrupted { since } };
+    }
+    // Nobody can say whether its program still runs: neither running nor asking, whatever it
+    // last said. No state outlives the session it came from.
+    if facts.liveness == Liveness::Unreachable {
+        return TaskState::Unheard { since };
     }
     let age = now.saturating_sub(since);
     match status {
@@ -527,6 +544,7 @@ mod tests {
             TaskState::Failed { why: "rate limited".into(), since: NOW },
             TaskState::Interrupted { since: NOW - HOUR },
             TaskState::Unverified { since: NOW - HOUR, after_restart: false },
+            TaskState::Unheard { since: NOW - HOUR },
             TaskState::Review,
             TaskState::Done,
             TaskState::WaitingOnYou { reason: "the final logo".into() },
@@ -558,8 +576,8 @@ mod tests {
         assert_eq!(badge(&examples[4]), Some(Badge::NeedsYou));
         assert_eq!(badge(&examples[6]), Some(Badge::Failed));
         assert_eq!(badge(&examples[7]), Some(Badge::Interrupted));
-        assert_eq!(badge(&examples[11]), Some(Badge::NeedsYou));
-        assert_eq!(badge(&examples[12]), None);
+        assert_eq!(badge(&examples[12]), Some(Badge::NeedsYou));
+        assert_eq!(badge(&examples[13]), None);
         assert_eq!(Badge::NeedsYou.word(), "Needs you");
         assert_eq!(Badge::NeedsYou.counted(1), "1 needs you");
         assert_eq!(Badge::NeedsYou.counted(2), "2 need you");
@@ -633,8 +651,11 @@ mod tests {
     #[test]
     fn a_task_in_progress_with_no_session_and_no_change_has_no_update() {
         let quiet = for_task(TaskStatus::Doing, &[], &Holds::default(), NOW - 3 * HOUR, 0, NOW);
-        assert_eq!(quiet, TaskState::Unverified { since: NOW - 3 * HOUR, after_restart: false });
+        assert_eq!(quiet, TaskState::Unheard { since: NOW - 3 * HOUR });
         assert_eq!(quiet.face(NOW).label, "No update in 3h");
+        // Nothing runs on it, so it is never counted as running, however long it stays.
+        assert!(!quiet.face(NOW).running && !quiet.face(NOW).needs_you);
+        assert_eq!(quiet.row_action(NOW), Some(Action::CheckIn));
         assert_eq!(for_task(TaskStatus::Doing, &[], &Holds::default(), NOW - 10 * 60, 0, NOW), TaskState::NoSession);
         assert_eq!(for_task(TaskStatus::Doing, &[], &Holds::default(), 0, 0, NOW), TaskState::NoSession);
         assert_eq!(for_task(TaskStatus::Todo, &[], &Holds::default(), NOW - 3 * HOUR, 0, NOW), TaskState::Queued);
@@ -666,6 +687,31 @@ mod tests {
         let face = state(&killed, Liveness::Unknown).face(NOW);
         assert!(face.needs_you && !face.running);
         assert_eq!(face.actions, &[Action::OpenTerminal, Action::Review]);
+    }
+
+    /// A question asked by a session that is over is never shown as Needs you, and nothing a
+    /// session last said outlives it: not once the host is gone, nor once the host can't be
+    /// reached for longer than its grace.
+    #[test]
+    fn a_question_on_a_dead_session_does_not_need_you() {
+        let asking = session(Some("needs_you"), 3 * HOUR);
+        assert_eq!(state(&asking, Liveness::Alive).kind(), Kind::NeedsYou, "its program still asks");
+        assert_ne!(state(&asking, Liveness::Gone).kind(), Kind::NeedsYou);
+        let unreachable = state(&asking, Liveness::Unreachable);
+        assert_eq!(unreachable, TaskState::Unheard { since: NOW - 3 * HOUR });
+        assert!(!unreachable.face(NOW).needs_you && !unreachable.face(NOW).running);
+        // Reconciled: the exit line says the host was lost, whatever the host says now.
+        let mut lost = session(Some("needs_you"), 3 * HOUR);
+        lost.exited = true;
+        lost.exit_how = Some("host_lost".into());
+        for liveness in [Liveness::Alive, Liveness::Unknown, Liveness::Gone, Liveness::Unreachable] {
+            let state = state(&lost, liveness);
+            assert_ne!(state.kind(), Kind::NeedsYou, "{liveness:?}");
+            assert!(!state.face(NOW).running, "{liveness:?}");
+        }
+        // Stale work evidence with no host to ask: not running.
+        let working = session(Some("working"), HOUR);
+        assert!(!state(&working, Liveness::Unreachable).face(NOW).running);
     }
 
     #[test]

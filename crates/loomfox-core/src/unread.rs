@@ -127,6 +127,7 @@ mod tests {
             session_file: sessions.join("s1.jsonl"),
             started: String::new(),
             ended: None,
+            ended_how: None,
             memory_base: None,
             memory: None,
             memory_conflict: None,

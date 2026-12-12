@@ -13,7 +13,8 @@
 //! ```
 //!
 //! `status` is `working`, `needs_you`, `ready` or `idle`; `detail` is optional. `code` is null
-//! when a signal ended the process. The app and the agent hooks both append; each line is one
+//! when a signal ended the process. The exit line may say `how` it ended (`"how":"closed"`):
+//! it is written once, by [`loomfox_core::run_end`], which also ends the session's dispatch. The app and the agent hooks both append; each line is one
 //! `write` on a file opened for appending, so lines from the two don't interleave.
 
 use std::fs::{File, OpenOptions};
@@ -47,6 +48,10 @@ pub enum SessionEvent {
     },
     Exit {
         code: Option<i32>,
+        /// How it ended, when Loomfox knows more than the code: `exited`, `closed` (by you),
+        /// `host_lost`, `folder_gone` ([`loomfox_core::run_end::How::word`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        how: Option<String>,
     },
     /// The agent's own transcript (Claude Code's `transcript_path`), where its token usage is
     /// read from. Written once per path.
@@ -232,7 +237,7 @@ mod tests {
         clock.feed(&at("2026-12-03T14:08:00Z", status(SessionStatus::Working)));
         clock.feed(&at("2026-12-03T14:09:00Z", status(SessionStatus::Ready)));
         assert_eq!(clock.since(), loomfox_core::time::parse_rfc3339("2026-12-03T14:09:00Z"));
-        clock.feed(&at("2026-12-03T14:10:00Z", SessionEvent::Exit { code: Some(1) }));
+        clock.feed(&at("2026-12-03T14:10:00Z", SessionEvent::Exit { code: Some(1), how: None }));
         assert_eq!(clock.since(), loomfox_core::time::parse_rfc3339("2026-12-03T14:10:00Z"));
         clock.feed(&at("2026-12-03T14:11:00Z", start()));
         assert_eq!(clock.since(), loomfox_core::time::parse_rfc3339("2026-12-03T14:10:00Z"), "only the first start counts");
@@ -254,13 +259,13 @@ mod tests {
         append(&file.path, SessionEvent::Status { status: SessionStatus::Working, detail: None }).unwrap();
         append(&file.path, SessionEvent::Status { status: SessionStatus::NeedsYou, detail: Some("permission".into()) })
             .unwrap();
-        append(&file.path, SessionEvent::Exit { code: Some(0) }).unwrap();
+        append(&file.path, SessionEvent::Exit { code: Some(0), how: None }).unwrap();
 
         let records = read(&file.path).unwrap();
         assert_eq!(records.len(), 4);
         assert_eq!(records[0].event, start());
         assert_eq!(latest_status(&records), Some(SessionStatus::NeedsYou));
-        assert_eq!(records[3].event, SessionEvent::Exit { code: Some(0) });
+        assert_eq!(records[3].event, SessionEvent::Exit { code: Some(0), how: None });
         assert!(records[0].ts.ends_with('Z') && records[0].ts.len() == 20);
     }
 
@@ -272,7 +277,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(line, serde_json::json!({"ts": "t", "event": "status", "status": "needs_you"}));
-        let exit = serde_json::to_value(Record { ts: "t".into(), event: SessionEvent::Exit { code: None } }).unwrap();
+        let exit = serde_json::to_value(Record { ts: "t".into(), event: SessionEvent::Exit { code: None, how: None } }).unwrap();
         assert_eq!(exit, serde_json::json!({"ts": "t", "event": "exit", "code": null}));
         let parsed: Record =
             serde_json::from_str(r#"{"ts":"t","event":"status","status":"ready","detail":"Stop"}"#).unwrap();
@@ -293,7 +298,7 @@ mod tests {
         file.write_all(br#"{"ts":"t","event":"exit","#).unwrap();
         assert!(tail.poll().is_empty());
         file.write_all(b"\"code\":3}\n").unwrap();
-        assert_eq!(tail.poll()[0].event, SessionEvent::Exit { code: Some(3) });
+        assert_eq!(tail.poll()[0].event, SessionEvent::Exit { code: Some(3), how: None });
         // Garbage lines are skipped.
         file.write_all(b"not json\n").unwrap();
         assert!(tail.poll().is_empty());

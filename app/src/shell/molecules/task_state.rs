@@ -107,14 +107,14 @@ pub(in crate::shell) fn state_line(
 }
 
 /// A past run's outcome as a task-state shape and word: Done (its program ended cleanly),
-/// Needs you (it stopped on a question), Interrupted (cut off mid-work), Stopped (its turn
+/// Closed by you, Interrupted (cut off mid-work, or lost with the host), Stopped (its turn
 /// ended and it is gone), Failed (with its exit code).
 pub(in crate::shell) fn run_outcome(session: &loomfox_core::usage::Session) -> (Glyph, String) {
     let outcome = session.outcome();
     match outcome.as_str() {
         "completed" => (Glyph::Done, Glyph::Done.word().into()),
-        "blocked" => (Glyph::NeedsYou, Glyph::NeedsYou.word().into()),
-        "stopped" => (Glyph::Interrupted, Glyph::Interrupted.word().into()),
+        "closed" => (Glyph::Stopped, "Closed by you".into()),
+        "stopped" | "interrupted" => (Glyph::Interrupted, Glyph::Interrupted.word().into()),
         "ended" => (Glyph::Stopped, Glyph::Stopped.word().into()),
         failed => (Glyph::Failed, failed.replacen("failed", Glyph::Failed.word(), 1)),
     }
@@ -171,7 +171,10 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(run_outcome(&session(true, Some(0), "ready")), (Glyph::Done, "Done".into()));
-        assert_eq!(run_outcome(&session(false, None, "needs_you")), (Glyph::NeedsYou, "Needs you".into()));
+        // A question on a session that is over is not shown as needing you.
+        assert_eq!(run_outcome(&session(false, None, "needs_you")), (Glyph::Stopped, "Stopped".into()));
+        let closed = loomfox_core::usage::Session { exit_how: Some("closed".into()), ..session(true, None, "needs_you") };
+        assert_eq!(run_outcome(&closed), (Glyph::Stopped, "Closed by you".into()));
         assert_eq!(run_outcome(&session(true, None, "working")), (Glyph::Interrupted, "Interrupted".into()));
         assert_eq!(run_outcome(&session(false, None, "ready")), (Glyph::Stopped, "Stopped".into()));
         assert_eq!(run_outcome(&session(true, Some(2), "working")), (Glyph::Failed, "Failed (exit 2)".into()));

@@ -67,7 +67,7 @@ fn main() {
             eprintln!("loomfox session-host: no HOME");
             std::process::exit(1);
         };
-        if let Err(error) = host::server::run(&dir) {
+        if let Err(error) = host::server::run_in(&dir, host::data_root()) {
             eprintln!("loomfox session-host: {error}");
             std::process::exit(1);
         }

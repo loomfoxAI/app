@@ -88,7 +88,7 @@ fn main() -> ExitCode {
                 eprintln!("loomfox session-host: no HOME");
                 return ExitCode::FAILURE;
             };
-            return match loomfox_host::server::run(&dir) {
+            return match loomfox_host::server::run_in(&dir, loomfox_host::data_root()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("loomfox session-host: {error}");
