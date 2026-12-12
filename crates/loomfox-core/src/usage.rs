@@ -387,7 +387,7 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
             Some("closed") => session.closed = true,
             // Started again in its place after the host went: the exit before doesn't count,
             // and what it said before is over.
-            Some("resumed") => {
+            Some("resumed" | "restarted") => {
                 session.exited = false;
                 session.exit_code = None;
                 session.exit_how = None;
