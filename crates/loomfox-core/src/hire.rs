@@ -189,6 +189,17 @@ pub fn parse_draft(reply: &str, offer: &Offer) -> Result<Draft, String> {
 pub const CANT_GENERATE: &str =
     "Generating needs an agent that answers one-shot calls. Install one in Settings › Agents, or fill the form yourself.";
 
+/// Why `worker` can't write a draft: it runs `agent`, which has no one-shot mode. Names `able`,
+/// the agents to switch it to.
+pub fn cant_write_as(worker: &str, agent: &str, able: &[String]) -> String {
+    let switch = match able {
+        [] => "Switch it to an agent that does in its bot page.".to_string(),
+        [one] => format!("Switch {worker} to {one} in its bot page."),
+        [rest @ .., last] => format!("Switch {worker} to {} or {last} in its bot page.", rest.join(", ")),
+    };
+    format!("{worker} runs {agent}, which can't answer one-shot calls, so it can't write this. {switch}")
+}
+
 /// How the call is made: an agent's one-shot arguments, before its prompt (sent on stdin).
 /// `system`: instructions to run with (the CEO's). An agent with no one-shot mode
 /// ([`crate::agents::Caps::one_shot`]) can't be asked.
@@ -307,6 +318,17 @@ pub fn scratch_dir(state: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_writer_without_one_shot_calls_is_told_what_to_switch_to() {
+        let able = ["Claude Code".to_string(), "Codex".to_string()];
+        assert_eq!(
+            cant_write_as("Kit", "Gemini CLI", &able),
+            "Kit runs Gemini CLI, which can't answer one-shot calls, so it can't write this. Switch Kit to Claude Code or Codex in its bot page."
+        );
+        assert!(cant_write_as("Kit", "Gemini CLI", &able[..1]).ends_with("Switch Kit to Claude Code in its bot page."));
+        assert!(cant_write_as("Kit", "Aider", &[]).ends_with("Switch it to an agent that does in its bot page."));
+    }
 
     fn offer() -> Offer {
         Offer {

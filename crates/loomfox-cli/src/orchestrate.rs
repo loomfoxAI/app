@@ -344,7 +344,13 @@ pub fn dispatches(global: &Global, command: DispatchCommand) -> Result<Out> {
     let DispatchCommand::List { live: only_live } = command;
     let answered = crate::agent::host_live_files();
     // What ended while nobody looked is recorded first (without a host, only exit lines count).
-    loomfox_core::run_end::reconcile(&here.company, answered.clone().map(loomfox_core::run_end::LiveSet::new).as_ref());
+    loomfox_core::run_end::reconcile(&here.company, answered.clone().map(|files| {
+        let live = loomfox_core::run_end::LiveSet::new(files);
+        match loomfox_host::dir() {
+            Some(dir) => live.of_host(&dir),
+            None => live,
+        }
+    }).as_ref());
     let live = answered.unwrap_or_default();
     let runs = dispatch::list(&here.company);
     let mut lines = Vec::new();

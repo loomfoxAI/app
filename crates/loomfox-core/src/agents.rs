@@ -156,6 +156,21 @@ pub struct Caps {
     pub read_only_run: bool,
     /// Its own folder under the home folder, and the variable that moves it.
     pub home: Option<AgentHome>,
+    /// The first prompt goes on its command line (`claude "…"`). Otherwise it is typed in once
+    /// the agent is up.
+    pub prompt_arg: bool,
+    /// How a folder Loomfox made is trusted up front, so the agent doesn't ask.
+    pub folder_trust: FolderTrust,
+}
+
+/// How a session's folder is trusted before the agent starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderTrust {
+    /// Codex's `-c projects={…trust_level = "trusted"…}` ([`crate::worker::codex_trust_args`]).
+    CodexConfig,
+    /// Nothing passed: the agent asks, or doesn't need to.
+    #[default]
+    None,
 }
 
 /// How a session gets the worker's instructions (soul, instructions, connectors' access, skills).
@@ -246,6 +261,8 @@ pub const CLAUDE: Caps = Caps {
     one_shot: OneShot::Claude,
     read_only_run: true,
     home: Some(CLAUDE_HOME),
+    prompt_arg: true,
+    folder_trust: FolderTrust::None,
 };
 
 /// Codex: `-m`, `-c developer_instructions`, `-c mcp_servers.…`, `codex exec`. Its read-only
@@ -261,6 +278,8 @@ pub const CODEX: Caps = Caps {
     one_shot: OneShot::Codex,
     read_only_run: false,
     home: Some(CODEX_HOME),
+    prompt_arg: true,
+    folder_trust: FolderTrust::CodexConfig,
 };
 
 /// Gemini CLI (`gemini --help`, 0.72.0): `-m, --model`. No system-prompt or MCP flag (servers
@@ -288,7 +307,13 @@ pub const NONE: Caps = Caps {
     one_shot: OneShot::None,
     read_only_run: false,
     home: None,
+    prompt_arg: false,
+    folder_trust: FolderTrust::None,
 };
+
+/// Devin cloud (`loomfox devin run "<task>"`): Loomfox's own command, which takes the task as
+/// its argument.
+pub const DEVIN_CLOUD: Caps = Caps { prompt_arg: true, ..NONE };
 
 /// An id for a custom agent from its name: lowercase letters and digits joined by `-`.
 pub fn agent_id(name: &str) -> String {

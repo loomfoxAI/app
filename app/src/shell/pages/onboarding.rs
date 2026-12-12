@@ -344,7 +344,8 @@ impl SetupStatus {
         let found = catalog::detect(&specs, &agent_path);
         let mut agents: Vec<AgentFound> = specs
             .iter()
-            .filter(|spec| spec.builtin && spec.id != "claude-teams")
+            // A mode of another agent (Claude Agent Teams) is set up with that agent.
+            .filter(|spec| spec.builtin && spec.variant_of.is_none())
             .map(|spec| AgentFound {
                 id: spec.id.clone(),
                 name: spec.name.clone(),
@@ -363,7 +364,7 @@ impl SetupStatus {
         let skills_home = loomfox_core::skills::home().unwrap_or_else(|| home.clone());
         let installed = |id: &str| agents.iter().any(|agent| agent.id == id && agent.path.is_some());
         let skills =
-            agent_skill::applicable(&skills_home, |id| installed(id) || (id == "claude-teams" && installed("claude")))
+            agent_skill::applicable(&skills_home, |id| installed(id) || catalog::variant_of(id).is_some_and(installed))
                 .into_iter()
                 .map(|target| SkillRow {
                     state: agent_skill::state(&skills_home, target),

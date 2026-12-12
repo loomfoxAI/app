@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use loomfox_agents::SessionStatus;
 use loomfox_agents::session;
+use loomfox_core::agents::AgentsFile;
 use loomfox_core::{dispatch, mail, orchestrate};
 
 use crate::Info;
@@ -32,16 +33,21 @@ pub const ASKING_SUFFIX: &str = " is asking something";
 /// The same for Codex: a command approval (Codex reports nothing when it asks).
 pub const CODEX_ASKING: &str = "Codex asks to run a command. Open the session to answer.";
 
-/// What a session at a choice says it needs: the agent's catalog name ([`catalog::name_of`]),
-/// asking; Codex's command approval says so.
-pub fn asking_detail(agent: &str) -> String {
+/// What a session at a choice says it needs: the agent's name, asking (a custom agent's from
+/// the agents.toml of the globe `session_file` is in); Codex's command approval says so.
+pub fn asking_detail(agent: &str, session_file: &Path) -> String {
     use loomfox_agents::catalog;
-    let codex = catalog::builtins().into_iter().any(|spec| spec.id == agent && spec.hooks == catalog::Hooks::Codex);
-    match agent.trim() {
-        _ if codex => CODEX_ASKING.to_string(),
-        // A session that never said which agent it runs.
-        "" => format!("The agent{ASKING_SUFFIX}"),
-        agent => format!("{}{ASKING_SUFFIX}", catalog::name_of(agent)),
+    let agent = agent.trim();
+    // A session that never said which agent it runs.
+    if agent.is_empty() {
+        return format!("The agent{ASKING_SUFFIX}");
+    }
+    let globe = session_file.ancestors().find(|dir| dir.parent().and_then(Path::file_name) == Some("globes".as_ref()));
+    let file = globe.and_then(|globe| AgentsFile::load(&AgentsFile::path(globe)).ok()).unwrap_or_default();
+    match catalog::agents(&file).into_iter().find(|spec| spec.id == agent) {
+        Some(spec) if spec.hooks == catalog::Hooks::Codex => CODEX_ASKING.to_string(),
+        Some(spec) => format!("{}{ASKING_SUFFIX}", spec.name),
+        None => format!("{agent}{ASKING_SUFFIX}"),
     }
 }
 
@@ -179,7 +185,7 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
         let screen = settled_text(&mut terminal);
         if shows_choice(&screen) {
             host.close();
-            return Delivery::Waiting(waiting, asking_detail(agent_of(&records)).into());
+            return Delivery::Waiting(waiting, asking_detail(agent_of(&records), session_file).into());
         }
         let _ = session::append(session_file, session::SessionEvent::Status { status: SessionStatus::Ready, detail: None });
         turn = Turn::of(&session::read(session_file).unwrap_or_default());
@@ -200,7 +206,7 @@ pub fn deliver_after(host_dir: &Path, session_file: &Path, interrupt: bool, quie
         },
     };
     if shows_choice(&screen) {
-        let asking = asking_detail(agent_of(&records));
+        let asking = asking_detail(agent_of(&records), session_file);
         let _ = session::append(session_file, session::SessionEvent::Status {
             status: SessionStatus::NeedsYou,
             detail: Some(asking.clone()),
@@ -316,11 +322,28 @@ pub fn deliver_all_except(host_dir: &Path, company: &Path, interrupt: bool, skip
 mod tests {
     #[test]
     fn asking_names_the_agent() {
-        assert_eq!(super::asking_detail("claude"), "Claude Code is asking something");
-        assert_eq!(super::asking_detail("gemini"), "Gemini CLI is asking something");
-        assert_eq!(super::asking_detail("my-agent"), "my-agent is asking something");
-        assert_eq!(super::asking_detail("codex"), super::CODEX_ASKING);
-        assert!(["claude", "gemini", "", "codex"].iter().all(|agent| super::is_asking(&super::asking_detail(agent))));
+        let root = tempfile::tempdir().unwrap();
+        let globe = root.path().join("globes/demo");
+        let file = globe.join("companies/acme/projects/web/sessions/s1.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut agents = loomfox_core::agents::AgentsFile::default();
+        agents.upsert(loomfox_core::agents::AgentEntry {
+            id: "my-agent".into(),
+            name: Some("My Agent".into()),
+            command: Some("my-agent".into()),
+            args: vec![],
+            enabled: true,
+            model: None,
+        });
+        agents.save(&loomfox_core::agents::AgentsFile::path(&globe)).unwrap();
+        let asking = |agent: &str| super::asking_detail(agent, &file);
+        assert_eq!(asking("claude"), "Claude Code is asking something");
+        assert_eq!(asking("gemini"), "Gemini CLI is asking something");
+        // A custom agent goes by its name in agents.toml; outside a globe, by its id.
+        assert_eq!(asking("my-agent"), "My Agent is asking something");
+        assert_eq!(super::asking_detail("my-agent", std::path::Path::new("/elsewhere/s1.jsonl")), "my-agent is asking something");
+        assert_eq!(asking("codex"), super::CODEX_ASKING);
+        assert!(["claude", "gemini", "", "codex", "my-agent"].iter().all(|agent| super::is_asking(&asking(agent))));
         assert!(!super::is_asking("the agent is busy"));
     }
 
@@ -527,6 +550,7 @@ mod tests {
             started: String::new(),
             ended: None,
             ended_how: None,
+            owner: None,
             memory_base: None,
             memory: None,
             memory_conflict: None,
@@ -617,6 +641,7 @@ mod tests {
             started: String::new(),
             ended: None,
             ended_how: None,
+            owner: None,
             memory_base: None,
             memory: None,
             memory_conflict: None,

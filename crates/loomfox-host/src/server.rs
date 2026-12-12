@@ -105,6 +105,9 @@ struct State {
     /// Where sessions' skill plugins are made ([`loomfox_core::session_skills`]): each is removed
     /// when its session ends.
     skills: PathBuf,
+    /// This host's folder: the runs it starts are recorded as its own
+    /// ([`loomfox_core::run_end::claim`]).
+    dir: PathBuf,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -157,11 +160,14 @@ pub fn run_in(dir: &Path, root: Option<PathBuf>) -> io::Result<()> {
         .and_then(|secs| secs.parse().ok())
         .map(Duration::from_secs)
         .unwrap_or(IDLE);
-    let state: Shared = Arc::new(Mutex::new(State { alone_since: Some(Instant::now()), skills, ..State::default() }));
+    let state: Shared =
+        Arc::new(Mutex::new(State { alone_since: Some(Instant::now()), skills, dir: dir.to_path_buf(), ..State::default() }));
     if let Some(root) = root {
-        // Off the accept loop: an app waiting to connect isn't held up by the sweep.
+        // Off the accept loop: an app waiting to connect isn't held up by the sweep. It speaks
+        // for this folder's runs only: another host's, or an app's own, end once that one is gone.
+        let live = loomfox_core::run_end::LiveSet::default().of_host(dir);
         std::thread::spawn(move || {
-            let ended = loomfox_core::run_end::reconcile_root(&root, Some(&loomfox_core::run_end::LiveSet::default()));
+            let ended = loomfox_core::run_end::reconcile_root(&root, Some(&live));
             if !ended.is_empty() {
                 eprintln!("loomfox host: ended {} runs an earlier host left going", ended.len());
             }
@@ -346,6 +352,11 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
         return reply(json!({ "error": "bad spawn request" }));
     };
     let size = size_from(&request["size"]).unwrap_or_default();
+    // Its run is this host's before the program can end (and rewrite the record).
+    if let Some(file) = request["meta"]["session"].as_str() {
+        let dir = lock(state).dir.clone();
+        loomfox_core::run_end::claim(Path::new(file), loomfox_core::run_end::host_owner(&dir));
+    }
     let mut pty = match HostPty::spawn(&spec, size) {
         Ok(pty) => pty,
         Err(error) => return reply(json!({ "error": error.to_string() })),
@@ -686,7 +697,7 @@ pub(crate) fn mark_choice(file: &Path, screen: &str) {
     let event = if choice && latest.is_none_or(|(status, _)| *status != loomfox_agents::SessionStatus::NeedsYou) {
         SessionEvent::Status {
             status: loomfox_agents::SessionStatus::NeedsYou,
-            detail: Some(crate::wake::asking_detail(agent.unwrap_or_default()).to_string()),
+            detail: Some(crate::wake::asking_detail(agent.unwrap_or_default(), file)),
         }
     } else if !choice && asking {
         // Back to what it was before it asked: Ready after a dialog that came at the end of a

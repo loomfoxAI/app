@@ -393,6 +393,24 @@ UTC times:
 - The app writes `start`. `exit` is written once, by `loomfox_core::run_end`, which also ends
   the session's dispatch. Agents append `status` lines through hook mode.
 
+#### Reloads only read
+
+`data::load` (every reload, about every 5 s, and on file changes) writes nothing under the
+globe; a test snapshots every file and folder around two loads. What used to be finished on a
+reload happens where it is caused:
+- `data::migrate`, once when the app starts, over every globe: untouched old "discovery"
+  projects go to the Trash, a company from before Channels gets its goal's channel
+  (`channel::ensure_first`), tasks from before short ids get one (`task::backfill_ids`).
+  Running it again changes nothing.
+- The asked / stopped / interrupted / failed lines of the activity log are written by the
+  reconciliation pass (`data::note_states`, from `Shell::settle_runs`), once per change, so they
+  can land up to one settle period (15 s) after the session said it.
+- "Passed N% of budget" is written when new usage is recorded (`usage::Scanner::update` wrote a
+  month file), and on the first scan after start; `scan_usage` writes month files only when new
+  usage arrives.
+- Git reads run with `GIT_OPTIONAL_LOCKS=0`, so `git status` never refreshes a repository's
+  index file.
+
 #### The end of a run (`run_end`)
 
 Three records say a session is over: the exit line, the session host's `exited`, and its
@@ -411,6 +429,14 @@ grace (`SPAWN_GRACE`: the record is written before the spawn). A starting host r
 `LOOMFOX_ROOT` (or `~/loomfox`) with an empty list: after a crash or a reboot every run still
 marked going is `host_lost`. The app runs it at start, when the host's list changes, when it
 connects to a new host, and every 15 s; `loomfox dispatch list` runs it too.
+
+Each run records what runs its program (`Run.owner`, `run_end::claim`, written just before the
+program starts): the session host (its folder and pid) or an app in its own terminal (its pid).
+A list speaks only for its own: the host's for runs it owns (by folder, canonically), the app's
+for its own terminals. A run owned by another host or app (a second `LOOMFOX_HOST_DIR` on the
+same folder, an app running agents itself while a host starts) is ended `host_lost` only once
+that owner's pid is gone, with or without a host to ask. A run no one claimed (from before
+owners) is judged by any list, as before.
 
 Liveness is one rule (`data::liveness`): the app's own terminals (`app_session_started`) and the
 host's latest list, as a `run_end::LiveSet` (paths compared canonically, so a root reached
@@ -931,11 +957,20 @@ none takes MCP servers on its command line (only its own `mcp` subcommand and se
 so a worker's connectors don't reach them. "Before the first prompt" means the worker's
 instructions are put ahead of the task prompt (typed in, or the prompt argument), as
 Paperclip's gemini and cursor adapters do; a tab opened without a prompt gets them typed in.
+The first prompt goes on the command line for agents with `prompt_arg` (Claude Code, Codex,
+Devin cloud) and is typed in for the others; `folder_trust` (Codex only) passes its trust
+override for a folder Loomfox made. Claude Agent Teams is `variant_of` Claude Code: it shares
+its logo and skills, and onboarding lists only Claude Code. A session at a choice says
+"<agent> is asking something" with the agent's name, a custom agent's from agents.toml.
 
 When a launch names no agent and the worker has none, `catalog::default_agent` picks: the last
 agent started (the app only), else the best recommended installed one (Claude Code, Codex,
 Gemini CLI, OpenCode, in that order: each spec's `recommended`), else the first installed.
-With none installed, the CLI, the host and the app say "No agent is installed…".
+With none installed, the CLI, the host and the app say "No agent is installed…". The login
+shell's PATH is read again after five minutes, and the host reads it again at once when it finds
+no agent, so an agent installed while the host is up is picked without a restart. A bot on an
+agent with no one-shot mode that is asked to draft (the CEO in Hire or New company, a
+workflow's lead) gets a message naming its agent and the ones to switch it to.
 
 Agent marks are each tool's own logo, used only to show which tool it is (files and sources in
 `app/assets/agents/SOURCES.md`; each logo is a trademark of its owner). One-colour marks from
@@ -1064,7 +1099,7 @@ Add MCP server button. Model tokens are on Spend.
 
 - ⌘T: a new terminal for the selected row (you or a fox).
 - ⌘⌥T: start the default agent, which is the last one started from the menu (this run only), else
-  Claude Code.
+  the best recommended installed one (`catalog::default_agent`).
 - ⌘W: close the current tab.
 - ⌘1–⌘8: switch to that tab. ⌘9 switches to the last tab.
 - ⌥⌘F: find a company in the rail.
@@ -1237,7 +1272,7 @@ address and title).
   connectors (no MCP flag); no other built-in's flags have been checked, so they get no model
   and their workers' instructions only with the first prompt. Skills in notes and dry runs need
   a run held to the company's folder, which only Claude Code has; Generate needs a one-shot mode
-  (Claude Code, Codex). `takes_prompt` and Codex's trust arguments are still keyed by agent id.
+  (Claude Code, Codex).
   - A tab run by the app itself (`Terminal::spawn`: one-off commands, or when the session host
     can't start) reads no OSC 7501: alacritty's loop reads that PTY directly. Claude Code there
     keeps its title glyphs, which the title fallback reads.
@@ -1491,10 +1526,8 @@ address and title).
   - Screenshot runs have no session host, so they never show Interrupted or After restart, and
     Monitoring needs a transcript with a background job. They never reconcile runs (their
     sessions are fixtures).
-  - A starting host ends every run it doesn't run, under its own `LOOMFOX_ROOT`. A run whose
-    program the app runs itself (the host couldn't start it) is ended "host lost" by a host that
-    starts later, though its program still runs in the app; and a second host (another
-    `LOOMFOX_HOST_DIR`) on the same Loomfox folder ends the first one's runs when it starts.
+  - A run's owner is known by pid: a pid the system has reused for another program keeps a
+    dead owner's run going until a list from its own host (or app) says otherwise.
   - Code sidebar chips of tabs that aren't a listed session (plain shells, one-off commands)
     come from the tab's own status (`TerminalView::status`).
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What

@@ -20,20 +20,22 @@ enum Logo {
 }
 
 fn logo(id: &str) -> Option<Logo> {
+    // A mode of another agent wears that agent's logo.
+    let id = loomfox_agents::catalog::variant_of(id).unwrap_or(id);
     macro_rules! asset {
         ($file:literal) => {
             include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/agents/", $file))
         };
     }
     Some(match id {
-        "claude" | "claude-teams" => Logo::Mono(asset!("claude.svg"), 0xD97757),
+        "claude" => Logo::Mono(asset!("claude.svg"), 0xD97757),
         "codex" => Logo::Mono(asset!("codex.svg"), 0x000000),
         "gemini" => Logo::Mono(asset!("gemini.svg"), 0x8E75B2),
         "cursor-agent" => Logo::Mono(asset!("cursor-agent.svg"), 0x000000),
         "copilot" => Logo::Mono(asset!("copilot.svg"), 0x000000),
         "opencode" => Logo::Mono(asset!("opencode.svg"), 0x000000),
         "qwen" => Logo::Mono(asset!("qwen.svg"), 0x6950EF),
-        "grok" => Logo::Color(asset!("grok.svg"), ImageFormat::Svg),
+        "grok" => Logo::Mono(asset!("grok.svg"), 0x000000),
         "amp" => Logo::Color(asset!("amp.svg"), ImageFormat::Svg),
         "droid" => Logo::Color(asset!("droid.svg"), ImageFormat::Svg),
         "kiro" => Logo::Color(asset!("kiro.svg"), ImageFormat::Svg),
@@ -53,9 +55,39 @@ fn image(bytes: &'static [u8], format: ImageFormat) -> Arc<Image> {
         images
             .borrow_mut()
             .entry(bytes.as_ptr() as usize)
-            .or_insert_with(|| Arc::new(Image::from_bytes(format, bytes.to_vec())))
+            .or_insert_with(|| {
+                let bytes = if format == ImageFormat::Svg { svg_at(bytes, SVG_ICON_PX) } else { bytes.to_vec() };
+                Arc::new(Image::from_bytes(format, bytes))
+            })
             .clone()
     })
+}
+
+/// The size full-colour SVG icons are drawn at before scaling down: at their own size (Amp's
+/// 1024, Kiro's 1200, Goose's 2048 points) they came out blank.
+const SVG_ICON_PX: u32 = 128;
+
+/// `svg` with its root element's `width` and `height` set to `px` (its `viewBox` keeps the
+/// drawing whole); unchanged when the root has no viewBox to scale by.
+fn svg_at(svg: &[u8], px: u32) -> Vec<u8> {
+    let text = String::from_utf8_lossy(svg);
+    let Some(start) = text.find("<svg") else { return svg.to_vec() };
+    let Some(len) = text[start..].find('>') else { return svg.to_vec() };
+    let root = &text[start..start + len];
+    if !root.contains("viewBox") {
+        return svg.to_vec();
+    }
+    let mut sized = root.to_string();
+    for name in ["width", "height"] {
+        let key = format!(" {name}=\"");
+        if let Some(at) = sized.find(&key) {
+            let value = at + key.len();
+            if let Some(end) = sized[value..].find('"') {
+                sized.replace_range(value..value + end, &px.to_string());
+            }
+        }
+    }
+    format!("{}{sized}{}", &text[..start], &text[start + len..]).into_bytes()
 }
 
 /// Whether `id` has a logo (rather than a letter tile).
@@ -81,10 +113,10 @@ pub fn agent_mark(id: &str, name: &str, size: f32) -> Div {
             .child(img(image(bytes, format)).size(px(size)).rounded(px(size / 4.0)).object_fit(ObjectFit::Cover)),
         None => letter_tile(id, name, size),
     };
-    if id != "claude-teams" {
+    if loomfox_agents::catalog::variant_of(id).is_none() {
         return mark;
     }
-    // Agent Teams: the Claude mark with a small "team" badge.
+    // A mode of another agent (Agent Teams): that agent's mark with a small "team" badge.
     let badge = px((size * 0.42).max(7.0));
     div().flex_none().relative().child(mark).child(
         div()
@@ -170,6 +202,18 @@ mod tests {
             assert_eq!(has_logo(&spec.id), !matches!(spec.id.as_str(), "crush" | "devin" | "devin-cloud"), "{}", spec.id);
         }
         assert!(!has_logo("my-custom-agent"));
+    }
+
+    #[test]
+    fn large_svg_icons_are_drawn_small() {
+        let sized = |svg: &str| String::from_utf8(super::svg_at(svg.as_bytes(), 128)).unwrap();
+        assert_eq!(
+            sized(r#"<?xml version="1.0"?><svg width="2048" height="2048" viewBox="0 0 2048 2048"><rect/></svg>"#),
+            r#"<?xml version="1.0"?><svg width="128" height="128" viewBox="0 0 2048 2048"><rect/></svg>"#
+        );
+        // No viewBox to scale by (Factory Droid's outer element): left as it is.
+        let outer = r#"<svg width="508" height="508"><svg viewBox="0 0 508 508"/></svg>"#;
+        assert_eq!(sized(outer), outer);
     }
 
     #[test]

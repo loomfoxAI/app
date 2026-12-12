@@ -11,7 +11,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::Company;
-use crate::dispatch::{self, Run};
+use crate::dispatch::{self, Owner, Run};
 use crate::mail::{self, Mailbox};
 use crate::platform::RealPath;
 
@@ -174,11 +174,37 @@ pub fn hand_back(company: &Path, run: &Run) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LiveSet {
     files: HashSet<PathBuf>,
+    /// Whose word the list is: the host (its folder, canonical) and the app (its pid) whose
+    /// programs it lists in full. A run another one owns isn't judged by this list.
+    host: Option<PathBuf>,
+    app: Option<u32>,
 }
 
 impl LiveSet {
     pub fn new(files: impl IntoIterator<Item = PathBuf>) -> Self {
-        Self { files: files.into_iter().map(|file| canonical(&file)).collect() }
+        Self { files: files.into_iter().map(|file| canonical(&file)).collect(), host: None, app: None }
+    }
+
+    /// The list is everything the host in `dir` runs.
+    pub fn of_host(mut self, dir: &Path) -> Self {
+        self.host = Some(canonical(dir));
+        self
+    }
+
+    /// The list includes everything this app (pid `pid`) runs in its own terminals.
+    pub fn of_app(mut self, pid: u32) -> Self {
+        self.app = Some(pid);
+        self
+    }
+
+    /// Whether this list speaks for a run its `owner` runs: the same host folder, or the same
+    /// app. A run no one claimed yet (or from before owners) is judged by any list.
+    fn speaks_for(&self, owner: Option<&Owner>) -> bool {
+        match owner {
+            None => true,
+            Some(owner) if owner.by == "app" => self.app == Some(owner.pid),
+            Some(owner) => owner.dir.as_deref().is_some_and(|dir| self.host.as_deref() == Some(dir)),
+        }
     }
 
     pub fn contains(&self, file: &Path) -> bool {
@@ -203,10 +229,38 @@ fn canonical(path: &Path) -> PathBuf {
     path.real_path().unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Records what runs the program of the dispatch whose session is `session_file`: a host, or an
+/// app in its own terminal, just before it starts the program (so the program's own end, which
+/// rewrites the record, can't race it). Not a dispatch, or already ended:
+/// nothing.
+pub fn claim(session_file: &Path, owner: Owner) {
+    let Some((_, mut run)) = dispatch::by_session_file(session_file) else { return };
+    let owner = Owner { dir: owner.dir.map(|dir| canonical(&dir)), ..owner };
+    if run.ended.is_some() || run.owner.as_ref() == Some(&owner) {
+        return;
+    }
+    run.owner = Some(owner);
+    if let Err(error) = dispatch::save(&run) {
+        eprintln!("loomfox: could not record who runs dispatch {}: {error}", run.n);
+    }
+}
+
+/// The owner a host in `dir` (this process) records.
+pub fn host_owner(dir: &Path) -> Owner {
+    Owner { by: "host".into(), pid: std::process::id(), dir: Some(dir.to_path_buf()) }
+}
+
+/// The owner an app (this process) records for a program in its own terminal.
+pub fn app_owner() -> Owner {
+    Owner { by: "app".into(), pid: std::process::id(), dir: None }
+}
+
 /// Ends every run of `company` that is over though its record says otherwise: its session file
-/// has an exit line, its session file is gone, or (with `live`, the host's answer) its program
-/// isn't running. A run younger than [`SPAWN_GRACE`] with no exit line is left to start. Then
-/// the workflows look again. Returns the runs it ended.
+/// has an exit line, its session file is gone, or its program isn't running. That last only on
+/// the word of what runs it: `live`, the list of the host (or app) that owns it, or, for one
+/// owned by another host or app, that one's pid being gone. A run younger than
+/// [`SPAWN_GRACE`] with no exit line is left to start. Then the workflows look again. Returns
+/// the runs it ended.
 pub fn reconcile(company: &Company, live: Option<&LiveSet>) -> Vec<Run> {
     let now = crate::time::now_secs();
     let mut ended = Vec::new();
@@ -217,8 +271,17 @@ pub fn reconcile(company: &Company, live: Option<&LiveSet>) -> Vec<Run> {
             None if !settled => continue,
             None if !run.session_file.exists() => How::FolderGone,
             None => match live {
-                Some(live) if !live.contains(&run.session_file) => How::HostLost,
-                _ => continue,
+                Some(live) if live.speaks_for(run.owner.as_ref()) => {
+                    if live.contains(&run.session_file) {
+                        continue;
+                    }
+                    How::HostLost
+                },
+                // Another's run: over only once that one is gone.
+                _ => match &run.owner {
+                    Some(owner) if !crate::platform::process_alive(owner.pid) => How::HostLost,
+                    _ => continue,
+                },
             },
         };
         if let Some(run) = end(&company.path, run, how) {
@@ -411,6 +474,62 @@ mod tests {
     /// After a reboot (or a host crash) the new host runs nothing: every run that was going is
     /// ended "host lost" when it starts, and so is any whose session file already says it
     /// exited. One just recorded, still being launched, is left to start.
+    /// A pid that ran and is gone.
+    fn gone_pid() -> u32 {
+        let mut child = std::process::Command::new(if cfg!(windows) { "cmd" } else { "true" })
+            .args(if cfg!(windows) { &["/C", "exit"][..] } else { &[][..] })
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    /// A host that starts while an app runs agents in its own terminals (it couldn't reach a
+    /// host) leaves those runs to the app: they end once that app is gone, not on the sweep.
+    #[test]
+    fn a_starting_host_leaves_the_runs_an_app_runs_itself() {
+        let (dir, company) = company();
+        let host_dir = dir.path().join("host");
+        let mine = launched(&company, "ren", 3600);
+        claim(&mine.session_file, app_owner());
+        assert_eq!(crate::dispatch::get(&company, mine.n).unwrap().owner.map(|owner| owner.by), Some("app".into()));
+        assert!(reconcile_root(dir.path(), Some(&LiveSet::default().of_host(&host_dir))).is_empty(), "the app still runs it");
+        // The app's own list does speak for it.
+        assert!(reconcile(&company, Some(&LiveSet::new([mine.session_file.clone()]).of_app(std::process::id()))).is_empty());
+        // The app that ran it is gone: then it is over, with or without a host's word.
+        let left = launched(&company, "reed", 3600);
+        claim(&left.session_file, Owner { by: "app".into(), pid: gone_pid(), dir: None });
+        let ended = reconcile(&company, None);
+        assert_eq!(ended.iter().map(|run| run.n).collect::<Vec<_>>(), [left.n]);
+        assert_eq!(ended[0].ended_how.as_deref(), Some("host_lost"));
+        assert!(crate::dispatch::get(&company, mine.n).unwrap().ended.is_none());
+    }
+
+    /// Two hosts (two `LOOMFOX_HOST_DIR`s) on one Loomfox folder: each settles only its own
+    /// runs. The other's end once its host's pid is gone.
+    #[test]
+    fn a_second_host_leaves_the_first_hosts_runs() {
+        let (dir, company) = company();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::create_dir_all(&first).unwrap();
+        let run = launched(&company, "ren", 3600);
+        claim(&run.session_file, host_owner(&first));
+        let ended = reconcile_root(dir.path(), Some(&LiveSet::default().of_host(&second)));
+        assert!(ended.is_empty(), "the first host's run is not the second's to end");
+        assert!(reconcile(&company, None).is_empty(), "its host still runs (it is this process)");
+        // Its own host's word ends it; the folder is compared canonically.
+        let through = dir.path().join("first-link");
+        crate::platform::symlink(&first, &through).unwrap();
+        let ended = reconcile(&company, Some(&LiveSet::default().of_host(&through)));
+        assert_eq!(ended.iter().map(|run| run.n).collect::<Vec<_>>(), [run.n]);
+        // One whose host died and that no host answers for: over once that pid is gone.
+        let orphan = launched(&company, "reed", 3600);
+        claim(&orphan.session_file, Owner { by: "host".into(), pid: gone_pid(), dir: Some(first.clone()) });
+        let ended = reconcile_root(dir.path(), Some(&LiveSet::default().of_host(&second)));
+        assert_eq!(ended.iter().map(|run| run.n).collect::<Vec<_>>(), [orphan.n]);
+    }
+
     #[test]
     fn after_a_reboot_every_stale_run_is_ended_on_start() {
         let (dir, company) = company();

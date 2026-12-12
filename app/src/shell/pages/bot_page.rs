@@ -2551,7 +2551,7 @@ mod tests {
                 ("Use Higgsfield", true),
                 ("Propose new bots", false),
                 ("Publish without asking", false),
-                ("Merging to main without asking", false),
+                ("Merging into its base branch without asking", false),
                 ("Hiring without asking", false),
                 ("Spending past a limit without asking", false),
                 ("Sending email without asking", false),

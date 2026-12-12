@@ -287,7 +287,7 @@ pub(in crate::shell) fn monogram(name: &str, style: usize, tint: usize) -> Optio
 }
 
 /// The four corner screws on the preview panel, as in the design.
-/// "Asks you before merging to main and spending past a limit.": the template's asks, in the
+/// "Asks you before merging into its base branch and spending past a limit.": the template's asks, in the
 /// labels Bot settings shows. None when it asks nothing.
 fn asks_line(keys: &[String]) -> Option<String> {
     let labels: Vec<String> = keys
@@ -1201,10 +1201,10 @@ mod tests {
     #[test]
     fn the_template_card_lists_what_it_asks_before() {
         let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
-        assert_eq!(super::asks_line(&keys(&["merge", "spend"])).as_deref(), Some("Asks you before merging to main and spending past a limit."));
+        assert_eq!(super::asks_line(&keys(&["merge", "spend"])).as_deref(), Some("Asks you before merging into its base branch and spending past a limit."));
         assert_eq!(
             super::asks_line(&keys(&["merge", "publish", "spend"])).as_deref(),
-            Some("Asks you before merging to main, publishing and spending past a limit.")
+            Some("Asks you before merging into its base branch, publishing and spending past a limit.")
         );
         assert_eq!(super::asks_line(&keys(&["nonsense"])), None);
     }

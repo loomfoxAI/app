@@ -44,6 +44,12 @@ pub fn file_id(path: &Path) -> Option<i64> {
     sys::file_id(path)
 }
 
+/// Whether a process with this id is running now (a pid can be reused, so only as good as
+/// the pid is fresh). Zero never is.
+pub fn process_alive(pid: u32) -> bool {
+    pid != 0 && sys::process_alive(pid)
+}
+
 /// Starts `command` in a process group of its own, so [`kill_group`] ends what it starts too.
 pub fn own_group(command: &mut Command) -> &mut Command {
     sys::own_group(command)

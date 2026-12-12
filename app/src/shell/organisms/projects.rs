@@ -544,6 +544,7 @@ mod tests {
             runs: Default::default(),
             workflows: Vec::new(),
             reviewers: Default::default(),
+            task_ids: Default::default(),
             workflow_runs: Default::default(),
             dispatch_usd: Default::default(),
             waitlist: None,
