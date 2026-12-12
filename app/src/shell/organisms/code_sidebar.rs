@@ -68,6 +68,11 @@ pub(in crate::shell) struct TabChip {
     pub status: SessionStatus,
     /// The agent's catalog id and name; None for a shell.
     pub agent: Option<(String, String)>,
+    /// Its program runs (not exited, not failed to start): what "N tabs" counts.
+    pub live: bool,
+    /// Its shape: its session's task state where Home lists it (the one derivation every
+    /// surface shows), else what the tab itself says.
+    pub glyph: Glyph,
 }
 
 /// The order state counts read in: what needs you first, what is quiet last.
@@ -200,6 +205,12 @@ fn group_digits(n: u64) -> String {
     out
 }
 
+/// Two paths to one session file: its name is its unique id, so a root reached through a
+/// symlink still matches.
+fn same_session(a: &Path, b: &Path) -> bool {
+    a == b || (a.file_name().is_some() && a.file_name() == b.file_name())
+}
+
 impl Shell {
     /// Worktree `path`'s terminal tabs, pane by pane, with their status and agent.
     pub(in crate::shell) fn worktree_tabs(&self, path: &Path, cx: &App) -> Vec<TabChip> {
@@ -214,7 +225,13 @@ impl Shell {
                     Launch::Agent(spec) => Some((spec.id.clone(), spec.name.clone())),
                     Launch::Shell => view.front_agent().map(|spec| (spec.id.clone(), spec.name.clone())),
                 };
-                out.push(TabChip { pane, ix, status: view.status(), agent });
+                let live = view.exit().is_none() && view.has_terminal();
+                let status = view.status();
+                let derived = view.session_path().and_then(|file| {
+                    self.companies.iter().flat_map(|company| company.home.runs.iter()).find(|run| same_session(&run.file, file)).map(|run| Glyph::of(&run.state))
+                });
+                let glyph = derived.unwrap_or_else(|| Glyph::of_status(status));
+                out.push(TabChip { pane, ix, status, agent, live, glyph });
             }
         }
         out
@@ -228,7 +245,7 @@ impl Shell {
             return tabs
                 .iter()
                 .filter(|tab| tab.agent.is_some() || tab.status != SessionStatus::Idle)
-                .map(|tab| Glyph::of_status(tab.status))
+                .map(|tab| tab.glyph)
                 .collect();
         }
         self.task_glyph(row).into_iter().collect()
@@ -1086,7 +1103,7 @@ impl Shell {
                 div().flex_shrink(GIVES_WAY).min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(role)
             }))
             .child(div().flex_1())
-            .children(tab_count(tabs.len()).map(|n| {
+            .children(tab_count(tabs.iter().filter(|tab| tab.live).count()).map(|n| {
                 div()
                     .flex_none()
                     .text_xs()
@@ -1129,7 +1146,7 @@ impl Shell {
                 .into_any_element()
         } else {
             let chips = tabs.into_iter().enumerate().map(|(n, tab)| {
-                let glyph = Glyph::of_status(tab.status);
+                let glyph = tab.glyph;
                 let path = path.clone();
                 let at = (tab.pane, tab.ix);
                 probed(

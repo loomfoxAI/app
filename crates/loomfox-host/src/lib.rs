@@ -20,6 +20,7 @@ pub mod browser;
 pub mod client;
 pub mod launch;
 pub mod server;
+pub mod settle;
 pub mod summon;
 mod transport;
 pub mod wake;
@@ -182,6 +183,11 @@ pub fn dir() -> Option<PathBuf> {
         return Some(PathBuf::from(dir));
     }
     loomfox_core::platform::state_dir()
+}
+
+/// The Loomfox folder whose runs a starting host settles: `LOOMFOX_ROOT`, else `~/loomfox`.
+pub fn data_root() -> Option<PathBuf> {
+    std::env::var_os("LOOMFOX_ROOT").filter(|root| !root.is_empty()).map(PathBuf::from).or_else(loomfox_core::Loomfox::default_root)
 }
 
 #[cfg(test)]
@@ -540,6 +546,9 @@ mod tests {
             let (one, info) = first.spawn(&spec, GridSize::default(), meta).unwrap();
             let second = connect(&dir);
             let two = second.attach(&second.list().unwrap()[0]).unwrap();
+            // The attach goes out on the second app's own connection: once it answers a list,
+            // the host has taken the attach that came before it on that connection.
+            second.list().unwrap();
             // The second app attached last: the first only watches, and its stray input (say,
             // an answer to a query) is dropped.
             first.send_input_for_test(info.id, b"stray\r");
@@ -556,6 +565,8 @@ mod tests {
         fn killing_a_session_ends_it_and_records_the_exit() {
             let (tmp, dir) = host();
             let record = tmp.path().join("session.jsonl");
+            // Its launch wrote the start line.
+            std::fs::write(&record, "{\"ts\":\"t\",\"event\":\"start\"}\n").unwrap();
             let app = connect(&dir);
             let (spec, meta) = sh("sleep 30", json!({ "session": record.to_string_lossy() }));
             let (terminal, info) = app.spawn(&spec, GridSize::default(), meta).unwrap();
@@ -565,12 +576,16 @@ mod tests {
             wait_for("the session to be forgotten", || app.list().unwrap().is_empty());
             let lines = std::fs::read_to_string(&record).unwrap();
             assert!(lines.contains(r#""event":"exit""#) && lines.contains(r#""code":null"#), "{lines}");
+            // Closed, not crashed: the line says so, once.
+            assert!(lines.contains(r#""how":"closed""#), "{lines}");
+            assert_eq!(lines.matches(r#""event":"exit""#).count(), 1, "{lines}");
         }
 
         #[test]
         fn the_host_records_how_a_program_exited() {
             let (tmp, dir) = host();
             let record = tmp.path().join("session.jsonl");
+            std::fs::write(&record, "{\"ts\":\"t\",\"event\":\"start\"}\n").unwrap();
             let app = connect(&dir);
             let (spec, meta) = sh("echo bye; exit 3", json!({ "session": record.to_string_lossy() }));
             let (mut terminal, _) = app.spawn(&spec, GridSize::default(), meta).unwrap();

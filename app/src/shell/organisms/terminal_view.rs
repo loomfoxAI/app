@@ -19,7 +19,7 @@ use gpui::{
 use loomfox_agents::SessionStatus;
 use loomfox_agents::catalog::AgentSpec;
 use loomfox_agents::front::{FrontTracker, Look, title_status};
-use loomfox_agents::session::{self, SessionEvent, SessionFile, Tail};
+use loomfox_agents::session::{SessionEvent, SessionFile, Tail};
 use loomfox_term::{
     CellSnapshot, CursorShape, GridSize, KeyInput, MouseModifiers, MouseReport, Palette, ProgramState, Rgb, Snapshot,
     TermColor, TermEvent, Terminal, encode_mouse, key_to_bytes,
@@ -101,6 +101,12 @@ pub struct TerminalView {
     last_cell: Option<(u16, u16)>,
     /// The session host's id for the program, when the host runs it.
     host_id: Option<u64>,
+    /// The connection to the host that runs it: when that host goes away, the program went
+    /// with it.
+    host: Option<std::sync::Arc<crate::host::client::Host>>,
+    /// The tab runs its program itself (no host): its session file is counted live
+    /// ([`crate::data::app_session_started`]) until the program ends.
+    own_session: Option<PathBuf>,
     /// Images dropped here, newest first (at most four), for the pane header's chips.
     recent_images: Vec<PathBuf>,
     /// Why the last drop was refused.
@@ -181,7 +187,7 @@ impl TerminalView {
         if let Err(error) = crate::host::launch::record_start(&plan, &context) {
             eprintln!("loomfox: could not write its session file: {error}");
         }
-        let session = session_path.map(|path| Session {
+        let session = session_path.clone().map(|path| Session {
             tail: Tail::new(&path),
             path,
             reported: None,
@@ -202,21 +208,32 @@ impl TerminalView {
         }
         let crate::host::launch::Plan { spec, name, .. } = plan;
         let hosted = crate::host::shared().and_then(|host| match host.spawn(&spec, GridSize::default(), meta) {
-            Ok((terminal, info)) => Some((terminal, info.id)),
+            Ok((terminal, info)) => Some((terminal, info.id, host)),
             Err(error) => {
                 eprintln!("loomfox: the session host couldn't start {name} ({error}); running it here");
                 None
             },
         });
-        let host_id = hosted.as_ref().map(|(_, id)| *id);
-        let terminal = match hosted {
-            Some((terminal, _)) => Ok(terminal),
+        let (terminal, host) = match hosted {
+            Some((terminal, id, host)) => (Ok(terminal), Some((id, host))),
             None => {
-                Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}"))
+                (Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}")), None)
             },
         };
+        let own = (host.is_none() && terminal.is_ok()).then(|| session_path.clone()).flatten();
+        let started = terminal.is_ok();
         let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
-        view.host_id = host_id;
+        if let Some(path) = &own {
+            crate::data::app_session_started(path);
+        }
+        view.own_session = own;
+        if let Some((id, host)) = host {
+            view.host_id = Some(id);
+            view.host = Some(host);
+        } else if !started && let Some(path) = &session_path {
+            // Its program never started: its run (if it is one) ends now, not on a later sweep.
+            loomfox_core::run_end::end_session(path, loomfox_core::run_end::How::SpawnFailed);
+        }
         view
     }
 
@@ -268,6 +285,7 @@ impl TerminalView {
         let terminal = host.attach(info).map_err(|error| format!("Could not show {name}: {error}"));
         let mut view = Self::with_terminal(terminal, launch, session, name, mono, cx);
         view.host_id = Some(info.id);
+        view.host = Some(host.clone());
         view
     }
 
@@ -366,6 +384,8 @@ impl TerminalView {
             held: None,
             last_cell: None,
             host_id: None,
+            host: None,
+            own_session: None,
             recent_images: Vec::new(),
             drop_notice: None,
             one_off: false,
@@ -436,18 +456,37 @@ impl TerminalView {
         self.host_id
     }
 
+    /// Whether it has a terminal: false when its program couldn't be started or shown.
+    pub fn has_terminal(&self) -> bool {
+        self.terminal.is_some()
+    }
+
+    /// Which host runs this tab's program and its id there: (host pid, session id).
+    pub fn host_key(&self) -> Option<(u32, u64)> {
+        Some((self.host.as_ref()?.host_pid, self.host_id?))
+    }
+
     fn record_exit(&mut self, code: Option<i32>) {
         let hosted = self.terminal.as_ref().is_some_and(Terminal::is_remote);
+        if let Some(path) = self.own_session.take() {
+            crate::data::app_session_ended(&path);
+        }
         if let Some(session) = &mut self.session {
             // Statuses appended before the exit still count for the detail line.
             session.tail.poll();
-            // The session host writes the exit line of the programs it runs.
+            // The session host ends the programs it runs; if the host itself went away, its
+            // programs went with it and nobody else will say so.
             if hosted {
+                // The connection can end with the host alive (then the program is too): only a
+                // host no longer answering, or another one in its place, took it along.
+                if let Some(host) = self.host.as_ref().filter(|host| host.went_away())
+                    && crate::host::probe() != Some(host.host_pid)
+                {
+                    loomfox_core::run_end::end_session(&session.path, loomfox_core::run_end::How::HostLost);
+                }
                 return;
             }
-            if let Err(error) = session::append(&session.path, SessionEvent::Exit { code }) {
-                eprintln!("loomfox: could not write {}: {error}", session.path.display());
-            }
+            loomfox_core::run_end::end_session(&session.path, loomfox_core::run_end::How::Exited(code));
             // A Devin tab's settings copy: what was changed in the tab goes back to the user's config.
             loomfox_agents::devin::finish_session(&session.path);
         }
@@ -617,8 +656,10 @@ impl TerminalView {
     /// agent or a one-off command). A shell with an agent typed into it (no hooks) shows that
     /// agent's status, and once it left, how it ended (done or failed).
     pub fn status(&self) -> SessionStatus {
+        // Its program couldn't be started or shown: failed (the tab offers Close), never a
+        // question nobody is asking.
         let Some(terminal) = &self.terminal else {
-            return SessionStatus::NeedsYou;
+            return SessionStatus::Failed;
         };
         let reported = self.session.as_ref().and_then(|session| session.reported);
         let shell = self.launch == Launch::Shell && !self.one_off;
@@ -793,8 +834,12 @@ impl TerminalView {
     /// host keeps running when the app quits, and the host writes its exit line.
     pub fn record_hangup(&mut self) {
         let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none() && !terminal.is_remote());
+        if let Some(path) = self.own_session.take() {
+            crate::data::app_session_ended(&path);
+        }
         if running && let Some(session) = self.session.take() {
-            let _ = session::append(&session.path, SessionEvent::Exit { code: None });
+            // Its program goes with this app.
+            loomfox_core::run_end::end_session(&session.path, loomfox_core::run_end::How::HostLost);
             loomfox_agents::devin::finish_session(&session.path);
         }
     }
@@ -802,11 +847,23 @@ impl TerminalView {
 
 impl TerminalView {
     /// The tab was closed: end its program (in the session host too). Its session file says
-    /// first that you closed it, so the hang-up that follows isn't read as a crash or a missing
-    /// report, now or after the app restarts.
+    /// first that you closed it (the `closed` mark, and its run ended as closed by you), so the
+    /// hang-up that follows isn't read as a crash or a missing report, now or after a restart.
     pub fn close(&mut self) {
         if let Some(session) = &self.session {
-            let _ = session::append(&session.path, SessionEvent::Closed);
+            let _ = loomfox_agents::session::append(&session.path, SessionEvent::Closed);
+        }
+        self.end(loomfox_core::run_end::How::Closed);
+    }
+
+    /// Ends its program, recorded as `how` (closed by you, its folder gone) first.
+    pub fn end(&mut self, how: loomfox_core::run_end::How) {
+        let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none());
+        if running && let Some(session) = &self.session {
+            loomfox_core::run_end::end_session(&session.path, how);
+        }
+        if let Some(path) = self.own_session.take() {
+            crate::data::app_session_ended(&path);
         }
         if let Some(terminal) = &self.terminal {
             terminal.kill();

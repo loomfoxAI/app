@@ -526,7 +526,13 @@ fn state_rank(state: &TaskState) -> u8 {
         TaskState::Working { .. } | TaskState::Monitoring { .. } => 0,
         TaskState::NeedsYou { .. } | TaskState::WaitingOnYou { .. } | TaskState::StoppedNoReport { .. } => 1,
         TaskState::Interrupted { .. } | TaskState::Failed { .. } | TaskState::Unverified { .. } => 2,
-        TaskState::NoSession | TaskState::Queued | TaskState::WaitingOn { .. } | TaskState::Paused { .. } | TaskState::Idle | TaskState::Closed { .. } => 3,
+        TaskState::NoSession
+        | TaskState::Queued
+        | TaskState::WaitingOn { .. }
+        | TaskState::Paused { .. }
+        | TaskState::Idle
+        | TaskState::Unheard { .. }
+        | TaskState::Closed { .. } => 3,
         TaskState::Review => 4,
         TaskState::Done => 5,
     }

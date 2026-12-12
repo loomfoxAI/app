@@ -70,6 +70,8 @@ pub struct Host {
     queue: Sender<Frame>,
     routes: Arc<Mutex<Routes>>,
     pub host_pid: u32,
+    /// [`Host::close`] was called: the connection ending is this side's doing.
+    closing: std::sync::atomic::AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -84,14 +86,7 @@ impl Host {
             return Ok(host);
         }
         start(dir)?;
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match Self::connect(dir) {
-                Ok(host) => return Ok(host),
-                Err(error) if Instant::now() >= deadline => return Err(error),
-                Err(_) => std::thread::sleep(Duration::from_millis(50)),
-            }
-        }
+        wait_for_host(dir)
     }
 
     /// Connects to a running host in `dir` and checks it speaks [`VERSION`].
@@ -135,12 +130,24 @@ impl Host {
                 }
             }
         });
-        Ok(Arc::new(Self { out: Mutex::new(stream), queue, routes, host_pid }))
+        Ok(Arc::new(Self { out: Mutex::new(stream), queue, routes, host_pid, closing: Default::default() }))
     }
 
     /// Disconnects: the host keeps the sessions for the next app.
     pub fn close(&self) {
+        self.closing.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = lock(&self.out).shutdown(std::net::Shutdown::Both);
+    }
+
+    /// The connection has ended (the host went away, or [`close`](Self::close)).
+    pub fn is_closed(&self) -> bool {
+        lock(&self.routes).closed
+    }
+
+    /// The host went away without this side closing: its programs went with it (a crash, a
+    /// kill), and the terminals it fed were told they exited, though nothing said how.
+    pub fn went_away(&self) -> bool {
+        self.is_closed() && !self.closing.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn send(&self, frame: Frame) -> io::Result<()> {
@@ -309,6 +316,109 @@ impl Backend for Remote {
         if let Some(id) = self.id.get() {
             lock(&self.host.routes).feeds.remove(id);
             let _ = self.host.send(Frame::new(kind::KILL, *id, Vec::new()));
+        }
+    }
+}
+
+/// How long a [`Link`] waits before trying again to reach a host that went away; each try that
+/// fails doubles it, up to [`RETRY_MAX`], so a host that can't start never stalls the app.
+pub const RETRY: Duration = Duration::from_secs(2);
+pub const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// What starts a session host for a folder.
+pub type Starter = Box<dyn Fn(&Path) -> io::Result<()> + Send + Sync>;
+
+/// A connection to the session host that comes back: once the host has gone away, the next
+/// [`get`](Self::get) connects again, starting a host when none answers, at most every
+/// [`RETRY`]. Each new connection bumps [`generation`](Self::generation), so whoever holds it
+/// knows to look at the new host's sessions and settle the runs the old one took with it.
+pub struct Link {
+    dir: std::path::PathBuf,
+    start: Option<Starter>,
+    state: Mutex<LinkState>,
+}
+
+#[derive(Default)]
+struct LinkState {
+    host: Option<Arc<Host>>,
+    tried: Option<Instant>,
+    wait: Duration,
+    generation: u64,
+}
+
+impl Link {
+    /// A link to the host in `dir`, started (this executable, `session-host`) when none answers.
+    pub fn new(dir: &Path) -> Self {
+        Self::with_starter(dir, Some(Box::new(|dir: &Path| start(dir))))
+    }
+
+    /// A link that starts hosts with `start`, or never (`None`: only connects).
+    pub fn with_starter(dir: &Path, start: Option<Starter>) -> Self {
+        Self { dir: dir.to_path_buf(), start, state: Mutex::new(LinkState::default()) }
+    }
+
+    /// The connection, made again if the host went away (and it's been [`RETRY`] since the
+    /// last try). None while no host can be reached.
+    pub fn get(&self) -> Option<Arc<Host>> {
+        let mut state = lock(&self.state);
+        if let Some(host) = state.host.as_ref().filter(|host| !host.is_closed()) {
+            return Some(host.clone());
+        }
+        if state.tried.is_some_and(|at| at.elapsed() < state.wait.max(RETRY)) {
+            return None;
+        }
+        state.tried = Some(Instant::now());
+        let host = match Host::connect(&self.dir) {
+            Ok(host) => Ok(host),
+            Err(error) => match &self.start {
+                Some(start) => start(&self.dir).and_then(|()| wait_for_host(&self.dir)),
+                None => Err(error),
+            },
+        };
+        match host {
+            Ok(host) => {
+                state.generation += 1;
+                state.host = Some(host.clone());
+                state.wait = RETRY;
+                Some(host)
+            },
+            Err(error) => {
+                state.wait = (state.wait * 2).clamp(RETRY, RETRY_MAX);
+                if state.host.take().is_some() || state.generation == 0 {
+                    eprintln!("loomfox: no session host in {} ({error})", self.dir.display());
+                }
+                None
+            },
+        }
+    }
+
+    /// How many connections it has made: a change means a new host to settle against.
+    pub fn generation(&self) -> u64 {
+        lock(&self.state).generation
+    }
+
+    /// The pid of the host answering in its folder now, without starting one (None: none
+    /// answers). A connection can end with its host still alive: compare with the old pid.
+    pub fn probe(&self) -> Option<u32> {
+        let host = Host::connect(&self.dir).ok()?;
+        host.close();
+        Some(host.host_pid)
+    }
+
+    /// The host this link last reached went away, and none answers yet.
+    pub fn is_lost(&self) -> bool {
+        lock(&self.state).host.as_ref().is_none_or(|host| host.is_closed())
+    }
+}
+
+/// Connects to the host just started in `dir`, waiting up to 5 seconds for it to listen.
+fn wait_for_host(dir: &Path) -> io::Result<Arc<Host>> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match Host::connect(dir) {
+            Ok(host) => return Ok(host),
+            Err(error) if Instant::now() >= deadline => return Err(error),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
     }
 }

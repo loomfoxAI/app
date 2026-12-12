@@ -314,13 +314,17 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   up). Each state has one name (`TaskState::name`): Queued, Working, Monitoring, No update,
   After restart, Needs you, Stopped without reporting, Interrupted, Failed, In review, Done,
   Waiting on, Paused and Idle (plus No agent, for a task in progress that no agent works on).
+  No update is two states: `Unverified` (stale evidence while its program may still run,
+  counted as running) and `Unheard` (nothing stands behind it: a quiet task with no session,
+  or a session whose host hasn't answered past the app's grace, `Liveness::Unreachable`),
+  which is neither running nor needs you. No state outlives its session.
   A session that is over and ended before the task last moved status (`activity::status_moves`:
   sent back from review, reopened from Done, moved by hand) no longer speaks for it, so a task
   sent back reads No agent, not Stopped without reporting, and no "stopped" is logged for it.
   `face` gives the words, the colour (`Tone`), whether it needs you and its buttons;
   `row_action` is a task row's one button: Stop while its agent works, Check in once it went
   quiet, else the first of its buttons. `for_task` also turns a task in progress with no
-  session and no change for two hours (`QUIET_TASK_AFTER`) into No update, and reads `Holds`
+  session and no change for two hours (`QUIET_TASK_AFTER`) into No update (`Unheard`), and reads `Holds`
   (`TaskState::held_by`): a task marked waiting on you (`blocked.by` is you) says Needs you
   (orange, Answer), one whose bot is paused (`paused_reason`) says Paused ("Paused by you",
   "Paused · over budget", Resume), and one waiting on open dependencies or another bot says
@@ -379,8 +383,47 @@ UTC times:
 - `status` is one of `working`, `needs_you`, `failed`, `ready` or `idle`, and `detail` is
   optional. `failed` comes from Claude Code's `StopFailure` (a turn that ended on an error).
 - `code` is `null` when a signal ended the process, or when the tab was closed while the process
-  ran.
-- The app writes `start` and `exit`. Agents append `status` lines through hook mode.
+  ran. `how` says how it ended when Loomfox knows: `exited`, `closed` (by you: a tab closed, a
+  task discarded, a workflow stopped), `host_lost` (the host died, the computer restarted, or
+  Loomfox quit with the program in it), `folder_gone`, `spawn_failed`.
+- `{"event":"closed"}` is written when you close a tab (before the hang-up) or dismiss a
+  session from Needs you. It and an exit with `"how":"closed"` are one mark
+  (`usage::Session::closed`): the session reads Closed by you (`TaskState::Closed`), quiet and
+  not running, until it works again.
+- The app writes `start`. `exit` is written once, by `loomfox_core::run_end`, which also ends
+  the session's dispatch. Agents append `status` lines through hook mode.
+
+#### The end of a run (`run_end`)
+
+Three records say a session is over: the exit line, the session host's `exited`, and its
+dispatch's `ended` in `runs/{n}.toml`. `run_end::end_session` writes them together: the exit
+line if missing, then `ended` and `ended_how` (`done` for `loomfox done`, else the exit line's
+`how`), hands the mail waiting in `dispatch-{n}/new` to another live run of the worker or to
+the worker's box (its next run gets it; mail sent to `dispatch:N` after it ended, and answers
+to what it asked, go the same way), and runs `workflow_run::reconcile`, which fails (or,
+for `closed`, stops) the step at once; only `done` keeps the minute's grace. It is idempotent: a
+run already ended keeps its end. Callers: the host when a program exits or is killed
+(`closed` when an app killed it), the app when a tab closes, when a tab's own program exits or
+the app quits, when the host it ran in went away, and when a launch fails; `loomfox done`;
+and `run_end::reconcile`, which ends a run whose session file has an exit line, whose session
+file is gone, or (given the host's live list) whose program isn't running, after a 30 s launch
+grace (`SPAWN_GRACE`: the record is written before the spawn). A starting host runs it over
+`LOOMFOX_ROOT` (or `~/loomfox`) with an empty list: after a crash or a reboot every run still
+marked going is `host_lost`. The app runs it at start, when the host's list changes, when it
+connects to a new host, and every 15 s; `loomfox dispatch list` runs it too.
+
+Liveness is one rule (`data::liveness`): the app's own terminals (`app_session_started`) and the
+host's latest list, as a `run_end::LiveSet` (paths compared canonically, so a root reached
+through a symlink is one root). With no answer from the host it is Unknown for 15 s
+(`UNKNOWN_GRACE`), then Unreachable. The host connection is a `client::Link`: when the host goes
+away, the next tick connects again (starting a host), backing off from 2 s to a minute; host
+sessions are keyed by host pid and id, so a new host's sessions are picked up. Every session the
+host lists goes through `settle::settle` on each tick: an exited one is recorded and forgotten
+in the host (not restored as a tab), a running one whose folder is gone is ended `folder_gone`
+and killed, tab or not; a tab set dropped because its folder went ends its tabs the same way. A
+tab whose connection ended ends its run `host_lost` only if that host no longer answers (or
+another took its place); the same host still answering shows it again. The Code sidebar's chips
+take their shape from the session's task state where Home lists it.
 - Each line is a single append write.
 
 The tab's shell gets `LOOMFOX_SESSION` (the file), `LOOMFOX_COMPANY`, `LOOMFOX_PROJECT` and
@@ -1446,7 +1489,14 @@ address and title).
   - Code's activity list still draws its own status pills; Companies mode uses the shared
     task-state badge everywhere.
   - Screenshot runs have no session host, so they never show Interrupted or After restart, and
-    Monitoring needs a transcript with a background job.
+    Monitoring needs a transcript with a background job. They never reconcile runs (their
+    sessions are fixtures).
+  - A starting host ends every run it doesn't run, under its own `LOOMFOX_ROOT`. A run whose
+    program the app runs itself (the host couldn't start it) is ended "host lost" by a host that
+    starts later, though its program still runs in the app; and a second host (another
+    `LOOMFOX_HOST_DIR`) on the same Loomfox folder ends the first one's runs when it starts.
+  - Code sidebar chips of tabs that aren't a listed session (plain shells, one-off commands)
+    come from the tab's own status (`TerminalView::status`).
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
     {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
     may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
@@ -1767,7 +1817,8 @@ first time it opens a tab: one per user, listening on
 another user are refused). It keeps the last 2 MB of each tab's output. When Loomfox starts, it
 asks the host for its sessions and opens each again in its worktree, as its fox, replays the
 saved output and tells the program to redraw. Closing a tab ends its program; quitting Loomfox
-doesn't. The host writes the exit line of each session file when the program ends, and leaves
+doesn't. The host ends each session (`run_end`: its exit line and its dispatch) when the program
+ends, ends the runs an earlier host left going when it starts, and leaves
 once nothing runs and no app has been connected for 10 minutes (`LOOMFOX_HOST_IDLE_SECS`).
 `LOOMFOX_HOST_DIR` moves its folder; `LOOMFOX_NO_HOST=1` runs tabs inside the app as before.
 To stop it: `kill $(cat ~/Library/Application\ Support/Loomfox/host.pid)` (this ends every tab).
