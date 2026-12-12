@@ -2,6 +2,7 @@
 //! portraits, a task state's badge and line).
 
 pub(super) mod chat;
+pub(super) mod chat_scroll;
 pub(super) mod foxes;
 pub(super) mod portraits;
 pub(super) mod project_tile;

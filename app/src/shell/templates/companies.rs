@@ -623,8 +623,15 @@ impl Shell {
         if let Page::Worker(id) = &page {
             self.open_bot_page(id, cx);
         }
-        // What arrived while the page was open, and the page opened, are read.
+        // What arrived while the page was open, and the page opened, are read. What you had
+        // read of the page opened is kept first, for its New line and new-messages bar.
         let left = self.co.page.clone();
+        if let Some(key) = unread_key(&page).filter(|key| unread_key(&left).as_ref() != Some(key)) {
+            let ui = self.company_ui();
+            // Before the company's counting began, nothing is new.
+            let read = ui.read.get(&key).copied().unwrap_or(ui.read_since);
+            self.ch.opened = (key, if read == 0 { loomfox_core::time::now_secs() } else { read });
+        }
         self.mark_read(&[&left, &page]);
         self.co.page = page;
         self.co.error = None;
