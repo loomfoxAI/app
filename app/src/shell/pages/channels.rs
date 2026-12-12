@@ -935,10 +935,11 @@ impl Shell {
         let place = if in_thread { "ch-thread" } else { "ch" };
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let group = SharedString::from(format!("{place}-image-{ix}"));
+        // ✕ sits inside the picture's corner, above the hover shade.
         let remove = div()
             .absolute()
-            .top(px(-6.0))
-            .right(px(-6.0))
+            .top(px(5.0))
+            .right(px(5.0))
             .child(probed(
                 format!("{place}-file-{ix}"),
                 div()
@@ -948,11 +949,9 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .rounded_full()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(brand::panel_raised())
+                    .bg(brand::ink().opacity(0.7))
                     .cursor_pointer()
-                    .hover(|this| this.bg(theme.accent))
+                    .hover(|this| this.bg(brand::ink()))
                     .child(icon(crate::tokens::icons::X).size(px(11.0)).text_color(theme.foreground))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -965,31 +964,24 @@ impl Shell {
             .relative()
             .size(px(88.0))
             .rounded(px(8.0))
+            .overflow_hidden()
             .cursor_pointer()
-            .border_2()
-            .border_color(gpui::transparent_black())
-            .hover(|this| this.border_color(brand::fox_orange()))
             .on_click(cx.listener(move |this, _, window, cx| this.open_preview(in_thread, ix, window, cx)))
-            .child(
-                div()
-                    .size(px(84.0))
-                    .rounded(px(6.0))
-                    .overflow_hidden()
-                    .child(img(file.to_path_buf()).size(px(84.0)).object_fit(gpui::ObjectFit::Cover)),
-            )
+            .child(img(file.to_path_buf()).size(px(88.0)).object_fit(gpui::ObjectFit::Cover))
+            // On hover the picture dims under a shade that says Preview; no border.
             .child(
                 div()
                     .absolute()
-                    .left(px(5.0))
-                    .top(px(5.0))
-                    .px(px(6.0))
-                    .py(px(1.0))
-                    .rounded(px(5.0))
-                    .bg(brand::ink().opacity(0.75))
-                    .text_size(px(10.5))
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(brand::ink().opacity(0.55))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .invisible()
-                    .group_hover(group, |this| this.visible())
+                    .text_color(theme.foreground)
+                    .opacity(0.0)
+                    .group_hover(group, |this| this.opacity(1.0))
                     .child("Preview"),
             )
             .child(remove);
