@@ -457,7 +457,8 @@ impl Shell {
             );
         }
         card("Usage this month", Some("Each connected service, in its own unit. Model tokens are on Spend.".into()), None, theme).child(if rows.is_empty() {
-            quiet("None of these connectors reports its usage. Higgsfield does, through its command line.", theme)
+            let reporting: Vec<String> = loomfox_core::connector_usage::Source::ALL.iter().map(|source| source.label().to_string()).collect();
+            quiet(&format!("None of these connectors reports its usage. Connectors that do: {}.", crate::shell::templates::companies::and_list(&reporting)), theme)
         } else {
             div().flex().flex_col().gap_4().children(rows).into_any_element()
         })
