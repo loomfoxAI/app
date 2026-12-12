@@ -1,8 +1,8 @@
-//! The Loomfox Market waitlist, joined from the Storefront paywall. Market isn't open, so the
-//! paywall offers the waitlist in place of Pro. Joining sends the email you type to the waitlist
-//! service (loomfoxAI/waitlist, `POST {base}/api/waitlist`) only when [`URL_VAR`] names its
-//! address, and only when you press Join; without it the join is kept on this Mac alone. Either
-//! way the globe remembers it joined, without the email:
+//! The Loomfox Market waitlist, joined from Storefront (and Market mode). Market isn't open, so
+//! selling waits behind the waitlist. Joining sends the email you type to the waitlist service
+//! (loomfoxAI/waitlist, `POST {base}/api/waitlist`), at [`DEFAULT_URL`] unless [`URL_VAR`] names
+//! another address, and only when you press Join. [`URL_VAR`] set but empty keeps the join on this
+//! Mac alone. Either way the globe remembers it joined, without the email:
 //!
 //! ```toml
 //! # globes/{account}/waitlist.toml
@@ -17,9 +17,13 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-/// The waitlist service's base address, such as `https://waitlist.example.com`. Unset or empty:
-/// nothing is sent.
+/// Overrides the waitlist service's base address, such as `https://waitlist.example.com`. Set but
+/// empty: nothing is sent.
 pub const URL_VAR: &str = "LOOMFOX_WAITLIST_URL";
+
+/// The deployed waitlist service (loomfoxAI/waitlist on Railway), the one the landing site's
+/// waitlist form posts to.
+pub const DEFAULT_URL: &str = "https://waitlist-production-d88871e2.up.railway.app";
 
 /// What the service records as where the signup came from.
 pub const SOURCE: &str = "app-storefront";
@@ -56,15 +60,16 @@ pub fn remember(globe: &Path, sent: bool) -> Result<Joined, String> {
     Ok(joined)
 }
 
-/// [`URL_VAR`]'s address: `Ok(None)` when unset or empty. Only `https://`, or `http://` to
-/// this Mac (for a local service), so the email never goes out unencrypted; any other address
-/// is an error, so a mistyped one isn't taken for "no service".
+/// The service's address: [`URL_VAR`]'s when set, [`DEFAULT_URL`] when not, `Ok(None)` when set
+/// but empty. Only `https://`, or `http://` to this Mac (for a local service), so the email never
+/// goes out unencrypted; any other address is an error, so a mistyped one isn't taken for "no
+/// service".
 pub fn base_url() -> Result<Option<String>, String> {
     address(std::env::var(URL_VAR).ok().as_deref())
 }
 
 fn address(raw: Option<&str>) -> Result<Option<String>, String> {
-    let url = raw.unwrap_or("").trim().trim_end_matches('/');
+    let url = raw.unwrap_or(DEFAULT_URL).trim().trim_end_matches('/');
     if url.is_empty() {
         return Ok(None);
     }
@@ -176,7 +181,7 @@ mod tests {
     #[test]
     fn the_address_must_be_https_unless_it_is_this_mac() {
         let ok = |raw: &str| address(Some(raw)).unwrap();
-        assert_eq!(address(None), Ok(None));
+        assert_eq!(address(None).unwrap().as_deref(), Some(DEFAULT_URL));
         assert_eq!(ok("  "), None);
         assert_eq!(ok(" https://waitlist.example.com/ ").as_deref(), Some("https://waitlist.example.com"));
         assert_eq!(ok("http://127.0.0.1:8937").as_deref(), Some("http://127.0.0.1:8937"));

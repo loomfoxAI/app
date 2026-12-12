@@ -684,7 +684,7 @@ fn body_text(body: Option<String>, file: Option<PathBuf>) -> Result<String> {
     }
 }
 
-fn task_line(here: &Here, task: &Task) -> String {
+fn task_line(here: &Here, project: &Project, task: &Task) -> String {
     let mut text = format!("Task {}: {} · {}\n", task.key, task.title, task.status.label());
     if let Some(fox) = &task.fox {
         text.push_str(&format!("Bot: {}\n", here.fox_name(fox)));
@@ -693,7 +693,10 @@ fn task_line(here: &Here, task: &Task) -> String {
         text.push_str(&format!("Agent: {agent}\n"));
     }
     if let Some(branch) = &task.branch {
-        text.push_str(&format!("Branch: {branch} (from {})\n", task.base.as_deref().unwrap_or("main")));
+        match project.repo().and_then(|repo| task::base_branch(&repo, task)) {
+            Some(base) => text.push_str(&format!("Branch: {branch} (from {base})\n")),
+            None => text.push_str(&format!("Branch: {branch}\n")),
+        }
     }
     if task.started() {
         text.push_str(&format!("Folder: {}\n", task.dir.display()));
@@ -749,8 +752,9 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
         TaskCommand::Show { task, project } => {
             let (project, task) = find_task(&here, project.as_deref(), &task)?;
             let mut value = task_json(&here, &task);
+            let text = task_line(&here, &project, &task);
             value["project"] = project.id.into();
-            Ok(Out::new(task_line(&here, &task), value))
+            Ok(Out::new(text, value))
         },
         TaskCommand::Create { project, title, body, body_file, fox, agent, start, deps, goal, parent } => {
             if agent.is_some() && !start {
@@ -903,13 +907,15 @@ pub fn task(global: &Global, command: TaskCommand) -> Result<Out> {
             let (project, item) = find_task(&here, project.as_deref(), &task)?;
             // Sessions record their folder as the system resolved it (/private/var for /var).
             let dir = item.dir.real_path().unwrap_or_else(|_| item.dir.clone());
+            // The base the merge lands in, read before it: the folder and branch are gone after.
+            let into = project.repo().and_then(|repo| task::base_branch(&repo, &item)).map(|base| task::merge_target(&base).to_string());
             let merged = task::merge(&project, &item, commit_all).map_err(|error| task_error(&item, error))?;
             let ended = crate::agent::end_sessions_in(&dir);
             Ok(Out::new(
                 format!(
-                    "Merged task {} into {} ({}); its folder and branch are gone.{}",
+                    "Merged task {}{} ({}); its folder and branch are gone.{}",
                     merged.key,
-                    merged.base.as_deref().unwrap_or("main"),
+                    into.map(|base| format!(" into {base}")).unwrap_or_default(),
                     merged.merged_commit.as_deref().map(|sha| &sha[..sha.len().min(7)]).unwrap_or(""),
                     ended_note(ended)
                 ),

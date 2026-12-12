@@ -1,13 +1,13 @@
-//! A company's Storefront in Companies mode. Loomfox Market isn't open, so the page is the Pro
-//! paywall with the Market waitlist in place of Upgrade to Pro: what selling will bring, an email
-//! box and Join. Join sends the email to the waitlist service only when `LOOMFOX_WAITLIST_URL`
-//! is set (see `loomfox_core::waitlist`); either way the globe remembers it joined, and the
-//! paywall then says you're on the waitlist. Behind it, the storefront's cards are drawn faded
-//! and empty: there are no packages, orders or releases to show.
+//! A company's Storefront in Companies mode, and Market mode. Loomfox Market isn't open, so the
+//! page is the Market waitlist: what selling will bring, an email box and Join. Selling has no
+//! paid tier (the app is free; only Cloud is paid). Join sends the email to the waitlist service
+//! (see `loomfox_core::waitlist`); the globe remembers it joined, and the card then says you're
+//! on the waitlist. Behind it, the storefront's cards are drawn faded and empty: there are no
+//! packages, orders or releases to show.
 
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, Div, Entity, FontWeight, SharedString, Subscription, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Subscription, div, prelude::*, px};
 use loomfox_core::waitlist::{self, Joined};
 
 use crate::data::CompanyView;
@@ -15,7 +15,7 @@ use crate::shell::pages::onboarding::probed;
 use crate::shell::templates::companies::{error_line, page_scroll};
 use crate::shell::Shell;
 use crate::tokens::brand;
-use crate::tokens::icons::{CHECK, CIRCLE_CHECK, LOCK, PLUS, icon};
+use crate::tokens::icons::{CHECK, CIRCLE_CHECK, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dialog::Dialog;
@@ -50,8 +50,8 @@ fn email_input(cx: &mut Context<Shell>) -> (Entity<TextInput>, Subscription) {
     (email, submit)
 }
 
-/// What Pro will bring, as the paywall lists it.
-const PRO: [(&str, &str); 5] = [
+/// What selling will bring, as the waitlist card lists it.
+const SELLING: [(&str, &str); 5] = [
     ("One-time packages", "with a fixed price, paid once"),
     ("Usage services", "that buyers pay for with credit"),
     ("Orders inbox", "to review work before it's delivered"),
@@ -59,34 +59,38 @@ const PRO: [(&str, &str); 5] = [
     ("A company page", "with 30-day revenue and customers on Explore"),
 ];
 
-/// PRO, beside Storefront in the sidebar and in its header.
-pub(in crate::shell) fn pro_tag(mono: &SharedString) -> Div {
-    div()
-        .flex_none()
-        .px_1p5()
-        .rounded(px(4.0))
-        .border_1()
-        .border_color(brand::apricot().opacity(0.5))
-        .bg(brand::apricot().opacity(0.12))
-        .font_family(mono.clone())
-        .text_size(px(10.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(brand::apricot())
-        .child("PRO")
-}
-
 /// The line under You're on the waitlist.
 pub(in crate::shell) fn joined_line(joined: &Joined) -> String {
     let date = joined.joined.get(..10).unwrap_or(&joined.joined);
     if joined.sent {
         format!("Joined {date}. You'll get an email when Market opens.")
     } else {
-        format!("Joined {date} on this Mac. No email was sent: this build has no waitlist address.")
+        format!("Joined {date} on this Mac only. No email was sent.")
     }
 }
 
 impl Shell {
     pub(in crate::shell) fn storefront_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        self.storefront(Some(&company.name), company.waitlist.as_ref(), theme, cx)
+    }
+
+    /// Market mode: the open company's Storefront, else the same waitlist for the active globe.
+    pub(in crate::shell) fn market_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match self.current_company() {
+            Some(company) => self.storefront_page(company, theme, cx),
+            None => {
+                let joined = self.waitlist_globe().and_then(|globe| waitlist::joined(&globe));
+                self.storefront(None, joined.as_ref(), theme, cx)
+            }
+        }
+    }
+
+    /// The globe a join is remembered in: the open company's, else the active one.
+    fn waitlist_globe(&self) -> Option<PathBuf> {
+        self.current_company().map(|company| company.globe.clone()).or_else(|| self.active_globe().map(|globe| globe.path.clone()))
+    }
+
+    fn storefront(&self, company: Option<&str>, joined: Option<&Joined>, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mono: SharedString = crate::tokens::fonts::mono(cx);
         let locked = |id: &'static str, label: &'static str| {
             Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).rounded_full().disabled(true)
@@ -96,7 +100,6 @@ impl Shell {
             .items_center()
             .gap_3()
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Storefront"))
-            .child(pro_tag(&mono))
             .child(
                 div()
                     .min_w_0()
@@ -104,7 +107,10 @@ impl Shell {
                     .text_xs()
                     .font_family(mono.clone())
                     .text_color(theme.muted_foreground)
-                    .child(format!("Sell {} on Loomfox Market", company.name)),
+                    .child(match company {
+                        Some(name) => format!("Sell {name} on Loomfox Market"),
+                        None => "Sell on Loomfox Market".into(),
+                    }),
             )
             .child(div().flex_1())
             .child(locked("sf-publish", "Publish"))
@@ -134,7 +140,7 @@ impl Shell {
             .child(ghost("Orders", 220.0))
             .child(ghost("Releases", 80.0));
 
-        let checks = PRO.iter().map(|(lead, rest)| {
+        let checks = SELLING.iter().map(|(lead, rest)| {
             div()
                 .flex()
                 .items_center()
@@ -156,17 +162,10 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(brand::apricot())
-                    .child(icon(LOCK).size(px(12.0)).text_color(brand::apricot()))
-                    .child("Selling on the Market is part of Pro"),
-            )
-            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(format!("Open a storefront for {}", company.name)))
+            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(match company {
+                Some(name) => format!("Open a storefront for {name}"),
+                None => "Open a storefront for your company".into(),
+            }))
             .child(div().text_sm().text_color(theme.muted_foreground).child(
                 "Let other people hire your company. Each buyer gets a private copy that runs with their own accounts; \
                  you keep your projects, keys and money.",
@@ -180,7 +179,7 @@ impl Shell {
                 cx.notify();
             })),
         ));
-        let join = match &company.waitlist {
+        let join = match joined {
             Some(joined) => div()
                 .flex()
                 .flex_col()
@@ -200,7 +199,7 @@ impl Shell {
                 .gap_3()
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Join the waitlist"))
                 .child(div().text_xs().text_color(theme.muted_foreground).child(
-                    "Pro opens with Loomfox Market, which isn't open yet. Leave your email to hear when it does.",
+                    "Selling opens with Loomfox Market, which isn't open yet. Leave your email to hear when it does.",
                 ))
                 .child(probed("sf-email", self.sf.email.clone()))
                 .children(self.sf.error.clone().map(|error| error_line(error, theme)))
@@ -230,7 +229,7 @@ impl Shell {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child("Your company keeps working as it does now.")
-                    .when(company.waitlist.is_none(), |this| this.child("Only your email is sent, and only when you press Join."))
+                    .when(joined.is_none(), |this| this.child("Only your email is sent, and only when you press Join."))
                     .child("Nothing is published or charged until Market opens."),
             );
         let paywall = div()
@@ -275,7 +274,7 @@ impl Shell {
         if self.sf.joining {
             return;
         }
-        let Some(globe) = self.current_company().map(|company| company.globe.clone()) else { return };
+        let Some(globe) = self.waitlist_globe() else { return };
         let Some(email) = waitlist::email(&self.sf.email.read(cx).text()) else {
             self.sf.error = Some("Enter a valid email address.".into());
             cx.notify();
@@ -362,6 +361,6 @@ mod tests {
         let sent = Joined { joined: "2026-12-11T04:00:00Z".into(), sent: true };
         assert_eq!(joined_line(&sent), "Joined 2026-12-11. You'll get an email when Market opens.");
         let local = Joined { sent: false, ..sent };
-        assert_eq!(joined_line(&local), "Joined 2026-12-11 on this Mac. No email was sent: this build has no waitlist address.");
+        assert_eq!(joined_line(&local), "Joined 2026-12-11 on this Mac only. No email was sent.");
     }
 }
