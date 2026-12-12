@@ -1,8 +1,7 @@
-//! A company's Connectors & finance page in Companies mode: the connectors its bots can be given
-//! (the company's own, and its globe's with a switch for this company), what buyers would pay
-//! (`finance/pricing.toml`) and where it runs (`finance/subscription/plan.toml`). Tokens are on
-//! Spend. Add MCP server opens the custom server form and the built-in list
-//! ([`Shell::connector_parts`]).
+//! A company's Connectors page in Companies mode: the connectors its bots can be given (the
+//! company's own, and its globe's with a switch for this company). Model tokens are on Spend; a
+//! service's own usage (credits, quota) isn't recorded anywhere yet, so it isn't shown. Add MCP
+//! server opens the custom server form and the built-in list ([`Shell::connector_parts`]).
 //!
 //! The files are read off the UI thread ([`Shell::load_connectors`]) when the page opens and on
 //! every refresh while it is shown (which also follows each change made here); the page draws
@@ -11,33 +10,15 @@
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
-use loomfox_core::finance::{self, RunsOn};
 use loomfox_core::worker::{self, Connector};
 
 use crate::data::CompanyView;
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
-use crate::shell::templates::companies::{page_scroll, plural, quiet};
+use crate::shell::templates::companies::{page_scroll, quiet};
 use crate::tokens::brand;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-
-/// A price line: "2.5 credits / 1M tokens", or "Not set".
-fn price_line(price: Option<f64>) -> String {
-    match price {
-        Some(n) => format!("{} {} / 1M tokens", finance::credits(n), if n == 1.0 { "credit" } else { "credits" }),
-        None => "Not set".into(),
-    }
-}
-
-/// A price typed in: empty clears it.
-fn parse_price(text: &str) -> Result<Option<f64>, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Ok(None);
-    }
-    text.parse::<f64>().map(Some).map_err(|_| format!("\"{text}\" isn't a number of credits."))
-}
 
 /// A bordered card: its title (and a line under it), an optional control on the right.
 fn card(title: &'static str, line: Option<String>, control: Option<AnyElement>, theme: &Theme) -> Div {
@@ -67,33 +48,6 @@ fn card(title: &'static str, line: Option<String>, control: Option<AnyElement>, 
                 )
                 .children(control),
         )
-}
-
-/// A label and its value, in two columns.
-fn field(label: &'static str, value: impl IntoElement, theme: &Theme) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .text_sm()
-        .child(div().w(px(150.0)).flex_none().text_color(theme.muted_foreground).child(label))
-        .child(div().flex_1().min_w_0().child(value))
-}
-
-/// The file a card reads, in a small mono box.
-fn file_chip(path: &'static str, mono: &SharedString, theme: &Theme) -> Div {
-    div().flex().child(
-        div()
-            .px_2()
-            .py_0p5()
-            .rounded(px(6.0))
-            .border_1()
-            .border_color(theme.border)
-            .bg(brand::panel())
-            .text_xs()
-            .font_family(mono.clone())
-            .child(path),
-    )
 }
 
 /// A small upper-case status pill.
@@ -141,8 +95,6 @@ pub(in crate::shell) struct ConnectorsData {
     pub globe: Vec<Connector>,
     /// The globe's connectors switched on for this company, by id.
     pub shared: Vec<String>,
-    pub pricing: finance::Pricing,
-    pub hosting: finance::Hosting,
 }
 
 impl ConnectorsData {
@@ -156,8 +108,6 @@ impl ConnectorsData {
             .collect();
         ConnectorsData {
             shared: worker::shared_on(&company),
-            pricing: finance::pricing(&company),
-            hosting: finance::hosting(&company),
             own,
             globe,
             company,
@@ -166,7 +116,7 @@ impl ConnectorsData {
 }
 
 impl Shell {
-    /// Reads the current company's connectors, pricing and plan files off the UI thread; kept
+    /// Reads the current company's connectors off the UI thread; kept
     /// only if that company is still the one shown.
     pub(in crate::shell) fn load_connectors(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.current_company().map(|company| company.path.clone()) else { return };
@@ -192,7 +142,7 @@ impl Shell {
             .flex()
             .items_center()
             .gap_3()
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Connectors & finance"))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Connectors"))
             .child(div().flex_1().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(company.name.clone()))
             .child(probed(
                 "connectors-add-mcp",
@@ -222,19 +172,9 @@ impl Shell {
         };
 
         let data = self.co.connectors.as_ref().filter(|data| data.company == company.path);
-        let (top, bottom) = match data {
-            Some(data) => (
-                self.connectors_card(company, data, &mono, theme, cx).into_any_element(),
-                // One column, as on the board: pricing, then hosting.
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(self.pricing_card(&data.pricing, &mono, theme, cx))
-                    .child(hosting_card(&data.hosting, &mono, theme))
-                    .into_any_element(),
-            ),
-            None => (quiet("Loading…", theme), div().into_any_element()),
+        let list = match data {
+            Some(data) => self.connectors_card(company, data, &mono, theme, cx).into_any_element(),
+            None => quiet("Loading…", theme),
         };
 
         page_scroll(
@@ -248,8 +188,7 @@ impl Shell {
                 .when(!self.ws.mcp_open, |this| {
                     this.children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
                 })
-                .child(top)
-                .child(bottom),
+                .child(list),
         )
     }
 
@@ -334,111 +273,6 @@ impl Shell {
         })
     }
 
-    /// What buyers would pay: the two token prices (editable here) and the one-time packages.
-    fn pricing_card(&self, pricing: &finance::Pricing, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let editing = self.current_company().is_some_and(|company| self.ws.pricing_for.as_ref() == Some(&company.path));
-        let control = probed(
-            "pricing-edit",
-            Button::new("pricing-edit", if editing { "Save" } else { "Edit" })
-                .variant(if editing { ButtonVariant::Default } else { ButtonVariant::Ghost })
-                .size(ButtonSize::Sm)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if editing {
-                        this.save_prices(cx);
-                    } else {
-                        if let Some(Err(error)) = this.current_company().map(|c| finance::pricing_editable(&c.path)) {
-                            this.ws.error = Some(error);
-                            return cx.notify();
-                        }
-                        let pricing = this.current_company().map(|c| finance::pricing(&c.path)).unwrap_or_default();
-                        let text = |n: Option<f64>| n.map(finance::credits).unwrap_or_default();
-                        this.ws.price_in.update(cx, |input, cx| input.set_text(text(pricing.input_per_m), window, cx));
-                        this.ws.price_out.update(cx, |input, cx| input.set_text(text(pricing.output_per_m), window, cx));
-                        this.ws.pricing_for = this.current_company().map(|c| c.path.clone());
-                        this.ws.error = None;
-                        cx.notify();
-                    }
-                })),
-        );
-        let price = |label: &'static str, value: Option<f64>, input: &gpui::Entity<crate::ui::input::TextInput>, probe: &'static str| {
-            if editing {
-                field(
-                    label,
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().w(px(120.0)).child(probed(probe, input.clone())))
-                        .child(div().text_color(theme.muted_foreground).child("credits / 1M tokens")),
-                    theme,
-                )
-            } else {
-                field(label, price_line(value), theme)
-            }
-        };
-        let packages = match pricing.packages.as_slice() {
-            [] => "None".to_string(),
-            list => plural(list.len(), "one-time package", "one-time packages"),
-        };
-        card("Pricing for buyers", None, Some(control), theme)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(price("Input", pricing.input_per_m, &self.ws.price_in, "pricing-input"))
-                    .child(price("Output", pricing.output_per_m, &self.ws.price_out, "pricing-output"))
-                    .child(field("Packages", packages, theme))
-                    .children(pricing.packages.iter().map(|package| {
-                        div()
-                            .pl(px(162.0))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{} · {} credits{}", package.name, finance::credits(package.credits), if package.what.is_empty() { String::new() } else { format!(" · {}", package.what) }))
-                    })),
-            )
-            .when(editing, |this| this.children(self.ws.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error))))
-            .child(file_chip(finance::PRICING, mono, theme))
-    }
-
-    /// Save on Pricing for buyers: both prices, an empty one cleared.
-    fn save_prices(&mut self, cx: &mut Context<Self>) {
-        // Only into the company the draft was loaded from.
-        if self.ws.pricing_for.as_ref() != self.current_company().map(|c| &c.path) {
-            self.ws.pricing_for = None;
-            return cx.notify();
-        }
-        let read = |input: &gpui::Entity<crate::ui::input::TextInput>, cx: &Context<Self>| parse_price(&input.read(cx).text());
-        let prices = read(&self.ws.price_in, cx).and_then(|input| Ok((input, read(&self.ws.price_out, cx)?)));
-        self.ws_save("the prices", cx, move |co, _| {
-            let (input, output) = prices?;
-            finance::set_prices(co, input, output)
-        });
-        // Closed when saved, and when the file stopped parsing: Edit reloads it once it is fixed.
-        let editable = self.current_company().is_some_and(|c| finance::pricing_editable(&c.path).is_ok());
-        if self.ws.error.is_none() || !editable {
-            self.ws.pricing_for = None;
-        }
-    }
-}
-
-/// Where the company runs, from its plan file.
-fn hosting_card(hosting: &finance::Hosting, mono: &SharedString, theme: &Theme) -> Div {
-    let plan = match (hosting.plan.as_str(), hosting.billing.as_str()) {
-        ("", _) => "None".to_string(),
-        (plan, "") => plan.to_string(),
-        (plan, billing) => format!("{plan} · {billing}"),
-    };
-    card("Hosting", None, None, theme)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(field("Runs on", if hosting.runs_on == RunsOn::Loomfox { "Loomfox servers" } else { "This Mac" }, theme))
-                .child(field("Plan", plan, theme)),
-        )
-        .child(file_chip(finance::PLAN, mono, theme))
 }
 
 #[cfg(test)]
@@ -446,13 +280,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prices_read_back_and_an_empty_one_clears() {
-        assert_eq!(parse_price(" 2.5 "), Ok(Some(2.5)));
-        assert_eq!(parse_price(""), Ok(None));
-        assert!(parse_price("cheap").is_err());
-        assert_eq!(price_line(Some(1.0)), "1 credit / 1M tokens");
-        assert_eq!(price_line(Some(2.5)), "2.5 credits / 1M tokens");
-        assert_eq!(price_line(None), "Not set");
+    fn a_connector_tile_shows_two_letters() {
         assert_eq!(letters("GitHub"), "GH");
         assert_eq!(letters("Notion"), "NO");
     }

@@ -378,7 +378,7 @@ pub(in crate::shell) struct CompaniesUi {
     pub spend_month_open: bool,
     /// Where Export CSV last saved.
     pub spend_saved: Option<String>,
-    /// Connectors & finance's files, as last read.
+    /// The Connectors page's files, as last read.
     pub connectors: Option<crate::shell::pages::connectors::ConnectorsData>,
     /// Reply… on the Project page's Needs you: the waiting session's file and the answer.
     pub project_answer: Option<(PathBuf, Entity<TextInput>)>,
