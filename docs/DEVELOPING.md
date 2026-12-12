@@ -207,6 +207,23 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     first paragraph of its SOUL.md with Open soul.md, skills, connectors, then Not now (snooze
     a day, not decline: declining trashes the pending bot) and Hire. Nothing is shown that the
     approval and the pending bot's folder don't hold.
+  - A connector ask (`loomfox connector request ID --access read|ask|write --why …` from a
+    bot; `Kind::Connector` with `[connector] id/fox/access`; only ids in the bundled connectors
+    list) shows as "Connect Notion · for Wren · asks before changing" with Not now (snooze) and
+    Connect. Connect is `approval::decide` Approved, which adds the connector to the company
+    from the list (or shares the globe's), gives it to the bot and sets its access level, the
+    same calls as the Connectors page and the bot's Connectors tab. Loomfox then posts "Notion
+    connected · by you · Wren, asks before changing" with Permissions (the bot's Connectors
+    tab). There is no OAuth step in Loomfox, so nothing is shown between Connect and connected.
+  - Skill changes (`loomfox worker skill add|remove BOT NAME…`, `loomfox company skill
+    add|remove NAME…`; `--copy` to copy instead of link, `--channel`) post with `skills: {to,
+    added, removed}` (`channel::skills_changed`) in the run's channel, by the bot whose session
+    it is (Loomfox for yours). The stream folds a run's changes (same `by` and `run`; without a
+    run, changes in a row) into one card at the first (`chat_cards::skill_groups`,
+    `merge_skill_changes`): "Skills added · 2 bots · 10 skills" with Done, a row per bot (the
+    company as "Company") with three chips, +N and the count, "N skills in the company
+    library", Open {first bot}'s Skills and Company library. Rows open that bot's Skills &
+    memories tab. `loomfox worker show` lists a bot's own skills with linked or copied.
   - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
     --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
     whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps

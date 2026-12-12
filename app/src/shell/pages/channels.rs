@@ -1705,6 +1705,8 @@ impl Shell {
         let mut body: Vec<AnyElement> = Vec::new();
         let mut last_day = String::new();
         let owners = card_owners(posts.iter().filter(|post| post.in_channel()));
+        // A run's skill changes: one card, where its first change was recorded.
+        let (skill_cards, skill_folded) = crate::shell::organisms::chat_cards::skill_groups(posts);
         // Approvals filed here sit among the posts at their own times.
         let mut cards = crate::shell::organisms::chat_cards::stream_cards(&company.home.approvals, &item.name).into_iter().peekable();
         let mut card_rows = |before: Option<u64>, body: &mut Vec<AnyElement>, last_day: &mut String, cx: &mut Context<Self>| {
@@ -1716,22 +1718,29 @@ impl Shell {
                 }
                 use crate::shell::organisms::chat_cards::StreamCard;
                 let n = match card {
-                    StreamCard::Ask(n) | StreamCard::Joined(n) => n,
+                    StreamCard::Ask(n) | StreamCard::Granted(n) => n,
                 };
                 let Some(ask) = company.home.approvals.iter().find(|ask| ask.n == n) else { continue };
                 match card {
                     StreamCard::Ask(_) => body.push(self.approval_post(company, ask, now, theme, cx)),
-                    StreamCard::Joined(_) => body.extend(self.joined_post(company, ask, theme, cx)),
+                    StreamCard::Granted(_) => body.extend(self.granted_post(company, ask, theme, cx)),
                 }
             }
         };
         for (ix, post) in posts.iter().enumerate().filter(|(_, post)| post.in_channel()) {
             let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
             card_rows(Some(when), &mut body, &mut last_day, cx);
+            if skill_folded.contains(&post.id) {
+                continue;
+            }
             let day = crate::shell::organisms::home_work::day_word(when, now);
             if day != last_day {
                 body.push(day_divider(&day, theme));
                 last_day = day;
+            }
+            if let Some(changes) = skill_cards.get(&post.id) {
+                body.push(self.skills_post(company, post, changes, theme, cx));
+                continue;
             }
             let root = post.thread.clone().unwrap_or_else(|| post.id.clone());
             let thread = if post.thread.is_some() { Vec::new() } else { replies(&post.id) };

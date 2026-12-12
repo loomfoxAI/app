@@ -63,6 +63,12 @@ pub enum Command {
         #[command(subcommand)]
         command: ApprovalCommand,
     },
+    /// Connectors (MCP servers) a bot can be given: the built-in list, and a bot's ask for one,
+    /// which waits for the user's approval like any other.
+    Connector {
+        #[command(subcommand)]
+        command: ConnectorCommand,
+    },
     /// The Loomfox browser, for a bot: open pages, read them, click and fill in forms. Every
     /// step follows the bot's browser rules (Settings › the bot › Browser): it goes ahead, waits
     /// for the user's approval (exit 4), or is refused (exit 3). Needs the app open.
@@ -189,6 +195,88 @@ pub enum CompanyCommand {
         /// Id or name; defaults to the current company.
         company: Option<String>,
     },
+    /// The company's skill library, which every bot in it has: add a skill from your skill
+    /// library (or the globe's), or remove one.
+    Skill {
+        #[command(subcommand)]
+        command: CompanySkillCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum CompanySkillCommand {
+    /// Add skills from your skill library (~/.agents/skills) or the globe's to the company's.
+    Add {
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        /// Copy it, to change on its own, rather than link it (a link follows the original).
+        #[arg(long)]
+        copy: bool,
+        /// The channel to record it in. Default: the channel whose post woke this run, if one did.
+        #[arg(long)]
+        channel: Option<String>,
+    },
+    /// Remove skills from the company's library.
+    Remove {
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        channel: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ConnectorCommand {
+    /// The connectors list: what can be asked for, by id, and which the company has.
+    List,
+    /// Ask the user to give a bot a connector from the list. Approving adds it to the company
+    /// (if it isn't there) and gives it to the bot at this access level.
+    Request {
+        /// A connectors list id (`loomfox connector list`).
+        #[arg(value_name = "ID")]
+        id: String,
+        /// read: only reads; ask: asks the user before changing anything; write: reads and writes.
+        #[arg(long, value_parser = ["read", "ask", "write"])]
+        access: String,
+        /// Why the bot needs it, for the user to read.
+        #[arg(long)]
+        why: String,
+        /// The bot to give it to. Default: the bot this session runs as.
+        #[arg(long = "for", value_name = "WORKER")]
+        fox: Option<String>,
+        /// The channel to ask in. Default: the channel whose post woke this run, if one did.
+        #[arg(long)]
+        channel: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WorkerSkillCommand {
+    /// Give a bot skills from your skill library (~/.agents/skills). It already has the
+    /// company's and the globe's.
+    Add {
+        /// The bot's id.
+        #[arg(value_name = "WORKER")]
+        fox: String,
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        /// Copy it, to change on its own, rather than link it (a link follows the original).
+        #[arg(long)]
+        copy: bool,
+        /// The channel to record it in. Default: the channel whose post woke this run, if one did.
+        #[arg(long)]
+        channel: Option<String>,
+    },
+    /// Take skills of its own away from a bot.
+    Remove {
+        /// The bot's id.
+        #[arg(value_name = "WORKER")]
+        fox: String,
+        #[arg(value_name = "SKILL", required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        channel: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -306,6 +394,11 @@ pub enum FoxCommand {
         /// channel whose post woke this run, if one did.
         #[arg(long)]
         channel: Option<String>,
+    },
+    /// Give a bot skills, or take them away.
+    Skill {
+        #[command(subcommand)]
+        command: WorkerSkillCommand,
     },
     /// Print a bot's soul (its SOUL.md: temperament, voice, values), or with --set write it.
     Soul {
