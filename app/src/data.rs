@@ -1659,8 +1659,8 @@ mod rederive_tests {
         assert!(runs[0].needs_you);
         assert!(before[0].home.closed.is_empty());
 
-        // Closed by you (the tab's close, or Dismiss): written once, read on every load after.
-        loomfox_agents::session::append(&file, loomfox_agents::session::SessionEvent::Closed).unwrap();
+        // Dismissed (a tab's close ends it the same way): read on every load after.
+        loomfox_core::run_end::end_session(&file, loomfox_core::run_end::How::Closed);
         for _restart in 0..2 {
             let after = super::load(Some(root.clone()));
             assert!(after[0].home.runs.is_empty(), "not in Needs you nor running: {:?}", after[0].home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
@@ -1668,7 +1668,8 @@ mod rederive_tests {
         }
         assert!(loomfox_core::usage::closed_by_you(&file), "an app that starts doesn't make it a tab again");
 
-        // A shell tab you closed counts for its task too, though shells are never runs.
+        // A shell tab you closed counts for its task too, though shells are never runs; and the
+        // `closed` line older files have still reads as closed.
         std::fs::remove_file(&file).unwrap();
         let shell = serde_json::json!({"ts": at(1), "event": "start", "agent": "shell", "project": "booking", "task": made.key});
         let closed = serde_json::json!({"ts": at(2), "event": "closed"});

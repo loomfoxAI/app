@@ -14,9 +14,9 @@
 //!
 //! `status` is `working`, `needs_you`, `ready` or `idle`; `detail` is optional. `code` is null
 //! when a signal ended the process. The exit line may say `how` it ended (`"how":"closed"`):
-//! it is written once, by [`loomfox_core::run_end`], which also ends the session's dispatch.
-//! `{"event":"closed"}` says you ended it on purpose (closed its tab, or dismissed it from Needs
-//! you): nothing about it needs you any more. The app and the agent hooks both append; each line is one
+//! it is written by [`loomfox_core::run_end`], which also ends the session's dispatch: once, but
+//! for `closed` after another end (you closed or dismissed one that had ended), which follows it
+//! and is the one read. `{"event":"closed"}`, from files before end reasons, reads the same. The app and the agent hooks both append; each line is one
 //! `write` on a file opened for appending, so lines from the two don't interleave.
 
 use std::fs::{File, OpenOptions};
@@ -55,8 +55,8 @@ pub enum SessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         how: Option<String>,
     },
-    /// You ended it on purpose: closed its tab, or dismissed it. Written before the hang-up, so
-    /// the exit that follows is not taken for a crash.
+    /// You ended it on purpose. Read only: files from before end reasons have it; what Loomfox
+    /// writes now is the exit line's `how: closed` ([`loomfox_core::run_end::How::Closed`]).
     Closed,
     /// The agent's own transcript (Claude Code's `transcript_path`), where its token usage is
     /// read from. Written once per path.

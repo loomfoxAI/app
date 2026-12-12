@@ -82,12 +82,20 @@ pub fn exit_line(session_file: &Path) -> Option<(Option<i32>, Option<String>)> {
 }
 
 /// Appends the exit line to a session file that has none. A file that doesn't exist isn't made.
-/// True when it wrote one.
+/// True when it wrote one. The one exception: [`How::Closed`] on a session whose exit line says
+/// otherwise (you closed the tab of a program that had ended, or dismissed a session read as
+/// crashed) appends a second exit line, with the first one's code, saying `closed`; the last
+/// exit line is the one read.
 pub fn write_exit_line(session_file: &Path, how: How) -> std::io::Result<bool> {
-    if !session_file.is_file() || exit_line(session_file).is_some() {
+    if !session_file.is_file() {
         return Ok(false);
     }
-    let mut line = serde_json::json!({ "ts": crate::time::now(), "event": "exit", "code": how.code(), "how": how.word() }).to_string();
+    let code = match exit_line(session_file) {
+        None => how.code(),
+        Some((code, said)) if how == How::Closed && said.as_deref() != Some(How::Closed.word()) => code,
+        Some(_) => return Ok(false),
+    };
+    let mut line = serde_json::json!({ "ts": crate::time::now(), "event": "exit", "code": code, "how": how.word() }).to_string();
     line.push('\n');
     // One write on a file opened for appending: hooks' lines and this one don't interleave.
     let mut file = std::fs::OpenOptions::new().append(true).open(session_file)?;
@@ -354,6 +362,37 @@ mod tests {
         end_session(&first.session_file, How::Closed).unwrap();
         assert_eq!(mail::waiting(&company.path, &Mailbox::Dispatch(second.n)).len(), 1);
         assert_eq!(exit_line(&first.session_file), Some((None, Some("closed".into()))));
+    }
+
+    /// Dismiss in Needs you: a session that went down without saying how (a bare hang-up, as
+    /// before end reasons) is closed by you through the one end, its dispatch ends as closed and
+    /// the mail that waited for it goes back to its worker. Once only.
+    #[test]
+    fn a_dismissed_run_ends_closed_and_its_mail_goes_back() {
+        let (_dir, company) = company();
+        let run = launched(&company, "ren", 0);
+        mail_to(&company, run.n);
+        let hangup = format!("{{\"ts\":\"{}\",\"event\":\"exit\",\"code\":null}}\n", crate::time::now());
+        std::fs::OpenOptions::new().append(true).open(&run.session_file).unwrap().write_all(hangup.as_bytes()).unwrap();
+        assert!(!crate::usage::closed_by_you(&run.session_file), "a bare hang-up reads as a crash");
+
+        let ended = end_session(&run.session_file, How::Closed).expect("its run ends");
+        assert_eq!(ended.ended_how.as_deref(), Some("closed"));
+        assert_eq!(crate::dispatch::get(&company, run.n).unwrap().ended_how.as_deref(), Some("closed"));
+        assert_eq!(exit_line(&run.session_file), Some((None, Some("closed".into()))));
+        assert!(crate::usage::closed_by_you(&run.session_file));
+        assert!(mail::waiting(&company.path, &Mailbox::Dispatch(run.n)).is_empty());
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Worker("ren".into())).len(), 1);
+        // No `closed` event line: the exit line is the one mark.
+        assert!(!crate::read_regular(&run.session_file).unwrap().contains("\"event\":\"closed\""));
+        // Again (the host reaping it, a second click): nothing more.
+        assert!(end_session(&run.session_file, How::Closed).is_none());
+        assert_eq!(exit_lines(&run.session_file), 2);
+        // Any other end after a clean exit still writes nothing.
+        let other = launched(&company, "ren", 0);
+        end_session(&other.session_file, How::Exited(Some(0))).unwrap();
+        assert!(end_session(&other.session_file, How::HostLost).is_none());
+        assert_eq!(exit_lines(&other.session_file), 1);
     }
 
     #[test]

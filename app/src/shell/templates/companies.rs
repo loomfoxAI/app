@@ -1198,9 +1198,8 @@ impl Shell {
             },
             NeedAction::MarkDone(run) => self.mark_run_done(&run, cx),
             NeedAction::Dismiss(run) => {
-                if let Err(error) = loomfox_agents::session::append(&run.file, loomfox_agents::session::SessionEvent::Closed) {
-                    self.co.error = Some(format!("Couldn't dismiss it: {error}"));
-                }
+                // The one end: its exit line says closed, its run ends as closed, its mail goes back.
+                loomfox_core::run_end::end_session(&run.file, loomfox_core::run_end::How::Closed);
                 self.reload(cx);
                 cx.notify();
             },
@@ -1700,12 +1699,13 @@ pub(in crate::shell) fn run_need_title(run: &RunView, who: &str, now: u64) -> St
 }
 
 /// The buttons a session in Needs you offers, from its state's actions: Reply only while its
-/// program runs to read it; and last, Dismiss for one whose program no longer runs.
+/// program runs to read it; and last, Dismiss for one whose program is gone (one that still
+/// runs is let go by closing its tab).
 pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'static str, NeedAction)> {
     use loomfox_core::task_state::{Action, TaskState};
     let alive = run.reachable && !matches!(run.state, TaskState::Interrupted { .. });
     let face = run.state.face(now);
-    let dismiss = (face.needs_you && !face.running).then(|| (DISMISS, NeedAction::Dismiss(run.clone())));
+    let dismiss = (face.needs_you && !face.running && !run.reachable).then(|| (DISMISS, NeedAction::Dismiss(run.clone())));
     face
         .actions
         .iter()
