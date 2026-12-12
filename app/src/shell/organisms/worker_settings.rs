@@ -1,28 +1,19 @@
-//! Settings › a worker: who it is (portrait, name, role, manager, instructions), the agent and
-//! model it runs, its skills and connectors, its memory, its budget and what it asks before,
-//! and Pause or Remove. Every change saves as it is made. Also Settings › Connectors (the
-//! company's MCP servers), Settings › Skills library and Settings › You.
+//! What the bot page and Settings share: the bot page's editors (its text fields, portrait
+//! picker and menus), Settings › Connectors (the company's MCP servers), Settings › Skills
+//! library and Settings › You, and the Browser rules a bot and you both have.
 
-use crate::shell::pages::bot_page::ACCESS_LEVELS;
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use gpui::{
-    AnyElement, Bounds, Context, Div, Entity, FontWeight, Pixels, ScrollHandle, SharedString, Window, div, img, point,
-    prelude::*, px,
-};
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, ScrollHandle, SharedString, div, prelude::*, px};
 use loomfox_agents::catalog::AgentSpec;
-use loomfox_core::browser::{self, ACTIONS, Policy};
+use loomfox_core::browser::{self, ACTIONS, Browser, Policy};
 use loomfox_core::fox::{self, GOD};
-use loomfox_core::skills::{self, LevelSkill, Mode};
-use loomfox_core::worker::{self, ASK_BEFORE, Connector, Server};
+use loomfox_core::skills;
+use loomfox_core::worker::{self, Connector, Server};
 
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
-use crate::shell::molecules::portraits::{Choice, Picker, SAMPLES, sample_image};
+use crate::shell::molecules::portraits::Picker;
 use crate::shell::pages::settings_page::SettingsSection;
 use crate::tokens::brand;
-use crate::data::FoxView;
 use crate::tokens::icons::{CHEVRON_DOWN, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
@@ -33,23 +24,10 @@ use crate::ui::switch::Switch;
 use crate::ui::textarea::Textarea;
 use crate::ui::tooltip::Tooltip;
 
-/// The worker page's sections, in order, as its jump tabs name them.
-pub(in crate::shell) const SECTIONS: [&str; 8] = ["Identity", "Agent", "Skills", "Connectors", "Memory", "Budget", "Browser", "Remove"];
-
 /// Models offered for an agent, from its catalog entry: `""` is the agent's own default. Empty
 /// for one whose models are typed in, or that can't be given one ([`model_typed`]).
 pub(in crate::shell) fn models(spec: Option<&AgentSpec>) -> &'static [(&'static str, &'static str)] {
     spec.map_or(&[], |spec| spec.caps.models)
-}
-
-/// Claude Code's settings file under `home` ([`loomfox_core::agents::claude_home`]), as shown:
-/// `~/…` when it is under `home`.
-fn settings_shown(home: &std::path::Path) -> String {
-    let file = loomfox_core::agents::claude_home(home).join("settings.json");
-    match file.strip_prefix(home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => file.display().to_string(),
-    }
 }
 
 /// The agent takes a model (a flag for it) but lists none: the model is typed in.
@@ -76,28 +54,28 @@ pub(in crate::shell) fn suggested(role: &str) -> &'static [&'static str] {
 pub(in crate::shell) struct WorkerSettingsUi {
     /// Which of these pages Settings shows, when it shows one.
     pub page: Option<SettingsSection>,
-    /// The worker shown (an id), when Settings shows a worker.
+    /// Whose browser rules Settings › You edits: `GOD`.
     pub worker: String,
+    /// The bot page's text fields: what its draft reads ([`Shell::bot_values`]).
     pub name: Entity<TextInput>,
     pub role: Entity<TextInput>,
     /// The model, for an agent whose models are typed in ([`model_typed`]).
     pub model: Entity<TextInput>,
     pub instructions: Entity<TextInput>,
-    /// Its SOUL.md. Saved when it loses focus, unless it holds a generated draft (Save does).
+    /// Its SOUL.md.
     pub soul: Entity<TextInput>,
-    /// The editor shown for a worker with no soul yet ("Write one").
-    pub soul_open: bool,
     /// A generated soul in the editor, not saved yet: who wrote it.
     pub soul_draft: Option<String>,
     /// Generate is waiting on its agent: who.
     pub soul_busy: Option<String>,
-    /// Bumped by each Generate and each worker loaded: an older reply is dropped.
+    /// Bumped by each Generate, each Discard and each bot loaded: an older reply is dropped.
     pub soul_run: u64,
     pub monthly: Entity<TextInput>,
     pub per_task: Entity<TextInput>,
     /// "Add a custom MCP server…": its name and its command or URL.
     pub mcp_name: Entity<TextInput>,
     pub mcp_target: Entity<TextInput>,
+    /// The bot page's custom MCP server form is open.
     pub adding: bool,
     /// Companies' Connectors page: the Add MCP server card is open.
     pub mcp_open: bool,
@@ -105,12 +83,9 @@ pub(in crate::shell) struct WorkerSettingsUi {
     pub reports_open: bool,
     pub model_open: bool,
     pub max_open: bool,
-    /// The connector whose access menu is open.
-    pub access_open: Option<String>,
-    pub settings: worker::Settings,
-    /// Its Browser section: the rules, "Add a site", and which menu is open (a site's, or Any
-    /// other site's).
-    pub browser: browser::Browser,
+    /// Settings › You's Browser rules (yours).
+    pub browser: Browser,
+    /// The Browser rules' "Add a site", and which menu is open (a site's, or Any other site's).
     pub site: Entity<TextInput>,
     pub site_adding: bool,
     pub site_open: Option<String>,
@@ -120,14 +95,9 @@ pub(in crate::shell) struct WorkerSettingsUi {
     pub sign_site: Entity<TextInput>,
     pub sign_user: Entity<TextInput>,
     pub sign_pass: Entity<TextInput>,
-    pub library: Vec<LevelSkill>,
-    pub own: Vec<LevelSkill>,
-    pub memory: String,
     pub notice: Option<String>,
     pub error: Option<String>,
     pub scroll: ScrollHandle,
-    /// Where each section was last painted, for the jump tabs.
-    pub tops: Rc<RefCell<Vec<Bounds<Pixels>>>>,
 }
 
 impl WorkerSettingsUi {
@@ -139,12 +109,15 @@ impl WorkerSettingsUi {
             role: cx.new(|cx| TextInput::new(cx).placeholder("What it does, e.g. backend")),
             model: cx.new(|cx| TextInput::new(cx).placeholder("The agent's default")),
             instructions: cx.new(|cx| {
-                Textarea::new(cx).placeholder("How this bot should work: what it owns, what to check, what to avoid.")
+                Textarea::new(cx).multi_line(6).placeholder("How this bot should work: what it owns, what to check, what to avoid.")
             }),
             soul: cx.new(|cx| {
-                Textarea::new(cx).placeholder("Who this bot is: temperament, voice, what it cares about, how it reports to you.")
+                Textarea::new(cx)
+                    .multi_line(16)
+                    .bare()
+                    .font_size(px(12.5))
+                    .placeholder("Who this bot is: temperament, voice, what it cares about.")
             }),
-            soul_open: false,
             soul_draft: None,
             soul_busy: None,
             soul_run: 0,
@@ -158,9 +131,7 @@ impl WorkerSettingsUi {
             reports_open: false,
             model_open: false,
             max_open: false,
-            access_open: None,
-            settings: worker::Settings::default(),
-            browser: browser::Browser::default(),
+            browser: Browser::default(),
             site: cx.new(|cx| TextInput::new(cx).placeholder("A site, e.g. example.com")),
             site_adding: false,
             site_open: None,
@@ -169,60 +140,16 @@ impl WorkerSettingsUi {
             sign_site: cx.new(|cx| TextInput::new(cx).placeholder("Site, e.g. kilnsupply.example.com")),
             sign_user: cx.new(|cx| TextInput::new(cx).placeholder("Username or email")),
             sign_pass: cx.new(|cx| TextInput::new(cx).placeholder("Password").password()),
-            library: Vec::new(),
-            own: Vec::new(),
-            memory: String::new(),
             notice: None,
             error: None,
             scroll: ScrollHandle::new(),
-            tops: Rc::new(RefCell::new(Vec::new())),
         }
     }
 }
 
 impl Shell {
-    /// Opens Settings at worker `id`'s page.
-    pub(in crate::shell) fn open_worker_settings(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.workers.menu = None;
-        self.ws.worker = id;
-        self.open_settings_section(SettingsSection::Worker, window, cx);
-    }
-
-    /// Fills the worker page from its folder.
-    pub(in crate::shell) fn load_worker_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(company) = self.current_company() else { return };
-        let Some(fox) = company.profile(&self.ws.worker).cloned() else { return };
-        let settings = worker::settings(&company.path, &fox.id).unwrap_or_default();
-        let rules = browser::browser(&company.path, &fox.id).unwrap_or_default();
-        let budget = fox.budget.map(|budget| format!("{}", budget.limit / 100)).unwrap_or_default();
-        let per_task = settings.per_task_usd.map(|usd| format!("{usd}")).unwrap_or_default();
-        let model = worker::model(&company.path, &fox.id);
-        self.ws.picker = Picker::current(self.current_company(), &fox.id);
-        let ws = &mut self.ws;
-        ws.name.update(cx, |input, cx| input.set_text(fox.name.clone(), window, cx));
-        ws.role.update(cx, |input, cx| input.set_text(fox.role.clone().unwrap_or_default(), window, cx));
-        ws.model.update(cx, |input, cx| input.set_text(model, window, cx));
-        ws.instructions.update(cx, |input, cx| input.set_text(settings.instructions.trim().to_string(), window, cx));
-        ws.soul.update(cx, |input, cx| input.set_text(settings.soul.trim().to_string(), window, cx));
-        ws.soul_open = false;
-        ws.soul_draft = None;
-        ws.soul_busy = None;
-        ws.soul_run += 1;
-        ws.monthly.update(cx, |input, cx| input.set_text(budget, window, cx));
-        ws.per_task.update(cx, |input, cx| input.set_text(per_task, window, cx));
-        ws.settings = settings;
-        ws.browser = rules;
-        ws.site_adding = false;
-        ws.sign_adding = false;
-        ws.own = skills::level_skills(&fox.path);
-        ws.library = skills::home().map(|home| skills::level_skills(&skills::store(&home))).unwrap_or_default();
-        ws.memory = std::fs::read_to_string(fox.path.join("memories").join("MEMORY.md")).unwrap_or_default();
-        ws.adding = false;
-        ws.error = None;
-        ws.notice = None;
-    }
-
-    /// Runs one change to the worker's files, then shows the result and reloads.
+    /// Runs one change to the company's (or, on Settings › You, your) files, then shows the
+    /// result and reloads.
     pub(in crate::shell) fn ws_save(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&std::path::Path, &str) -> Result<(), String>) {
         let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
         let id = self.ws.worker.clone();
@@ -230,11 +157,8 @@ impl Shell {
             Ok(()) => {
                 self.ws.error = None;
                 self.ws.notice = Some(format!("Saved {what}."));
-                crate::shell::atoms::changes::mark("ws-saved");
-                self.ws.settings = worker::settings(&company, &id).unwrap_or_default();
-                self.ws.browser = browser::browser(&company, &id).unwrap_or_default();
-                if let Some(path) = self.current_company().and_then(|c| c.profile(&id)).map(|fox| fox.path.clone()) {
-                    self.ws.own = skills::level_skills(&path);
+                if id == GOD {
+                    self.ws.browser = browser::browser(&company, &id).unwrap_or_default();
                 }
             },
             Err(error) => {
@@ -246,945 +170,82 @@ impl Shell {
         cx.notify();
     }
 
-    /// Return in Name, Role, the budgets, or leaving Instructions: saves that field.
-    pub(in crate::shell) fn ws_save_field(&mut self, field: &'static str, cx: &mut Context<Self>) {
-        if self.ws.worker.is_empty() || self.settings_section() != SettingsSection::Worker {
-            return;
+    /// Whose browser rules the Browser section shown edits: yours on Settings › You, else the
+    /// open bot's.
+    fn browser_target(&self) -> Option<String> {
+        if self.agent_settings.open {
+            return (self.settings_section() == SettingsSection::You).then(|| GOD.to_string());
         }
-        let text = |input: &Entity<TextInput>, cx: &Context<Self>| input.read(cx).text().trim().to_string();
-        match field {
-            "name" => {
-                let name = text(&self.ws.name, cx);
-                let Some(company) = self.current_company() else { return };
-                if company.fox_name(&self.ws.worker) == name {
-                    return;
-                }
-                let others: Vec<String> =
-                    company.profiles.iter().filter(|p| p.id != self.ws.worker).map(|p| p.name.clone()).collect();
-                self.ws_save("the name", cx, move |co, id| {
-                    let name = fox::validate_display_name(&name, &others)?;
-                    fox::set_name(co, id, &name)
-                });
-            },
-            "role" => {
-                let role = text(&self.ws.role, cx);
-                self.ws_save("the role", cx, move |co, id| fox::set_role(co, id, &role));
-            },
-            "model" => {
-                let model = text(&self.ws.model, cx);
-                let Some(company) = self.current_company() else { return };
-                if worker::model(&company.path, &self.ws.worker) == model {
-                    return;
-                }
-                self.ws_save("the model", cx, move |co, id| worker::set_model(co, id, &model));
-            },
-            "instructions" => {
-                let instructions = self.ws.instructions.read(cx).text().to_string();
-                if instructions.trim() == self.ws.settings.instructions.trim() {
-                    return;
-                }
-                self.ws_save("the instructions", cx, move |co, id| worker::set_instructions(co, id, &instructions));
-            },
-            "soul" => {
-                // A generated draft waits for Save.
-                if self.ws.soul_draft.is_some() {
-                    return;
-                }
-                let soul = self.ws.soul.read(cx).text().to_string();
-                if soul.trim() == self.ws.settings.soul.trim() {
-                    return;
-                }
-                self.ws_save("the soul", cx, move |co, id| worker::set_soul(co, id, &soul));
-            },
-            "monthly" => {
-                let value = text(&self.ws.monthly, cx);
-                self.ws_save("the monthly budget", cx, move |co, id| {
-                    let usd: f64 = value.trim_start_matches('$').parse().map_err(|_| "A budget is a number of dollars.".to_string())?;
-                    fox::set_monthly_budget(co, id, usd)
-                });
-            },
-            "per_task" => {
-                let value = text(&self.ws.per_task, cx);
-                self.ws_save("the per task limit", cx, move |co, id| {
-                    let usd: f64 = value.trim_start_matches('$').parse().map_err(|_| "A limit is a number of dollars.".to_string())?;
-                    worker::set_per_task_usd(co, id, usd)
-                });
-            },
-            _ => {},
-        }
+        (!self.co.bot.fox.is_empty()).then(|| self.co.bot.fox.clone())
     }
 
-    /// A sample portrait, or Upload…'s image, becomes the worker's portrait.
-    fn ws_portrait(&mut self, choice: Choice, cx: &mut Context<Self>) {
-        self.ws.picker.choice = choice;
-        let Some(portrait) = self.ws.picker.portrait() else { return };
-        self.ws_save("the portrait", cx, move |co, id| fox::set_portrait(co, id, &portrait).map(|path| {
-            // Same file name, new image.
-            drop(path);
-        }));
+    /// The Browser rules as shown: yours, or the open bot's draft.
+    fn browser_rules(&self) -> &Browser {
+        if self.browser_target().as_deref() == Some(GOD) { &self.ws.browser } else { &self.co.bot.draft.edit.browser }
     }
 
-    /// Scrolls the page to section `ix`.
-    /// Generate in the Soul section: one no-tools call (the hire Generate path) from the
-    /// worker's name, role and instructions. The draft fills the editor; only Save writes it.
-    pub(in crate::shell) fn ws_generate_soul(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(company) = self.current_company() else { return };
-        let Some(fox) = company.profile(&self.ws.worker).cloned() else { return };
-        let instructions = worker::settings(&company.path, &fox.id).map(|s| s.instructions).unwrap_or_default();
-        let role = fox.role.clone().filter(|role| !role.trim().is_empty()).unwrap_or_else(|| "bot".into());
-        let prompt = loomfox_core::hire::soul_prompt(&fox.name, &role, &instructions);
-        let (who, task) = match self.ask_writer(prompt, cx) {
-            Ok(started) => started,
-            Err(error) => {
-                self.ws.error = Some(error);
-                cx.notify();
-                return;
-            },
-        };
-        self.ws.soul_run += 1;
-        let run = self.ws.soul_run;
-        self.ws.soul_busy = Some(who.clone());
-        self.ws.error = None;
-        self.ws.notice = None;
-        cx.notify();
-        let name = fox.name.clone();
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await.and_then(|reply| loomfox_core::hire::parse_soul(&reply, &name));
-            let _ = this.update_in(cx, |this, window, cx| {
-                if this.ws.soul_run != run {
-                    return;
-                }
-                this.ws.soul_busy = None;
-                match result {
-                    Ok(soul) => {
-                        this.ws.soul.update(cx, |input, cx| input.set_text(soul, window, cx));
-                        this.ws.soul_draft = Some(who);
-                        this.ws.soul_open = true;
-                    },
-                    Err(error) => this.ws.error = Some(error),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Save on a generated soul.
-    fn ws_save_soul_draft(&mut self, cx: &mut Context<Self>) {
-        let soul = self.ws.soul.read(cx).text().to_string();
-        self.ws.soul_draft = None;
-        self.ws_save("the soul", cx, move |co, id| worker::set_soul(co, id, &soul));
-    }
-
-    /// Discard on a generated soul: back to what is saved.
-    fn ws_discard_soul_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = self.ws.settings.soul.trim().to_string();
-        self.ws.soul_open = !saved.is_empty();
-        self.ws.soul.update(cx, |input, cx| input.set_text(saved, window, cx));
-        self.ws.soul_draft = None;
-        cx.notify();
-    }
-
-    /// The Soul field: the editor, or for a worker with none "No soul yet · Write one · Generate".
-    fn ws_soul_field(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let label = "Soul · written to SOUL.md, told first in every session";
-        let busy = self.ws.soul_busy.clone();
-        let generate = |cx: &mut Context<Self>| {
-            probed(
-                "ws-soul-generate",
-                Button::new("ws-soul-generate", if busy.is_some() { "Generating…" } else { "Generate" })
-                    .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
-                    .disabled(busy.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.ws_generate_soul(window, cx))),
-            )
-        };
-        let empty = self.ws.settings.soul.trim().is_empty() && !self.ws.soul_open && self.ws.soul_draft.is_none();
-        let body = if empty {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded(px(8.0))
-                .border_1()
-                .border_color(theme.border)
-                .child(div().flex_1().text_sm().text_color(theme.muted_foreground).child(match &busy {
-                    Some(who) => format!("{who} is writing a soul…"),
-                    None => "No soul yet".to_string(),
-                }))
-                .child(probed(
-                    "ws-soul-write",
-                    Button::new("ws-soul-write", "Write one").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.ws.soul_open = true;
-                            let name = this.current_company().and_then(|c| c.profile(&this.ws.worker)).map(|f| f.name.clone()).unwrap_or_default();
-                            this.ws.soul.update(cx, |input, cx| input.set_text(format!("# {name}\n\n"), window, cx));
-                            let handle = gpui::Focusable::focus_handle(this.ws.soul.read(cx), cx);
-                            window.focus(&handle, cx);
-                            cx.notify();
-                        },
-                    )),
-                ))
-                .child(generate(cx))
-                .into_any_element()
-        } else {
-            let typed = self.ws.soul.read(cx).text().trim().to_string();
-            let changed = typed != self.ws.settings.soul.trim() && !(typed.is_empty() && self.ws.settings.soul.trim().is_empty());
-            let note = match &self.ws.soul_draft {
-                Some(who) => Some(format!("Drafted by {who}. Not saved yet.")),
-                // It saves when it loses focus too; Save says so plainly.
-                None if changed => Some("Unsaved changes.".to_string()),
-                None => None,
-            };
-            let actions = note.map(|note| {
-                edit_bar(
-                    "ws-soul",
-                    note,
-                    theme,
-                    cx.listener(|this, _, window, cx| this.ws_discard_soul_draft(window, cx)),
-                    cx.listener(|this, _, _, cx| this.ws_save_soul_draft(cx)),
-                )
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(probed("ws-soul", self.ws.soul.clone()))
-                .children(actions)
-                .into_any_element()
-        };
-        field(label, None, body, theme).into_any_element()
-    }
-
-    fn ws_jump(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let tops = self.ws.tops.borrow();
-        let (Some(first), Some(target)) = (tops.first(), tops.get(ix)) else { return };
-        let y = target.top() - first.top();
-        self.ws.scroll.set_offset(point(px(0.0), -(y - px(8.0)).max(px(0.0))));
-        cx.notify();
-    }
-
-    /// Settings › a worker.
-    pub(in crate::shell) fn worker_settings_page(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(company) = self.current_company() else { return div().into_any_element() };
-        let Some(fox) = company.profile(&self.ws.worker) else {
-            return div().text_sm().text_color(theme.muted_foreground).child("This bot isn't in the company any more.").into_any_element();
-        };
-        let ws = &self.ws;
-        let mono: SharedString = crate::tokens::fonts::mono(cx);
-        let name = fox.name.clone();
-        let now = loomfox_core::time::now_secs();
-        let running = company.home.runs.iter().filter(|run| run.fox.as_deref() == Some(fox.id.as_str()) && run.running(now)).count();
-        let manager = if fox.reports_to == GOD || fox.reports_to.is_empty() { "you".to_string() } else { company.fox_name(&fox.reports_to) };
-        let hired = std::fs::metadata(&fox.path)
-            .and_then(|meta| meta.created())
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|since| loomfox_core::time::ago(since.as_secs(), loomfox_core::time::now_secs()));
-        let mut line = vec![];
-        if let Some(role) = fox.role.as_deref() {
-            line.push(crate::shell::organisms::workflow_chat::role_label(role));
-        }
-        line.push(format!("reports to {manager}"));
-        line.push(format!("{running} running"));
-        if let Some(hired) = hired {
-            line.push(format!("hired {hired}"));
-        }
-        let header = div()
-            .flex()
-            .items_center()
-            .gap_4()
-            .child(crate::shell::molecules::foxes::fox_badge(&name, fox.portrait.as_ref(), 56.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .text_xl()
-                            .child(div().text_color(theme.muted_foreground).child("Bot settings ›"))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone())),
-                    )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(line.join(" · "))),
-            )
-            // The worker's page is in Companies; Settings never switches there on its own.
-            .when(self.mode == crate::shell::COMPANIES_MODE, |this| {
-                this.child(probed(
-                    "ws-open-page",
-                    Button::new("ws-open-page", format!("Open {name}'s page")).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
-                        cx.listener({
-                            let id = fox.id.clone();
-                            move |this, _, _, cx| {
-                                this.close_settings(cx);
-                                this.go(crate::shell::templates::companies::Page::Worker(id.clone()), cx);
-                            }
-                        }),
-                    ),
-                ))
-            });
-        let counts = [None, None, Some(self.ws_skill_rows(fox).len()), Some(worker::usable_connectors(&company.path).len()), None, None, None, None];
-        let tabs = div()
-            .flex()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-tab-", &bounds))
-            .children(SECTIONS.iter().enumerate().map(|(ix, label)| {
-                div()
-                    .id(("ws-tab", ix))
-                    .px_2()
-                    .py(px(6.0))
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|this| this.text_color(theme.foreground))
-                    .child(match counts[ix] {
-                        Some(n) => format!("{label} {n}"),
-                        None => label.to_string(),
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.ws_jump(ix, cx)))
-            }));
-        let status = match (&ws.error, &ws.notice) {
-            (Some(error), _) => div().text_xs().text_color(theme.destructive).child(error.clone()),
-            // "Saved …" shows for a moment, then the hint is back.
-            (None, notice) => match notice.clone().and_then(|notice| {
-                crate::shell::atoms::changes::confirmation("ws-saved", div().text_xs().text_color(theme.muted_foreground).child(notice), cx)
-            }) {
-                Some(saved) => div().child(saved),
-                None => div().text_xs().text_color(theme.muted_foreground).child("Changes save as you make them."),
-            },
-        };
-        let tops = self.ws.tops.clone();
-        let sections = div()
-            .flex()
-            .flex_col()
-            .gap_8()
-            .on_children_prepainted(move |bounds, _, _| *tops.borrow_mut() = bounds)
-            .child(self.ws_identity(company, fox, theme, cx))
-            .child(self.ws_agent(fox, theme, cx))
-            .child(self.ws_skills(fox, &mono, theme, cx))
-            .child(self.ws_connectors(company, fox, &mono, theme, cx))
-            .child(self.ws_memory(fox, &mono, theme, cx))
-            .child(self.ws_budget(fox, theme, cx))
-            .child(self.ws_browser(&fox.name, &fox.name, &mono, theme, cx))
-            .child(self.ws_remove(fox, theme, cx));
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Settings / {name}")))
-            .child(header)
-            .child(tabs)
-            .child(status)
-            .child(sections)
-            .into_any_element()
-    }
-
-    fn ws_identity(&self, company: &crate::data::CompanyView, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let current = match self.ws.picker.choice {
-            Choice::Sample(ix) => Some(ix),
-            _ => None,
-        };
-        let circles = (0..SAMPLES.len()).map(|ix| {
-            let on = current == Some(ix);
-            div()
-                .id(("ws-portrait", ix))
-                .flex_none()
-                .size(px(44.0))
-                .rounded_full()
-                .overflow_hidden()
-                .cursor_pointer()
-                .border_2()
-                .border_color(if on { brand::fox_orange() } else { gpui::transparent_black() })
-                .child(img(sample_image(ix)).size_full().rounded_full())
-                .on_click(cx.listener(move |this, _, _, cx| this.ws_portrait(Choice::Sample(ix), cx)))
-        });
-        let portraits = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .child(crate::shell::molecules::foxes::fox_badge(&fox.name, fox.portrait.as_ref(), 44.0))
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-portrait-", &bounds))
-                    .children(circles),
-            )
-            .child(
-                Button::new("ws-upload", "Upload…").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
-                    |this, _, window, cx| this.upload_portrait(|this| &mut this.ws.picker, window, cx),
-                )),
-            )
-            .child(
-                Button::new("ws-generate", "Generate").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.ws.picker.shuffle();
-                        let choice = this.ws.picker.choice.clone();
-                        this.ws_portrait(choice, cx);
-                    },
-                )),
-            );
-        // An upload waiting to be saved.
-        let upload = matches!(self.ws.picker.choice, Choice::Upload { .. }).then(|| {
-            Button::new("ws-upload-save", "Use this portrait").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| {
-                let choice = this.ws.picker.choice.clone();
-                this.ws_portrait(choice, cx);
-            }))
-        });
-        // Reports to.
-        let manager = if fox.reports_to == GOD || fox.reports_to.is_empty() { None } else { company.profile(&fox.reports_to) };
-        let trigger = div()
-            .id("ws-reports")
-            .w_full()
-            .h(px(32.0))
-            .px_2p5()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded(px(8.0))
-            .border_1()
-            .border_color(theme.border)
-            .cursor_pointer()
-            .child(match manager {
-                Some(manager) => crate::shell::molecules::foxes::fox_badge(&manager.name, manager.portrait.as_ref(), 18.0),
-                None => crate::shell::molecules::foxes::you_avatar(18.0, theme),
-            })
-            .child(div().flex_1().text_sm().child(manager.map(|m| m.name.clone()).unwrap_or_else(|| "You".into())))
-            .child(icon(CHEVRON_DOWN).size(px(12.0)).text_color(theme.muted_foreground));
-        let mut reports = DropdownMenu::new("ws-reports-menu", self.ws.reports_open)
-            .full_width(true)
-            .side(Side::Bottom)
-            .width(px(220.0))
-            .trigger(probed("ws-reports", trigger))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.ws.reports_open = *open;
-                cx.notify();
-            }));
-        let choices = std::iter::once((GOD.to_string(), "You".to_string()))
-            .chain(company.profiles.iter().filter(|p| p.id != fox.id && !p.pending).map(|p| (p.id.clone(), p.name.clone())));
-        for (to, label) in choices {
-            let on = fox.reports_to == to || (to == GOD && fox.reports_to.is_empty());
-            reports = reports.item(MenuItem::new(label).checked(on).on_select(cx.listener(move |this, _, _, cx| {
-                this.ws.reports_open = false;
-                let refusal = this.current_company().and_then(|c| crate::shell::pages::org_chart::loop_refusal(c, &this.ws.worker, &to));
-                match refusal {
-                    Some(refusal) => {
-                        this.ws.error = Some(refusal);
-                        cx.notify();
-                    },
-                    None => {
-                        let to = to.clone();
-                        this.ws_save("the manager", cx, move |co, id| fox::set_reports_to(co, id, &to));
-                    },
-                }
-            })));
-        }
-        let grid = field_row(3)
-            .child(field("Name", None, probed("ws-name", self.ws.name.clone()), theme))
-            .child(field("Role", None, probed("ws-role", self.ws.role.clone()), theme))
-            .child(field("Reports to", None, reports, theme));
-        // Like Soul: it saves on Save (or when it loses focus); Discard goes back to what is saved.
-        let typed = self.ws.instructions.read(cx).text().trim().to_string();
-        let instructions_bar = (typed != self.ws.settings.instructions.trim()).then(|| {
-            edit_bar(
-                "ws-instructions",
-                "Unsaved changes.".into(),
-                theme,
-                cx.listener(|this, _, window, cx| {
-                    let saved = this.ws.settings.instructions.trim().to_string();
-                    this.ws.instructions.update(cx, |input, cx| input.set_text(saved, window, cx));
-                    cx.notify();
-                }),
-                cx.listener(|this, _, _, cx| this.ws_save_field("instructions", cx)),
-            )
-        });
-        let instructions = field(
-            "Instructions · written to AGENTS.md",
-            None,
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(probed("ws-instructions", self.ws.instructions.clone()))
-                .children(instructions_bar),
-            theme,
-        );
-        section("Identity", None, theme)
-            .child(portraits)
-            .children(upload)
-            .children(self.ws.picker.error.clone().map(|error| div().text_xs().text_color(theme.destructive).child(error)))
-            .child(grid)
-            .child(self.ws_soul_field(theme, cx))
-            .child(instructions)
-            .into_any_element()
-    }
-
-    fn ws_agent(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let agent = self.agents.worker_agent(&fox.agent);
-        let spec = self.agents.spec(&agent).cloned();
-        let recommended = self.agents.recommended().map(|spec| spec.id.clone());
-        let installed = self.installed_agents();
-        let chips = self.agents.for_workers(&agent).into_iter().enumerate().map(|(ix, choice)| {
-            let missing = self.agents.detected && !installed.iter().any(|spec| spec.id == choice.id);
-            let badge = recommended.as_deref() == Some(choice.id.as_str());
-            let id = choice.id.clone();
-            agent_choice(("ws-agent", ix), &choice.id, &choice.name, agent == choice.id, theme)
-                .when(badge, |this| this.child(div().text_xs().text_color(brand::apricot()).child("Recommended")))
-                .when(missing, |this| this.child(div().text_xs().text_color(theme.muted_foreground).child("Not installed")))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let id = id.clone();
-                    this.ws_save("the agent", cx, move |co, worker| {
-                        worker::set_agent(co, worker, &id)?;
-                        // A model of another agent's would not start.
-                        worker::set_model(co, worker, "")
-                    });
-                }))
-        });
-        let model = self.current_company().map(|c| worker::model(&c.path, &fox.id)).unwrap_or_default();
-        let listed = models(spec.as_ref());
-        let shown = listed.iter().find(|(id, _)| *id == model).map(|(_, label)| label.to_string()).unwrap_or_else(|| model.clone());
-        let mut menu = DropdownMenu::new("ws-model-menu", self.ws.model_open)
-            .full_width(true)
-            .side(Side::Bottom)
-            .width(px(200.0))
-            .trigger(probed("ws-model", select_trigger("ws-model", shown, theme)))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.ws.model_open = *open;
-                cx.notify();
-            }));
-        for (id, label) in listed {
-            menu = menu.item(MenuItem::new(*label).checked(model == *id).on_select(cx.listener(move |this, _, _, cx| {
-                this.ws.model_open = false;
-                this.ws_save("the model", cx, move |co, worker| worker::set_model(co, worker, id));
-            })));
-        }
-        // A list from the catalog; typed in for an agent that takes a model but lists none; for
-        // one that can't be given a model, its own default, said plainly.
-        let model_field = if !listed.is_empty() {
-            menu.into_any_element()
-        } else if model_typed(spec.as_ref()) {
-            probed("ws-model", self.ws.model.clone()).into_any_element()
-        } else {
-            probed(
-                "ws-model",
-                div().h(px(32.0)).flex().items_center().text_sm().text_color(theme.muted_foreground).child("Set in the agent itself"),
-            )
-            .into_any_element()
-        };
-        let max = self.ws.settings.max_tasks.unwrap_or(1);
-        let max_trigger = div().w(px(64.0)).child(select_trigger("ws-max", max.to_string(), theme));
-        let mut max_menu = DropdownMenu::new("ws-max-menu", self.ws.max_open)
-            .side(Side::Bottom)
-            .width(px(80.0))
-            .trigger(probed("ws-max", max_trigger))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                this.ws.max_open = *open;
-                cx.notify();
-            }));
-        for n in 1..=5u32 {
-            max_menu = max_menu.item(MenuItem::new(n.to_string()).checked(max == n).on_select(cx.listener(move |this, _, _, cx| {
-                this.ws.max_open = false;
-                this.ws_save("how many tasks it runs at once", cx, move |co, worker| worker::set_max_tasks(co, worker, n));
-            })));
-        }
-        section("Agent", None, theme)
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-agent-", &bounds))
-                    .children(chips),
-            )
-            .child(
-                field_row(3)
-                    .child(field("Model", None, model_field, theme))
-                    .child(field(
-                        "Runs at most",
-                        None,
-                        div()
-                            .h(px(32.0))
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(max_menu)
-                            .child(div().text_sm().text_color(theme.muted_foreground).child(if max == 1 { "task at once" } else { "tasks at once" })),
-                        theme,
-                    )),
-            )
-            // An agent whose interactive CLI reads the user's own config (Codex): with no model
-            // from Loomfox, whatever model is set there runs (and may not start).
-            .when(
-                spec.as_ref().is_some_and(|spec| spec.caps.globe_model)
-                    && model.is_empty()
-                    && self.current_company().is_none_or(|c| worker::globe_model(&c.path, &agent).is_none()),
-                |this| {
-                    let name = spec.as_ref().map(|spec| spec.name.clone()).unwrap_or_default();
-                    this.child(probed(
-                        "ws-codex-default",
-                        div().text_xs().text_color(theme.muted_foreground).child(format!("Uses your {name} default model")),
-                    ))
-                },
-            )
-            // Only agents that start clean (Claude Code's settings sources) have the switch.
-            .when(spec.as_ref().is_some_and(|spec| spec.caps.clean_settings), |this| {
-                let on = self
-                    .current_company()
-                    .and_then(|c| worker::settings(&c.path, &fox.id).ok())
-                    .is_some_and(|settings| settings.use_user_setup);
-                // Clean, and your settings can't be read: nothing of yours carries over.
-                let home = loomfox_core::platform::home().map(std::path::PathBuf::from);
-                let unreadable = !on && home.as_deref().is_some_and(|home| worker::carried(home).unreadable);
-                let settings_file = home.as_deref().map(settings_shown).unwrap_or_else(|| "~/.claude/settings.json".into());
-                this.child(crate::shell::pages::hire_page::user_setup_toggle(
-                    "ws-user-setup",
-                    on,
-                    theme,
-                    cx.listener(|this, on: &bool, _, cx| {
-                        let on = *on;
-                        this.ws_save("whether it uses your Claude Code setup", cx, move |co, worker| worker::set_use_user_setup(co, worker, on));
-                    }),
-                ))
-                .when(unreadable, |this| {
-                    this.child(probed(
-                        "ws-settings-unreadable",
-                        div()
-                            .text_xs()
-                            .text_color(brand::fox_orange())
-                            .child(format!("Your {settings_file} couldn't be read, so its sessions start in default mode, asking before each change.")),
-                    ))
-                })
-            })
-            .into_any_element()
-    }
-
-    /// The worker's skill rows: Loomfox's own (loomfox-cli, loomfox-orchestration), then its own
-    /// and the library's, by name; each with whether it is on, its subline and whether it can be
-    /// turned off.
-    fn ws_skill_rows(&self, fox: &FoxView) -> Vec<(String, bool, String, bool, Option<std::path::PathBuf>)> {
-        let mut rows: Vec<_> = loomfox_core::agent_skill::SKILLS
-            .iter()
-            .map(|skill| (skill.name.to_string(), true, "installed by Loomfox".to_string(), false, None))
-            .collect();
-        let mut names: Vec<String> = self.ws.own.iter().map(|s| s.name.clone()).chain(self.ws.library.iter().map(|s| s.name.clone())).collect();
-        names.sort();
-        names.dedup();
-        for name in names.into_iter().filter(|name| !loomfox_core::agent_skill::is_bundled(name)) {
-            let own = self.ws.own.iter().find(|s| s.name == name);
-            let lib = self.ws.library.iter().find(|s| s.name == name);
-            let line = match (own, lib) {
-                (Some(own), _) if own.link.is_some() => {
-                    format!("linked · {}", crate::shell::display_path(own.link.as_ref().unwrap_or(&own.path)))
-                },
-                (Some(_), _) => "its own copy".to_string(),
-                (None, Some(_)) => "from skills.sh".to_string(),
-                (None, None) => continue,
-            };
-            let inherited = fox.skills.iter().any(|(n, level)| *n == name && *level != loomfox_core::Level::Fox);
-            let line = if inherited && own.is_none() { "from the company".to_string() } else { line };
-            rows.push((name, own.is_some() || inherited, line, own.is_some() || !inherited, lib.map(|s| s.path.clone())));
-        }
-        rows
-    }
-
-    fn ws_skills(&self, fox: &FoxView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.ws_skill_rows(fox);
-        let on = rows.iter().filter(|row| row.1).count();
-        let list = rows.into_iter().enumerate().map(|(ix, (name, enabled, line, can_change, source))| {
-            let locked = loomfox_core::agent_skill::is_bundled(&name);
-            let toggle = Switch::new(("ws-skill", ix), enabled).disabled(!can_change).on_toggle(cx.listener({
-                let name = name.clone();
-                move |this, on: &bool, _, cx| {
-                    let (name, source, on) = (name.clone(), source.clone(), *on);
-                    let fox = this.current_company().and_then(|c| c.profile(&this.ws.worker)).map(|f| f.path.clone());
-                    let Some(fox) = fox else { return };
-                    this.ws_save("the skills", cx, move |_, _| match (on, source) {
-                        (true, Some(source)) => skills::add_skill(&fox, &source, Mode::Link).map(|_| ()),
-                        (true, None) => Err(format!("{name} isn't in the library.")),
-                        (false, _) => skills::remove_skill(&fox, &name),
-                    });
-                }
-            }));
-            row(
-                initials_tile(&name, theme),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_sm().child(name.clone()))
-                    .when(locked, |this| this.child(tag("required", theme))),
-                line,
-                probed(format!("ws-skill-{ix}"), toggle).into_any_element(),
-                mono,
-                theme,
-            )
-        });
-        let hints: Vec<&str> = suggested(fox.role.as_deref().unwrap_or_default()).to_vec();
-        section("Skills", Some(on), theme)
-            .child(div().flex().flex_col().children(list))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        Button::new("ws-skill-add", "+ Add from library").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                let id = this.ws.worker.clone();
-                                this.open_skills_sheet(id, window, cx);
-                            }),
-                        ),
-                    )
-                    .child(Button::new("ws-skill-browse", "Browse skills.sh").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
-                        cx.listener(|_, _, _, cx| cx.open_url("https://skills.sh")),
-                    )),
-            )
-            .when(!hints.is_empty(), |this| {
-                this.child(div().text_xs().text_color(theme.muted_foreground).child(format!(
-                    "Suggested for a {}: {}",
-                    crate::shell::organisms::workflow_chat::role_label(fox.role.as_deref().unwrap_or_default()),
-                    hints.join(", ")
-                )))
-            })
-            .into_any_element()
-    }
-
-    fn ws_connectors(
-        &self,
-        company: &crate::data::CompanyView,
-        fox: &FoxView,
-        mono: &SharedString,
-        theme: &Theme,
+    /// A choice in the Browser section: written at once for you, kept in the draft for a bot.
+    fn browser_choice(
+        &mut self,
+        edit: impl FnOnce(&mut Browser),
+        write: impl FnOnce(&std::path::Path, &str) -> Result<(), String>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let all = worker::usable_connectors(&company.path);
-        let on = all.iter().filter(|c| fox.connectors.contains(&c.id)).count();
-        let list = all.into_iter().enumerate().map(|(ix, connector)| {
-            let enabled = fox.connectors.contains(&connector.id);
-            let level = worker::access_level(self.ws.settings.access.get(&connector.id).map(String::as_str));
-            let open = self.ws.access_open.as_deref() == Some(connector.id.as_str());
-            let trigger = div()
-                .id(("ws-access", ix))
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_2()
-                .h(px(26.0))
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(theme.border)
-                .text_xs()
-                .cursor_pointer()
-                .child(ACCESS_LEVELS.iter().find(|(key, _)| *key == level).map_or("Read and write", |(_, label)| *label))
-                .child(icon(CHEVRON_DOWN).size(px(10.0)).text_color(theme.muted_foreground));
-            let id = connector.id.clone();
-            let mut access = DropdownMenu::new(("ws-access-menu", ix), open)
-                .side(Side::Bottom)
-                .width(px(160.0))
-                .trigger(probed(format!("ws-access-{ix}"), trigger))
-                .on_open_change(cx.listener({
-                    let id = id.clone();
-                    move |this, open: &bool, _, cx| {
-                        this.ws.access_open = if *open { Some(id.clone()) } else { None };
-                        cx.notify();
-                    }
-                }));
-            for (key, label) in ACCESS_LEVELS {
-                let id = id.clone();
-                access = access.item(MenuItem::new(label).checked(level == key).on_select(cx.listener(move |this, _, _, cx| {
-                    this.ws.access_open = None;
-                    let id = id.clone();
-                    this.ws_save("the access", cx, move |co, worker| worker::set_access_level(co, worker, &id, key));
-                })));
-            }
-            let toggle = Switch::new(("ws-connector", ix), enabled).on_toggle(cx.listener({
-                let id = id.clone();
-                move |this, on: &bool, _, cx| {
-                    let (id, on) = (id.clone(), *on);
-                    this.ws_save("the connectors", cx, move |co, worker| worker::set_connector(co, worker, &id, on));
-                }
-            }));
-            let where_ = where_line(&connector);
-            row(
-                crate::shell::atoms::logos::connector_mark(&connector.catalog, &connector.name, 28.0).into_any_element(),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().text_sm().child(connector.name.clone()))
-                    .when(connector.asks_before_writes, |this| this.child(tag("asks before writes", theme))),
-                where_,
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(enabled, |this| this.child(access))
-                    .child(probed(format!("ws-connector-{ix}"), toggle))
-                    .into_any_element(),
-                mono,
-                theme,
-            )
-        });
-        let form = self.ws.adding.then(|| {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().w(px(160.0)).child(probed("ws-mcp-name", self.ws.mcp_name.clone())))
-                .child(div().flex_1().child(probed("ws-mcp-target", self.ws.mcp_target.clone())))
-                .child(probed(
-                    "ws-mcp-save",
-                    Button::new("ws-mcp-save", "Add").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.ws_add_mcp(cx))),
-                ))
-        });
-        section("Connectors", Some(on), theme)
-            .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "Started with each of its sessions. Access is asked of the bot, not enforced by the server.",
-            ))
-            .child(div().flex().flex_col().children(list))
-            .children(form)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(
-                        Button::new("ws-connector-add", "+ Add connector").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(
-                            cx.listener(|this, _, window, cx| this.open_settings_section(SettingsSection::Connectors, window, cx)),
-                        ),
-                    )
-                    .child(probed(
-                        "ws-mcp-custom",
-                        Button::new("ws-mcp-custom", "Add a custom MCP server…").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.ws.adding = true;
-                                let handle = gpui::Focusable::focus_handle(this.ws.mcp_name.read(cx), cx);
-                                window.focus(&handle, cx);
-                                cx.notify();
-                            }),
-                        ),
-                    )),
-            )
-            .into_any_element()
+    ) {
+        match self.browser_target().as_deref() {
+            Some(GOD) => self.ws_save("what it may do in the browser", cx, write),
+            Some(_) => {
+                edit(&mut self.co.bot.draft.edit.browser);
+                cx.notify();
+            },
+            None => {},
+        }
     }
 
-    /// "Add a custom MCP server…": adds it to the company and gives it to this worker.
+    /// Adding or removing a site or a sign-in: written at once, for you or the open bot; true
+    /// when it was.
+    fn browser_write(&mut self, what: &str, cx: &mut Context<Self>, change: impl FnOnce(&std::path::Path, &str) -> Result<(), String>) -> bool {
+        match self.browser_target().as_deref() {
+            Some(GOD) => {
+                self.ws_save(what, cx, change);
+                self.ws.error.is_none()
+            },
+            Some(_) => self.bot_save(what, cx, change),
+            None => false,
+        }
+    }
+
+    /// "Add a custom MCP server…": adds it to the company, and on a bot's page gives it to
+    /// that bot.
     pub(in crate::shell) fn ws_add_mcp(&mut self, cx: &mut Context<Self>) {
         let name = self.ws.mcp_name.read(cx).text().trim().to_string();
         let target = self.ws.mcp_target.read(cx).text().trim().to_string();
         let connector = parse_target(&name, &target);
-        let worker_page = self.settings_section() == SettingsSection::Worker;
-        self.ws_save(&name.clone(), cx, move |co, id| {
+        let bot_page = !self.agent_settings.open
+            && self.mode == crate::shell::COMPANIES_MODE
+            && matches!(self.co.page, crate::shell::templates::companies::Page::Worker(_));
+        let add = move |co: &std::path::Path, id: &str| {
             let connector = connector?;
             let cid = if connector.id.is_empty() { fox::slug_or(&connector.name, "connector") } else { connector.id.clone() };
             worker::add_connector(co, connector)?;
-            if worker_page { worker::set_connector(co, id, &cid, true) } else { Ok(()) }
-        });
-        if self.ws.error.is_none() {
+            if bot_page { worker::set_connector(co, id, &cid, true) } else { Ok(()) }
+        };
+        let added = if bot_page {
+            self.bot_save(&name.clone(), cx, add)
+        } else {
+            self.ws_save(&name.clone(), cx, add);
+            self.ws.error.is_none()
+        };
+        if added {
             self.ws.adding = false;
             self.ws.mcp_name.update(cx, |input, cx| input.prefill("", cx));
             self.ws.mcp_target.update(cx, |input, cx| input.prefill("", cx));
         }
     }
 
-    fn ws_memory(&self, fox: &FoxView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let path = fox.path.join("memories").join("MEMORY.md");
-        let preview: String = self.ws.memory.lines().take(12).collect::<Vec<_>>().join("\n");
-        section("Memory", None, theme)
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(brand::panel())
-                    .text_xs()
-                    .font_family(mono.clone())
-                    .text_color(if preview.trim().is_empty() { theme.muted_foreground } else { theme.foreground })
-                    .child(if preview.trim().is_empty() { "Nothing remembered yet.".to_string() } else { preview }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(Button::new("ws-memory-edit", "Edit").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener({
-                        let path = path.clone();
-                        move |this, _, window, cx| {
-                            this.close_settings(cx);
-                            this.open_file(path.clone(), window, cx);
-                        }
-                    })))
-                    .child(Button::new("ws-memory-folder", "Open folder").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
-                        cx.listener({
-                            let dir = fox.path.join("memories");
-                            move |_, _, _, cx| cx.reveal_path(&dir)
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_xs()
-                            .font_family(mono.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(crate::shell::display_path(&path)),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn ws_budget(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let spent = fox.budget.map(|budget| {
-            format!("${} spent · pauses at ${}", budget.used / 100, budget.limit / 100)
-        });
-        let chips = ASK_BEFORE.iter().enumerate().map(|(ix, (key, label))| {
-            let on = self.ws.settings.ask_before.iter().any(|item| item == key);
-            pill_chip(("ws-ask", ix), *label, on, theme)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.ws_save("what it asks before", cx, move |co, id| worker::set_ask_before(co, id, key, !on));
-                }))
-        });
-        section("Budget and approvals", None, theme)
-            .child(
-                field_row(3)
-                    .child(field("Monthly budget ($)", None, probed("ws-monthly", self.ws.monthly.clone()), theme))
-                    .child(field("Per task limit ($)", None, probed("ws-per-task", self.ws.per_task.clone()), theme))
-                    // What is spent, beside the budget it counts against, on the row's centre line.
-                    .children(spent.map(|spent| {
-                        field("", None, div().h(px(32.0)).flex().items_center().text_xs().text_color(theme.muted_foreground).child(spent), theme)
-                    })),
-            )
-            .child(field(
-                "Ask before",
-                None,
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .on_children_prepainted(|bounds, _, _| crate::probe::record_all("ws-ask-", &bounds))
-                    .children(chips),
-                theme,
-            ))
-            .into_any_element()
-    }
-
     /// "On its own · Ask me · Never" for one browser action; `{prefix}-N` for each choice.
     fn ws_policy_choice(&self, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let action = &ACTIONS[ix];
-        let current = self.ws.browser.actions[ix];
+        let current = self.browser_rules().actions.get(ix).copied().unwrap_or(action.default);
         let key = action.key;
         div()
             .flex()
@@ -1214,7 +275,15 @@ impl Shell {
                     .child(policy_label(policy))
                     .when(!on && !locked, |this| {
                         this.on_click(cx.listener(move |this, _, _, cx| {
-                            this.ws_save("what it may do in the browser", cx, move |co, id| browser::set_action(co, id, key, policy));
+                            this.browser_choice(
+                                |rules| {
+                                    if let Some(slot) = rules.actions.get_mut(ix) {
+                                        *slot = policy;
+                                    }
+                                },
+                                move |co, id| browser::set_action(co, id, key, policy),
+                                cx,
+                            );
                         }))
                     })
             }))
@@ -1225,7 +294,7 @@ impl Shell {
     fn ws_site_menu(&self, site: Option<&browser::Site>, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (current, open, choices): (Policy, bool, &[Policy]) = match site {
             Some(site) => (site.access, self.ws.site_open.as_deref() == Some(site.host.as_str()), &Policy::ALL),
-            None => (self.ws.browser.other_sites, self.ws.other_open, &[Policy::Ask, Policy::Never]),
+            None => (self.browser_rules().other_sites, self.ws.other_open, &[Policy::Ask, Policy::Never]),
         };
         let name = match site {
             Some(_) => format!("ws-site-access-{ix}"),
@@ -1265,11 +334,22 @@ impl Shell {
             menu = menu.item(MenuItem::new(site_label(policy)).checked(current == policy).on_select(cx.listener(move |this, _, _, cx| {
                 this.ws.site_open = None;
                 this.ws.other_open = false;
-                let host = host.clone();
-                this.ws_save("the sites", cx, move |co, id| match &host {
-                    Some(host) => browser::set_site(co, id, host, policy),
-                    None => browser::set_other_sites(co, id, policy),
-                });
+                let (host, edited) = (host.clone(), host.clone());
+                this.browser_choice(
+                    move |rules| match &edited {
+                        Some(host) => {
+                            if let Some(site) = rules.sites.iter_mut().find(|site| site.host == *host) {
+                                site.access = policy;
+                            }
+                        },
+                        None => rules.other_sites = policy,
+                    },
+                    move |co, id| match &host {
+                        Some(host) => browser::set_site(co, id, host, policy),
+                        None => browser::set_other_sites(co, id, policy),
+                    },
+                    cx,
+                );
             })));
         }
         menu.into_any_element()
@@ -1278,8 +358,7 @@ impl Shell {
     /// "Add a site": adds what was typed, allowed.
     pub(in crate::shell) fn ws_add_site(&mut self, cx: &mut Context<Self>) {
         let typed = self.ws.site.read(cx).text().trim().to_string();
-        self.ws_save("the sites", cx, move |co, id| browser::add_site(co, id, &typed).map(|_| ()));
-        if self.ws.error.is_none() {
+        if self.browser_write("the sites", cx, move |co, id| browser::add_site(co, id, &typed).map(|_| ())) {
             self.ws.site_adding = false;
             self.ws.site.update(cx, |input, cx| input.prefill("", cx));
         }
@@ -1290,8 +369,7 @@ impl Shell {
         let site = self.ws.sign_site.read(cx).text().trim().to_string();
         let user = self.ws.sign_user.read(cx).text().trim().to_string();
         let pass = self.ws.sign_pass.read(cx).text().to_string();
-        self.ws_save("the sign-in", cx, move |co, id| browser::add_sign_in(co, id, &site, &user, &pass).map(|_| ()));
-        if self.ws.error.is_none() {
+        if self.browser_write("the sign-in", cx, move |co, id| browser::add_sign_in(co, id, &site, &user, &pass).map(|_| ())) {
             self.ws.sign_adding = false;
             for input in [self.ws.sign_site.clone(), self.ws.sign_user.clone(), self.ws.sign_pass.clone()] {
                 input.update(cx, |input, cx| input.prefill("", cx));
@@ -1299,11 +377,10 @@ impl Shell {
         }
     }
 
-    /// The Browser section for whoever `self.ws.worker` is: a bot, or `GOD` for you (the You
-    /// page). `who` starts a sentence ("Rae", "Your session") and `them` goes mid-sentence.
-    pub(in crate::shell) fn ws_browser(&self, who: &str, them: &str, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The Browser rules `rules`, for a bot (its page's Browser tab) or for you (Settings ›
+    /// You). `who` starts a sentence ("Rae", "Your session") and `them` goes mid-sentence.
+    pub(in crate::shell) fn ws_browser(&self, who: &str, them: &str, rules: &Browser, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let name = who;
-        let rules = &self.ws.browser;
         let note = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
         let heading = |text: String| div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(text);
         let dot = |color: gpui::Hsla| div().flex_none().size(px(10.0)).rounded(px(3.0)).bg(color).into_any_element();
@@ -1332,7 +409,7 @@ impl Shell {
                         Button::new(("ws-site-remove", ix), "Remove").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 let host = host.clone();
-                                this.ws_save("the sites", cx, move |co, id| browser::remove_site(co, id, &host));
+                                this.browser_write("the sites", cx, move |co, id| browser::remove_site(co, id, &host));
                             },
                         )),
                     ))
@@ -1383,7 +460,7 @@ impl Shell {
                     Button::new(("ws-sign-remove", ix), "Remove").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(
                         cx.listener(move |this, _, _, cx| {
                             let (host, user) = (host.clone(), user.clone());
-                            this.ws_save("the sign-ins", cx, move |co, id| browser::remove_sign_in(co, id, &host, &user));
+                            this.browser_write("the sign-ins", cx, move |co, id| browser::remove_sign_in(co, id, &host, &user));
                         }),
                     ),
                 )
@@ -1437,14 +514,24 @@ impl Shell {
         let switch_row = |id: &'static str, title: &'static str, line: String, on: bool, disabled: bool, cx: &mut Context<Self>| {
             let toggle = Switch::new(id, on).disabled(disabled).on_toggle(cx.listener(move |this, on: &bool, _, cx| {
                 let on = *on;
-                this.ws_save("the browser safety settings", cx, move |co, worker| match id {
-                    "ws-browser-ask-password" => browser::set_ask_each_password(co, worker, on),
-                    _ => browser::set_pause_for_password(co, worker, on),
-                });
+                this.browser_choice(
+                    |rules| match id {
+                        "ws-browser-ask-password" => rules.ask_each_password = on,
+                        _ => rules.pause_for_password = on,
+                    },
+                    move |co, worker| match id {
+                        "ws-browser-ask-password" => browser::set_ask_each_password(co, worker, on),
+                        _ => browser::set_pause_for_password(co, worker, on),
+                    },
+                    cx,
+                );
             }));
             text_row(div().into_any_element(), div().text_sm().child(title), line, probed(id, toggle), theme)
         };
-        section("Browser", None, theme)
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
             .child(note(format!(
                 "What {them} may do in the Loomfox browser, in tabs you can watch and take over."
             )))
@@ -1520,46 +607,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn ws_remove(&self, fox: &FoxView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let paused = self.workers.paused.contains(&fox.id);
-        let name = fox.name.clone();
-        section("Pause or remove", None, theme)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(probed(
-                        "ws-pause",
-                        Button::new("ws-pause", if paused { format!("Resume {name}") } else { format!("Pause {name}") })
-                            .variant(ButtonVariant::Outline)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener({
-                                let id = fox.id.clone();
-                                move |this, _, _, cx| {
-                                    if paused {
-                                        this.resume(&id, cx);
-                                    } else {
-                                        this.pause_worker(&id, cx);
-                                    }
-                                }
-                            })),
-                    ))
-                    .child(probed(
-                        "ws-remove",
-                        Button::new("ws-remove", format!("Remove {name} from the company…"))
-                            .variant(ButtonVariant::Destructive)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener({
-                                let id = fox.id.clone();
-                                move |this, _, _, cx| {
-                                    this.co.org_remove = Some((id.clone(), false));
-                                    cx.notify();
-                                }
-                            })),
-                    )),
-            )
-            .into_any_element()
-    }
 
     /// Settings › Connectors: the company's connectors and who uses each, the built-in list to
     /// add from, and a custom MCP server of your own.
@@ -1572,7 +619,7 @@ impl Shell {
             .gap_4()
             .child(heading("In this company"))
             .child(if added.is_empty() {
-                div().text_sm().text_color(theme.muted_foreground).child("No connectors yet. Add one below, then give it to bots in their settings.")
+                div().text_sm().text_color(theme.muted_foreground).child("No connectors yet. Add one below, then give it to bots on their pages.")
             } else {
                 div().flex().flex_col().children(added)
             })
@@ -1755,7 +802,8 @@ impl Shell {
             // Your own agent sessions browse as you: the same rules bots have, kept for you.
             .when(self.ws.worker == GOD, |this| {
                 let mono: SharedString = crate::tokens::fonts::mono(cx);
-                this.child(div().pt_4().child(self.ws_browser("Your session", "your session", &mono, theme, cx)))
+                let rules = self.ws.browser.clone();
+                this.child(div().pt_4().child(section("Browser", None, theme).child(self.ws_browser("Your session", "your session", &rules, &mono, theme, cx))))
             })
             .into_any_element()
     }
@@ -1839,7 +887,7 @@ pub(in crate::shell) fn section(title: &str, count: Option<usize>, theme: &Theme
 }
 
 /// A form field: its label (and an action on its right, like "Suggest") on a 24px line, 6px
-/// above the control. The Hire page and Worker settings build every field with it, so labels
+/// above the control. The Hire page builds every field with it, so labels
 /// and controls line up across a row's columns.
 pub(in crate::shell) fn field(label: impl Into<SharedString>, action: Option<AnyElement>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
     div()
@@ -1987,27 +1035,6 @@ fn row_in(tile: AnyElement, title: impl IntoElement, line: String, control: AnyE
         )
         .child(control)
         .into_any_element()
-}
-
-/// "Unsaved changes. · Discard · Save" under an editor; `{prefix}-discard` and `{prefix}-save`.
-fn edit_bar(
-    prefix: &str,
-    note: String,
-    theme: &Theme,
-    discard: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-    save: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
-) -> gpui::Div {
-    let (discard_id, save_id) = (format!("{prefix}-discard"), format!("{prefix}-save"));
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().flex_1().text_xs().text_color(theme.muted_foreground).child(note))
-        .child(probed(
-            discard_id.clone(),
-            Button::new(SharedString::from(discard_id), "Discard").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(discard),
-        ))
-        .child(probed(save_id.clone(), Button::new(SharedString::from(save_id), "Save").size(ButtonSize::Sm).on_click(save)))
 }
 
 fn policy_label(policy: Policy) -> &'static str {

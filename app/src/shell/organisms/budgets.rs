@@ -19,13 +19,15 @@ pub(in crate::shell) struct BudgetsUi {
     /// Sorted by name, else by the share of budget used.
     pub by_name: bool,
     pub query: Entity<TextInput>,
+    /// In Code mode, the bot whose row was clicked: its row says where to change its budget.
+    pub picked: Option<String>,
 }
 
 impl BudgetsUi {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         let query = cx.new(|cx| TextInput::new(cx).placeholder("Find a bot"));
         cx.observe(&query, |_, _, cx| cx.notify()).detach();
-        Self { open: false, by_name: false, query }
+        Self { open: false, by_name: false, query, picked: None }
     }
 }
 
@@ -339,7 +341,11 @@ impl Shell {
             )
             .child(div().h(px(1.0)).bg(theme.border))
             .child(div().text_xs().text_color(theme.muted_foreground).child(
-                "A bot shows in the footer at its budget's alert. At its limit it pauses, asks you or keeps going, as its budget says. Click a bot to change its budget.",
+                if self.mode == crate::shell::CODE_MODE {
+                    "A bot shows in the footer at its budget's alert. At its limit it pauses, asks you or keeps going, as its budget says. A bot's budget is changed on its page in Companies."
+                } else {
+                    "A bot shows in the footer at its budget's alert. At its limit it pauses, asks you or keeps going, as its budget says. Click a bot to change its budget."
+                },
             ))
             .into_any_element()
     }
@@ -350,6 +356,7 @@ impl Shell {
         let face = fox_avatar(&bot.name, profile.and_then(|p| p.portrait.as_ref()), 22.0);
         let share = bot.percent.map_or(0.0, |pct| pct as f32 / 100.0);
         let id = bot.id.clone();
+        let picked = self.mode == crate::shell::CODE_MODE && self.budgets.picked.as_deref() == Some(bot.id.as_str());
         let to = profile.map(|fox| budget_raise(fox.budget)).unwrap_or(0.0);
         let raise_button = (raise && bot.limit.is_some() && to > 0.0).then(|| {
             let id = id.clone();
@@ -374,7 +381,7 @@ impl Shell {
                 }));
             crate::ui::tooltip::Tooltip::new(gpui::SharedString::from(format!("budget-raise-tip-{}", bot.id)), tip).trigger(button)
         });
-        div()
+        let row = div()
             .id(gpui::SharedString::from(format!("budget-{}", bot.id)))
             .flex()
             .items_center()
@@ -386,8 +393,14 @@ impl Shell {
             .cursor_pointer()
             .hover(|style| style.bg(rgb(0x1a1a1d)))
             .on_click(cx.listener(move |this, _, window, cx| {
+                // Only the top nav changes mode: in Code mode the row says where to change it.
+                if this.mode == crate::shell::CODE_MODE {
+                    this.budgets.picked = (this.budgets.picked.as_deref() != Some(id.as_str())).then(|| id.clone());
+                    cx.notify();
+                    return;
+                }
                 this.budgets.open = false;
-                this.open_worker_settings(id.clone(), window, cx)
+                this.open_bot(&id, crate::shell::pages::bot_page::BotTab::Budget, window, cx)
             }))
             .child(face)
             .child(
@@ -409,7 +422,21 @@ impl Shell {
                     .text_color(if raise { brand::fox_orange() } else { theme.muted_foreground })
                     .child(if bot.limit.is_some() { amounts(bot) } else { format!("{} · no budget", dollars(bot.used)) }),
             )
-            .children(raise_button)
+            .children(raise_button);
+        let row = crate::shell::pages::onboarding::probed(format!("budget-row-{}", bot.id), row);
+        if !picked {
+            return row.into_any_element();
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(row)
+            .child(
+                crate::shell::pages::onboarding::probed(
+                    format!("budget-where-{}", bot.id),
+                    div().px_2().pb_1().text_xs().text_color(theme.muted_foreground).child(format!("Change it on {}'s page in Companies", bot.name)),
+                ),
+            )
             .into_any_element()
     }
 }

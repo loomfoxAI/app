@@ -92,7 +92,7 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   the user allowed on one exact host with "Always on this site" (`browser::always_on_site`, only
   from that button); the worker then takes them there without asking, unless the site or the
   action is set to `never`. Paying is never added. `add_site` takes a host or a URL and keeps only the
-  host (lowercased, without `www.`). Settings › a bot › **Browser** edits these; in its Add a
+  host (lowercased, without `www.`). A bot page's **Browser** tab edits these; in its Add a
   site field, Return adds the site, and a site that can't be added shows its error under the field.
   A listed site covers its subdomains (`example.com` covers `shop.example.com`), the most
   specific entry winning; an IP address matches only itself. `Browser::check(host, action)`
@@ -119,7 +119,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   `you/browser.toml` (absent: the bots' defaults), your steps go to `you/browser.jsonl`, and
   your browser approvals are filed with `requested_by` and `[browser] fox` = `GOD` (shown as
   "You"); "Always on this site" writes your `always`. Settings › You › **Browser** edits your
-  rules with the bots' Browser section (`ws_browser`, pointed at `GOD` by `load_you_settings`). `you/` is made on first use and refused
+  rules with the bot page's Browser section (`ws_browser`, given your rules; there each choice
+  is written at once, on a bot's page it waits for Save). `you/` is made on first use and refused
   if it is a link. A bot's session can't browse as you and yours can't name a bot; outside a
   Loomfox session `--worker` (or `LOOMFOX_FOX`) still names the bot. In the app the driver is
   `Driver { fox: None, .. }`, and its Browser tab opens in the You row of the folder the
@@ -1152,8 +1153,8 @@ Add MCP server button. Model tokens are on Spend.
   connector to the globe and switches it on here; it refuses an id the globe already has.
   `worker::usable_connectors(company)` is the company's own plus the globe's switched on (the
   company's winning on the same id); a bot still gets only those listed in its `fox.toml`
-  `connectors`, with its `[connector_access]`, and gives them out in Settings › a bot ›
-  Connectors as before. Switching one off here takes it from the bots' next sessions. No key is
+  `connectors`, with its `[connector_access]`, and gives them out on a bot page's
+  Connectors tab. Switching one off here takes it from the bots' next sessions. No key is
   written: a server reads its keys from the shell (`bearer_env`, `header_env`, `env` name
   variables) or signs in through the agent.
 - **Add MCP server** opens a card with the custom server form (a name, and a command or an
@@ -1211,7 +1212,9 @@ The screenshot run also understands these variables:
 - `LOOMFOX_SCREENSHOT_HIRE=1` opens Settings › Hire a bot filled in (name, role, both
   documents, three skills, three connectors and a budget).
 - `LOOMFOX_SCREENSHOT_NEW_TASK_FOR=<fox id>` opens New task for that bot, as its menu does
-  (only Project and the task are asked). `LOOMFOX_SCREENSHOT_WORKER=<fox id>` opens its settings.
+  (only Project and the task are asked). `LOOMFOX_SCREENSHOT_WORKER=<fox id>` opens its page;
+  `<fox id>:<section>` (`fern:Browser`, `fern:Skills`) opens the tab an old Settings section
+  moved to.
 - `LOOMFOX_SCREENSHOT_SCROLL=<points>` scrolls the Settings page down that far, and
   `LOOMFOX_SCREENSHOT_SIZE=1440x1010` sets the window's size (the screen caps its height).
 - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused, then
@@ -1261,8 +1264,11 @@ The screenshot run also understands these variables:
   - `wait:ms`;
   - `key:enter` presses a key where focus is (`shift-enter`, `escape`, gpui's syntax);
   - `list:prefix` prints the element names;
+  - `absent:prefix` fails the run if an element so named has been drawn since launch (names
+    stay once drawn, so check before going where they are);
   - `state` prints what is open (`co_page=` is the Companies page, `bots=` the Bots page's
-    filter, grouping and search);
+    filter, grouping and search, `bot_tab=`, `bot_dirty=` and `bot_leave=` the bot page's
+    tab, unsaved changes and leave question);
   - `expect:text` fails the run (exit code 2) unless the state contains `text`.
 
   Names come from `src/probe.rs`. They include `plus`, `menu-row-N`, `menu-quick-N`,
@@ -1599,11 +1605,28 @@ address and title).
     dead owner's run going until a list from its own host (or app) says otherwise.
   - Code sidebar chips of tabs that aren't a listed session (plain shells, one-off commands)
     come from the tab's own status (`TerminalView::status`).
-  - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
-    {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
-    may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
-    without an "Ask before"); a switch there turns a rule off and back on. A connector switched
-    off leaves the list (the bot no longer has it); Connectors' Give access brings it back.
+  - A bot's page has eight tabs, and every setting of a bot is on one of them (there is no bot
+    entry in Settings any more): Profile (its `SOUL.md`, its instructions (`AGENTS.md`),
+    Identity (portrait, name, role, reports to), Agent (agent, model, tasks at once), "What
+    {name} may do" (its two `[permissions]`) and Pause or remove), Skills & memories (its skills,
+    with Remove for its own, and its memories), Connectors (give, take away and access, plus a
+    custom MCP server), Tasks, Runs, Costs, Budget (limits, alerts, when it runs out, and what it
+    asks you before) and Browser (sites, actions, sign-ins, passwords). No skills show on
+    Profile. Every old way into a bot's settings opens its page on the matching tab
+    (`bot_edit::settings_tab`), but never switches mode (only the top nav does): in Code mode
+    the bot budgets popover's row says "Change it on {name}'s page in Companies" under itself,
+    and Settle shows a notice saying the same, both in place.
+  - Edits on a bot's page wait in a draft (`bot_draft::BotDraft`, filled from its files when
+    the page opens): while it differs from what is saved, a bar under the page says Unsaved
+    changes with Discard and Save ⌘S. Save writes each changed field through the same `fox` /
+    `worker` / `browser` setters (checking the name and amounts first), then shows Saved;
+    Discard puts the saved values back. The draft stays across tabs. Return in a single-line
+    field saves nothing. A generated soul is unsaved until Save. While a field is composing
+    (Korean and the like) the bar keeps what it showed. Leaving the bot with unsaved changes
+    (another bot or page, another mode, company or globe, the close button, Quit) asks Save,
+    Discard or Cancel. One-shot actions still write at once and leave the draft's other
+    changes alone (it is rebased on what they wrote): portrait, Pause/Resume, Remove (its
+    confirm), Add skill, Raise, notes, adding or removing a site, a sign-in or a custom MCP server.
   - Skills & memories lists the notes of the bot's, the company's and the globe's `MEMORY.md`.
     Clicking a bot or company note opens it in place: Share with {company} saves it into the
     company's `memories/MEMORY.md`, Keep it {name}'s into the bot's, moving it when it lived in

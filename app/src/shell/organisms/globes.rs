@@ -60,6 +60,9 @@ impl Shell {
     /// selected. The other globes' tabs and agents keep running.
     pub(in crate::shell) fn switch_globe(&mut self, account: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.globe_menu.open = false;
+        if self.bot_blocks(crate::shell::pages::bot_edit::Leave::Globe(account.to_string()), cx) {
+            return;
+        }
         self.reload_globes();
         let Some(globe) = self.globes.iter().find(|globe| globe.account == account) else { return };
         data::set_active_globe(Some(account.to_string()), globe.hue);

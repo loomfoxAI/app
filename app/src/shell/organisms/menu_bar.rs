@@ -217,6 +217,9 @@ impl Shell {
 
     /// Code mode, for the items whose dialog or panel lives there.
     pub(in crate::shell) fn go_code(&mut self, cx: &mut Context<Self>) {
+        if self.bot_blocks(crate::shell::pages::bot_edit::Leave::Mode(CODE_MODE), cx) {
+            return;
+        }
         self.mode = CODE_MODE;
         cx.notify();
     }
@@ -403,7 +406,11 @@ impl Shell {
         }))
         .on_action(cx.listener(|_, _: &HideApp, _, cx| cx.hide()))
         .on_action(cx.listener(|_, _: &HideOthers, _, cx| cx.hide_other_apps()))
-        .on_action(cx.listener(|_, _: &QuitApp, _, cx| cx.quit()))
+        .on_action(cx.listener(|this, _: &QuitApp, _, cx| {
+            if !this.bot_blocks(crate::shell::pages::bot_edit::Leave::Quit, cx) {
+                cx.quit();
+            }
+        }))
         .on_action(cx.listener(|this, _: &QuitCompletely, window, cx| this.quit_completely(window, cx)))
         .on_action(cx.listener(|this, _: &ToggleMenuBarIcon, _, cx| {
             this.save_view(|view| view.menu_bar_icon = !view.menu_bar_icon, cx)
@@ -460,7 +467,14 @@ impl Shell {
         .on_action(cx.listener(|this, action: &OpenRecent, window, cx| this.open_recent(&action.path, window, cx)))
         // Closing the window hides Loomfox: every tab's program keeps running, as after ⌘Q, and
         // clicking the Dock icon shows the same window again.
-        .on_action(cx.listener(|_, _: &CloseWindow, _, cx| cx.hide()))
+        .on_action(cx.listener(|this, _: &crate::shell::SaveBot, _, cx| {
+            this.save_bot_key(cx);
+        }))
+        .on_action(cx.listener(|this, _: &CloseWindow, _, cx| {
+            if this.may_hide(cx) {
+                cx.hide();
+            }
+        }))
         .on_action(cx.listener(|this, _: &ShowCompanies, window, cx| this.set_mode(COMPANIES_MODE, window, cx)))
         .on_action(cx.listener(|this, _: &ShowCode, window, cx| this.set_mode(CODE_MODE, window, cx)))
         .on_action(cx.listener(|this, _: &ShowMarket, window, cx| this.set_mode(MARKET_MODE, window, cx)))
@@ -548,6 +562,9 @@ impl Shell {
     /// The top bar's Companies / Code / Market, and the View menu's items: the only way the
     /// mode changes by choice. Settings is closed (it shows over any mode, so it would stay).
     pub(in crate::shell) fn set_mode(&mut self, mode: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if mode != self.mode && self.bot_blocks(crate::shell::pages::bot_edit::Leave::Mode(mode), cx) {
+            return;
+        }
         if self.agent_settings.open && mode != self.mode {
             // Leaving through the top bar, not back to where Settings was opened from.
             self.hire.back = None;

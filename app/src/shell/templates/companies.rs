@@ -606,6 +606,7 @@ impl Shell {
             .child(self.changes_dialog(theme, cx))
             .child(self.answer_dialog(theme, cx))
             .child(self.org_dialogs(theme, cx))
+            .child(self.bot_leave_dialog(theme, cx))
             .child(self.profile_dialog(theme, cx))
             .child(self.new_worktree_dialog(theme, cx))
             .child(self.new_channel_dialog(theme, cx))
@@ -617,6 +618,12 @@ impl Shell {
     }
 
     pub(in crate::shell) fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        // The tab asked for goes with the page; the bot shown keeps its own while it asks.
+        let tab = self.co.worker_tab;
+        if self.bot_blocks(crate::shell::pages::bot_edit::Leave::Page(page.clone(), tab), cx) {
+            self.co.worker_tab = self.co.bot.tab.get();
+            return;
+        }
         if let Page::Approval(n) = page {
             self.load_review(n, cx);
         }
@@ -1174,11 +1181,17 @@ impl Shell {
                 cx.notify();
             },
             NeedAction::Settle(worker) => {
+                // Only the top nav changes mode: Code mode says where to settle it, in place.
                 if self.mode == CODE_MODE {
-                    self.open_worker_settings(worker, window, cx);
+                    let name = self.current_company().and_then(|c| c.profile(&worker)).map(|fox| fox.name.clone()).unwrap_or(worker);
+                    self.bar.notice = Some((
+                        format!("Settle {name}'s memory"),
+                        format!("Two runs changed the same lines of {name}'s memory. Change it on {name}'s page in Companies."),
+                    ));
+                    self.bar.notice_link = None;
+                    cx.notify();
                 } else {
-                    self.co.worker_tab = crate::shell::pages::bot_page::BotTab::Memory;
-                    self.go(Page::Worker(worker), cx);
+                    self.open_bot(&worker, crate::shell::pages::bot_page::BotTab::Memory, window, cx);
                 }
             },
             NeedAction::Review(run) => {

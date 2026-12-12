@@ -173,7 +173,10 @@ fn open_main_window(cx: &mut App) -> gpui::WindowHandle<shell::Shell> {
                     let saved = window_state::SavedWindow::from_bounds(window.window_bounds());
                     let _ = closing.update(cx, |shell, _| shell.remember_window(saved));
                 }
-                cx.hide();
+                // A bot with unsaved changes asks first; its Save or Discard hides.
+                if closing.update(cx, |shell, cx| shell.may_hide(cx)).unwrap_or(true) {
+                    cx.hide();
+                }
                 false
             });
             shell
@@ -502,6 +505,19 @@ mod screenshot {
                 eprintln!("loomfox: elements {:?}", crate::probe::names(prefix));
                 continue;
             }
+            // `absent:prefix` fails when an element named so has been drawn since launch (names
+            // are never forgotten): no skill rows on a bot's Profile, checked before Skills opens.
+            if let Some(prefix) = step.strip_prefix("absent:") {
+                redraw(window, cx);
+                let shown = crate::probe::names(prefix);
+                if shown.is_empty() {
+                    eprintln!("loomfox: ok absent {prefix}");
+                } else {
+                    eprintln!("loomfox: FAIL {prefix} shown: {shown:?}");
+                    failed = true;
+                }
+                continue;
+            }
             // The window is hidden, so nothing draws on its own: draw now, so the element
             // positions are current.
             redraw(window, cx);
@@ -663,7 +679,7 @@ mod screenshot {
     ///   `LOOMFOX_SCREENSHOT_REPORTS=1`, its Reports to menu too); any other value hires a worker of
     ///   that name through it.
     /// - `LOOMFOX_SCREENSHOT_HIRE=1` opens Hire a worker filled in; `LOOMFOX_SCREENSHOT_NEW_TASK_FOR=fox`
-    ///   opens New task for that worker; `LOOMFOX_SCREENSHOT_WORKER=fox` its settings; and
+    ///   opens New task for that worker; `LOOMFOX_SCREENSHOT_WORKER=fox[:Section]` its page (on the tab that section is on); and
     ///   `LOOMFOX_SCREENSHOT_SCROLL=points` scrolls the Settings page down.
     /// - `LOOMFOX_SCREENSHOT_KEYS=cmd-t,cmd-alt-t` presses those keys with the terminal focused
     ///   and prints the tabs after.
