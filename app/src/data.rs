@@ -241,6 +241,9 @@ pub struct FoxView {
     pub role: Option<String>,
     pub portrait: Option<PathBuf>,
     pub budget: Option<loomfox_core::Budget>,
+    /// When it passed its budget's alert this month (the `budget_alert` in the activity log),
+    /// in Unix seconds: its DM with you shows the warning from then.
+    pub budget_alert: Option<u64>,
     /// The skills and memories the fox sees, with the level each comes from.
     pub skills: Vec<(String, Level)>,
     pub memories: Vec<(String, Level)>,
@@ -519,10 +522,14 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     let arrivals = loomfox_core::unread::arrivals(&company);
     let all = company.foxes();
     let lines = loomfox_core::org::lines(&all);
+    let month_start = format!("{}-01T00:00:00Z", usage::this_month());
     let profiles: Vec<FoxView> = all
         .into_iter()
         .map(|fox| {
             let scope = Scope::new(globe, Some(&company), Some(&fox));
+            let budget_alert = loomfox_core::activity::latest(&company.path, loomfox_core::activity::verb::BUDGET_ALERT, &fox.id)
+                .filter(|event| event.ts >= month_start)
+                .and_then(|event| loomfox_core::time::parse_rfc3339(&event.ts));
             let blocked = if fox.pending {
                 Some("waiting for hire approval")
             } else if lines.get(&fox.id).is_some_and(|line| line.broken()) {
@@ -549,6 +556,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
                 role: fox.role,
                 portrait: fox.portrait.filter(|path| path.is_file()),
                 budget: fox.budget,
+                budget_alert,
             }
         })
         .collect();

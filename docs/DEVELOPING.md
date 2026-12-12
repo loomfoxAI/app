@@ -224,6 +224,12 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     company as "Company") with three chips, +N and the count, "N skills in the company
     library", Open {first bot}'s Skills and Company library. Rows open that bot's Skills &
     memories tab. `loomfox worker show` lists a bot's own skills with linked or copied.
+  - Budget warning: once a bot passes its budget's alert (`[budget] soft_alert_pct`, the
+    `budget_alert` that `note_budget_alerts` writes to the activity log, once a month), its DM
+    with you shows Loomfox's "Wren is at 80% of this month's budget · $48 of $60 · resets Jan
+    1" at the time of the alert, with Raise budget (the bot's Budget tab). `FoxView.budget_alert`
+    is this month's alert only: budgets run by calendar month, so last month's warning is gone
+    with the reset. The percent and amounts are the bot's budget now, not when it was posted.
   - `ask(…, choices, …)` is a run's question to you (`loomfox channel post … --choice A
     --choice B`, at most 4 one-line answers): the post keeps its `choices` and calls you
     whether or not it says `@you`, as a `question` message in Needs you. Every run's post keeps
