@@ -128,6 +128,7 @@ mod tests {
             started: String::new(),
             ended: None,
             ended_how: None,
+            owner: None,
             memory_base: None,
             memory: None,
             memory_conflict: None,

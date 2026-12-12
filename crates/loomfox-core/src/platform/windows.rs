@@ -125,6 +125,22 @@ pub fn system_program(name: &str) -> PathBuf {
     PathBuf::from(root).join("System32").join(name)
 }
 
+pub fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: a handle opened here is closed here; a pid that names nothing gives null.
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        ok && code == STILL_ACTIVE as u32
+    }
+}
+
 pub fn kill_group(pid: u32) {
     let _ = Command::new(system_program("taskkill.exe"))
         .args(["/F", "/T", "/PID", &pid.to_string()])

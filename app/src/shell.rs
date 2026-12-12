@@ -215,6 +215,8 @@ impl Shell {
         let active = data::launch_globe(&accounts, saved_state.view.globe.as_deref(), &saved_state.globes.launch)
             .map(|ix| &globes[ix]);
         data::set_active_globe(active.map(|globe| globe.account.clone()), active.map(|globe| globe.hue).unwrap_or(0));
+        // What an older Loomfox left to finish, once; reloads only read.
+        data::migrate(root.as_deref());
         let companies = data::load(root.clone());
         let git = data::statuses(&companies);
         let activation = cx.observe_window_activation(window, |this, window, cx| {
@@ -949,8 +951,18 @@ impl Shell {
     /// ([`crate::data::reconcile`]), then reloads if any did.
     pub(crate) fn settle_runs(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.root.clone() else { return };
+        // What the tasks' agents did since (asked, stopped, failed) goes to the activity log
+        // here, in the reconciliation pass, never from a reload.
+        let companies = self.companies.clone();
         cx.spawn(async move |this, cx| {
-            let ended = cx.background_executor().spawn(async move { crate::data::reconcile(&root) }).await;
+            let ended = cx
+                .background_executor()
+                .spawn(async move {
+                    let ended = crate::data::reconcile(&root);
+                    crate::data::note_states(&companies);
+                    ended
+                })
+                .await;
             if ended > 0 {
                 let _ = this.update(cx, |this, cx| this.refresh(cx));
             }

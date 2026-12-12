@@ -217,6 +217,10 @@ impl TerminalView {
         let (terminal, host) = match hosted {
             Some((terminal, id, host)) => (Ok(terminal), Some((id, host))),
             None => {
+                // Its run is this app's: a host that starts meanwhile leaves it to this app.
+                if let Some(path) = &session_path {
+                    loomfox_core::run_end::claim(path, loomfox_core::run_end::app_owner());
+                }
                 (Terminal::spawn(spec, GridSize::default()).map_err(|error| format!("Could not start {name}: {error}")), None)
             },
         };
