@@ -1,5 +1,5 @@
 //! Companies mode's pages besides Home: the Needs you inbox, an approval's card (a hire's
-//! card for a proposed worker, and either once decided), the Workers list, a worker's page
+//! card for a proposed worker, and either once decided), a worker's page
 //! (Overview and Budget), the org chart with each worker's live task and a reporting-line
 //! picker, Skills, and Workflows. Spend is in `spend.rs`.
 
@@ -8,8 +8,7 @@ use loomfox_core::approval::{Approval, Kind, Status};
 use loomfox_core::fox::GOD;
 
 use crate::shell::templates::companies::{
-    InboxFilter, Page, card, dollars, error_line, limit_usd, list_row, manager_name, page_scroll, probed_wide, quiet,
-    status_label, worker_state,
+    InboxFilter, Page, card, dollars, error_line, list_row, page_scroll, probed_wide, quiet,
 };
 use crate::shell::molecules::foxes::{fox_badge, you_avatar};
 use crate::shell::pages::onboarding::probed;
@@ -424,53 +423,6 @@ impl Shell {
                 .child(details)
                 .children(self.review_line(item, theme, cx))
                 .child(actions),
-        )
-    }
-
-    pub(in crate::shell) fn workers_page(&self, company: &CompanyView, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let rows: Vec<(String, AnyElement)> = company
-            .profiles
-            .iter()
-            .enumerate()
-            .map(|(ix, fox)| {
-                let state = worker_state(fox, &company.home);
-                let spent = company.home.spend_by_fox.get(&fox.id).copied().unwrap_or(0.0);
-                let money = match limit_usd(fox) {
-                    Some(limit) => format!("{} of {}", dollars(spent), dollars(limit)),
-                    None => dollars(spent),
-                };
-                let line = format!(
-                    "{} · reports to {} · {money} this month",
-                    fox.role.as_deref().map(crate::shell::organisms::workflow_chat::role_label).unwrap_or_else(|| "no role".into()),
-                    manager_name(company, fox)
-                );
-                let id = fox.id.clone();
-                let row = probed_wide(
-                    format!("workers-row-{ix}"),
-                    div()
-                        .id(("workers-row", ix))
-                        .cursor_pointer()
-                        .hover(|this| this.bg(theme.accent))
-                        .child(
-                            list_row(fox_badge(&fox.name, fox.portrait.as_ref(), 32.0), &fox.name, &line, theme)
-                                .child(status_label(state, format!("workers-{ix}"), theme, cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.co.worker_tab = crate::shell::pages::bot_page::BotTab::Profile;
-                            this.go(Page::Worker(id.clone()), cx)
-                        })),
-                );
-                (fox.id.clone(), row)
-            })
-            .collect();
-        page_scroll(
-            "workers-scroll",
-            div().flex().flex_col().gap_4().max_w(px(960.0)).child(title("Bots")).child(if rows.is_empty() {
-                self.hire_line("workers", "No bots yet", "Hire a bot to take tasks with the agent you choose. It reports to you.", theme, cx)
-            } else {
-                // A worker just hired comes in; the rest stay.
-                crate::shell::templates::companies::motion_card(&format!("workers-{}", company.path.display()), rows, theme, cx)
-            }),
         )
     }
 }

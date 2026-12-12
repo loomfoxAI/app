@@ -164,6 +164,8 @@ pub struct Shell {
     skills_sheet: organisms::skills_sheet::SkillsSheet,
     /// Companies › Skills.
     skl: pages::skills_library::SkillsUi,
+    /// Companies › Bots.
+    bots: pages::bots::BotsUi,
     updates: organisms::update_card::UpdateState,
     tasks: organisms::tasks::TaskUi,
     /// The right panel's Source control and Checks, and Review changes (code-right).
@@ -332,6 +334,7 @@ impl Shell {
             profile: molecules::portraits::ProfileForm::new(cx),
             skills_sheet: organisms::skills_sheet::SkillsSheet::new(cx),
             skl: pages::skills_library::SkillsUi::new(cx),
+            bots: pages::bots::BotsUi::new(cx),
             tasks: organisms::tasks::TaskUi::new(cx),
             right: organisms::review_changes::RightUi::new(cx),
             projects: organisms::projects::ProjectsUi::new(cx),
@@ -456,6 +459,9 @@ impl Shell {
         // So does Companies › Skills' table.
         let skills_search = cx.subscribe(&shell.skl.search, |_, _, _: &InputEvent, cx| cx.notify());
         shell._subscriptions.push(skills_search);
+        // And Companies › Bots' rows.
+        let bots_search = cx.subscribe(&shell.bots.search, |_, _, _: &InputEvent, cx| cx.notify());
+        shell._subscriptions.push(bots_search);
         // The setup flow's worker preview follows the name and role as they are typed.
         for input in [shell.new_fox.name.clone(), shell.new_fox.role.clone()] {
             let typed = cx.subscribe(&input, |this, _, _: &InputEvent, cx| {
@@ -1570,7 +1576,7 @@ impl Shell {
              add={} project_menu={:?} remove={} collapsed={} view={:?} panes={:?} focused={} tab_menu={:?} \
              pane_menu={:?} setup={} step={} kind={} skip_confirm={} rc_confirm={} replace_confirm={} setup_page={} \
              setup_done={:?} projects={} tab_sets={} settings_project={:?} ps_trusted={:?} ps_setup={:?} task_note={:?} fronts={:?} bar={:?} org_remove={:?} org_move={:?} np_source={:?} np_trust={} assign_menu={} \
-             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {}",
+             globe={:?} globe_menu={} gs={:?} company_search={} company_find={} new_globe={:?} assign_confirm={} setup_detail={:?} user={:?} you_row={:?} group_edit={:?} welcome_company={:?} zero_counts={} nt={:?} tp={} tp_tab={:?} tp_panel={} nc={:?} wf={} mode={} unread={} needs={:?} {} co_page={:?} bots={:?}/{:?}/{:?} profile={}",
             self.menu.open,
             self.menu.submenu,
             self.agent_settings.open,
@@ -1697,6 +1703,11 @@ impl Shell {
                 })
                 .unwrap_or_default(),
             self.install_summary(),
+            self.co.page,
+            self.bots.filter,
+            self.bots.group,
+            self.bots.search.read(cx).text(),
+            self.profile.open,
         )
     }
 
