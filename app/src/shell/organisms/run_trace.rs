@@ -624,6 +624,9 @@ impl Shell {
                 };
                 let header = div()
                     .id(SharedString::from(sub_key.clone()))
+                    .w_full()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -642,7 +645,7 @@ impl Shell {
                             .text_color(if state == State::Running { brand::working() } else { theme.foreground })
                             .child(selectable_text::text(&self.ch.select, format!("{sub_key}-l"), StyledText::new(SharedString::from(label)))),
                     )
-                    .child(div().min_w_0().truncate().child(selectable_text::text(&self.ch.select, format!("{sub_key}-d"), StyledText::new(SharedString::from(dim)))))
+                    .child(div().flex_1().min_w_0().truncate().child(selectable_text::text(&self.ch.select, format!("{sub_key}-d"), StyledText::new(SharedString::from(dim)))))
                     .when(!other.live && row.is_some(), |this| this.child(icon(EXTERNAL_LINK).size(px(12.0)).text_color(theme.muted_foreground)))
                     .cursor_pointer()
                     .on_click({

@@ -3639,10 +3639,6 @@ impl Shell {
             fox.map(|fox| fox.name.clone()).unwrap_or_else(|| if post.by_name.is_empty() { post.by.clone() } else { post.by_name.clone() })
         };
         let face = if you { self.user_avatar(28.0, theme) } else { crate::shell::molecules::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 28.0) };
-        let text: SharedString = post.text.clone().into();
-        let highlights = mention_ranges(&post.text, known)
-            .into_iter()
-            .map(|range| (range, HighlightStyle { color: Some(brand::fox_orange()), ..Default::default() }));
         let arrived = changes::arrived(&self.post_scope(company), &post.id, changes::paced(motion::ENTER * 2)).is_some();
         let cards: Vec<AnyElement> = channel::task_ids(&post.text)
             .into_iter()
@@ -3798,7 +3794,6 @@ impl Shell {
                     )
                     .children(if post.text.contains("```") {
                         // Fenced code reads as code blocks with Copy; the words around them as words.
-                        let _ = (text, highlights);
                         crate::shell::organisms::run_trace::fenced(&post.text)
                             .into_iter()
                             .enumerate()
@@ -3822,7 +3817,15 @@ impl Shell {
                         vec![div()
                             .text_sm()
                             .line_height(px(21.0))
-                            .child(selectable_text::text(&self.ch.select, format!("post-{}", post.id), StyledText::new(text).with_highlights(highlights)))
+                            .child(selectable_text::text(
+                                &self.ch.select,
+                                format!("post-{}", post.id),
+                                StyledText::new(SharedString::from(post.text.clone())).with_highlights(
+                                    mention_ranges(&post.text, known)
+                                        .into_iter()
+                                        .map(|range| (range, HighlightStyle { color: Some(brand::fox_orange()), ..Default::default() })),
+                                ),
+                            ))
                             .into_any_element()]
                     })
                     .when(!pictures.is_empty(), |this| this.child(div().mt_2().flex().flex_wrap().gap_2().children(pictures)))
