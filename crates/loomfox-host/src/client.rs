@@ -70,6 +70,9 @@ pub struct Host {
     queue: Sender<Frame>,
     routes: Arc<Mutex<Routes>>,
     pub host_pid: u32,
+    /// The host's build as its `Welcome` said it; None from a host older than builds in the
+    /// handshake.
+    pub build: Option<String>,
     /// [`Host::close`] was called: the connection ending is this side's doing.
     closing: std::sync::atomic::AtomicBool,
 }
@@ -93,7 +96,7 @@ impl Host {
     pub fn connect(dir: &Path) -> io::Result<Arc<Self>> {
         let mut stream = transport::connect(&Paths::new(dir).socket)?;
         stream.set_read_timeout(Some(REPLY))?;
-        Frame::json(kind::HELLO, 0, &json!({ "version": VERSION })).write(&mut stream)?;
+        Frame::json(kind::HELLO, 0, &json!({ "version": VERSION, "build": crate::BUILD })).write(&mut stream)?;
         let welcome = Frame::read(&mut stream)?
             .filter(|frame| frame.kind == kind::WELCOME)
             .ok_or_else(|| io::Error::other("no welcome from the session host"))?
@@ -121,6 +124,7 @@ impl Host {
             routes.lists.clear();
         });
         let host_pid = welcome["pid"].as_u64().unwrap_or(0) as u32;
+        let build = welcome["build"].as_str().map(str::to_string);
         let (queue, frames) = mpsc::channel::<Frame>();
         let mut writer = stream.try_clone()?;
         std::thread::spawn(move || {
@@ -130,7 +134,7 @@ impl Host {
                 }
             }
         });
-        Ok(Arc::new(Self { out: Mutex::new(stream), queue, routes, host_pid, closing: Default::default() }))
+        Ok(Arc::new(Self { out: Mutex::new(stream), queue, routes, host_pid, build, closing: Default::default() }))
     }
 
     /// Disconnects: the host keeps the sessions for the next app.

@@ -479,11 +479,11 @@ pub fn urgency(state: &TaskState, now: u64) -> u8 {
     }
 }
 
-/// Whether a session still belongs to its task: only while it hasn't ended. One you closed, one
-/// whose program exited or went with the host, one whose folder went: nothing in it can be acted
-/// on, so it says nothing of its task any more. Its file keeps its task for history and spend.
+/// Whether a session still belongs to its task: until you close it. One that ended by itself
+/// (exited, failed, cut off with the host) keeps its row and final state, and speaks for its
+/// task, until you press Close. Its file keeps its task for history and spend either way.
 pub fn linked(session: &Session) -> bool {
-    !session.closed && !session.exited
+    !session.closed
 }
 
 /// A bot's session dispatched on a task, expected to say `loomfox done`; every other session

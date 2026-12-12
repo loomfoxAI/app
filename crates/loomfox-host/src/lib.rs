@@ -19,11 +19,13 @@
 pub mod browser;
 pub mod client;
 pub mod launch;
+pub mod recover;
 pub mod server;
 pub mod settle;
 pub mod shims;
 pub mod summon;
 mod transport;
+pub mod upgrade;
 pub mod wake;
 
 use std::io::{self, Read, Write};
@@ -35,6 +37,21 @@ use serde_json::{Value, json};
 /// The protocol version. A new app may meet an older host after an update: change this only
 /// with a fallback for the older one.
 pub const VERSION: u64 = 1;
+/// The build this program is (`0.1.3+eb2bf9b`, see build.rs), said next to [`VERSION`] in
+/// `Hello` and `Welcome`: an app meeting a host of another build marks it stale, not broken, and
+/// swaps it at a quiet moment.
+pub const BUILD: &str = env!("LOOMFOX_BUILD_ID");
+
+/// The build a host says it is: [`BUILD`], or `LOOMFOX_HOST_BUILD` for tests standing in for
+/// another build (empty: none, as hosts from before builds were in the handshake).
+pub fn host_build() -> Option<String> {
+    match std::env::var("LOOMFOX_HOST_BUILD") {
+        Ok(build) if build.is_empty() => None,
+        Ok(build) => Some(build),
+        Err(_) => Some(BUILD.to_string()),
+    }
+}
+
 /// Output kept per session for replay.
 pub const RING: usize = 2 << 20;
 const MAX_FRAME: usize = RING + (1 << 20);

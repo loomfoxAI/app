@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-/// This binary's build id, `version+sha[.dirty]`, set by `build.rs`.
-pub const BUILD_ID: &str = env!("LOOMFOX_BUILD_ID");
+/// This binary's build id, `version+sha[.dirty]`, set by loomfox-host's `build.rs`.
+pub const BUILD_ID: &str = loomfox_host::BUILD;
 
 /// Env vars a relaunched app keeps: the dev and test overrides. Without them a test build
 /// relaunched by `open` would read the real `~/loomfox`.

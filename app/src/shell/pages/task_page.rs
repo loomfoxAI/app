@@ -3739,8 +3739,8 @@ mod tests {
         finished_run(&project, &made, loomfox_core::time::now_secs());
         let (status, state) = page_shows(&root, &made.key);
         assert_eq!(status, TaskStatus::Doing);
-        // It ended, so it says nothing of the task: its plain status.
-        assert_eq!(state, TaskState::NoSession, "a run that ended leaves the plain status");
+        // It ended without reporting, and says so until you close it.
+        assert!(matches!(state, TaskState::StoppedNoReport { .. }), "a run after the move speaks for it: {state:?}");
 
         // In progress → In review (what `loomfox done` does), then Request changes → Send back.
         // The move must be a later second than the run's end.

@@ -1,0 +1,188 @@
+//! Recovery in place: a session whose program went with the session host is started again in
+//! its own session file and run, on the host now answering. Its agent gets the arguments it was
+//! first started with (as the session's start record keeps them, without its first prompt) and
+//! its resume flag with its conversation id, so it picks up its own conversation and waits at its
+//! prompt: no prompt is sent. An agent that can't resume (or whose id isn't known) starts fresh
+//! in its place, saying so; a shell starts again in its folder. Nothing here starts a new run or
+//! a new session: only a session you haven't closed comes back, and only when the host lost it.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use loomfox_agents::SessionStatus;
+use loomfox_agents::catalog::{self, AgentSpec};
+use loomfox_agents::session::{self, SessionEvent};
+use loomfox_term::{GridSize, Terminal};
+use serde_json::Value;
+
+use crate::Info;
+use crate::client::Host;
+use crate::launch::{self, Context, Plan};
+
+/// What a tab says when its agent couldn't resume its conversation.
+pub const FRESH_NOTE: &str = "loomfox: the earlier conversation could not be restored; this is a fresh start.";
+
+/// A session ready to start again.
+pub struct Recovery {
+    pub plan: Plan,
+    pub meta: Value,
+    /// The agent resumes its own conversation (a shell has none: true).
+    pub restored: bool,
+}
+
+/// Whether the session in `file` went with the host and nothing else ended it: it is to be
+/// started again in its place. One you closed, one whose program exited by itself, one whose
+/// folder is gone: no.
+pub fn lost_with_host(file: &Path) -> bool {
+    let Some(session) = loomfox_core::usage::read_session(file, "") else { return false };
+    if session.closed || session.worktree.as_deref().is_some_and(|folder| !folder.is_dir()) {
+        return false;
+    }
+    match loomfox_core::run_end::exit_line(file) {
+        Some((_, how)) => how.as_deref() == Some(loomfox_core::run_end::How::HostLost.word()),
+        // No exit line: its program is gone (the caller knows) with no one left to say so.
+        None => true,
+    }
+}
+
+/// [`lost_with_host`], and the host answering now (which listed `listed`) doesn't run it: a
+/// session it runs is shown, never started a second time on the same conversation.
+pub fn to_recover(file: &Path, listed: &[Info]) -> bool {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let file_key = canonical(file);
+    let running = listed
+        .iter()
+        .filter(|info| info.exited.is_none())
+        .filter_map(|info| info.meta["session"].as_str())
+        .any(|listed| canonical(Path::new(listed)) == file_key);
+    !running && lost_with_host(file)
+}
+
+/// How the session in `file` starts again, from its start record: `agents` are the agents
+/// known (Settings › Agents), the built-ins when it isn't one of them.
+pub fn plan(file: &Path, agents: &[AgentSpec]) -> Result<Recovery, String> {
+    let records = session::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let Some(SessionEvent::Start { agent, fox, company, project, worktree, task, args, session: id, .. }) =
+        records.iter().find(|record| matches!(record.event, SessionEvent::Start { .. })).map(|record| record.event.clone())
+    else {
+        return Err(format!("{} has no start record", file.display()));
+    };
+    let cwd = PathBuf::from(&worktree);
+    if !cwd.is_dir() {
+        return Err(format!("{worktree} is gone"));
+    }
+    let mut env = HashMap::new();
+    for (key, value) in [("LOOMFOX_COMPANY", &company), ("LOOMFOX_PROJECT", &project), ("LOOMFOX_FOX", &fox), ("LOOMFOX_TASK", &task)] {
+        if let Some(value) = value.as_ref().filter(|value| !value.is_empty()) {
+            env.insert(key.to_string(), value.clone());
+        }
+    }
+    // The same run: other sessions mail it by its number, and its memory copy is its own.
+    if let Some((_, run)) = loomfox_core::dispatch::by_session_file(file) {
+        env.insert("LOOMFOX_DISPATCH".to_string(), run.n.to_string());
+        if let Some(memory) = &run.memory {
+            env.insert("LOOMFOX_MEMORY".to_string(), memory.to_string_lossy().into_owned());
+        }
+    }
+    let company_dir = loomfox_core::dispatch::by_session_file(file).map(|(company, _)| company);
+    let skills_of = fox.clone().filter(|fox| !fox.is_empty()).zip(company_dir).map(|(fox, company)| (fox, company, id.clone()));
+    let context = Context {
+        session_id: id,
+        session_path: Some(file.to_path_buf()),
+        fox: fox.filter(|fox| !fox.is_empty()),
+        company,
+        project,
+        task,
+        prompt_arg: false,
+    };
+    if agent == "shell" {
+        let plan = launch::plan(None, cwd, env, Some(file));
+        let meta = launch::meta(&plan, &context);
+        return Ok(Recovery { plan, meta, restored: true });
+    }
+    let mut spec = agents
+        .iter()
+        .find(|spec| spec.id == agent)
+        .cloned()
+        .or_else(|| catalog::builtins().into_iter().find(|spec| spec.id == agent))
+        .ok_or_else(|| format!("{agent} isn't set up in Settings › Agents"))?;
+    let (mut resumed, restored) = launch::resume_args(spec.caps, &args, session::conversation(&records).as_deref());
+    plugin_again(&mut resumed, skills_of);
+    spec.args = resumed;
+    let mut plan = launch::plan(Some(&spec), cwd, env, Some(file));
+    if !restored {
+        say_fresh(&mut plan);
+    }
+    let meta = launch::meta(&plan, &context);
+    Ok(Recovery { plan, meta, restored })
+}
+
+/// The worker's skills plugin (`--plugin-dir`) the host removed when the session ended, made
+/// again in the same place; left out when it can't be.
+fn plugin_again(args: &mut Vec<String>, skills_of: Option<(String, PathBuf, String)>) {
+    let Some(ix) = args.iter().position(|arg| arg == "--plugin-dir") else { return };
+    if args.get(ix + 1).is_some_and(|dir| Path::new(dir).is_dir()) {
+        return;
+    }
+    let made = skills_of.zip(crate::dir()).and_then(|((fox, company, session), host)| {
+        let skills = loomfox_core::session_skills::of_worker(&company, &fox);
+        loomfox_core::session_skills::plugin(&loomfox_core::session_skills::scratch(&host), &fox, &session, &skills).ok().flatten()
+    });
+    match made {
+        Some(dir) if ix + 1 < args.len() => args[ix + 1] = dir.to_string_lossy().into_owned(),
+        _ => {
+            args.drain(ix..(ix + 2).min(args.len()));
+        },
+    }
+}
+
+/// The tab's first line, before its agent starts fresh: the earlier conversation is gone.
+fn say_fresh(plan: &mut Plan) {
+    #[cfg(unix)]
+    if let Some(script) = plan.spec.args.last_mut() {
+        *script = format!("printf '\\033[33m%s\\033[0m\\n' {}; {script}", loomfox_agents::hook::sh_quote(FRESH_NOTE));
+    }
+    #[cfg(not(unix))]
+    let _ = plan;
+}
+
+/// Starts the session in `file` again on `host`, in its place: its run goes on (it ended only
+/// with the host), its file says it was resumed and is idle, and the host runs it. The terminal,
+/// the host's word on it, and whether it resumed its conversation.
+pub fn respawn(host: &Arc<Host>, file: &Path, agents: &[AgentSpec], size: GridSize) -> Result<(Terminal, Info, bool), String> {
+    let Recovery { plan, meta, restored } = plan(file, agents)?;
+    loomfox_core::run_end::reopen(file);
+    session::append(file, SessionEvent::Resumed { cmd: plan.cmd.clone(), restored, conversation: plan.conversation.clone() })
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    // At its prompt, waiting for you: also for agents with no hook to say so.
+    session::append(file, SessionEvent::Status { status: SessionStatus::Idle, detail: Some("Recovered".into()) })
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    match host.spawn(&plan.spec, size, meta) {
+        Ok((terminal, info)) => Ok((terminal, info, restored)),
+        Err(error) => {
+            loomfox_core::run_end::end_session(file, loomfox_core::run_end::How::SpawnFailed);
+            Err(format!("Could not start it again: {error}"))
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A skills plugin still there stays; one the host removed that can't be made again is
+    /// left out, so the agent doesn't start on a folder that isn't there.
+    #[test]
+    fn a_removed_skills_plugin_is_left_out_when_it_cant_be_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().to_string_lossy().into_owned();
+        let mut args: Vec<String> = vec!["--model".into(), "haiku".into(), "--plugin-dir".into(), there.clone()];
+        plugin_again(&mut args, None);
+        assert_eq!(args[2..], ["--plugin-dir".to_string(), there]);
+        let gone = dir.path().join("gone").to_string_lossy().into_owned();
+        let mut args: Vec<String> = vec!["--plugin-dir".into(), gone, "--model".into(), "haiku".into()];
+        plugin_again(&mut args, None);
+        assert_eq!(args, ["--model", "haiku"]);
+    }
+}

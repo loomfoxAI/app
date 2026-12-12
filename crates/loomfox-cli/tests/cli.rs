@@ -157,7 +157,7 @@ prompt= skip=
 for arg; do
   if [ -n "$skip" ]; then skip=; continue; fi
   case "$arg" in
-    --append-system-prompt|--settings|--plugin-dir|--model|--mcp-config|--setting-sources|--permission-mode) skip=1 ;;
+    --append-system-prompt|--settings|--plugin-dir|--model|--mcp-config|--setting-sources|--permission-mode|--session-id) skip=1 ;;
     -*) ;;
     *) [ -z "$prompt" ] && prompt=$arg ;;
   esac
@@ -2179,6 +2179,182 @@ sleep 60"#
     wait_until("the turn to end", || read().status.as_deref() == Some("ready"));
     assert_eq!(state_of(&read()), TaskState::Done);
     client.kill_session(info.id).unwrap();
+}
+
+/// A session host started by hand in `env`'s host folder, with the stub agents first on PATH,
+/// saying it is of `build` (None: of no build, as hosts before builds were in the handshake).
+/// Reaped when it exits; its pid.
+#[cfg(unix)]
+fn spawn_host(env: &Env, build: Option<&str>) -> u32 {
+    let mut host = Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
+        .arg("session-host")
+        .env("HOME", &env.home)
+        .env("LOOMFOX_ROOT", &env.root)
+        .env("LOOMFOX_HOST_DIR", &env.host)
+        .env("LOOMFOX_STATE_DIR", env.home.join("state"))
+        .env("LOOMFOX_HOST_BUILD", build.unwrap_or(""))
+        .env("PATH", format!("{}:/usr/bin:/bin", env.stubs.display()))
+        .env_remove("ZDOTDIR")
+        .env_remove("LOOMFOX_SESSION")
+        .env_remove("LOOMFOX_HOOKED")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = host.id();
+    std::thread::spawn(move || host.wait());
+    pid
+}
+
+/// The host answering in `env`'s host folder, once it is `pid`.
+#[cfg(unix)]
+fn host_of(env: &Env, pid: u32) -> std::sync::Arc<loomfox_host::client::Host> {
+    let found = std::cell::RefCell::new(None);
+    wait_until("the host to answer", || {
+        *found.borrow_mut() = loomfox_host::client::Host::connect(&env.host).ok().filter(|host| host.host_pid == pid);
+        found.borrow().is_some()
+    });
+    found.into_inner().unwrap()
+}
+
+/// An install leaves a host of an older build running, one that doesn't stop on SIGTERM (as
+/// hosts before 0.1.3+eb2bf9b), with a worker's Claude Code in it. It is stale: it gets
+/// SIGTERM, then SIGKILL after the grace; its run ends "host lost", its socket and pid file go
+/// and the program it left behind is killed. A host of this build then starts the session
+/// again in place: the same session file and run, the arguments it was first started with,
+/// minus its first prompt and its launch id, plus `--resume <id>` with the id Loomfox chose at
+/// launch. No prompt is sent; it lands on Idle. That host stops on SIGTERM by itself, its run
+/// ending "host lost" again, ready to resume. A session you closed, and one whose program
+/// exited by itself, are never started again.
+#[cfg(unix)]
+#[test]
+fn a_stale_host_is_swapped_and_its_sessions_resume_in_place() {
+    use loomfox_core::task_state::{self, Liveness, SessionFacts, TaskState};
+    use loomfox_host::upgrade::{self, Stopped};
+    let env = Env::new();
+    env.booking();
+    let stubs = env.stubs.to_string_lossy().into_owned();
+    // A stand-in for Claude Code: notes each start's arguments and its pid, and waits at its
+    // prompt (deaf to the hang-up a dying host's terminal sends, as a busy program can be).
+    env.stub(
+        "claude",
+        &format!(
+            r#"trap '' HUP
+n=$(ls '{stubs}' | grep -c '^started-')
+printf '%s\n' "$@" > "{stubs}/started-$n"
+echo $$ > "{stubs}/pid-$n"
+while [ ! -f '{stubs}/finish' ]; do sleep 0.1; done"#
+        ),
+    );
+    let old = spawn_host(&env, None);
+    let client = host_of(&env, old);
+    assert!(upgrade::stale(&client), "a host of no build is stale");
+    let company = env.company();
+    let folder = company.join("projects/booking");
+    let project = loomfox_core::Project::open(&folder);
+    let id = "2026-12-13-100000-cd34";
+    let file = folder.join(format!("sessions/{id}.jsonl"));
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let run = loomfox_core::dispatch::start(&company, loomfox_core::dispatch::NewRun {
+        project: &project,
+        task: None,
+        worker: Some("ren".into()),
+        by: Some("GOD".into()),
+        goal: None,
+        channel: None,
+        agent: "claude".into(),
+        session_id: id.into(),
+        session_file: file.clone(),
+    })
+    .unwrap();
+    let mut spec = loomfox_agents::catalog::builtins().into_iter().find(|spec| spec.id == "claude").unwrap();
+    spec.args = vec!["--model".into(), "haiku".into(), "Fix the calendar".into()];
+    let mut env_vars = std::collections::HashMap::new();
+    env_vars.insert("LOOMFOX_DISPATCH".to_string(), run.n.to_string());
+    let plan = loomfox_host::launch::plan(Some(&spec), folder.clone(), env_vars, Some(&file));
+    let chosen = plan.conversation.clone().expect("an id chosen at launch");
+    let context = loomfox_host::launch::Context {
+        session_id: id.into(),
+        session_path: Some(file.clone()),
+        fox: Some("ren".into()),
+        company: Some("Kitsune Studio".into()),
+        project: Some("booking".into()),
+        task: None,
+        prompt_arg: true,
+    };
+    loomfox_host::launch::record_start(&plan, &context).unwrap();
+    let size = loomfox_term::GridSize { cols: 100, rows: 30, cell_width: 8, cell_height: 16 };
+    client.spawn(&plan.spec, size, loomfox_host::launch::meta(&plan, &context)).unwrap();
+    let read_stub = |name: &str| std::fs::read_to_string(env.stubs.join(name)).ok();
+    wait_until("the first start", || read_stub("pid-0").is_some_and(|pid| pid.ends_with('\n')));
+    let first_args: Vec<String> = read_stub("started-0").unwrap().lines().map(str::to_string).collect();
+    assert!(first_args.windows(2).any(|pair| pair == ["--session-id", chosen.as_str()]), "{first_args:?}");
+    assert!(first_args.iter().any(|arg| arg == "Fix the calendar"), "{first_args:?}");
+    let program: u32 = read_stub("pid-0").unwrap().trim().parse().unwrap();
+
+    // The old host, deaf to SIGTERM (stopped, it can't act on it): killed after the grace.
+    let listed = client.list().unwrap();
+    assert!(Process::new("kill").args(["-STOP", &old.to_string()]).status().unwrap().success());
+    let stopped = upgrade::retire_listed(&env.host, old, &listed, Duration::from_millis(500)).unwrap();
+    assert_eq!(stopped, Stopped::Killed);
+    assert!(!loomfox_core::platform::process_alive(old), "the old host is gone");
+    wait_until("its program to be killed", || !loomfox_core::platform::process_alive(program));
+    assert!(!env.host.join("host.sock").exists() && !env.host.join("host.pid").exists(), "its files are gone");
+    let run_of = || loomfox_core::dispatch::list(&loomfox_core::Company::open(&company).unwrap());
+    assert_eq!(run_of()[0].ended_how.as_deref(), Some("host_lost"));
+    assert!(loomfox_host::recover::lost_with_host(&file));
+
+    // A host of this build: the session starts again in place.
+    let new = spawn_host(&env, Some(loomfox_host::BUILD));
+    let host = host_of(&env, new);
+    assert!(!upgrade::stale(&host));
+    let (_terminal, _info, restored) = loomfox_host::recover::respawn(&host, &file, &loomfox_agents::catalog::builtins(), size).unwrap();
+    assert!(restored);
+    wait_until("the second start", || read_stub("pid-1").is_some_and(|pid| pid.ends_with('\n')));
+    let args: Vec<String> = read_stub("started-1").unwrap().lines().map(str::to_string).collect();
+    assert_eq!(args[..4], ["--resume".to_string(), chosen.clone(), "--model".into(), "haiku".into()], "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "--session-id" || arg == "Fix the calendar"), "no new id, no prompt: {args:?}");
+    assert!(args.iter().any(|arg| arg == "--settings"), "its hooks again: {args:?}");
+    // The same session file and run, idle at its prompt.
+    let read = || loomfox_core::usage::read_session(&file, "booking").unwrap();
+    assert_eq!((read().status.as_deref(), read().detail.as_deref()), (Some("idle"), Some("Recovered")));
+    assert!(!read().exited);
+    assert_eq!(loomfox_core::run_end::exit_line(&file), None);
+    let state = task_state::for_session(&SessionFacts { session: &read(), liveness: Liveness::Alive, open_jobs: Vec::new() }, false, 0, loomfox_core::time::now_secs());
+    assert_eq!(state, TaskState::Idle);
+    assert!(!loomfox_host::recover::to_recover(&file, &host.list().unwrap()), "one the host runs is never started twice");
+    let runs = run_of();
+    assert_eq!(runs.len(), 1, "no new run");
+    assert_eq!(runs[0].ended, None, "the same run goes on");
+    assert_eq!(runs[0].owner.as_ref().map(|owner| owner.pid), Some(new));
+
+    // The swap waits while a session works or asks, by the host's own list.
+    assert!(upgrade::quiet(&host.list().unwrap()));
+    loomfox_agents::session::append(&file, loomfox_agents::session::SessionEvent::Status { status: loomfox_agents::SessionStatus::Working, detail: None }).unwrap();
+    assert!(!upgrade::quiet(&host.list().unwrap()), "not while it works");
+    loomfox_agents::session::append(&file, loomfox_agents::session::SessionEvent::Status { status: loomfox_agents::SessionStatus::NeedsYou, detail: Some("Ship it?".into()) }).unwrap();
+    assert!(!upgrade::quiet(&host.list().unwrap()), "nor while it asks");
+    loomfox_agents::session::append(&file, loomfox_agents::session::SessionEvent::Status { status: loomfox_agents::SessionStatus::Ready, detail: None }).unwrap();
+    assert!(upgrade::quiet(&host.list().unwrap()), "its turn over");
+
+    // A host of this build stops on SIGTERM by itself, its run ending "host lost" again.
+    let program: u32 = read_stub("pid-1").unwrap().trim().parse().unwrap();
+    assert_eq!(upgrade::retire(&env.host, &host, upgrade::STOP_GRACE).unwrap(), Stopped::Asked);
+    assert!(!loomfox_core::platform::process_alive(new));
+    wait_until("its program to end", || !loomfox_core::platform::process_alive(program));
+    assert_eq!(run_of()[0].ended_how.as_deref(), Some("host_lost"));
+    assert!(loomfox_host::recover::lost_with_host(&file));
+
+    // One you closed, and one whose program exited by itself: never started again.
+    for (name, how) in [("2026-12-13-100100-ef56", "closed"), ("2026-12-13-100200-ab78", "exited")] {
+        let other = folder.join(format!("sessions/{name}.jsonl"));
+        let start = serde_json::json!({"ts": loomfox_core::time::now(), "event": "start", "session": name, "agent": "claude", "worktree": folder, "cmd": "claude"});
+        let exit = serde_json::json!({"ts": loomfox_core::time::now(), "event": "exit", "code": 0, "how": how});
+        std::fs::write(&other, format!("{start}\n{exit}\n")).unwrap();
+        assert!(!loomfox_host::recover::lost_with_host(&other), "{how}");
+    }
+    std::fs::write(env.stubs.join("finish"), "").unwrap();
 }
 
 /// A session's program killed under it (no tab, nobody watching): its run ends by itself, as

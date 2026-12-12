@@ -75,6 +75,9 @@ fn builtin_caps(id: &str) -> &'static Caps {
         "gemini" => &caps::GEMINI,
         "cursor-agent" => &caps::CURSOR,
         "grok" => &caps::GROK,
+        "qwen" => &caps::QWEN,
+        "devin" => &caps::DEVIN,
+        "droid" => &caps::DROID,
         DEVIN_CLOUD => &caps::DEVIN_CLOUD,
         _ => &caps::NONE,
     }

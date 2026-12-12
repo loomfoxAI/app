@@ -226,10 +226,17 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
         let mut input = String::new();
         let _ = stdin.take(1 << 20).read_to_string(&mut input);
         let payload: Value = serde_json::from_str(&input).unwrap_or(Value::Null);
+        if let Some(id) = payload.get("session_id").and_then(Value::as_str) {
+            note_conversation(Path::new(&session), id)?;
+        }
         let Some((status, detail)) = devin_status(&event, &payload) else { return Ok(output) };
         SessionEvent::Status { status, detail: Some(detail) }
     } else if let Some(payload) = codex {
         let payload: Value = serde_json::from_str(&payload).map_err(|error| format!("codex payload: {error}"))?;
+        // Its conversation, so a session cut off with the host resumes it (`codex resume <id>`).
+        if let Some(id) = payload.get("thread-id").and_then(Value::as_str) {
+            note_conversation(Path::new(&session), id)?;
+        }
         // Codex documents only `agent-turn-complete` so far.
         if payload.get("type").and_then(Value::as_str) != Some("agent-turn-complete") {
             return Ok(output);
@@ -251,6 +258,15 @@ pub fn run(args: &[String], stdin: impl Read) -> Result<HookOutput, String> {
     };
     session::append(Path::new(&session), event).map_err(|error| format!("{session}: {error}"))?;
     Ok(output)
+}
+
+/// Records the agent's conversation id in `session`, unless that is the one it has: the id a
+/// session cut off with the host resumes.
+fn note_conversation(session: &Path, id: &str) -> Result<(), String> {
+    if id.is_empty() || session::conversation(&session::read(session).unwrap_or_default()).as_deref() == Some(id) {
+        return Ok(());
+    }
+    session::append(session, SessionEvent::Conversation { id: id.to_string() }).map_err(|error| format!("{}: {error}", session.display()))
 }
 
 /// AskUserQuestion's first question with its options: "Which database? (Postgres / SQLite)",
@@ -480,10 +496,13 @@ mod tests {
         assert_eq!(named.deliver_to, None);
         // An answer that merely mentions a title is a real turn end.
         assert!(!names_the_thread(r#"{"title":"x","body":"y"}"#) && !names_the_thread("The title is \"x\"."));
+        // Its thread id is noted once, as the conversation a lost session resumes.
         let records = read(&file).unwrap();
-        assert_eq!(records.len(), 1);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].event, SessionEvent::Conversation { id: "t".into() });
+        assert_eq!(crate::session::conversation(&records).as_deref(), Some("t"));
         assert_eq!(
-            records[0].event,
+            records[1].event,
             SessionEvent::Status { status: SessionStatus::Ready, detail: Some("Done.".into()) }
         );
     }

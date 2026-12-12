@@ -42,6 +42,28 @@ pub enum SessionEvent {
         worktree: String,
         task: Option<String>,
         cmd: String,
+        /// The agent's own arguments as first started, before Loomfox's hooks and without a first
+        /// prompt: what recovery starts it with again ([`SessionEvent::Resumed`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<String>,
+        /// The agent's conversation id, when Loomfox chose it at launch (Claude Code's
+        /// `--session-id`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
+    },
+    /// The agent's conversation id as it reported it (Codex's `thread-id`), once.
+    Conversation {
+        id: String,
+    },
+    /// The program went with the session host and was started again in its place, in this same
+    /// session (and run): an exit line before this one doesn't count. `restored`: it resumed its
+    /// own conversation; otherwise it started fresh.
+    Resumed {
+        cmd: String,
+        restored: bool,
+        /// A fresh start's new conversation id, when Loomfox chose it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation: Option<String>,
     },
     Status {
         status: SessionStatus,
@@ -99,6 +121,21 @@ pub fn latest_status(records: &[Record]) -> Option<SessionStatus> {
         SessionEvent::Status { status, .. } => Some(status),
         _ => None,
     })
+}
+
+/// The agent's conversation id: the last one it reported, else the one chosen at its start.
+pub fn conversation(records: &[Record]) -> Option<String> {
+    for record in records.iter().rev() {
+        match &record.event {
+            SessionEvent::Conversation { id } => return Some(id.clone()),
+            // A fresh start after the host went has its own conversation from then on.
+            SessionEvent::Resumed { restored: false, conversation, .. } | SessionEvent::Start { conversation, .. } => {
+                return conversation.clone();
+            },
+            _ => {},
+        }
+    }
+    None
 }
 
 /// A new session file in `sessions_dir`.
@@ -183,7 +220,11 @@ impl TurnClock {
             SessionEvent::Status { status: SessionStatus::Ready | SessionStatus::Failed, .. } | SessionEvent::Exit { .. } => {
                 self.finished = Some(at);
             },
-            SessionEvent::Status { .. } | SessionEvent::Transcript { .. } | SessionEvent::Closed => {},
+            SessionEvent::Status { .. }
+            | SessionEvent::Transcript { .. }
+            | SessionEvent::Closed
+            | SessionEvent::Conversation { .. }
+            | SessionEvent::Resumed { .. } => {},
         }
     }
 
@@ -222,6 +263,8 @@ mod tests {
             worktree: "/p/worktrees/ren-x".into(),
             task: None,
             cmd: "claude".into(),
+            args: Vec::new(),
+            conversation: None,
         }
     }
 
