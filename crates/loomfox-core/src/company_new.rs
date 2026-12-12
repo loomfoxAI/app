@@ -376,7 +376,7 @@ pub fn file_kickoff(company: &Path, ceo: &str, kickoff: &Kickoff, channel: Optio
             soul: crate::fox::soul_starter(&hire.name),
             ..NewFox::default()
         };
-        match crate::approval::file_hire(company, &new, &hire.why, None, ceo, trash) {
+        match crate::approval::file_hire(company, &new, &hire.why, None, ceo, None, trash) {
             Ok(_) => {
                 filed += 1;
                 workers.push(hire.name.clone());

@@ -422,7 +422,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
             text.push_str(&format!("Folder: {}\n", fox.path.display()));
             Ok(Out::new(text, value))
         },
-        FoxCommand::Create { name, role, reports_to, portrait, why, skills, connectors, budget_usd } => {
+        FoxCommand::Create { name, role, reports_to, portrait, why, skills, connectors, budget_usd, channel } => {
             let others: Vec<String> = here.foxes().into_iter().map(|fox| fox.name).collect();
             let name = fox::validate_display_name(&name, &others)?;
             if reports_to != fox::GOD {
@@ -459,7 +459,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 ..Default::default()
             };
             if let Some(session) = session {
-                return crate::approval::request_hire(&here, &session, new, why, budget_usd);
+                return crate::approval::request_hire(&here, &session, new, why, budget_usd, channel);
             }
             fox::create_fox(&here.company.path, &new)?;
             let made = here.fox(&id)?;

@@ -302,6 +302,10 @@ pub enum FoxCommand {
         /// The new bot's monthly budget in API-equivalent US dollars.
         #[arg(long, value_name = "USD")]
         budget_usd: Option<u32>,
+        /// From a bot: the channel to ask in (the user sees the hire there). Default: the
+        /// channel whose post woke this run, if one did.
+        #[arg(long)]
+        channel: Option<String>,
     },
     /// Print a bot's soul (its SOUL.md: temperament, voice, values), or with --set write it.
     Soul {
@@ -458,6 +462,8 @@ pub enum ApprovalCommand {
         /// When it must be decided, like 2026-12-11T18:00:00Z.
         #[arg(long, value_name = "TIME")]
         decide_by: Option<String>,
+        /// The channel to ask in (the app shows it among the posts). Default: the channel
+        /// whose post woke this run, if one did.
         #[arg(long)]
         channel: Option<String>,
         /// A project id.
