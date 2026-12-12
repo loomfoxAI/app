@@ -22,12 +22,13 @@ use crate::shell::Shell;
 use crate::shell::atoms::changes;
 use crate::shell::atoms::glyphs::Glyph;
 use crate::shell::molecules::chat::{self, CardTone};
+use crate::shell::molecules::chat_scroll::{ChatScroll, Frame};
 use crate::ui::motion;
 use crate::shell::templates::companies::{Page, quiet};
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::brand;
 use crate::data::{CompanyView, WorktreeRow};
-use crate::tokens::icons::{CHEVRON_DOWN, icon};
+use crate::tokens::icons::{ARROW_DOWN, CHEVRON_DOWN, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::checkbox::Checkbox;
@@ -249,10 +250,12 @@ pub(in crate::shell) struct ChannelUi {
     pub pending_seq: u64,
     /// The hire proposal whose Details is open beside the stream, by approval number.
     pub proposal: Option<u32>,
-    /// The stream's scroll and the thread's: they go to the bottom when your post or a bot
-    /// you woke appears there.
-    pub scroll: gpui::ScrollHandle,
-    pub thread_scroll: gpui::ScrollHandle,
+    /// The stream's scroll (your notes' too) and the thread's: they follow what arrives while
+    /// you are at the bottom, and go down to your own posts.
+    pub scroll: ChatScroll,
+    pub thread_scroll: ChatScroll,
+    /// The page last opened's unread key, and what you had read of it then (Unix seconds).
+    pub opened: (String, u64),
     pub link_menu: bool,
     /// A picture a post shows, open large: the post's id and which of its pictures.
     pub viewing: Option<(String, usize)>,
@@ -316,8 +319,9 @@ impl ChannelUi {
             pending: Vec::new(),
             pending_seq: 0,
             proposal: None,
-            scroll: gpui::ScrollHandle::new(),
-            thread_scroll: gpui::ScrollHandle::new(),
+            scroll: ChatScroll::default(),
+            thread_scroll: ChatScroll::default(),
+            opened: (String::new(), 0),
             link_menu: false,
             viewing: None,
             viewing_focus: cx.focus_handle(),
@@ -607,6 +611,11 @@ const PREVIEW_SIZE: (f32, f32) = (760.0, 560.0);
 
 /// Your notes' key: no channel can be called this (names are letters, digits and dashes).
 const NOTES: &str = ":notes";
+
+/// A post someone else wrote: what counts as new to you (as `loomfox_core::unread` counts).
+fn from_others(post: &Post) -> bool {
+    post.by != GOD && post.by != channel::LOOMFOX
+}
 
 fn stamp(channel: &Channel) -> Option<(u64, SystemTime)> {
     let meta = std::fs::metadata(channel.messages_file()).ok()?;
@@ -1380,7 +1389,7 @@ impl Shell {
         }
         if shown && let Some(input) = &clear {
             input.update(cx, |input, cx| input.prefill("", cx));
-            if in_thread { &self.ch.thread_scroll } else { &self.ch.scroll }.scroll_to_bottom();
+            if in_thread { &self.ch.thread_scroll } else { &self.ch.scroll }.yours();
         }
         let job = cx.background_executor().spawn(async move {
             let company = loomfox_core::Company::open(&company_path).ok_or("The company's folder is gone.")?;
@@ -1464,7 +1473,7 @@ impl Shell {
                                 talking: false,
                                 session: None,
                             });
-                            if in_thread { &this.ch.thread_scroll } else { &this.ch.scroll }.scroll_to_bottom();
+                            if in_thread { &this.ch.thread_scroll } else { &this.ch.scroll }.yours();
                         }
                         this.tick_while_live(cx);
                         let mut notice = (!failed.is_empty()).then(|| failed.join(" "));
@@ -1489,7 +1498,7 @@ impl Shell {
                         if let Some(pending) = this.ch.pending.iter_mut().find(|pending| pending.id == mine) {
                             pending.failed = true;
                             // Back in view, should the stream have grown since.
-                            if in_thread { &this.ch.thread_scroll } else { &this.ch.scroll }.scroll_to_bottom();
+                            if in_thread { &this.ch.thread_scroll } else { &this.ch.scroll }.yours();
                         }
                         this.ch.notice = Some(error);
                     },
@@ -2156,6 +2165,12 @@ impl Shell {
             );
 
         // Posts: those shown in the channel (not in a thread, or also sent here), by day.
+        let shown: Vec<&Post> = posts.iter().filter(|post| post.in_channel()).collect();
+        let ready = self.ch.data.as_ref().is_some_and(|data| data.name == name);
+        let cards = company.home.approvals.len() + company.home.channel_runs.len();
+        let frame = if ready { self.list_frame(&self.ch.scroll, name, &shown, name, None, cards, cx) } else { Frame::default() };
+        // The New line, above the first of others' posts you haven't read.
+        let mut line = frame.line;
         let mut body: Vec<AnyElement> = Vec::new();
         let mut last_day = String::new();
         let owners = card_owners(posts.iter().filter(|post| post.in_channel()));
@@ -2198,6 +2213,10 @@ impl Shell {
             if day != last_day {
                 body.push(day_divider(&day, theme));
                 last_day = day;
+            }
+            if line.is_some_and(|since| when > since && from_others(post)) {
+                line = None;
+                body.push(self.new_line(&self.ch.scroll, "ch-new-line"));
             }
             if let Some(changes) = skill_cards.get(&post.id) {
                 body.push(self.skills_post(company, post, changes, theme, cx));
@@ -2294,6 +2313,9 @@ impl Shell {
             body.push(self.post_row(company, post, ix, open, &known, &owners, footer, theme, cx));
         }
         card_rows(None, &mut body, &mut last_day, cx);
+        if line.is_some() && frame.unread > 0 {
+            body.push(self.new_line(&self.ch.scroll, "ch-new-line"));
+        }
         // Your posts on their way, then the bots your mention woke, at the foot of the stream.
         body.extend(self.pending_rows(company, name, None, theme, cx));
         body.extend(self.waking_rows(company, name, None, theme, cx));
@@ -2311,12 +2333,23 @@ impl Shell {
             .flex_col()
             .child(header)
             .child(
-                ScrollArea::new("ch-scroll")
-                    .track_scroll(&self.ch.scroll)
+                // The bar and the jump to the latest float over the stream, not in it.
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    // Few posts sit at the bottom, by the composer, as in a chat.
-                    .child(selectable_text::area(&self.ch.select, "ch-stream", div().flex().flex_col().gap_3().px_6().py_4().children(body), cx)),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        ScrollArea::new("ch-scroll")
+                            .track_scroll(&self.ch.scroll.handle)
+                            .flex_1()
+                            .min_h_0()
+                            // Few posts sit at the bottom, by the composer, as in a chat.
+                            .child(selectable_text::area(&self.ch.select, "ch-stream", div().flex().flex_col().gap_3().px_6().py_4().children(body), cx)),
+                    )
+                    .children(self.new_messages_bar(&self.ch.scroll, frame, Page::Channel(name.to_string()), "ch", cx))
+                    .children(self.jump_to_latest(&self.ch.scroll, frame, Some(Page::Channel(name.to_string())), "ch", theme, cx)),
             )
             .child(
                 div()
@@ -3032,6 +3065,9 @@ impl Shell {
             body.push(("empty".into(), None, quiet("Nothing here yet. Write a note for later, or @ a bot to send it on.", theme)));
         }
         let list = format!("notes-{}", company.path.display());
+        let ready = self.ch.data.as_ref().is_some_and(|data| data.name == NOTES);
+        let shown: Vec<&Post> = posts.iter().collect();
+        let frame = if ready { self.list_frame(&self.ch.scroll, NOTES, &shown, NOTES, None, pinned_n, cx) } else { Frame::default() };
         div()
             .relative()
             .flex_1()
@@ -3040,10 +3076,19 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child({
-                let notes = div().px_6().py_4().child(crate::shell::atoms::list_motion::motion_list_from(&list, body, 12.0, cx));
-                selectable_text::area(&self.ch.select, "nt", notes, cx)
-            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(ScrollArea::new("nt-scroll").track_scroll(&self.ch.scroll.handle).flex_1().min_h_0().child({
+                        let notes = div().px_6().py_4().child(crate::shell::atoms::list_motion::motion_list_from(&list, body, 12.0, cx));
+                        selectable_text::area(&self.ch.select, "nt", notes, cx)
+                    }))
+                    .children(self.jump_to_latest(&self.ch.scroll, frame, Some(Page::Notes), "nt", theme, cx)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -3221,6 +3266,180 @@ impl Shell {
             .collect()
     }
 
+    /// This frame of a list's scroll (`key`: the channel, or the thread's channel and first
+    /// post), from the posts it shows and, in `channel` (or its `thread`), your posts on their
+    /// way and the bots woken there. `others`: anything else among the posts that comes and goes.
+    /// Coming back to the bottom marks the channel read.
+    #[allow(clippy::too_many_arguments)]
+    fn list_frame(&self, scroll: &ChatScroll, key: &str, shown: &[&Post], channel: &str, thread: Option<&str>, others: usize, cx: &mut Context<Self>) -> Frame {
+        use std::hash::{Hash, Hasher};
+        let now = loomfox_core::time::now_secs();
+        let mut rows = std::collections::hash_map::DefaultHasher::new();
+        others.hash(&mut rows);
+        for post in shown {
+            post.id.hash(&mut rows);
+        }
+        let pending: Vec<&Pending> = self.ch.pending.iter().filter(|pending| pending.channel == channel && pending.thread.as_deref() == thread).collect();
+        for pending in &pending {
+            (pending.id, pending.failed).hash(&mut rows);
+        }
+        for item in self.ch.reading.iter().filter(|item| item.channel == channel && thread.is_none_or(|thread| item.thread == thread)) {
+            item.worker.hash(&mut rows);
+        }
+        let newest_yours = pending.iter().any(|pending| !pending.failed) || shown.last().is_some_and(|post| post.by == GOD);
+        // Your notes have no bar: what comes in there is a skill's answer to you.
+        let mut arrivals: Vec<u64> = if channel == NOTES {
+            Vec::new()
+        } else {
+            shown.iter().filter(|post| from_others(post)).filter_map(|post| loomfox_core::time::parse_rfc3339(&post.ts)).collect()
+        };
+        arrivals.sort_unstable();
+        let page = if channel == NOTES { Page::Notes } else { Page::Channel(channel.to_string()) };
+        let unread_key = crate::shell::templates::companies::unread_key(&page);
+        let opened = if unread_key.as_ref() == Some(&self.ch.opened.0) { self.ch.opened.1 } else { now };
+        let frame = scroll.frame(key, rows.finish(), newest_yours, &arrivals, opened, now);
+        if frame.read {
+            let shell = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = shell.update(cx, |this, _| this.mark_read(&[&page]));
+            });
+        }
+        frame
+    }
+
+    /// The thin New line above the first message you haven't read. The list keeps where it is,
+    /// to go to it.
+    fn new_line(&self, scroll: &ChatScroll, probe: &str) -> AnyElement {
+        probed(
+            probe,
+            div().w_full().on_children_prepainted(scroll.line_probe()).child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().h(px(1.0)).bg(brand::apricot()))
+                    .child(div().flex_none().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(brand::apricot()).child("New")),
+            ),
+        )
+    }
+
+    /// Over the top of a list with messages you haven't read: "3 new messages since 09:40",
+    /// which goes to the first of them, and Mark as read. Probes `{place}-new-bar` and
+    /// `{place}-new-read`.
+    fn new_messages_bar(&self, scroll: &ChatScroll, frame: Frame, page: Page, place: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let first = frame.first.filter(|_| frame.unread > 0)?;
+        let now = loomfox_core::time::now_secs();
+        let words = crate::shell::molecules::chat_scroll::new_messages_line(frame.unread, first, now, loomfox_core::time::local_offset(now));
+        let (to_line, reader) = (scroll.clone(), scroll.clone());
+        let hover = brand::ink().opacity(0.08);
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(30.0))
+            .pl_3()
+            .pr_1()
+            .rounded_b_lg()
+            .bg(brand::apricot())
+            .text_color(brand::ink())
+            .text_sm()
+            .shadow_md()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(probed(
+                        format!("{place}-new-bar"),
+                        div()
+                            .id(SharedString::from(format!("{place}-new-bar")))
+                            .w_full()
+                            .truncate()
+                            .cursor_pointer()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(words)
+                            .on_click(cx.listener(move |_, _, window, cx| {
+                                cx.stop_propagation();
+                                to_line.to_line(window);
+                                cx.notify();
+                            })),
+                    )),
+            )
+            .child(probed(
+                format!("{place}-new-read"),
+                div()
+                    .id(SharedString::from(format!("{place}-new-read")))
+                    .flex_none()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(move |this| this.bg(hover))
+                    .child("Mark as read")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        reader.mark_read(loomfox_core::time::now_secs());
+                        this.mark_read(&[&page]);
+                        cx.notify();
+                    })),
+            ));
+        Some(div().absolute().top_0().left_0().right_0().px_4().child(bar).into_any_element())
+    }
+
+    /// Up in a list's history: a round button at its bottom right that goes to the latest and
+    /// reads it, with how many came meanwhile. Probes `{place}-jump-latest`.
+    pub(in crate::shell) fn jump_to_latest(&self, scroll: &ChatScroll, frame: Frame, page: Option<Page>, place: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !frame.scrolled_up {
+            return None;
+        }
+        let latest = scroll.clone();
+        let count = (frame.unread > 0).then(|| {
+            div()
+                .absolute()
+                .top(px(-6.0))
+                .right(px(-6.0))
+                .min_w(px(18.0))
+                .h(px(18.0))
+                .px_1()
+                .rounded_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(brand::apricot())
+                .text_color(brand::ink())
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(crate::shell::molecules::chat_scroll::count_words(frame.unread))
+        });
+        let button = div()
+            .id(SharedString::from(format!("{place}-jump-latest")))
+            .relative()
+            .size(px(36.0))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(brand::panel_raised())
+            .border_1()
+            .border_color(theme.border)
+            .shadow_md()
+            .cursor_pointer()
+            .text_color(theme.foreground)
+            .hover(|this| this.bg(theme.accent))
+            .child(icon(ARROW_DOWN).size(px(16.0)).text_color(theme.foreground))
+            .children(count)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                latest.to_latest(loomfox_core::time::now_secs());
+                if let Some(page) = &page {
+                    this.mark_read(&[page]);
+                }
+                cx.notify();
+            }));
+        Some(div().absolute().bottom_3().right_5().child(probed(format!("{place}-jump-latest"), button)).into_any_element())
+    }
+
     fn pending_row(&self, company: &CompanyView, pending: &Pending, k: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let base = if pending.thread.is_some() { "ch-thread-pending" } else { "ch-pending" };
         // The first keeps the plain probe names; later ones get their place in the list.
@@ -3314,7 +3533,7 @@ impl Shell {
             self.ch.pending_seq += 1;
             self.ch.pending.push(Pending { id: self.ch.pending_seq, channel, thread: thread.clone(), also: false, text: text.to_string(), failed });
         }
-        if thread.is_some() { &self.ch.thread_scroll } else { &self.ch.scroll }.scroll_to_bottom();
+        if thread.is_some() { &self.ch.thread_scroll } else { &self.ch.scroll }.yours();
         // A bot on a real run (`id:7`) gets its run's start and live session from the next read.
         self.tick_while_live(cx);
         self.load_channel(cx);
@@ -3325,7 +3544,7 @@ impl Shell {
     #[cfg(feature = "screenshot")]
     pub(crate) fn screenshot_chat_bottom(&mut self, cx: &mut Context<Self>) {
         self.ch.panel = None;
-        self.ch.scroll.scroll_to_bottom();
+        self.ch.scroll.handle.scroll_to_bottom();
         cx.notify();
     }
 
@@ -3772,11 +3991,26 @@ impl Shell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let owners = card_owners(std::iter::once(first).chain(replies.iter().copied()));
-        let mut rows = vec![self.post_row(company, first, 10_000, false, known, &owners, None, theme, cx)];
+        let shown: Vec<&Post> = std::iter::once(first).chain(replies.iter().copied()).collect();
+        let scroll = &self.ch.thread_scroll;
+        let frame = self.list_frame(scroll, &format!("{}/{}", item.name, first.id), &shown, &item.name, Some(&first.id), 0, cx);
+        // The New line, above the first of others' posts you haven't read.
+        let mut line = frame.line.filter(|_| frame.unread > 0);
+        let mut new_line = |post: &Post, rows: &mut Vec<AnyElement>| {
+            let when = loomfox_core::time::parse_rfc3339(&post.ts).unwrap_or(0);
+            if line.is_some_and(|since| when > since && from_others(post)) {
+                line = None;
+                rows.push(self.new_line(scroll, "ch-thread-new-line"));
+            }
+        };
+        let mut rows = Vec::new();
+        new_line(first, &mut rows);
+        rows.push(self.post_row(company, first, 10_000, false, known, &owners, None, theme, cx));
         if !replies.is_empty() {
             rows.push(day_divider(&if replies.len() == 1 { "1 reply".to_string() } else { format!("{} replies", replies.len()) }, theme));
         }
         for (n, reply) in replies.iter().enumerate() {
+            new_line(reply, &mut rows);
             rows.push(self.post_row(company, reply, 10_001 + n, false, known, &owners, None, theme, cx));
         }
         rows.extend(self.pending_rows(company, &item.name, Some(&first.id), theme, cx));
@@ -3823,12 +4057,22 @@ impl Shell {
                             })),
                     )),
             )
-            .child(ScrollArea::new("ch-thread-scroll").track_scroll(&self.ch.thread_scroll).flex_1().min_h_0().child(selectable_text::area(
-                &self.ch.select,
-                "ch-thread",
-                div().flex().flex_col().gap_3().px_3().py_3().children(rows),
-                cx,
-            )))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(ScrollArea::new("ch-thread-scroll").track_scroll(&scroll.handle).flex_1().min_h_0().child(selectable_text::area(
+                        &self.ch.select,
+                        "ch-thread",
+                        div().flex().flex_col().gap_3().px_3().py_3().children(rows),
+                        cx,
+                    )))
+                    .children(self.new_messages_bar(scroll, frame, Page::Channel(item.name.clone()), "ch-thread", cx))
+                    .children(self.jump_to_latest(scroll, frame, Some(Page::Channel(item.name.clone())), "ch-thread", theme, cx)),
+            )
             .child(
                 div()
                     .flex_none()

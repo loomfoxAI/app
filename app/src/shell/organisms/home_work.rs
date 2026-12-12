@@ -295,7 +295,7 @@ pub(in crate::shell) fn day_word(secs: u64, now: u64) -> String {
     day_word_at(secs, now, local_offset(now))
 }
 
-fn day_word_at(secs: u64, now: u64, offset: i64) -> String {
+pub(in crate::shell) fn day_word_at(secs: u64, now: u64, offset: i64) -> String {
     let day = |at: u64| (at as i64 + offset).div_euclid(86_400);
     let (then, today) = (day(secs), day(now));
     match then - today {

@@ -12,6 +12,7 @@ use loomfox_core::workflow_chat::{self, Turn};
 
 use crate::data::{CompanyView, FoxView};
 use crate::shell::Shell;
+use crate::shell::molecules::chat_scroll::ChatScroll;
 use crate::shell::organisms::prompt_input::{PromptActions, PromptInput, prompt_input};
 use crate::shell::pages::onboarding::probed;
 use crate::shell::pages::workflows::{panel, who_label};
@@ -57,6 +58,8 @@ pub(in crate::shell) struct DirectUi {
     pub who_menu: Option<usize>,
     /// Why the last change by hand didn't take.
     pub step_error: Option<String>,
+    /// The conversation's scroll: it follows the answers down while you are at the bottom.
+    pub scroll: ChatScroll,
 }
 
 impl DirectUi {
@@ -101,6 +104,7 @@ impl DirectUi {
             add_input,
             who_menu: None,
             step_error: None,
+            scroll: ChatScroll::default(),
         }
     }
 }
@@ -202,6 +206,7 @@ impl Shell {
         match workflow_chat::say(&company.path, &self.direct.fox, &text) {
             Ok(turn) => {
                 self.direct.turns.push(turn);
+                self.direct.scroll.yours();
                 self.direct_ask(window, cx);
                 true
             },
@@ -534,6 +539,17 @@ impl Shell {
             }),
         };
         let pad = if narrow { 3.0 } else { 6.0 };
+        let frame = {
+            use std::hash::{Hash, Hasher};
+            let mut rows = std::collections::hash_map::DefaultHasher::new();
+            (dm.turns.len(), dm.busy.is_some(), dm.error.is_some()).hash(&mut rows);
+            let newest_yours = dm.turns.last().is_some_and(Turn::yours);
+            let now = loomfox_core::time::now_secs();
+            // No bar here: a conversation has one answer on its way at a time, shown as it comes.
+            dm.scroll.frame(&format!("{}/{narrow}", dm.fox), rows.finish(), newest_yours, &[], now, now)
+        };
+        let page = crate::shell::templates::companies::Page::Direct(dm.fox.clone());
+        let place = if narrow { "dm-side" } else { "dm" };
         div()
             .flex_1()
             .min_w_0()
@@ -542,15 +558,25 @@ impl Shell {
             .flex()
             .flex_col()
             .child(
-                ScrollArea::new("dm-scroll")
+                div()
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(crate::shell::organisms::selectable_text::area(
-                        &self.ch.select,
-                        if narrow { "dm-side" } else { "dm" },
-                        div().w_full().min_w_0().flex().flex_col().gap_4().px(px(pad * 4.0)).py_4().children(body),
-                        cx,
-                    )),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        ScrollArea::new("dm-scroll")
+                            .track_scroll(&dm.scroll.handle)
+                            .flex_1()
+                            .min_h_0()
+                            .child(crate::shell::organisms::selectable_text::area(
+                                &self.ch.select,
+                                place,
+                                div().w_full().min_w_0().flex().flex_col().gap_4().px(px(pad * 4.0)).py_4().children(body),
+                                cx,
+                            )),
+                    )
+                    .children(self.jump_to_latest(&dm.scroll, frame, Some(page), place, theme, cx)),
             )
             .child(
                 div()
