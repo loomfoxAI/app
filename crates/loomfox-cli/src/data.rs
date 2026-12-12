@@ -279,12 +279,17 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 /// user's decision, never an agent's.
 const TRUST_IS_YOURS: &str = "Only you can trust a project's repository: run `loomfox project trust` in your own terminal, or use Loomfox.";
 
-/// The agent a worker's sessions start with when a launch names none: its own, else the default
-/// installed agent ([`loomfox_agents::catalog::default_agent`]); empty when none is installed.
-fn runs(here: &Here, fox: &loomfox_core::Fox) -> String {
+/// The agent a worker's sessions start with when a launch names none: its own, else (with
+/// `probe`, which reads the login shell's PATH) the default installed agent
+/// ([`loomfox_agents::catalog::default_agent`]); empty when it has none and none is installed or
+/// looked for. Lists don't probe, so a bot's `worker list` never waits on a login shell.
+fn runs(here: &Here, fox: &loomfox_core::Fox, probe: bool) -> String {
     use loomfox_agents::catalog;
     if let Some(own) = Some(fox.agent.trim()).filter(|agent| !agent.is_empty()) {
         return own.to_string();
+    }
+    if !probe {
+        return String::new();
     }
     let agents = here.agents();
     catalog::default_agent(&agents, &catalog::detect(&agents, &catalog::agent_path()), None).map(|spec| spec.id).unwrap_or_default()
@@ -322,7 +327,7 @@ pub fn fox_json(here: &Here, fox: &loomfox_core::Fox) -> Value {
         "portrait": fox.portrait,
         "path": fox.path,
         // The agent its sessions start with when a launch names none.
-        "runs": runs(here, fox),
+        "runs": runs(here, fox, false),
     })
 }
 
@@ -416,6 +421,8 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
         FoxCommand::Show { fox } => {
             let fox = here.fox(&fox)?;
             let mut value = fox_json(&here, &fox);
+            let runs = runs(&here, &fox, true);
+            value["runs"] = runs.clone().into();
             let own = crate::skill::own_skills(&fox);
             value["skills"] = own.iter().map(|(name, source)| json!({ "name": name, "source": source })).collect();
             let mut text = format!("{} ({})\n", fox.name, fox.id);
@@ -423,7 +430,7 @@ pub fn fox(global: &Global, command: FoxCommand) -> Result<Out> {
                 text.push_str(&format!("Role: {role}\n"));
             }
             text.push_str(&format!("Reports to: {}\n", value["reports_to_name"].as_str().unwrap_or_default()));
-            match runs(&here, &fox) {
+            match runs {
                 agent if agent.is_empty() => text.push_str("Runs: no agent is installed\n"),
                 agent => text.push_str(&format!("Runs: {agent} (start its tasks with --agent {agent})\n")),
             }

@@ -1386,6 +1386,56 @@ fn a_launch_naming_no_agent_starts_the_workers_own() {
 
 #[cfg(unix)]
 #[test]
+fn a_gemini_worker_gets_its_model_and_its_instructions_before_the_prompt() {
+    let env = Env::new();
+    env.booking();
+    // Says what it was started with, then keeps what is typed in.
+    env.stub(
+        "gemini",
+        r#"printf '%s\n' "$@" > "$LOOMFOX_SESSION.args"; while IFS= read -r line; do printf '%s\n' "$line" >> "$LOOMFOX_SESSION.typed"; done"#,
+    );
+    let fox = env.company().join("foxes/ren");
+    let text = std::fs::read_to_string(fox.join("fox.toml")).unwrap().replace("model = \"\"", "model = \"gemini-pro\"");
+    std::fs::write(fox.join("fox.toml"), format!("agent = \"gemini\"\n{text}")).unwrap();
+    std::fs::write(fox.join("SOUL.md"), "Ren keeps the API tidy.").unwrap();
+    let launched = env.json(&["agent", "launch", "--project", "booking", "--worker", "ren", "--prompt", "Fix the calendar"]);
+    assert_eq!(launched["agent"], "gemini", "{launched}");
+    let file = launched["session_file"].as_str().unwrap().to_string();
+    let read_when = |suffix: &str, want: &str| -> String {
+        for _ in 0..300 {
+            if let Ok(text) = std::fs::read_to_string(format!("{file}{suffix}"))
+                && text.contains(want)
+            {
+                return text;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("no {want:?} in {file}{suffix}");
+    };
+    let args: Vec<String> = read_when(".args", "gemini-pro").lines().map(str::to_string).collect();
+    assert_eq!(&args[..2], ["-m", "gemini-pro"], "{args:?}");
+    let typed = read_when(".typed", "Fix the calendar");
+    let (preface, task) = typed.split_at(typed.find("Fix the calendar").unwrap());
+    assert!(preface.contains("You are Ren") && preface.contains("Ren keeps the API tidy."), "{typed}");
+    assert!(task.starts_with("Fix the calendar"), "{typed}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_with_no_agent_installed_says_so() {
+    let env = Env::new();
+    env.booking();
+    // Every agent switched off: none counts as installed, whatever the PATH holds.
+    let ids = ["claude", "claude-teams", "codex", "gemini", "cursor-agent", "grok", "opencode", "amp", "aider", "droid", "qwen", "goose", "copilot", "crush", "kiro", "devin", "devin-cloud"];
+    let file: String = ids.iter().map(|id| format!("[[agent]]\nid = \"{id}\"\nenabled = false\n\n")).collect();
+    std::fs::write(env.root.join("globes/demo/agents.toml"), file).unwrap();
+    let error = env.fails(&["agent", "launch", "--project", "booking", "--worker", "ren"], 1);
+    assert!(error.contains("No agent is installed") && error.contains("Claude Code is the one to start with"), "{error}");
+    assert_eq!(env.json(&["worker", "show", "ren"])["runs"], "");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_claude_workers_session_is_clean_unless_it_uses_your_setup() {
     let env = Env::new();
     env.booking();

@@ -1934,8 +1934,7 @@ impl Shell {
             .or_else(|| installed.first().cloned())
             .ok_or_else(|| self.agents.no_agent())?;
         let path = self.row_path(&relaunch.dir).ok_or("Its worktree isn't open here, so its bot couldn't be started. The note is in its chat.")?;
-        let launch = Launch::Agent(crate::shell::organisms::tasks::with_prompt(spec, &relaunch.prompt, ""));
-        self.open_tab(&path, launch, Some(fox), cx);
+        self.open_tab_with(&path, Launch::Agent(spec), Some(fox), Some(relaunch.prompt.clone()), cx);
         match self.co.launch_refused.clone() {
             Some(refused) => Err(refused),
             None => Ok(()),

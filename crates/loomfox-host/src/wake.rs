@@ -28,7 +28,7 @@ pub const RETRY_QUIET: Duration = Duration::from_secs(30);
 
 /// The end of the Needs you line while an agent shows a choice, after its name ("Claude Code is
 /// asking something"): its mail waits until the screen is back at the prompt.
-pub const ASKING: &str = " is asking something";
+pub const ASKING_SUFFIX: &str = " is asking something";
 /// The same for Codex: a command approval (Codex reports nothing when it asks).
 pub const CODEX_ASKING: &str = "Codex asks to run a command. Open the session to answer.";
 
@@ -40,14 +40,14 @@ pub fn asking_detail(agent: &str) -> String {
     match agent.trim() {
         _ if codex => CODEX_ASKING.to_string(),
         // A session that never said which agent it runs.
-        "" => format!("The agent{ASKING}"),
-        agent => format!("{}{ASKING}", catalog::name_of(agent)),
+        "" => format!("The agent{ASKING_SUFFIX}"),
+        agent => format!("{}{ASKING_SUFFIX}", catalog::name_of(agent)),
     }
 }
 
 /// Whether `detail` is one [`asking_detail`] wrote.
 pub fn is_asking(detail: &str) -> bool {
-    detail.ends_with(ASKING) || detail == CODEX_ASKING
+    detail.ends_with(ASKING_SUFFIX) || detail == CODEX_ASKING
 }
 
 /// Whether `screen` (a terminal's text) shows a choice the agent is waiting on: numbered options
