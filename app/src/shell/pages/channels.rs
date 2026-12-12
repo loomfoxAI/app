@@ -4556,7 +4556,8 @@ impl Shell {
 /// Who answers what is typed in a channel's composer, as `channel::post` will call them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::shell) enum Answers {
-    /// These bots, by id: the ones it @-mentions, else the lead or the thread's bots.
+    /// These bots, by id: the ones it @-mentions, else the channel's (or, with no bot members,
+    /// the company's) bots, the lead or the thread's bots.
     Bots(Vec<String>),
     /// `@channel` and no bot: the members get it as a message.
     Members,
@@ -4588,7 +4589,14 @@ pub(in crate::shell) fn who_answers(company: &CompanyView, channel: &channel::Ch
     let called = match thread {
         Some(root) => channel::thread_bots(posts, root, hired),
         None if channel.unmentioned == Unmentioned::Lead => company.lead(channel.project.as_deref()).map(|fox| vec![fox.id.clone()]).unwrap_or_default(),
-        None if channel.unmentioned == Unmentioned::Everyone => channel.members.iter().filter(|id| hired(id)).cloned().collect(),
+        None if channel.unmentioned == Unmentioned::Everyone => {
+            let bots: Vec<channel::ChannelBot> = company
+                .profiles
+                .iter()
+                .map(|fox| channel::ChannelBot { id: &fox.id, pending: fox.pending, paused: fox.paused_reason.is_some() })
+                .collect();
+            channel::pick_everyone(&channel.members, &bots)
+        },
         None => Vec::new(),
     };
     if called.is_empty() { Answers::Nobody } else { Answers::Bots(called) }
@@ -4732,6 +4740,28 @@ mod tests {
         // The default: every bot in the channel that is hired.
         let all = Channel { name: "all".into(), members: vec!["wren".into(), "piper".into(), "gone".into()], ..Channel::default() };
         assert_eq!(who_answers(&company, &all, &[], None, "ship it"), Answers::Bots(vec!["wren".into(), "piper".into()]));
+        // No bot members: every hired, unpaused bot in the company, as `channel::post` sends it.
+        let empty = Channel { name: "contribution".into(), goal: Some(1), ..Channel::default() };
+        assert_eq!(who_answers(&company, &empty, &[], None, "hi"), Answers::Bots(vec!["morgan".into(), "piper".into(), "wren".into()]));
+        assert_eq!(answers_line(&company, &who_answers(&company, &empty, &[], None, "hi")), "Morgan, Piper and Wren answer");
+        let mut held = studio();
+        held.profiles[1].pending = true;
+        held.profiles[2].paused_reason = Some("budget".into());
+        assert_eq!(who_answers(&held, &empty, &[], None, "hi"), Answers::Bots(vec!["morgan".into()]), "not a pending or paused bot");
+        assert_eq!(who_answers(&held, &all, &[], None, "hi"), Answers::Nobody, "members only, and none can answer");
+        held.profiles[0].paused_reason = Some("budget".into());
+        assert_eq!(who_answers(&held, &empty, &[], None, "hi"), Answers::Nobody, "no bot can answer");
+        // Each case agrees with core's rule.
+        for (view, room) in [(&company, &empty), (&company, &all), (&held, &empty), (&held, &all)] {
+            let bots: Vec<channel::ChannelBot> = view
+                .profiles
+                .iter()
+                .map(|fox| channel::ChannelBot { id: &fox.id, pending: fox.pending, paused: fox.paused_reason.is_some() })
+                .collect();
+            let core = channel::pick_everyone(&room.members, &bots);
+            let expected = if core.is_empty() { Answers::Nobody } else { Answers::Bots(core) };
+            assert_eq!(who_answers(view, room, &[], None, "hi"), expected);
+        }
         let quiet = Channel { unmentioned: Unmentioned::Nobody, ..general.clone() };
         let bots = |ids: &[&str]| Answers::Bots(ids.iter().map(|id| id.to_string()).collect());
         assert_eq!(who_answers(&company, &general, &[], None, "ship it"), bots(&["morgan"]), "the CEO, with no project");

@@ -20,7 +20,8 @@
 //!   starts a run, and from an agent it always waits for your approval, like `@company`.
 //!
 //! Your post that @-mentions nobody, outside a thread, goes to every bot in the channel (its
-//! hired members, see [`everyone`]) as if you had mentioned each: each answers if it is theirs.
+//! hired, unpaused members; with no bot members, every hired, unpaused bot in the company: see
+//! [`pick_everyone`]) as if you had mentioned each: each answers if it is theirs.
 //! The post records it ([`Post::to_all`]). A channel set to [`Unmentioned::Lead`]
 //! (`unmentioned = "lead"`) sends it to the channel's lead instead (see [`pick_lead`]: its
 //! project's lead, else your top bot), who answers or hands the work out ([`Post::lead`]; no
@@ -77,7 +78,7 @@ pub struct Channel {
 /// Who answers your post that @-mentions nobody, outside a thread.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unmentioned {
-    /// Every bot in the channel gets it (see [`everyone`]): the default, and what a channel.toml
+    /// Every bot in the channel gets it (see [`pick_everyone`]): the default, and what a channel.toml
     /// without the field means. `"nobody"` reads as this: the app used to write it for every
     /// channel made before the company had a CEO, so those channels never got an answer.
     #[default]
@@ -527,11 +528,36 @@ pub const LEAD_NOTE: &str = "Nobody was @-mentioned, so this came to you as the 
 thread yourself, or hand the work to a bot (loomfox task create --worker <id>, then loomfox task start <task> --agent <agent>) \
 and say in the thread who has it.\n\n";
 
-/// The bots an unnamed post in `channel` goes to under [`Unmentioned::Everyone`]: its members
-/// who are hired bots (not pending), in the channel's order.
+/// A bot as [`pick_everyone`] sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct ChannelBot<'a> {
+    pub id: &'a str,
+    pub pending: bool,
+    /// Its sessions are paused (`paused_reason` in `fox.toml`).
+    pub paused: bool,
+}
+
+/// Who gets your post that @-mentions nobody in a channel set to [`Unmentioned::Everyone`]: its
+/// `members` who are hired and not paused, in the channel's order; or, when no member is one of
+/// the company's `bots` (an empty list, as for a goal's channel made before any hire), every
+/// hired, unpaused bot in the company, in the company's order. The app's composer and [`post`]
+/// both use it.
+pub fn pick_everyone(members: &[String], bots: &[ChannelBot]) -> Vec<String> {
+    let answers = |bot: &&ChannelBot| !bot.pending && !bot.paused;
+    if members.iter().any(|id| bots.iter().any(|bot| bot.id == id)) {
+        members.iter().filter(|id| bots.iter().filter(answers).any(|bot| bot.id == id.as_str())).cloned().collect()
+    } else {
+        bots.iter().filter(answers).map(|bot| bot.id.to_string()).collect()
+    }
+}
+
+/// The bots an unnamed post in `channel` goes to under [`Unmentioned::Everyone`] (see
+/// [`pick_everyone`]).
 pub fn everyone(company: &Company, channel: &Channel) -> Vec<String> {
-    let hired: Vec<String> = company.foxes().into_iter().filter(|fox| !fox.pending).map(|fox| fox.id).collect();
-    channel.members.iter().filter(|id| hired.contains(id)).cloned().collect()
+    let foxes = company.foxes();
+    let bots: Vec<ChannelBot> =
+        foxes.iter().map(|fox| ChannelBot { id: &fox.id, pending: fox.pending, paused: fox.paused_reason.is_some() }).collect();
+    pick_everyone(&channel.members, &bots)
 }
 
 /// What every bot is told about a post that named nobody and went to the whole channel.
@@ -1331,6 +1357,47 @@ mod tests {
         let named = post(&company, &channel, &Sender::You, "@fern you take it", None, &[]).unwrap();
         assert_eq!(named.post.mentions, ["fern"]);
         assert!(!named.post.to_all);
+    }
+
+    /// A channel with no bot members (a goal's channel made before any hire) sends a post that
+    /// names nobody to every hired, unpaused bot in the company.
+    #[test]
+    fn an_unnamed_post_in_a_channel_without_bot_members_goes_to_every_company_bot() {
+        let (_dir, company) = company();
+        let channel = create(&company.path, &NewChannel { goal: Some(1), ..new("contribution", &[]) }).unwrap();
+        let posted = post(&company, &channel, &Sender::You, "hey so how is everyone?", None, &[]).unwrap();
+        assert!(posted.post.to_all && posted.post.lead.is_none());
+        assert_eq!(posted.post.mentions, ["fern", "reed", "wren"]);
+        assert!(posted.calls.iter().all(|call| matches!(&call.outcome, Outcome::Wake(_))), "{:?}", posted.calls);
+        // A pending hire and a paused bot are left out.
+        std::fs::write(company.path.join("foxes/wren/fox.toml"), "name = \"Wren\"\nreports_to = \"fern\"\nstatus = \"pending\"\n").unwrap();
+        crate::fox::set_paused_reason(&company.path, "reed", Some("budget")).unwrap();
+        let held = post(&company, &channel, &Sender::You, "hello guys", None, &[]).unwrap();
+        assert_eq!(held.post.mentions, ["fern"]);
+        // Explicit members are still respected: only they get it, never the rest of the company.
+        let shop = create(&company.path, &new("shop", &["reed", "wren"])).unwrap();
+        let none = post(&company, &shop, &Sender::You, "hi", None, &[]).unwrap();
+        assert!(!none.post.to_all && none.calls.is_empty(), "{:?}", none.calls);
+        // Lead and Nobody are unchanged.
+        let led = create(&company.path, &NewChannel { unmentioned: Unmentioned::Lead, ..new("led", &[]) }).unwrap();
+        let to_lead = post(&company, &led, &Sender::You, "hi", None, &[]).unwrap();
+        assert_eq!((to_lead.post.lead.as_deref(), to_lead.post.to_all), (Some("fern"), false));
+        let quiet = create(&company.path, &NewChannel { unmentioned: Unmentioned::Nobody, ..new("quiet", &[]) }).unwrap();
+        let unheard = post(&company, &quiet, &Sender::You, "hi", None, &[]).unwrap();
+        assert!(!unheard.post.to_all && unheard.post.lead.is_none() && unheard.calls.is_empty());
+    }
+
+    #[test]
+    fn everyone_is_the_members_who_can_answer_else_the_company() {
+        let bot = |id, pending, paused| ChannelBot { id, pending, paused };
+        let team = [bot("ada", false, false), bot("max", true, false), bot("ivy", false, true), bot("ned", false, false)];
+        let members = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        assert_eq!(pick_everyone(&[], &team), ["ada", "ned"], "no members: the company, not pending or paused");
+        assert_eq!(pick_everyone(&members(&["gone"]), &team), ["ada", "ned"], "no member is a bot");
+        assert_eq!(pick_everyone(&members(&["ned", "max", "ada"]), &team), ["ned", "ada"], "members, in the channel's order");
+        assert!(pick_everyone(&members(&["max", "ivy"]), &team).is_empty(), "members who can't answer: not the company");
+        assert!(pick_everyone(&[], &[bot("max", true, false)]).is_empty());
+        assert!(pick_everyone(&[], &[]).is_empty());
     }
 
     /// The lead: the project's lead when that is a hired bot, else your top bot, a CEO first.
