@@ -1617,8 +1617,10 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   "Working · 4m", "Goal: …"), for a task in review a banner (TaskDetailReview): "Ready for your
   review.", its report's first paragraph (else its last run's line), the files its branch
   changed, Approve & mark done (to Done, logged "done") and Request changes (a note, Enter or
-  Send back: posted in its chat from you as a reply is, typed into a session waiting on you, and
-  the task back to In progress, logged "started"), Output on one line (file pills, then branch and count), Runs,
+  Send back: posted in its chat from you as a reply is, the task back to In progress, logged
+  "started"; a session still running gets it typed in, else its bot starts again in the task's
+  worktree, made again if it was removed, as a new task's bot is started, with "{id} was sent
+  back from review" and the note as its prompt), Output on one line (file pills, then branch and count), Runs,
   History (with each actor's face) and Related's lists as cards with a count, and the reply
   box addressed by name ("Reply to Sam", "Sam reads it at the next step"). The title keeps the
   serif of TaskDetail-xf2d (the three ALX-4 boards draw it in Inter). The right panel has tabs: Properties (work with Reviewer, links that

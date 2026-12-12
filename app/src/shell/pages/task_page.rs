@@ -369,6 +369,42 @@ pub(in crate::shell) fn send_back(project: &loomfox_core::Project, task: &Task, 
     task::set_status(project, task, TaskStatus::Doing)
 }
 
+/// Starting the task's bot again after Send back: on which task, as which bot, in which
+/// worktree, with what prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::shell) struct Relaunch {
+    pub task_key: String,
+    pub fox: Option<String>,
+    pub dir: PathBuf,
+    pub prompt: String,
+}
+
+/// The prompt a sent-back task's bot starts with: that it was sent back, then your note.
+pub(in crate::shell) fn send_back_prompt(task: &Task, note: &str) -> String {
+    let id = task.id.clone().unwrap_or_else(|| format!("#{}", task.key));
+    format!("{id} \"{}\" was sent back from review. Make these changes, then report with `loomfox done` again:\n\n{}", task.title, note.trim())
+}
+
+/// Request changes → Send back, with the bot put back to work: [`send_back`], then when its
+/// session isn't running (`alive` false: it ended or is gone) the task's worktree is made again
+/// if it was removed, and `launch` starts its bot there with [`send_back_prompt`]. A running
+/// session gets the note typed in by the caller instead, so it never runs twice.
+pub(in crate::shell) fn send_back_and_wake(
+    project: &loomfox_core::Project,
+    task: &Task,
+    note: &str,
+    alive: bool,
+    launch: &mut dyn FnMut(&Relaunch) -> Result<(), String>,
+) -> Result<Task, String> {
+    let back = send_back(project, task, note)?;
+    if alive {
+        return Ok(back);
+    }
+    let back = if back.started() { back } else { task::start(project, &back)? };
+    launch(&Relaunch { task_key: back.key.clone(), fox: back.fox.clone(), dir: back.dir.clone(), prompt: send_back_prompt(&back, note) })?;
+    Ok(back)
+}
+
 /// Whether `text` names `id` as a whole word.
 pub(in crate::shell) fn mentions(text: &str, id: &str) -> bool {
     text.match_indices(id).any(|(at, _)| {
@@ -1841,16 +1877,67 @@ impl Shell {
             cx.notify();
             return;
         }
-        let run = self.current_company().and_then(|company| {
-            let (row, info) = self.shown_task_row(company)?;
+        let Some(data) = &self.tp.data else { return };
+        let Some(company) = self.current_company() else { return };
+        let Some(project) = company.projects.iter().find(|project| project.id == data.project_id) else { return };
+        let project = loomfox_core::Project::open(project.path.clone());
+        let task = data.task.clone();
+        let run = self.shown_task_row(company).and_then(|(row, info)| {
             let project = company.projects.get(row.project)?.id.clone();
             company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(info.key.as_str())).cloned()
         });
+        // A session still running (asking, idle at its prompt or working) gets the note typed in.
+        let alive = run.as_ref().is_some_and(|run| run.reachable);
+        let mut wanted = None;
+        let result = send_back_and_wake(&project, &task, &note, alive, &mut |relaunch| {
+            wanted = Some(relaunch.clone());
+            Ok(())
+        });
         self.tp.send_back = None;
-        let text = note.clone();
-        self.change_task(cx, move |project, task| send_back(project, task, &text));
-        if self.co.error.is_none() {
-            self.tp.notice = run.filter(|run| run.needs_you).map(|run| deliver_answer(&run, &note));
+        match result {
+            Ok(_) => {
+                self.co.error = None;
+                self.reload(cx);
+                self.tp.notice = None;
+                if let Some(run) = run.filter(|_| alive) {
+                    self.tp.notice = Some(deliver_answer(&run, &note));
+                } else if let Some(relaunch) = wanted {
+                    match self.relaunch_bot(&relaunch, cx) {
+                        Ok(()) => self.tp.notice = Some("Sent back. Its bot is working on it again.".into()),
+                        Err(error) => self.co.error = Some(error),
+                    }
+                }
+            },
+            Err(error) => self.co.error = Some(error),
+        }
+        self.load_task_page(cx);
+        cx.notify();
+    }
+
+    /// Starts the task's bot again in its worktree with `relaunch`'s prompt, as a new task's
+    /// bot is started (its agent in a tab on the task's row; this page stays).
+    fn relaunch_bot(&mut self, relaunch: &Relaunch, cx: &mut Context<Self>) -> Result<(), String> {
+        let company = self.current_company().ok_or("No company is open.")?;
+        let fox = relaunch.fox.clone().ok_or("No bot is assigned: assign one to send it back to.")?;
+        let profile = company.profile(&fox).ok_or_else(|| format!("There is no bot {fox} any more."))?;
+        if let Some(blocked) = profile.blocked {
+            return Err(blocked.to_string());
+        }
+        let wanted = profile.agent.clone();
+        let installed = self.installed_agents();
+        let spec = installed
+            .iter()
+            .find(|spec| spec.id == wanted)
+            .cloned()
+            .or_else(|| self.agents.default_agent())
+            .or_else(|| installed.first().cloned())
+            .ok_or("Install an agent first: Claude Code is the one to start with.")?;
+        let path = self.row_path(&relaunch.dir).ok_or("Its worktree isn't open here, so its bot couldn't be started. The note is in its chat.")?;
+        let launch = Launch::Agent(crate::shell::organisms::tasks::with_prompt(spec, &relaunch.prompt, ""));
+        self.open_tab(&path, launch, Some(fox), cx);
+        match self.co.launch_refused.clone() {
+            Some(refused) => Err(refused),
+            None => Ok(()),
         }
     }
 
@@ -3629,8 +3716,18 @@ mod tests {
         move_to(&project, &get(), TaskStatus::Review).unwrap();
         assert_eq!(page_shows(&root, &made.key), (TaskStatus::Review, TaskState::Review));
         assert_eq!(last_event(&company), (verb::REVIEW.to_string(), id.clone(), GOD.to_string()));
-        let back = send_back(&project, &get(), "Use the brand font for the name.").unwrap();
+        // Its run is over, so Send back starts Wren again (a fake launcher here: no real agent).
+        let mut launched = Vec::new();
+        let back = send_back_and_wake(&project, &get(), "Use the brand font for the name.", false, &mut |relaunch| {
+            launched.push(relaunch.clone());
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(back.status, TaskStatus::Doing);
+        assert_eq!(launched.len(), 1, "Send back starts the bot once");
+        assert_eq!((launched[0].task_key.as_str(), launched[0].fox.as_deref(), &launched[0].dir), (made.key.as_str(), Some("wren"), &back.dir));
+        assert!(launched[0].dir.is_dir(), "in the task's worktree");
+        assert!(launched[0].prompt.contains("was sent back from review") && launched[0].prompt.ends_with("Use the brand font for the name."));
         assert_eq!(get().status, TaskStatus::Doing, "sent back persists");
         assert_eq!(last_event(&company), (verb::STARTED.to_string(), id.clone(), GOD.to_string()));
         let chat = task::chat(&project, &get());
@@ -3676,6 +3773,38 @@ mod tests {
                 assert_eq!(page_shows(&root, &made.key), (to, shows(to)), "{from:?} → {to:?} shows");
             }
         }
+    }
+
+    #[test]
+    fn send_back_types_into_a_running_session_and_starts_the_bot_only_when_none_runs() {
+        let (_dir, _root, _company, project, made) = flow_root();
+        let made = move_to(&project, &made, TaskStatus::Review).unwrap();
+        let mut launched: Vec<Relaunch> = Vec::new();
+        // A running session: the note is typed in by the page, nothing is launched.
+        let back = send_back_and_wake(&project, &made, "Tighter kerning.", true, &mut |relaunch| {
+            launched.push(relaunch.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((back.status, launched.len()), (TaskStatus::Doing, 0));
+        // An empty note: refused, nothing launched, still in progress.
+        let again = move_to(&project, &back, TaskStatus::Review).unwrap();
+        let refused = send_back_and_wake(&project, &again, "  ", false, &mut |relaunch| {
+            launched.push(relaunch.clone());
+            Ok(())
+        });
+        assert_eq!(refused.unwrap_err(), "Say what to change first.");
+        assert_eq!((task::get(&project, &[], &made.key).unwrap().status, launched.len()), (TaskStatus::Review, 0));
+        // A launch that fails says why; the note and the move stay.
+        let failed = send_back_and_wake(&project, &again, "Bigger name.", false, &mut |_| Err("Over budget.".into()));
+        assert_eq!(failed.unwrap_err(), "Over budget.");
+        let now = task::get(&project, &[], &made.key).unwrap();
+        assert_eq!(now.status, TaskStatus::Doing);
+        assert_eq!(task::chat(&project, &now).last().map(|m| m.text.clone()).as_deref(), Some("Bigger name."));
+        assert_eq!(
+            send_back_prompt(&now, " Bigger name. "),
+            format!("{} \"Lower-thirds\" was sent back from review. Make these changes, then report with `loomfox done` again:\n\nBigger name.", now.id.clone().unwrap())
+        );
     }
 
     fn test_task() -> Task {

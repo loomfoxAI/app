@@ -1,4 +1,6 @@
-//! A workflow's approval shows what the run changed: "3 files changed · +24 −7" and a hint to switch to Code for the diff; or "No changes in this run".
+//! A workflow's approval shows what the run changed: "3 files changed · +24 −7" and Open task,
+//! its task page in Companies (the review banner and the files it changed); or "No changes in
+//! this run". The card's own Approve and Send back decide it.
 
 use gpui::{AnyElement, Context, div, prelude::*};
 use loomfox_core::approval::Approval;
@@ -7,6 +9,7 @@ use loomfox_core::git::FileDiff;
 use crate::shell::Shell;
 use crate::shell::pages::onboarding::probed;
 use crate::tokens::theme::Theme;
+use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 
 /// What a run's task changed, as the approval shows it.
 #[derive(Clone, Debug)]
@@ -69,9 +72,10 @@ impl Shell {
     }
 
     /// The approval's changes line and Review changes, for a workflow's approval with a task.
-    pub(in crate::shell) fn review_line(&self, item: &Approval, theme: &Theme, _cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(in crate::shell) fn review_line(&self, item: &Approval, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         item.workflow.as_ref()?;
-        item.task.as_ref()?;
+        let key = item.task.clone()?;
+        let project = item.project.clone();
         let review = self.co.review.as_ref().filter(|(n, _)| *n == item.n).map(|(_, review)| review.clone()).unwrap_or(Review::Loading);
         let line = |text: String| probed("approval-review-summary", div().text_sm().text_color(theme.muted_foreground).child(text));
         let row = div().flex().items_center().gap_3();
@@ -80,13 +84,15 @@ impl Shell {
                 Review::Loading => row.child(line("Checking what changed…".into())),
                 Review::Failed(why) => row.child(line(format!("Couldn't read the changes: {}", why.trim_end_matches('.')))),
                 Review::Ready { files: 0, .. } => row.child(line("No changes in this run".into())),
-                // The diff itself is in Code, which only the top bar switches to.
-                Review::Ready { files, added, removed, .. } => row
-                    .child(line(summary(files, added, removed)))
-                    .child(probed(
+                // Its task page stays in Companies: what changed, file by file, and its chat.
+                Review::Ready { files, added, removed, .. } => row.child(line(summary(files, added, removed))).children(project.map(|project| {
+                    probed(
                         "approval-review",
-                        div().text_sm().text_color(theme.muted_foreground).child("To review the changes, switch to Code in the top bar."),
-                    )),
+                        Button::new("approval-review", "Open task").variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(cx.listener(
+                            move |this, _, window, cx| this.open_task_page(&project, &key, window, cx),
+                        )),
+                    )
+                })),
             }
             .into_any_element(),
         )
