@@ -399,7 +399,10 @@ UTC times:
   state (`task_state::for_session`, `data::SessionView`): Working, Monitoring, Needs you, Idle,
   No update, After restart, Interrupted, Stopped without reporting, Failed, Paused, and Done once
   its agent ran `loomfox done` or its program exited cleanly. A task's own status is Companies
-  mode's; a session's state never carries it.
+  mode's; a session's state never carries it. While the task is To do or Doing, its badge (Home,
+  board, bot page, org) rolls up all its linked sessions: the one that most needs saying speaks
+  (`task_state::urgency`: Needs you, then what runs, then Failed, then other ends; the latest
+  among equals). With none linked it shows its plain status (To do, Doing, Review, Done).
 - The app writes `start`. `exit` is written once, by `loomfox_core::run_end`, which also ends
   the session's dispatch. Agents append `status` lines through hook mode.
 
@@ -684,13 +687,17 @@ Integration tests run `/bin/sh` and check:
   the fox, reloads, and selects the fox in the project with a shell open. The footer's "All N
   foxes" follows. Errors show in the dialog.
 - **Main**: the worktree header, then the tab bar. The header shows:
-  - the bot's face (yours for You; it opens the bot's profile inside Code), the task's title
-    (else the bot's name), and a line with the branch in mono, the project and the tab count;
+  - the bot's face (yours for You; it opens the bot's profile inside Code), the branch checked
+    out there (else the folder's name), and a line with the project and the tab count. Code
+    mode shows no task: no title, number or status;
   - **Review changes +N −M** (toggles Review changes in the centre, `toggle_review`; lit while
     on; the counts are `diff_totals`; only for a worktree with git) and **Bot profile ›** (tooltip: "N skills · M memories"), both 36px pills.
 
-  The task actions that used to sit in the header (Move to, Start, PR, Merge…, Copy branch,
-  Archive, Discard task…) are in the tab strip's ⋯ menu. The strip is 42px; the selected tab
+  The tab strip's ⋯ menu ends with the branch's actions (`branch_menu_items`): its pull request
+  (or Open pull request), Merge {branch} into {base}…, Copy branch, and Discard branch and
+  folder…; the Merge and Discard dialogs name the branch too. They run on the task machinery
+  and update the linked task as before (a merge makes it Done). Move to, Start and Archive are
+  Companies mode's. The strip is 42px; the selected tab
   takes the page colour with a 2px fox-orange line under it. A tab's title is the
   conversation's (the agent's OSC title or prompt), falling back to the task's title.
   Each tab is a **live terminal**:

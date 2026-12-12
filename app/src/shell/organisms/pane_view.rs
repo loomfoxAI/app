@@ -821,7 +821,7 @@ impl Shell {
                     this.close_tabs_where(id, |other| other > ix, window, cx);
                 },
             )));
-        menu = self.task_menu_items(menu, cx);
+        menu = self.branch_menu_items(menu, cx);
         if split {
             menu = menu.separator().item(MenuItem::new("Close split pane").destructive(true).icon_svg(X).on_select(
                 cx.listener(move |this, _, window, cx| {
@@ -909,7 +909,7 @@ impl Shell {
                 )));
             }
         }
-        menu = self.task_menu_items(menu, cx);
+        menu = self.branch_menu_items(menu, cx);
         if split {
             menu = menu.separator().item(MenuItem::new("Close split pane").destructive(true).icon_svg(X).on_select(
                 cx.listener(move |this, _, window, cx| {

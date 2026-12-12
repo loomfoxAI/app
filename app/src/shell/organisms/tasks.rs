@@ -23,10 +23,6 @@ use crate::ui::input::TextInput;
 use crate::ui::label::Label;
 use crate::ui::textarea::Textarea;
 
-/// The statuses a task can be moved to from its header (Done and Discarded come from Merge and
-/// Discard).
-const MOVABLE: [TaskStatus; 3] = [TaskStatus::Todo, TaskStatus::Doing, TaskStatus::Review];
-
 pub(in crate::shell) struct NewTaskForm {
     pub open: bool,
     pub project: usize,
@@ -391,125 +387,6 @@ impl Shell {
         .detach();
     }
 
-    /// Runs a task action off the UI thread, then reloads; errors show in the task header.
-    pub(in crate::shell) fn task_action(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        action: impl FnOnce(&loomfox_core::Project, &task::Task) -> Result<task::Task, String> + Send + 'static,
-    ) {
-        self.task_action_then(path, window, cx, action, |_, _, _| {});
-    }
-
-    /// [`Self::task_action`], then `after` with the task as the action left it.
-    fn task_action_then(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        action: impl FnOnce(&loomfox_core::Project, &task::Task) -> Result<task::Task, String> + Send + 'static,
-        after: impl FnOnce(&mut Self, &task::Task, &mut Context<Self>) + 'static,
-    ) {
-        let Some((project, row, foxes)) = self.task_parts(&path) else { return };
-        let Some(key) = row.task.map(|task| task.key) else { return };
-        let root = self.root.clone();
-        self.tasks.error = None;
-        self.tasks.status_open = false;
-        self.tasks.more_open = false;
-        let job = cx.background_executor().spawn(async move {
-            let item = task::get(&project, &foxes, &key)?;
-            let done = action(&project, &item)?;
-            let companies = data::load(root);
-            let git = data::statuses(&companies);
-            Ok::<_, String>((done, companies, git))
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((done, companies, git)) => {
-                        this.apply(companies, git, cx);
-                        let path = this.row_path(&done.dir).unwrap_or(done.dir.clone());
-                        this.select_worktree(Some(path), window, cx);
-                        after(this, &done, cx);
-                    },
-                    Err(error) => this.tasks.error = Some(error),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Archive: the task's folder goes (refused while it has uncommitted changes) and its tabs
-    /// close; the branch stays, and the task leaves the board.
-    fn archive_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((project, row, foxes)) = self.task_parts(&path) else { return };
-        let Some(key) = row.task.map(|task| task.key) else { return };
-        let root = self.root.clone();
-        self.tasks.error = None;
-        self.tasks.more_open = false;
-        cx.notify();
-        let job = cx.background_executor().spawn(async move {
-            let item = task::get(&project, &foxes, &key).map_err(TaskError::Message)?;
-            task::archive(&project, &item, false)?;
-            let companies = data::load(root);
-            let git = data::statuses(&companies);
-            Ok::<_, TaskError>((companies, git))
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok((companies, git)) => {
-                        if let Some(set) = this.tab_sets.remove(&path) {
-                            for tab in set.panes.into_values().flat_map(|pane| pane.tabs) {
-                                if let Some(view) = tab.terminal() {
-                                    view.update(cx, |view, _| view.close());
-                                }
-                            }
-                        }
-                        this.apply(companies, git, cx);
-                        let first = this.rows().first().map(|row| row.path.clone());
-                        this.select_worktree(first, window, cx);
-                    },
-                    Err(TaskError::Dirty(files)) => {
-                        this.tasks.error = Some(format!(
-                            "Commit or discard its uncommitted changes before archiving: {}.",
-                            files.join(", ")
-                        ))
-                    },
-                    Err(error) => this.tasks.error = Some(error.to_string()),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Unarchive: back on the board, its folder made again from its branch (with the
-    /// project's setup, as for a new one).
-    fn unarchive_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((project, _, _)) = self.task_parts(&path) else { return };
-        self.task_action_then(path, window, cx, task::unarchive, move |this, done, cx| {
-            if done.started() {
-                this.tasks.error = this.run_worktree_setup(&project, done, cx);
-            }
-        });
-    }
-
-    fn start_task(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        // Only a worktree made now gets the project's setup, not one already there.
-        let Some((project, row, _)) = self.task_parts(&path) else { return };
-        let fresh = !row.exists;
-        self.task_action_then(path, window, cx, task::start, move |this, done, cx| {
-            if fresh {
-                this.tasks.error = this.run_worktree_setup(&project, done, cx);
-            }
-        });
-    }
-
     /// Runs `project`'s setup command in the worktree just made for `made`, in a tab named
     /// Setup there (its exit shows as the tab's status; a failure marks the worktree). Returns
     /// why it didn't run, when there is a command that didn't.
@@ -555,10 +432,6 @@ impl Shell {
         self.push_tab(&path, crate::tabs::OpenTab { tab: Tab::Terminal(view), fox: None, name: Some("Setup".into()) }, cx);
         cx.notify();
         None
-    }
-
-    fn move_task(&mut self, path: PathBuf, status: TaskStatus, window: &mut Window, cx: &mut Context<Self>) {
-        self.task_action(path, window, cx, move |project, item| task::set_status(project, item, status));
     }
 
     pub(in crate::shell) fn open_discard(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -989,44 +862,21 @@ impl Shell {
 
     // The task header.
 
-    /// Above the tabs when a task is selected: its title and status, its fox, branch and git
-    /// line, and what can be done with it.
-    /// The selected task's actions, at the end of the tab strip's ⋯ menu: move it, its pull
-    /// request, merge, copy its branch, archive or discard it. The header keeps only Review
-    /// changes and Bot profile.
-    pub(in crate::shell) fn task_menu_items(&self, mut menu: DropdownMenu, cx: &mut Context<Self>) -> DropdownMenu {
+    /// The tab strip's ⋯ actions on the branch the selected worktree's sessions run in: its pull
+    /// request, Merge {branch} into {base}…, Copy branch, Discard branch and folder…. Worded
+    /// about the branch: Code mode shows no task, though these still update the linked task (a
+    /// merge makes it Done) through the task machinery.
+    pub(in crate::shell) fn branch_menu_items(&self, mut menu: DropdownMenu, cx: &mut Context<Self>) -> DropdownMenu {
         let Some(row) = self.selected_row() else { return menu };
         let Some(task) = row.task.as_ref() else { return menu };
+        let Some(branch) = self.git.get(&row.path).and_then(|status| status.branch.clone()).or_else(|| task.branch.clone()) else {
+            return menu;
+        };
         let path = row.path.clone();
         let started = row.exists;
         let close = |this: &mut Shell| this.panes.pane_menu = None;
         let active = !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded) && !task.archived;
         menu = menu.separator();
-        if active {
-            for status in MOVABLE.into_iter().filter(|status| *status != task.status) {
-                let path = path.clone();
-                menu = menu.item(MenuItem::new(format!("Move to {}", status.label())).on_select(cx.listener(
-                    move |this, _, window, cx| {
-                        close(this);
-                        this.move_task(path.clone(), status, window, cx)
-                    },
-                )));
-            }
-        }
-        if task.archived {
-            let path = path.clone();
-            menu = menu.item(MenuItem::new("Unarchive").on_select(cx.listener(move |this, _, window, cx| {
-                close(this);
-                this.unarchive_task(path.clone(), window, cx)
-            })));
-        }
-        if active && !started {
-            let path = path.clone();
-            menu = menu.item(MenuItem::new("Start").on_select(cx.listener(move |this, _, window, cx| {
-                close(this);
-                this.start_task(path.clone(), window, cx)
-            })));
-        }
         if let Some(number) = task.pr.filter(|_| started || task.status == TaskStatus::Done) {
             let shown = self.tasks.prs.get(&path);
             let label = shown.map(|pr| pr.short()).unwrap_or_else(|| format!("PR #{number}"));
@@ -1040,7 +890,7 @@ impl Shell {
                 }
             })));
         }
-        if active && started && task.pr.is_none() && task.branch.is_some() {
+        if active && started && task.pr.is_none() {
             let path = path.clone();
             let busy = self.tasks.pr_busy.as_ref() == Some(&path);
             menu = menu.item(MenuItem::new(if busy { "Opening pull request…" } else { "Open pull request" }).on_select(
@@ -1050,15 +900,18 @@ impl Shell {
                 }),
             ));
         }
-        // A task whose work is on GitHub is merged there, from its pull request.
+        // A branch whose work is on GitHub is merged there, from its pull request.
         if active && started && !task.merges_on_github {
             let path = path.clone();
-            menu = menu.item(MenuItem::new("Merge…").on_select(cx.listener(move |this, _, window, cx| {
-                close(this);
-                this.open_merge(path.clone(), window, cx)
-            })));
+            menu = menu.item(MenuItem::new(merge_branch_label(&branch, task.base.as_deref())).on_select(cx.listener(
+                move |this, _, window, cx| {
+                    close(this);
+                    this.open_merge(path.clone(), window, cx)
+                },
+            )));
         }
-        if let Some(branch) = task.branch.clone() {
+        {
+            let branch = branch.clone();
             menu = menu.item(MenuItem::new(if self.tasks.copied { "Copied" } else { "Copy branch" }).on_select(
                 cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(branch.clone()));
@@ -1068,14 +921,7 @@ impl Shell {
             ));
         }
         if active && started && !task.legacy {
-            let path = path.clone();
-            menu = menu.item(MenuItem::new("Archive").on_select(cx.listener(move |this, _, window, cx| {
-                close(this);
-                this.archive_task(path.clone(), window, cx)
-            })));
-        }
-        if active {
-            menu = menu.item(MenuItem::new("Discard task…").destructive(true).on_select(cx.listener(
+            menu = menu.item(MenuItem::new("Discard branch and folder…").destructive(true).on_select(cx.listener(
                 move |this, _, _, cx| {
                     close(this);
                     this.open_discard(path.clone(), cx)
@@ -1271,6 +1117,14 @@ impl Shell {
     pub(in crate::shell) fn merge_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let form = &self.tasks.merge;
         let row = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == form.path));
+        // Code mode's: worded about the branch, never the task.
+        let branch = self
+            .git
+            .get(&form.path)
+            .and_then(|status| status.branch.clone())
+            .or_else(|| row.and_then(|row| row.task.as_ref()).and_then(|task| task.branch.clone()))
+            .unwrap_or_default();
+        // The commit message uncommitted work gets.
         let title = row.and_then(|row| row.task.as_ref()).map(|task| task.title.clone()).unwrap_or_default();
         let base = form.base.clone();
         let mono = self.mono.clone();
@@ -1340,8 +1194,8 @@ impl Shell {
             );
         Dialog::new("merge-task", form.open)
             .width(px(520.0))
-            .title(merge_title(base.as_deref()))
-            .description(format!("\"{title}\" joins {}; its folder and branch are removed.", base.as_deref().unwrap_or("its base branch")))
+            .title(merge_branch_label(&branch, base.as_deref()).trim_end_matches('…').to_string())
+            .description(format!("{branch} joins {}; its folder and branch are removed.", base.as_deref().unwrap_or("its base branch")))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.tasks.merge.open = false;
@@ -1358,9 +1212,17 @@ impl Shell {
         let row = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == form.path));
         let task = row.and_then(|row| row.task.as_ref());
         let title = task.map(|task| task.title.clone()).unwrap_or_default();
-        let what = match task.and_then(|task| task.branch.clone()).filter(|_| row.is_some_and(|row| row.exists)) {
+        let branch = task.and_then(|task| task.branch.clone()).filter(|_| row.is_some_and(|row| row.exists));
+        // Code mode asks about the branch and its folder; Companies about the task.
+        let code = self.mode == crate::shell::CODE_MODE;
+        let what = match &branch {
+            Some(branch) if code => format!("The folder and the branch {branch} are deleted."),
             Some(branch) => format!("Its folder and the branch {branch} are deleted. To keep the branch, archive it instead."),
             None => "It moves out of the list; nothing else changes.".into(),
+        };
+        let heading = match &branch {
+            Some(branch) if code => format!("Discard {branch} and its folder?"),
+            _ => format!("Discard \"{title}\"?"),
         };
         let forcing = !form.dirty.is_empty() || form.unmerged.is_some();
         let body = div()
@@ -1406,7 +1268,7 @@ impl Shell {
             );
         Dialog::new("discard-task", form.open)
             .width(px(480.0))
-            .title(format!("Discard \"{title}\"?"))
+            .title(heading)
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.tasks.discard.open = false;
@@ -1467,18 +1329,22 @@ pub(in crate::shell) fn task_prompt(title: &str, body: &str) -> String {
 }
 
 /// The merge dialog's title: "Merge into main", or "Merge" while its base isn't known.
-fn merge_title(base: Option<&str>) -> String {
-    base.map(|base| format!("Merge into {base}")).unwrap_or_else(|| "Merge".into())
+/// The ⋯ item that merges a worktree's branch: "Merge test_fox/bright-heron into main…".
+fn merge_branch_label(branch: &str, base: Option<&str>) -> String {
+    match base {
+        Some(base) => format!("Merge {branch} into {base}…"),
+        None => format!("Merge {branch}…"),
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_title, repo_name};
+    use super::{merge_branch_label, repo_name};
 
     #[test]
     fn the_merge_dialog_names_the_real_base_or_none() {
-        assert_eq!(merge_title(Some("trunk")), "Merge into trunk");
-        assert_eq!(merge_title(None), "Merge");
+        assert_eq!(merge_branch_label("test_fox/bright-heron", Some("trunk")), "Merge test_fox/bright-heron into trunk…");
+        assert_eq!(merge_branch_label("test_fox/bright-heron", None), "Merge test_fox/bright-heron…");
     }
 
     #[test]

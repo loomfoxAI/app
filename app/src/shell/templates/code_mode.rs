@@ -12,7 +12,7 @@ use crate::shell::{
     MODES, RAIL, Shell, profile_target,
 };
 use crate::tokens::brand;
-use crate::tokens::icons::{CHEVRON_RIGHT, GIT_BRANCH, PLUS, icon};
+use crate::tokens::icons::{CHEVRON_RIGHT, PLUS, icon};
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::kbd::Kbd;
@@ -231,7 +231,6 @@ impl Shell {
                         .child(refusal),
                 )
             })
-            .children(self.first_task_banner(theme, cx))
             // Review changes takes the tabs' place while it is on (organisms::review_changes).
             .child(div().flex_1().min_h_0().flex().child(match self.review_body(&row.path) {
                 Some(review) => review,
@@ -250,8 +249,8 @@ impl Shell {
     }
 }
 
-// The worktree header: the bot's face, the task (or the bot), its branch, project and tabs;
-// Review changes and Bot profile on the right.
+// The worktree header: the bot's face, the branch (or folder), its project and tabs; Review
+// changes and Bot profile on the right. Code mode shows no task.
 impl Shell {
     pub(in crate::shell) fn worktree_header(&self, row: &WorktreeRow, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let company = self.current_company();
@@ -264,15 +263,13 @@ impl Shell {
             Some(_) => crate::shell::molecules::foxes::fox_avatar(&name, portrait, 32.0),
             None => self.user_avatar(32.0, theme),
         };
-        let task = row.task.as_ref();
-        let title = task.map(|task| task.title.clone()).unwrap_or_else(|| name.clone());
-        // Under the title: the branch for a task (or your checkout), else the bot's role.
-        let branch = task.and_then(|task| task.branch.clone()).or_else(|| row.fox.is_none().then(|| row.label.clone()));
-        let role = profile.and_then(|p| p.role.clone()).filter(|role| !role.is_empty());
+        // The branch checked out there, else the folder's name.
+        let title = self
+            .git
+            .get(&row.path)
+            .and_then(|status| status.branch.clone())
+            .unwrap_or_else(|| crate::shell::organisms::code_sidebar::session_place(&row.path, None));
         let mut rest: Vec<String> = Vec::new();
-        if branch.is_none() && row.fox.is_some() {
-            rest.push(role.map(|role| format!("{role} bot")).unwrap_or_else(|| "bot".into()));
-        }
         if !project.is_empty() {
             rest.push(project);
         }
@@ -287,12 +284,7 @@ impl Shell {
             .min_w_0()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .when_some(branch.clone(), |this, branch| {
-                this.child(icon(GIT_BRANCH).size(px(13.0)).text_color(theme.muted_foreground)).child(
-                    div().flex_none().font_family(self.mono.clone()).text_color(theme.foreground).child(branch),
-                )
-            })
-            .child(div().truncate().child(if branch.is_some() { format!("· {rest}") } else { rest }));
+            .child(div().truncate().child(rest));
         let path = row.path.clone();
         let reviewable = row.exists && row.kind != WorktreeKind::NotGit && row.kind != WorktreeKind::Main;
         // Review changes takes the centre (organisms::review_changes); lit while it does.

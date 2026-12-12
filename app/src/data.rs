@@ -1003,7 +1003,8 @@ fn home(
     // Of each open task's sessions (by any bots and you) the one that most needs saying speaks
     // for it, the latest among equals ([`task_state::urgency`]); those of finished tasks are
     // over. One you closed is unlinked from its task: it never speaks for it.
-    let mut latest: HashMap<(String, String), (&usage::Session, (u8, u64, u64))> = HashMap::new();
+    type Rank = (u8, u64, u64);
+    let mut latest: HashMap<(String, String), (&usage::Session, Rank)> = HashMap::new();
     for session in sessions.iter().filter(|session| task_state::linked(session)) {
         let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
         let Some(status) = statuses.get(&key).filter(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) else {

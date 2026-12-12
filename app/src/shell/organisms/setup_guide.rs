@@ -167,50 +167,6 @@ impl Shell {
         )
     }
 
-    /// The selected project when it has no tasks yet.
-    fn taskless_project(&self) -> Option<usize> {
-        let company = self.company_view()?;
-        let row = self.selected_row()?;
-        let project = row.project;
-        (row.task.is_none() && !company.rows.iter().any(|row| row.project == project && row.task.is_some()))
-            .then_some(project)
-    }
-
-    /// Above the tabs of a project with no tasks: how work starts, and New task.
-    pub(in crate::shell) fn first_task_banner(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let project = self.taskless_project()?;
-        Some(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_4()
-                .py_2p5()
-                .border_b_1()
-                .border_color(theme.border)
-                .bg(brand::panel_raised())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Create your first task"))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            "Describe the work and start an agent on it. Tasks start as yours; give one to a bot \
-                             from ⋯ → Assign to.",
-                        )),
-                )
-                .child(probed(
-                    "first-task",
-                    Button::new("first-task", "New task")
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, window, cx| this.open_new_task(project, window, cx))),
-                ))
-                .into_any_element(),
-        )
-    }
 }
 
 impl Shell {

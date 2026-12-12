@@ -285,7 +285,7 @@ impl Shell {
         let Some(row) = company.rows.iter().find(|row| row.path == path) else { return };
         let Some(project) = company.projects.get(row.project) else { return };
         let Some(key) = row.task.as_ref().map(|task| task.key.clone()) else {
-            self.right.error = Some("Only a task's worktree has a bot to ask.".into());
+            self.right.error = Some("Only a bot's worktree has a bot to ask.".into());
             cx.notify();
             return;
         };
