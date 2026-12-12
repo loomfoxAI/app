@@ -623,9 +623,6 @@ impl Shell {
         // What arrived while the page was open, and the page opened, are read.
         let left = self.co.page.clone();
         self.mark_read(&[&left, &page]);
-        if page == Page::Org && self.co.org_focus.is_none() {
-            self.co.org_focus = Some(cx.focus_handle());
-        }
         self.co.page = page;
         self.co.error = None;
         self.co.reports_menu = None;

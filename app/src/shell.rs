@@ -284,7 +284,7 @@ impl Shell {
             mono,
             mode: CODE_MODE,
             company: 0,
-            co: Default::default(),
+            co: templates::companies::CompaniesUi { org_focus: Some(cx.focus_handle()), ..Default::default() },
             home: pages::company_home::HomeComposer::new(cx),
             tp: pages::task_page::TaskPageUi::new(cx),
             ch: pages::channels::ChannelUi::new(cx),

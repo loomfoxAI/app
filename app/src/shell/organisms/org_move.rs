@@ -209,12 +209,15 @@ impl Shell {
                 .child("Drop on a bot"),
         };
         let to_name = target.map(|to| manager_name(company, to));
-        let new_manager = to_name.clone().unwrap_or_else(|| "the new manager".into());
         let live = live_tasks(fox, company).len();
         let mut changes: Vec<Div> = Vec::new();
-        let questions = format!("Questions {name} can’t settle go to {new_manager}");
-        let rest = format!(" instead of {from_name}, unless the bot that handed over the work is still on it.");
-        changes.push(bullet("•", hex(0x6b6a70), &[(&questions, true), (&rest, false)], theme));
+        let manager = match &to_name {
+            Some(to) if to == "you" => format!("{name} reports straight to you"),
+            Some(to) => format!("{to} is {name}’s manager"),
+            None => format!("The bot you drop on becomes {name}’s manager"),
+        };
+        let rest = format!(" from now on, instead of {from_name}.");
+        changes.push(bullet("•", hex(0x6b6a70), &[(&manager, true), (&rest, false)], theme));
         let stay = match live {
             0 => "Nothing restarts.".to_string(),
             1 => format!("{name}’s live task stays with {name}."),
@@ -291,7 +294,7 @@ impl Shell {
         let from_name = manager_name(company, &undo.from);
         let check = |text: String| bullet("✓", hex(0xaaa9ad), &[(&text, false)], theme).text_color(hex(0xf6f5f4));
         let mut lines: Vec<AnyElement> = vec![
-            check(format!("Questions {name} can’t settle go to {to_name} now.")).into_any_element(),
+            check(if to_name == "you" { format!("{name} reports straight to you now.") } else { format!("{to_name} is {name}’s manager now.") }).into_any_element(),
             check(match live_tasks(fox, company).len() {
                 0 => "Nothing restarted.".to_string(),
                 1 => format!("{name}’s live task stayed with {name}."),
