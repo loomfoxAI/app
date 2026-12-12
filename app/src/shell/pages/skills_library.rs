@@ -18,7 +18,6 @@ use loomfox_core::skills;
 
 use crate::data::{CompanyView, FoxView};
 use crate::shell::Shell;
-use crate::shell::molecules::foxes::fox_badge;
 use crate::shell::pages::onboarding::probed;
 use crate::shell::templates::companies::{Page, page_scroll, probed_wide};
 use crate::tokens::brand;
@@ -28,11 +27,10 @@ use crate::tokens::icons::{
     REFRESH_CCW, SEARCH, icon,
 };
 use crate::tokens::theme::Theme;
-use crate::ui::button::{Button, ButtonSize, ButtonVariant};
-use crate::ui::dialog::Dialog;
+use crate::ui::button::{Button, ButtonVariant};
+use crate::ui::dialog::{Dialog, Modal, ModalPlacement};
 use crate::ui::input::{InputEvent, TextInput};
-use crate::ui::switch::Switch;
-use crate::ui::tabs::Tabs;
+use crate::ui::tooltip::Tooltip;
 
 /// The table's source filter.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -87,6 +85,10 @@ pub(in crate::shell) struct SkillsUi {
     /// The skill Remove asks about.
     pub remove: Option<String>,
     pub add: Option<AddForm>,
+    /// The skill folders Review changes / See the diff shows the updates of.
+    pub diff: Option<Vec<PathBuf>>,
+    /// "/" focuses the search.
+    _slash: Subscription,
     /// What the skill page last read from disk, so a frame doesn't read it again.
     files: RefCell<Option<(PathBuf, Vec<SkillFile>)>>,
     text: RefCell<Option<(PathBuf, Option<String>)>>,
@@ -95,8 +97,11 @@ pub(in crate::shell) struct SkillsUi {
 impl SkillsUi {
     pub fn new(cx: &mut Context<Shell>) -> Self {
         Self {
-            search: cx
-                .new(|cx| TextInput::new(cx).placeholder("Search skills by name or what they do")),
+            search: cx.new(|cx| {
+                TextInput::new(cx)
+                    .placeholder("Search skills by name or what they do")
+                    .bare()
+            }),
             source: SourceFilter::All,
             level: None,
             checks: HashMap::new(),
@@ -107,6 +112,20 @@ impl SkillsUi {
             source_view: false,
             remove: None,
             add: None,
+            diff: None,
+            _slash: cx.observe_keystrokes(|this: &mut Shell, event, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "/"
+                    && !key.modifiers.modified()
+                    && this.mode == crate::shell::COMPANIES_MODE
+                    && this.co.page == Page::Skills
+                    && this.skl.add.is_none()
+                    && this.root_focus.is_focused(window)
+                {
+                    let search = this.skl.search.focus_handle(cx);
+                    window.focus(&search, cx);
+                }
+            }),
             files: RefCell::new(None),
             text: RefCell::new(None),
         }
@@ -126,6 +145,8 @@ pub(in crate::shell) struct AddForm {
     pub folder: Option<PathBuf>,
     pub results: Option<Vec<Found>>,
     pub searching: bool,
+    /// Counts the query's changes, so only the last one's pause searches.
+    pub typed: usize,
     pub pick: Option<usize>,
     /// The workers that get it, by id.
     pub give: BTreeSet<String>,
@@ -136,6 +157,9 @@ pub(in crate::shell) struct AddForm {
 
 const SKILLS_SH: usize = 0;
 const GIT_URL: usize = 1;
+const LOCAL_FOLDER: usize = 2;
+/// How long typing in the skills.sh search waits before it searches.
+const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(450);
 
 fn source_icon(source: &Source) -> &'static [u8] {
     match source {
@@ -206,31 +230,22 @@ fn listed(company: &CompanyView) -> impl Iterator<Item = &LibrarySkill> {
 
 /// What an update brings, in a few words, for the table and the skill page.
 fn update_short(update: &Update) -> String {
-    match update {
-        Update::Changed {
-            version: Some(version),
-        } => format!("{version} available"),
-        Update::Changed { version: None } => "update available".into(),
-        Update::Behind { commits, .. } => {
-            format!("{} behind", plural(*commits, "commit", "commits"))
-        }
+    match (update.behind, update.version.as_deref()) {
+        (Some(commits), _) => format!("{} behind", plural(commits, "commit", "commits")),
+        (None, Some(version)) => format!("{version} available"),
+        (None, None) => "update available".into(),
     }
 }
 
 fn update_sentence(name: &str, update: &Update) -> String {
-    match update {
-        Update::Changed {
-            version: Some(version),
-        } => format!("{name} {version} is available."),
-        Update::Changed { version: None } => format!("{name} has changed in its repository."),
-        Update::Behind { commits, version } => format!(
+    match (update.behind, update.version.as_deref()) {
+        (Some(commits), version) => format!(
             "{name} is {} behind its repository{}.",
-            plural(*commits, "commit", "commits"),
-            version
-                .as_ref()
-                .map(|version| format!(" ({version})"))
-                .unwrap_or_default()
+            plural(commits, "commit", "commits"),
+            version.map(|version| format!(" ({version})")).unwrap_or_default()
         ),
+        (None, Some(version)) => format!("{name} {version} is available."),
+        (None, None) => format!("{name} has changed in its repository."),
     }
 }
 
@@ -287,68 +302,335 @@ fn name_from(text: &str) -> String {
         .to_string()
 }
 
-fn mono_xs(text: impl Into<String>, theme: &Theme, cx: &gpui::App) -> Div {
-    div()
-        .text_xs()
-        .font_family(fonts::mono(cx))
-        .text_color(theme.muted_foreground)
-        .child(text.into())
+
+// The design's colors this page uses that the theme has no slot for.
+const FG: u32 = 0xF6F5F4;
+const MUTED: u32 = 0xAAA9AD;
+const DIM: u32 = 0x8D8C90;
+const DOT: u32 = 0x3A3A3D;
+const LINE: u32 = 0x303032;
+const DIVIDER: u32 = 0x232326;
+const CARD: u32 = 0x161618;
+const FIELD: u32 = 0x0B0B0C;
+const SEG_TRACK: u32 = 0x141416;
+const SEG_ON: u32 = 0x2A2A2D;
+const ROW_HOVER: u32 = 0x1A1A1C;
+const FILES_BG: u32 = 0x121214;
+const FRONT_BG: u32 = 0x0F0F10;
+const NOTICE_LINE: u32 = 0x3A3226;
+const NOTICE_BG: u32 = 0x17140F;
+const DANGER: u32 = 0xF26D6D;
+const DANGER_LINE: u32 = 0x4A2A2A;
+const PICKED_LINE: u32 = 0x8A8170;
+const PICKED_BG: u32 = 0x1D1B17;
+const RADIO_OFF: u32 = 0x6F6E72;
+const TOGGLE_OFF: u32 = 0x3A3A3D;
+/// The faces a Used by stack shows before "+N".
+const STACK: usize = 4;
+
+fn hex(value: u32) -> gpui::Hsla {
+    gpui::rgb(value).into()
 }
 
+/// The design's card: a 12px-round panel with a hairline border.
+fn card() -> Div {
+    div()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(hex(LINE))
+        .bg(hex(CARD))
+}
+
+fn seg_track() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_0p5()
+        .p(px(3.0))
+        .rounded(px(9.0))
+        .bg(hex(SEG_TRACK))
+        .border_1()
+        .border_color(hex(LINE))
+}
+
+/// A bot's face as the design draws it in tables: its portrait in a rounded square, or its
+/// initial on a cream tile.
+fn face_tile(name: &str, portrait: Option<&PathBuf>, size: f32) -> AnyElement {
+    let radius = px((size / 4.0).round());
+    if let Some(portrait) = portrait {
+        return gpui::img(portrait.clone())
+            .flex_none()
+            .size(px(size))
+            .rounded(radius)
+            .bg(brand::done())
+            .into_any_element();
+    }
+    div()
+        .flex_none()
+        .size(px(size))
+        .rounded(radius)
+        .bg(brand::done())
+        .text_color(brand::ink())
+        .text_size(px((size * 0.46).round()))
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(name.chars().take(1).collect::<String>().to_uppercase())
+        .into_any_element()
+}
+
+/// How many of `n` faces a stack shows, and the "+N" after them.
+fn stack_split(n: usize) -> (usize, usize) {
+    if n > STACK { (STACK, n - STACK) } else { (n, 0) }
+}
+
+/// Overlapping faces with a ring of the card's color, then a "+N" tile.
+fn face_stack(foxes: &[&FoxView]) -> Div {
+    let (shown, more) = stack_split(foxes.len());
+    let ring = |ix: usize, child: AnyElement| {
+        div()
+            .flex_none()
+            .when(ix > 0, |this| this.ml(px(-6.0)))
+            .p(px(2.0))
+            .rounded(px(8.0))
+            .bg(hex(CARD))
+            .child(child)
+    };
+    div()
+        .flex()
+        .items_center()
+        .children(
+            foxes
+                .iter()
+                .take(shown)
+                .enumerate()
+                .map(|(ix, fox)| ring(ix, face_tile(&fox.name, fox.portrait.as_ref(), 24.0))),
+        )
+        .when(more > 0, |this| {
+            this.child(ring(
+                shown,
+                div()
+                    .size(px(24.0))
+                    .rounded(px(6.0))
+                    .bg(hex(SEG_ON))
+                    .text_color(hex(MUTED))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(format!("+{more}"))
+                    .into_any_element(),
+            ))
+        })
+}
+
+/// "Fern", "Fern and Scout", "Fern, Scout and Bram".
+fn names_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The note under Saved to: who gets the new skill from the folder, and whether an update
+/// reaches them (`updates`: it came from skills.sh or a repository, not a copied folder).
+fn saved_note(names: &[String], updates: bool) -> String {
+    if names.is_empty() {
+        return "No bot gets it yet. You can give it to them on its page.".into();
+    }
+    let gets = if names.len() == 1 { "gets" } else { "get" };
+    let who = names_list(names);
+    if !updates {
+        return format!(
+            "{who} {gets} it from this folder. It is a copy: changing the original folder later doesn't change it."
+        );
+    }
+    let reach = match names.len() {
+        1 => "it",
+        2 => "both",
+        _ => "all of them",
+    };
+    format!("{who} {gets} it from this folder, so a later update reaches {reach}.")
+}
+
+/// A white pill: the design's primary button.
+fn pill(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, enabled: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1p5()
+        .h(px(34.0))
+        .px(px(14.0))
+        .rounded_full()
+        .border_1()
+        .border_color(hex(FG))
+        .bg(hex(FG))
+        .text_color(hex(FIELD))
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.into())
+        .when(enabled, |this| this.cursor_pointer().hover(|style| style.opacity(0.9)))
+        .when(!enabled, |this| this.opacity(0.45))
+}
+
+/// An outlined pill: the design's secondary button.
+fn ghost(id: impl Into<gpui::ElementId>, label: impl Into<gpui::SharedString>, enabled: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_1p5()
+        .h(px(34.0))
+        .px(px(12.0))
+        .rounded_full()
+        .border_1()
+        .border_color(hex(LINE))
+        .text_color(hex(FG))
+        .text_size(px(12.5))
+        .font_weight(FontWeight::MEDIUM)
+        .child(label.into())
+        .when(enabled, |this| this.cursor_pointer().hover(|style| style.bg(hex(ROW_HOVER))))
+        .when(!enabled, |this| this.opacity(0.45))
+}
+
+/// The design's switch: cream with a dark knob when on.
+fn toggle(id: impl Into<gpui::ElementId>, on: bool, enabled: bool) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .relative()
+        .w(px(32.0))
+        .h(px(19.0))
+        .rounded_full()
+        .bg(hex(if on { 0xFFF5DF } else { TOGGLE_OFF }))
+        .child(
+            div()
+                .absolute()
+                .top(px(2.0))
+                .left(px(if on { 15.0 } else { 2.0 }))
+                .size(px(15.0))
+                .rounded_full()
+                .bg(hex(if on { FIELD } else { MUTED })),
+        )
+        .when(enabled, |this| this.cursor_pointer())
+        .when(!enabled, |this| this.opacity(0.45))
+}
+
+/// `2026-12-02T10:00:00Z` → "Dec 2".
+fn short_date(stamp: &str) -> Option<String> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (month, day) = (stamp.get(5..7)?, stamp.get(8..10)?);
+    let month: usize = month.parse().ok()?;
+    let day: u32 = day.parse().ok()?;
+    let name = MONTHS.get(month.checked_sub(1)?)?;
+    (stamp.get(4..5) == Some("-") && (1..=31).contains(&day)).then(|| format!("{name} {day}"))
+}
+
+/// What a skills.sh result does, when it is one of Loomfox's preset skills from
+/// github.com/loomfoxAI/bots (the app's copy of that list). Other results have no description:
+/// `skills find` doesn't print one.
+fn found_description(found: &Found) -> Option<&'static str> {
+    found
+        .source
+        .eq_ignore_ascii_case("loomfoxai/bots")
+        .then(|| {
+            loomfox_core::bots::presets()
+                .iter()
+                .find(|preset| preset.name.eq_ignore_ascii_case(&found.name))
+                .map(|preset| preset.description.as_str())
+        })
+        .flatten()
+}
+
+/// "Changes SKILL.md and scripts/chapters.py." for an update's files (a few, then how many more).
+fn changes_sentence(files: &[String]) -> Option<String> {
+    const SHOWN: usize = 3;
+    if files.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = files.iter().take(SHOWN).cloned().collect();
+    if files.len() > SHOWN {
+        names.push(plural(files.len() - SHOWN, "other file", "other files"));
+    }
+    Some(format!("Changes {}.", names_list(&names)))
+}
+
+/// A diff line's color: added, removed, a hunk header, or plain.
+fn diff_line_color(line: &str) -> u32 {
+    if line.starts_with("+++") || line.starts_with("---") || line.starts_with("diff ") {
+        FG
+    } else if line.starts_with('+') {
+        0x7AD9A0
+    } else if line.starts_with('-') {
+        DANGER
+    } else if line.starts_with("@@") {
+        0x8AB4FF
+    } else {
+        MUTED
+    }
+}
+
+/// A segment: its icon, label, count and whether it is the picked one.
+type SegItem = (Option<&'static [u8]>, String, Option<usize>, bool);
+
 impl Shell {
-    /// A row of chips, one of them picked, like the design's segmented filters. `pick` gets the
-    /// clicked chip's index.
-    fn skill_chips(
+    /// The design's segmented control: a dark track with the picked segment raised. Each item is
+    /// an icon, a label and a count (mono, muted). `pick` gets the clicked segment's index.
+    fn skill_seg(
         &self,
         id: &'static str,
-        items: Vec<(Option<&'static [u8]>, String, bool)>,
+        items: Vec<SegItem>,
         pick: fn(&mut Shell, usize),
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let accent = theme.accent;
-        let chips =
-            items
-                .into_iter()
-                .enumerate()
-                .map(|(ix, (glyph, label, on))| {
-                    probed(
-                        format!("{id}-{ix}"),
-                        div()
-                            .id((id, ix))
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .px_2p5()
-                            .py_1()
-                            .rounded_sm()
-                            .text_xs()
-                            .cursor_pointer()
-                            .when(on, |this| this.bg(accent))
-                            .when(!on, |this| {
-                                this.hover(move |style| style.bg(accent.opacity(0.5)))
-                            })
-                            .children(glyph.map(|glyph| {
-                                icon(glyph).size(px(12.0)).text_color(theme.foreground)
-                            }))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                pick(this, ix);
-                                cx.notify();
-                            })),
-                    )
-                });
-        let chips: Vec<AnyElement> = chips.collect();
-        div()
-            .flex()
-            .flex_none()
-            .gap_0p5()
-            .p_0p5()
-            .rounded_md()
-            .border_1()
-            .border_color(theme.border)
-            .children(chips)
-            .into_any_element()
+        let mono = fonts::mono(cx);
+        let segments: Vec<AnyElement> = items
+            .into_iter()
+            .enumerate()
+            .map(|(ix, (glyph, label, count, on))| {
+                let ink = if on { FG } else { MUTED };
+                probed(
+                    format!("{id}-{ix}"),
+                    div()
+                        .id((id, ix))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .px(px(11.0))
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hex(ink))
+                        .cursor_pointer()
+                        .when(on, |this| this.bg(hex(SEG_ON)))
+                        .when(!on, |this| this.hover(|style| style.text_color(hex(FG))))
+                        .children(glyph.map(|glyph| icon(glyph).size(px(13.0)).text_color(hex(ink))))
+                        .child(label)
+                        .children(count.map(|count| {
+                            div()
+                                .font_family(mono.clone())
+                                .text_size(px(12.0))
+                                .text_color(hex(MUTED))
+                                .child(count.to_string())
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            pick(this, ix);
+                            cx.notify();
+                        })),
+                )
+            })
+            .collect();
+        seg_track().children(segments).into_any_element()
     }
 
     /// Opens a skill's page (Companies › Skills › name).
@@ -457,11 +739,30 @@ impl Shell {
     }
 
     /// A worker's switch on a skill's page.
-    fn give_skill(&mut self, fox: &str, name: &str, on: bool, cx: &mut Context<Self>) {
+    /// Flips whether bot `fox` gets skill `name`; `on` is what the page showed it flipping to.
+    fn give_skill(&mut self, fox: &str, name: &str, level: Level, on: bool, cx: &mut Context<Self>) {
         let Some(company) = self.current_company() else {
             return;
         };
+        // The page is redrawn from the last refresh, which may not have caught a click made
+        // just before; the folder says whether the bot has the skill now.
+        let on = match loomfox_core::fox::fox_dir(&company.path, fox) {
+            Ok(dir) => skill_library::turned_off(&dir).iter().any(|off| off == name),
+            Err(_) => on,
+        };
         self.skl.error = skill_library::give(&company.path, fox, name, on).err();
+        // Show the switch flipped now; the refresh below catches up with the rest.
+        if self.skl.error.is_none()
+            && let Some(profile) = self
+                .companies
+                .get_mut(self.company)
+                .and_then(|company| company.profiles.iter_mut().find(|profile| profile.id == fox))
+        {
+            profile.skills.retain(|(skill, at)| !(skill == name && *at == level));
+            if on {
+                profile.skills.push((name.to_string(), level));
+            }
+        }
         self.refresh(cx);
         cx.notify();
     }
@@ -503,12 +804,33 @@ impl Shell {
             .map(|fox| fox.id.clone())
             .collect();
         let query = cx.new(|cx| {
-            TextInput::new(cx).placeholder("Search skills.sh, like \"subtitle\" or \"pdf\"")
+            TextInput::new(cx)
+                .placeholder("Search skills.sh, like \"subtitle\" or \"pdf\"")
+                .bare()
         });
-        let url = cx.new(|cx| TextInput::new(cx).placeholder("https://github.com/owner/skill"));
-        let searched = cx.subscribe(&query, |this, _, event: &InputEvent, cx| {
-            if let InputEvent::Submit(_) = event {
-                this.search_skills(cx);
+        let url = cx.new(|cx| {
+            TextInput::new(cx)
+                .placeholder("https://github.com/owner/skill")
+                .bare()
+        });
+        // Enter searches at once; typing searches after a pause, so each key isn't a search.
+        let searched = cx.subscribe(&query, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Submit(_) => this.search_skills(cx),
+            InputEvent::Change(_) => {
+                let Some(form) = this.skl.add.as_mut() else {
+                    return;
+                };
+                form.typed += 1;
+                let typed = form.typed;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(SEARCH_PAUSE).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.skl.add.as_ref().is_some_and(|form| form.typed == typed) {
+                            this.search_skills(cx);
+                        }
+                    });
+                })
+                .detach();
             }
         });
         let typed = cx.subscribe(&url, |_, _, _: &InputEvent, cx| cx.notify());
@@ -520,6 +842,7 @@ impl Shell {
             folder: None,
             results: None,
             searching: false,
+            typed: 0,
             pick: None,
             give,
             busy: false,
@@ -536,6 +859,10 @@ impl Shell {
         };
         let query = form.query.read(cx).text().trim().to_string();
         if query.is_empty() {
+            form.results = None;
+            form.pick = None;
+            form.searching = false;
+            cx.notify();
             return;
         }
         let Some(home) = skills::home() else {
@@ -546,6 +873,7 @@ impl Shell {
         form.searching = true;
         form.error = None;
         cx.notify();
+        let asked = query.clone();
         let task = cx.background_executor().spawn(async move {
             let path = loomfox_agents::catalog::login_path();
             skill_library::find(&home, &query, path.as_deref())
@@ -556,6 +884,10 @@ impl Shell {
                 let Some(form) = this.skl.add.as_mut() else {
                     return;
                 };
+                // A later search is on its way: this answer is for words no longer typed.
+                if form.query.read(cx).text().trim() != asked {
+                    return;
+                }
                 form.searching = false;
                 match found {
                     Ok(found) => {
@@ -755,43 +1087,31 @@ impl Shell {
             .iter()
             .filter(|skill| skill.level == Level::Company)
             .count();
-        let query = self.skl.search.read(cx).text().to_lowercase();
+        let query = self.skl.search.read(cx).text();
         let shown: Vec<&LibrarySkill> = all
             .iter()
             .copied()
             .filter(|skill| self.skl.source.admits(&skill.source))
             .filter(|skill| self.skl.level.is_none_or(|level| skill.level == level))
-            .filter(|skill| {
-                query.is_empty()
-                    || skill.name.to_lowercase().contains(&query)
-                    || skill
-                        .description
-                        .as_ref()
-                        .is_some_and(|text| text.to_lowercase().contains(&query))
-            })
+            .filter(|skill| matches_query(skill, &query))
             .collect();
 
         let header = div()
             .flex()
-            .items_start()
+            .items_end()
             .justify_between()
-            .gap_6()
+            .gap(px(20.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(6.0))
                     .min_w_0()
+                    .child(page_title("Skills"))
                     .child(
                         div()
-                            .text_2xl()
-                            .font_family(fonts::headline())
-                            .child("Skills"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_size(px(13.5))
+                            .text_color(hex(MUTED))
                             .child(format!(
                                 "What your bots know how to do. {} from {}, {} from your globe.",
                                 of_company,
@@ -807,36 +1127,23 @@ impl Shell {
                     .gap_2()
                     .child(probed(
                         "skills-check",
-                        Button::new(
+                        ghost(
                             "skills-check",
-                            if self.skl.checking {
-                                "Checking…"
-                            } else {
-                                "Check for updates"
-                            },
+                            if self.skl.checking { "Checking…" } else { "Check for updates" },
+                            !self.skl.checking,
                         )
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .leading(
-                            icon(REFRESH_CCW)
-                                .size(px(14.0))
-                                .text_color(theme.foreground),
-                        )
-                        .disabled(self.skl.checking)
-                        .on_click(cx.listener(|this, _, _, cx| this.check_skill_updates(cx))),
+                        .child(icon(REFRESH_CCW).size(px(13.0)).text_color(hex(FG)))
+                        .flex_row_reverse()
+                        .when(!self.skl.checking, |this| {
+                            this.on_click(cx.listener(|this, _, _, cx| this.check_skill_updates(cx)))
+                        }),
                     ))
                     .child(probed(
                         "skills-add",
-                        Button::new("skills-add", "Add skill")
-                            .size(ButtonSize::Sm)
-                            .leading(
-                                icon(PLUS)
-                                    .size(px(14.0))
-                                    .text_color(theme.primary_foreground),
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_add_skill(window, cx)),
-                            ),
+                        pill("skills-add", "Add skill", true)
+                            .child(icon(PLUS).size(px(13.0)).text_color(hex(FIELD)))
+                            .flex_row_reverse()
+                            .on_click(cx.listener(|this, _, window, cx| this.open_add_skill(window, cx))),
                     )),
             );
 
@@ -845,7 +1152,7 @@ impl Shell {
                 .filter(|skill| filter.admits(&skill.source))
                 .count()
         };
-        let source_chips = self.skill_chips(
+        let source_seg = self.skill_seg(
             "skills-source",
             SourceFilter::ALL
                 .iter()
@@ -858,150 +1165,157 @@ impl Shell {
                     };
                     (
                         glyph,
-                        format!("{} {}", filter.label(), count(*filter)),
+                        filter.label().to_string(),
+                        Some(count(*filter)),
                         self.skl.source == *filter,
                     )
                 })
                 .collect(),
             |this, ix| this.skl.source = SourceFilter::ALL[ix],
-            theme,
             cx,
         );
-        let level_chips = self.skill_chips(
+        let level_seg = self.skill_seg(
             "skills-level",
             LEVELS
                 .into_iter()
-                .map(|(level, label)| {
-                    (
-                        level.map(level_icon),
-                        label.to_string(),
-                        self.skl.level == level,
-                    )
-                })
+                .map(|(level, label)| (None, label.to_string(), None, self.skl.level == level))
                 .collect(),
             |this, ix| this.skl.level = LEVELS[ix].0,
-            theme,
             cx,
         );
-        let filters = div()
+        let search = probed(
+            "skills-search",
+            div()
+                .w(px(340.0))
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px(px(12.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(hex(LINE))
+                .bg(hex(FIELD))
+                .child(icon(SEARCH).size(px(14.0)).text_color(hex(DIM)))
+                .child(div().flex_1().min_w_0().child(self.skl.search.clone()))
+                .child(
+                    div()
+                        .font_family(fonts::mono(cx))
+                        .text_size(px(11.0))
+                        .text_color(hex(DIM))
+                        .child("/"),
+                ),
+        );
+        let toolbar = div()
             .flex()
             .items_center()
             .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(220.0))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        icon(SEARCH)
-                            .size(px(14.0))
-                            .text_color(theme.muted_foreground),
-                    )
-                    .child(div().flex_1().child(self.skl.search.clone())),
-            )
-            .child(source_chips)
-            .child(level_chips);
+            .child(search)
+            .child(source_seg)
+            .child(div().flex_1())
+            .child(level_seg);
 
-        let mut rows: Vec<AnyElement> = vec![self.library_head(theme)];
+        let mut rows: Vec<AnyElement> = vec![self.library_head()];
         if shown.is_empty() {
             let line = if all.is_empty() {
-                "No skills yet. Add one from skills.sh, a git repository or a folder."
+                "No skills yet. Add one from skills.sh, a git repository or a folder.".to_string()
+            } else if query.is_empty() {
+                "No skills of that kind.".to_string()
             } else {
-                "No skills match."
+                format!("No skill matches “{}”.", self.skl.search.read(cx).text().trim())
             };
             rows.push(
                 div()
                     .px_4()
                     .py_6()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_size(px(13.0))
+                    .text_color(hex(MUTED))
                     .child(line)
                     .into_any_element(),
             );
         }
         for (ix, skill) in shown.iter().enumerate() {
-            rows.push(self.library_row(ix, company, skill, theme, cx));
+            rows.push(self.library_row(ix, company, skill, cx));
         }
-        let table = div()
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(brand::panel_raised())
-            .overflow_hidden()
-            .children(rows);
+        let table = card().flex().flex_col().overflow_hidden().children(rows);
 
+        let globe_folder = company.globe.join("skills");
         let footer = div()
             .flex()
-            .flex_col()
-            .gap_1()
-            .text_xs()
-            .text_color(theme.muted_foreground)
+            .flex_wrap()
+            .items_center()
+            .gap_x_1()
+            .text_size(px(12.5))
+            .text_color(hex(DIM))
+            .child(icon(FOLDER).size(px(13.0)).text_color(hex(DIM)).mr_1())
+            .child("Company skills live in")
             .child(
                 div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .child(icon(FOLDER).size(px(13.0)).text_color(theme.foreground).mt_0p5())
-                    .child(div().min_w_0().child(format!(
-                        "Company skills live in {}. Every bot gets them unless it is switched off on the skill's page. Globe skills live in {} and reach every company.",
-                        short_path(&company.path.join("skills")),
-                        short_path(&company.globe.join("skills"))
-                    ))),
+                    .font_family(fonts::mono(cx))
+                    .text_size(px(12.0))
+                    .text_color(hex(MUTED))
+                    .child(short_path(&company.path.join("skills"))),
             )
-            .child(div().pl(px(21.0)).child(format!(
-                "Loomfox's own skills ({}) reach every bot through Settings › Setup.",
-                loomfox_core::agent_skill::SKILLS.iter().map(|skill| skill.name).collect::<Vec<_>>().join(", ")
-            )));
+            .child("and every bot gets them unless it is switched off on the skill's page. Globe skills come from")
+            .child(probed(
+                "skills-globe-folder",
+                div()
+                    .id("skills-globe-folder")
+                    .cursor_pointer()
+                    .text_color(brand::apricot())
+                    .hover(|style| style.text_color(brand::fox_orange()))
+                    .child("your globe's folder")
+                    .on_click(cx.listener(move |this, _, _, _| this.open_skill_folder(&globe_folder))),
+            ))
+            .child("and reach every company.");
 
+        let _ = theme;
         page_scroll(
             "skills-scroll",
             div()
                 .flex()
                 .flex_col()
-                .gap_5()
+                .gap_4()
                 .child(header)
-                .children(self.update_banner(company, theme, cx))
+                .children(self.update_banner(company, cx))
                 .children(self.skl.error.as_ref().map(|error| {
                     div()
-                        .text_sm()
-                        .text_color(theme.destructive)
+                        .text_size(px(13.0))
+                        .text_color(hex(DANGER))
                         .child(error.clone())
                 }))
-                .child(filters)
+                .child(toolbar)
                 .child(probed_wide("skills-table", table))
-                .child(footer),
+                .child(footer)
+                .child(self.skill_diff_dialog(cx)),
         )
     }
 
-    fn library_head(&self, theme: &Theme) -> AnyElement {
+    fn library_head(&self) -> AnyElement {
         let cell = |text: &'static str, width: Option<f32>| {
-            let cell = div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text);
+            let cell = div().child(text);
             match width {
                 Some(width) => cell.w(px(width)).flex_none(),
                 None => cell.flex_1().min_w_0(),
             }
         };
         div()
+            .h(px(34.0))
             .flex()
             .items_center()
-            .gap_4()
+            .gap(px(COL_GAP))
             .px_4()
-            .py_2()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(hex(LINE))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(hex(MUTED))
             .child(cell("Skill", None))
             .child(cell("Source", Some(SOURCE_W)))
             .child(cell("Version", Some(VERSION_W)))
             .child(cell("Used by", Some(USED_W)))
             .child(cell("Level", Some(LEVEL_W)))
-            .child(div().w(px(14.0)).flex_none())
+            .child(div().w(px(18.0)).flex_none())
             .into_any_element()
     }
 
@@ -1010,18 +1324,13 @@ impl Shell {
         ix: usize,
         company: &CompanyView,
         skill: &LibrarySkill,
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let mono = fonts::mono(cx);
         let users = users(company, skill);
         let updating = self.skl.updating.contains(&skill.folder);
         let update_line = if updating {
-            Some(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("updating…"),
-            )
+            Some(div().text_size(px(12.0)).text_color(hex(MUTED)).child("updating…"))
         } else {
             match self.skill_check(skill) {
                 Some(Ok(Some(update))) => Some(
@@ -1029,66 +1338,74 @@ impl Shell {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_xs()
-                        .text_color(brand::fox_orange())
-                        .child(icon(ARROW_UP).size(px(11.0)).text_color(theme.foreground))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(brand::apricot())
+                        .child(icon(ARROW_UP).size(px(11.0)).text_color(brand::apricot()))
                         .child(update_short(update)),
                 ),
                 Some(Err(_)) => Some(
                     div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_size(px(12.0))
+                        .text_color(hex(DIM))
                         .child("couldn't check"),
                 ),
                 _ => None,
             }
         };
-        let faces = div()
-            .flex()
-            .items_center()
-            .children(users.iter().take(4).enumerate().map(|(ix, fox)| {
-                div()
-                    .when(ix > 0, |this| this.ml(px(-6.0)))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(brand::panel_raised())
-                    .child(fox_badge(&fox.name, fox.portrait.as_ref(), 22.0))
-            }));
         let used = if users.is_empty() {
             div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child("No bots")
+                .text_size(px(12.5))
+                .text_color(hex(DIM))
+                .child("No bots yet")
+        } else {
+            face_stack(&users)
+        };
+        let version = version_text(skill);
+        let version = if version.starts_with("edited") || version == "—" {
+            div().text_size(px(12.5)).text_color(hex(MUTED)).child(version)
         } else {
             div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(faces)
-                .when(users.len() > 4, |this| {
-                    this.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("+{}", users.len() - 4)),
-                    )
-                })
+                .font_family(mono.clone())
+                .text_size(px(12.5))
+                .text_color(hex(FG))
+                .truncate()
+                .child(version)
         };
-        let hover = theme.accent.opacity(0.4);
+        let globe = skill.level == Level::Globe;
+        let level = div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_size(px(13.0))
+            .text_color(hex(if globe { MUTED } else { FG }))
+            .child(
+                icon(level_icon(skill.level))
+                    .size(px(13.0))
+                    .text_color(hex(if globe { MUTED } else { FG })),
+            )
+            .child(level_label(skill.level));
+        let level: AnyElement = if globe {
+            Tooltip::new(("skill-level-tip", ix), "Set on your globe. Every company gets it.")
+                .trigger(level)
+                .into_any_element()
+        } else {
+            level.into_any_element()
+        };
         let name = skill.name.clone();
         probed_wide(
             format!("skill-row-{}", skill.name),
             div()
                 .id(("skill-row", ix))
+                .min_h(px(58.0))
                 .flex()
                 .items_center()
-                .gap_4()
+                .gap(px(COL_GAP))
                 .px_4()
-                .py_3()
-                .border_t_1()
-                .border_color(theme.border)
+                .py(px(9.0))
+                .when(ix > 0, |this| this.border_t_1().border_color(hex(DIVIDER)))
                 .cursor_pointer()
-                .hover(move |style| style.bg(hover))
+                .hover(|style| style.bg(hex(ROW_HOVER)))
                 .on_click(cx.listener(move |this, _, _, cx| this.open_skill(name.clone(), cx)))
                 .child(
                     div()
@@ -1099,15 +1416,16 @@ impl Shell {
                         .gap_0p5()
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex(FG))
                                 .truncate()
                                 .child(skill.name.clone()),
                         )
                         .children(skill.description.as_ref().map(|text| {
                             div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_size(px(12.5))
+                                .text_color(hex(MUTED))
                                 .truncate()
                                 .child(text.clone())
                         })),
@@ -1116,23 +1434,36 @@ impl Shell {
                     div()
                         .w(px(SOURCE_W))
                         .flex_none()
+                        .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap_0p5()
+                        .items_center()
+                        .gap(px(7.0))
+                        .child(
+                            icon(source_icon(&skill.source))
+                                .size(px(14.0))
+                                .text_color(hex(FG)),
+                        )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_sm()
+                                .flex_col()
                                 .child(
-                                    icon(source_icon(&skill.source))
-                                        .size(px(13.0))
-                                        .text_color(theme.foreground),
+                                    div()
+                                        .text_size(px(13.0))
+                                        .text_color(hex(FG))
+                                        .child(skill.source.label()),
                                 )
-                                .child(skill.source.label()),
-                        )
-                        .child(mono_xs(source_detail(skill), theme, cx).truncate()),
+                                .child(
+                                    div()
+                                        .font_family(mono)
+                                        .text_size(px(12.0))
+                                        .text_color(hex(DIM))
+                                        .truncate()
+                                        .child(source_detail(skill)),
+                                ),
+                        ),
                 )
                 .child(
                     div()
@@ -1140,52 +1471,24 @@ impl Shell {
                         .flex_none()
                         .flex()
                         .flex_col()
-                        .gap_0p5()
-                        .child({
-                            let text = version_text(skill);
-                            let hash = skill.version.is_none()
-                                && !text.starts_with("edited")
-                                && text != "—";
-                            div()
-                                .text_sm()
-                                .truncate()
-                                .when(hash, |this| this.font_family(fonts::mono(cx)))
-                                .child(text)
-                        })
+                        .gap(px(3.0))
+                        .child(version)
                         .children(update_line),
                 )
                 .child(div().w(px(USED_W)).flex_none().child(used))
+                .child(div().w(px(LEVEL_W)).flex_none().child(level))
                 .child(
-                    div()
-                        .w(px(LEVEL_W))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(
-                            icon(level_icon(skill.level))
-                                .size(px(13.0))
-                                .text_color(theme.foreground),
-                        )
-                        .child(level_label(skill.level)),
-                )
-                .child(
-                    icon(CHEVRON_RIGHT)
-                        .size(px(14.0))
-                        .text_color(theme.muted_foreground),
+                    div().w(px(18.0)).flex_none().child(
+                        icon(CHEVRON_RIGHT)
+                            .size(px(14.0))
+                            .text_color(hex(DIM)),
+                    ),
                 ),
         )
     }
 
-    /// The line above the table once Check for updates has answered.
-    fn update_banner(
-        &self,
-        company: &CompanyView,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// The notice above the table once Check for updates has answered.
+    fn update_banner(&self, company: &CompanyView, cx: &mut Context<Self>) -> Option<AnyElement> {
         let skills: Vec<&LibrarySkill> = listed(company).collect();
         let updates: Vec<(&LibrarySkill, &Update)> = skills
             .iter()
@@ -1204,45 +1507,31 @@ impl Shell {
             .flex()
             .items_center()
             .gap_3()
-            .px_4()
-            .py_3()
-            .rounded_lg()
-            .border_1();
+            .px(px(14.0))
+            .py(px(9.0))
+            .rounded(px(12.0))
+            .border_1()
+            .text_size(px(13.5));
         let failed_line =
             (!failed.is_empty()).then(|| format!("Couldn't check {}.", failed.join(", ")));
         if updates.is_empty() {
-            let line = if self.skl.checking {
-                "Checking for updates…".to_string()
-            } else {
-                format!(
-                    "Everything else is up to date.{}",
-                    failed_line
-                        .map(|line| format!(" {line}"))
-                        .unwrap_or_default()
-                )
+            let line = match (self.skl.checking, &failed_line) {
+                (true, _) => "Checking for updates…".to_string(),
+                (false, None) => "Every skill is up to date.".to_string(),
+                (false, Some(line)) => format!("Everything else is up to date. {line}"),
             };
-            let line = if !self.skl.checking && failed.is_empty() {
-                "Every skill is up to date.".to_string()
-            } else {
-                line
-            };
-            return Some(
+            return Some(probed_wide(
+                "skills-updates",
                 banner
-                    .border_color(theme.border)
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .border_color(hex(LINE))
+                    .text_color(hex(MUTED))
                     .child(
-                        icon(if self.skl.checking {
-                            REFRESH_CCW
-                        } else {
-                            CHECK
-                        })
-                        .size(px(14.0))
-                        .text_color(theme.muted_foreground),
+                        icon(if self.skl.checking { REFRESH_CCW } else { CHECK })
+                            .size(px(14.0))
+                            .text_color(hex(MUTED)),
                     )
-                    .child(line)
-                    .into_any_element(),
-            );
+                    .child(line),
+            ));
         }
         let folders: Vec<PathBuf> = updates
             .iter()
@@ -1259,61 +1548,63 @@ impl Shell {
         let details = updates
             .iter()
             .map(|(skill, update)| update_sentence(&skill.name, update))
+            .chain(failed_line)
             .collect::<Vec<_>>()
             .join(" ");
+        let review = folders.clone();
         Some(probed_wide(
             "skills-updates",
             banner
-                .border_color(brand::fox_orange().opacity(0.4))
-                .bg(brand::fox_orange().opacity(0.06))
-                .child(
-                    icon(ARROW_UP)
-                        .size(px(16.0))
-                        .text_color(brand::fox_orange()),
-                )
+                .border_color(hex(NOTICE_LINE))
+                .bg(hex(NOTICE_BG))
+                .child(icon(ARROW_UP).size(px(16.0)).text_color(brand::apricot()))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
-                        .flex_col()
-                        .gap_0p5()
+                        .flex_wrap()
+                        .gap_x_1()
                         .child(
                             div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex(FG))
                                 .child(format!(
-                                    "{} {} updates",
+                                    "{} {} updates.",
                                     plural(updates.len(), "skill", "skills"),
                                     if updates.len() == 1 { "has" } else { "have" }
                                 )),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format!(
-                                    "{details}{}",
-                                    failed_line
-                                        .map(|line| format!(" {line}"))
-                                        .unwrap_or_default()
-                                )),
-                        ),
+                        .child(div().text_color(hex(MUTED)).child(details)),
                 )
                 .child(
-                    Button::new(
-                        "skills-update-all",
-                        if busy {
-                            "Updating…".to_string()
-                        } else {
-                            label
-                        },
-                    )
-                    .size(ButtonSize::Sm)
-                    .disabled(busy)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.update_skills(folders.clone(), cx)),
-                    ),
+                    div()
+                        .flex()
+                        .flex_none()
+                        .gap_2()
+                        .child(probed(
+                            "skills-review",
+                            ghost("skills-review", "Review changes", true)
+                                .h(px(32.0))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.skl.diff = Some(review.clone());
+                                    cx.notify();
+                                })),
+                        ))
+                        .child(probed(
+                            "skills-update-all",
+                            pill(
+                                "skills-update-all",
+                                if busy { "Updating…".to_string() } else { label },
+                                !busy,
+                            )
+                            .h(px(32.0))
+                            .when(!busy, |this| {
+                                this.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.update_skills(folders.clone(), cx)
+                                }))
+                            }),
+                        )),
                 ),
         ))
     }
@@ -1325,10 +1616,11 @@ const LEVELS: [(Option<Level>, &str); 3] = [
     (Some(Level::Globe), "Globe"),
 ];
 
-const SOURCE_W: f32 = 220.0;
-const VERSION_W: f32 = 140.0;
-const USED_W: f32 = 120.0;
-const LEVEL_W: f32 = 100.0;
+const SOURCE_W: f32 = 232.0;
+const VERSION_W: f32 = 120.0;
+const USED_W: f32 = 128.0;
+const LEVEL_W: f32 = 92.0;
+const COL_GAP: f32 = 18.0;
 
 /// `SKILL.md`'s front matter (between `---` lines) and the rest.
 fn split_front_matter(text: &str) -> (Option<&str>, &str) {
@@ -1348,53 +1640,68 @@ fn split_front_matter(text: &str) -> (Option<&str>, &str) {
     }
 }
 
-fn side_card(title: impl Into<String>, aside: Option<String>, theme: &Theme) -> Div {
+/// A card's title row: the title, and an aside on the right.
+fn card_title(title: impl Into<String>, aside: Option<String>, mono: gpui::SharedString) -> Div {
     div()
         .flex()
-        .flex_col()
-        .gap_3()
-        .p_4()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme.border)
-        .bg(brand::panel_raised())
+        .items_center()
+        .justify_between()
         .child(
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title.into()),
-                )
-                .children(aside.map(|aside| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(aside)
-                })),
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hex(FG))
+                .child(title.into()),
         )
+        .children(aside.map(|aside| {
+            div()
+                .font_family(mono)
+                .text_size(px(12.0))
+                .text_color(hex(MUTED))
+                .child(aside)
+        }))
 }
 
-fn fact(label: &'static str, value: impl IntoElement, theme: &Theme) -> Div {
+/// One line of the Source card: a 92px label, then its value.
+fn fact(label: &'static str, value: impl IntoElement) -> Div {
     div()
         .flex()
         .gap_3()
-        .text_sm()
+        .text_size(px(13.0))
         .child(
             div()
-                .w(px(76.0))
+                .w(px(92.0))
                 .flex_none()
-                .text_color(theme.muted_foreground)
+                .text_color(hex(MUTED))
                 .child(label),
         )
-        .child(div().flex_1().min_w_0().child(value))
+        .child(div().flex_1().min_w_0().text_color(hex(FG)).child(value))
+}
+
+/// A page's serif title, as the boards draw it.
+fn page_title(text: impl Into<String>) -> Div {
+    div()
+        .text_size(px(32.0))
+        .line_height(px(34.0))
+        .font_family(fonts::headline())
+        .text_color(brand::done())
+        .child(text.into())
+}
+
+/// Whether `skill` matches the search: its name or what it does contains `query` (lowercase).
+fn matches_query(skill: &LibrarySkill, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    let query = query.as_str();
+    query.is_empty()
+        || skill.name.to_lowercase().contains(query)
+        || skill
+            .description
+            .as_ref()
+            .is_some_and(|text| text.to_lowercase().contains(query))
 }
 
 impl Shell {
-    /// Companies › Skills › a skill: its files, its SKILL.md, its source and its workers.
+    /// Companies › Skills › a skill: its files and SKILL.md, its source and its bots.
     pub(in crate::shell) fn skill_page(
         &self,
         company: &CompanyView,
@@ -1409,11 +1716,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_4()
-                    .child(self.skill_crumbs(name, theme, cx))
+                    .child(self.skill_crumbs(name, cx))
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
+                            .text_size(px(13.5))
+                            .text_color(hex(MUTED))
                             .child("This skill isn't in the company or the globe any more."),
                     ),
             );
@@ -1428,9 +1735,9 @@ impl Shell {
             let name = skill.name.clone();
             actions.push(probed(
                 "skill-remove",
-                Button::new("skill-remove", "Remove")
-                    .variant(ButtonVariant::Outline)
-                    .size(ButtonSize::Sm)
+                ghost("skill-remove", "Remove", true)
+                    .text_color(hex(DANGER))
+                    .border_color(hex(DANGER_LINE))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.skl.remove = Some(name.clone());
                         cx.notify();
@@ -1438,107 +1745,83 @@ impl Shell {
             ));
         }
         let folder = skill.folder.clone();
-        actions.push(
-            Button::new("skill-open-folder", "Open folder")
-                .variant(ButtonVariant::Outline)
-                .size(ButtonSize::Sm)
-                .leading(icon(FOLDER).size(px(14.0)).text_color(theme.foreground))
-                .on_click(cx.listener(move |this, _, _, _| this.open_skill_folder(&folder)))
-                .into_any_element(),
-        );
+        actions.push(probed(
+            "skill-open-folder",
+            ghost("skill-open-folder", "Open folder", true)
+                .on_click(cx.listener(move |this, _, _, _| this.open_skill_folder(&folder))),
+        ));
         if let Some(update) = &update {
             let folder = skill.folder.clone();
-            let label = match (updating, update.version()) {
+            let label = match (updating, update.version.as_deref()) {
                 (true, _) => "Updating…".to_string(),
                 (false, Some(version)) => format!("Update to {version}"),
                 (false, None) => "Update".to_string(),
             };
             actions.push(probed(
                 "skill-update",
-                Button::new("skill-update", label)
-                    .size(ButtonSize::Sm)
-                    .leading(
-                        icon(ARROW_UP)
-                            .size(px(14.0))
-                            .text_color(theme.primary_foreground),
-                    )
-                    .disabled(updating)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.update_skills(vec![folder.clone()], cx)
-                    })),
+                pill("skill-update", label, !updating)
+                    .child(icon(ARROW_UP).size(px(13.0)).text_color(hex(FIELD)))
+                    .flex_row_reverse()
+                    .when(!updating, |this| {
+                        this.on_click(cx.listener(move |this, _, _, cx| {
+                            this.update_skills(vec![folder.clone()], cx)
+                        }))
+                    }),
             ));
         } else if skill.source != Source::Local {
-            actions.push(
-                Button::new(
+            actions.push(probed(
+                "skill-check",
+                ghost(
                     "skill-check",
-                    if self.skl.checking {
-                        "Checking…"
-                    } else {
-                        "Check for updates"
-                    },
+                    if self.skl.checking { "Checking…" } else { "Check for updates" },
+                    !self.skl.checking,
                 )
-                .variant(ButtonVariant::Outline)
-                .size(ButtonSize::Sm)
-                .leading(
-                    icon(REFRESH_CCW)
-                        .size(px(14.0))
-                        .text_color(theme.foreground),
-                )
-                .disabled(self.skl.checking)
-                .on_click(cx.listener(|this, _, _, cx| this.check_skill_updates(cx)))
-                .into_any_element(),
-            );
+                .child(icon(REFRESH_CCW).size(px(13.0)).text_color(hex(FG)))
+                .flex_row_reverse()
+                .when(!self.skl.checking, |this| {
+                    this.on_click(cx.listener(|this, _, _, cx| this.check_skill_updates(cx)))
+                }),
+            ));
         }
 
-        let level_chip = div()
+        let dot = || div().text_color(hex(DOT)).child("·");
+        let meta = div()
             .flex()
+            .flex_wrap()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py_0p5()
-            .rounded_full()
-            .border_1()
-            .border_color(theme.border)
-            .text_xs()
+            .gap(px(10.0))
+            .text_size(px(13.5))
+            .text_color(hex(MUTED))
+            .children(skill.description.clone().map(|text| div().child(text)))
+            .when(skill.description.is_some(), |this| this.child(dot()))
             .child(
-                icon(level_icon(skill.level))
-                    .size(px(11.0))
-                    .text_color(theme.foreground),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_color(hex(FG))
+                    .child(icon(level_icon(skill.level)).size(px(13.0)).text_color(hex(FG)))
+                    .child(format!("{} skill", level_label(skill.level))),
             )
-            .child(format!("{} skill", level_label(skill.level)));
+            .child(dot())
+            .child(div().child(format!(
+                "Used by {} of {}",
+                users.len(),
+                plural(workers.len(), "bot", "bots")
+            )));
         let header = div()
             .flex()
-            .items_start()
+            .items_end()
             .justify_between()
-            .gap_6()
+            .gap(px(20.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap(px(7.0))
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_2xl()
-                            .font_family(fonts::headline())
-                            .child(skill.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_2()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .children(skill.description.clone().map(|text| div().child(text)))
-                            .child(level_chip)
-                            .child(div().child(format!(
-                                "Used by {} of {}",
-                                users.len(),
-                                plural(workers.len(), "bot", "bots")
-                            ))),
-                    ),
+                    .child(page_title(skill.name.clone()))
+                    .child(meta),
             )
             .child(div().flex().flex_none().gap_2().children(actions));
 
@@ -1556,154 +1839,169 @@ impl Shell {
             })
             .or_else(|| files.first().map(|file| file.path.clone()));
 
-        let hover = theme.accent.opacity(0.5);
-        let accent = theme.accent;
+        let mono = fonts::mono(cx);
         let file_rows: Vec<AnyElement> = files
             .iter()
             .enumerate()
             .map(|(ix, file)| {
                 let on = picked.as_deref() == Some(file.path.as_str());
                 let path = file.path.clone();
-                div()
-                    .id(("skill-file", ix))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .when(on, |this| this.bg(accent))
-                    .when(!on, |this| this.hover(move |style| style.bg(hover)))
-                    .child(
-                        icon(if file.path.ends_with(".md") {
-                            FILE_TEXT
-                        } else {
-                            FILE
-                        })
-                        .size(px(13.0))
-                        .text_color(theme.muted_foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .font_family(fonts::mono(cx))
-                            .truncate()
-                            .child(file.path.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.skl.file = Some(path.clone());
-                        this.skl.source_view = false;
-                        cx.notify();
-                    }))
-                    .into_any_element()
+                probed(
+                    format!("skill-file-{ix}"),
+                    div()
+                        .id(("skill-file", ix))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py(px(5.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .font_family(mono.clone())
+                        .text_size(px(12.5))
+                        .text_color(hex(if on { FG } else { MUTED }))
+                        .when(on, |this| this.bg(hex(DIVIDER)))
+                        .when(!on, |this| this.hover(|style| style.bg(hex(ROW_HOVER))))
+                        .child(
+                            icon(if file.path.ends_with(".md") { FILE_TEXT } else { FILE })
+                                .size(px(13.0))
+                                .text_color(hex(if on { FG } else { MUTED })),
+                        )
+                        .child(div().flex_1().min_w_0().truncate().child(file.path.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.skl.file = Some(path.clone());
+                            this.skl.source_view = false;
+                            cx.notify();
+                        })),
+                )
             })
             .collect();
         let file_note = if skill.linked {
-            format!(
-                "Linked from {}, so an update reaches every company that links it.",
-                short_path(&skill.folder)
-            )
+            "Bots get this folder through a link, so an update reaches all of them at once."
         } else {
-            "A copy of its own: changing it doesn't change the original.".to_string()
+            "The company's own copy: every bot reads it from this folder."
         };
-        let files_panel = side_card("Files", Some(files.len().to_string()), theme)
-            .w(px(232.0))
-            .flex_none()
-            .child(div().flex().flex_col().gap_0p5().children(file_rows))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(file_note),
-            );
-
-        let viewer = self.skill_viewer(skill, picked.as_deref(), theme, cx);
-        let side = div()
-            .w(px(340.0))
+        let files_column = div()
+            .w(px(236.0))
             .flex_none()
             .flex()
             .flex_col()
-            .gap_4()
-            .child(self.skill_source_card(skill, theme, cx))
-            .child(self.skill_workers_card(company, skill, &workers, theme, cx));
+            .gap_px()
+            .px_2()
+            .py_3()
+            .bg(hex(FILES_BG))
+            .border_r_1()
+            .border_color(hex(DIVIDER))
+            .child(
+                div()
+                    .px_2()
+                    .pt_0p5()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(hex(FG))
+                    .child("Files")
+                    .child(
+                        div()
+                            .font_family(mono.clone())
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(12.0))
+                            .text_color(hex(DIM))
+                            .child(files.len().to_string()),
+                    ),
+            )
+            .children(file_rows)
+            .child(div().flex_1().min_h(px(16.0)))
+            .child(
+                div()
+                    .p_2()
+                    .text_size(px(12.0))
+                    .line_height(px(18.0))
+                    .text_color(hex(DIM))
+                    .child(file_note),
+            );
 
+        let viewer = self.skill_viewer(skill, picked.as_deref(), cx);
+        let files_card = probed_wide(
+            "skill-viewer",
+            card()
+                .flex()
+                .items_stretch()
+                .overflow_hidden()
+                .min_h(px(420.0))
+                .child(files_column)
+                .child(viewer),
+        );
+        let side = div()
+            .w(px(384.0))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(self.skill_source_card(skill, update.as_ref(), cx))
+            .child(self.skill_workers_card(company, skill, &workers, cx));
+
+        let _ = theme;
         page_scroll(
             "skill-scroll",
             div()
                 .flex()
                 .flex_col()
-                .gap_5()
-                .child(self.skill_crumbs(&skill.name, theme, cx))
+                .gap(px(14.0))
+                .child(self.skill_crumbs(&skill.name, cx))
                 .child(header)
                 .children(self.skl.error.as_ref().map(|error| {
                     div()
-                        .text_sm()
-                        .text_color(theme.destructive)
+                        .text_size(px(13.0))
+                        .text_color(hex(DANGER))
                         .child(error.clone())
                 }))
                 .child(
                     div()
                         .flex()
                         .items_start()
-                        .gap_4()
-                        .child(files_panel)
+                        .gap(px(18.0))
                         // The file takes what is left, so the side cards stay in the window.
-                        .child(div().flex_1().min_w_0().child(viewer))
+                        .child(div().flex_1().min_w_0().child(files_card))
                         .child(side),
-                ),
+                )
+                .child(self.skill_diff_dialog(cx)),
         )
     }
 
-    fn skill_crumbs(&self, name: &str, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    fn skill_crumbs(&self, name: &str, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .items_center()
             .gap_1p5()
-            .text_sm()
-            .text_color(theme.muted_foreground)
-            .child(
+            .text_size(px(13.0))
+            .child(probed(
+                "skill-crumb",
                 div()
                     .id("skill-crumb")
                     .cursor_pointer()
-                    .hover(|style| style.underline())
+                    .text_color(hex(MUTED))
+                    .hover(|style| style.text_color(hex(FG)))
                     .child("Skills")
                     .on_click(cx.listener(|this, _, _, cx| this.go(Page::Skills, cx))),
-            )
-            .child(
-                icon(CHEVRON_RIGHT)
-                    .size(px(12.0))
-                    .text_color(theme.foreground),
-            )
-            .child(div().text_color(theme.foreground).child(name.to_string()))
+            ))
+            .child(icon(CHEVRON_RIGHT).size(px(12.0)).text_color(hex(DIM)))
+            .child(div().text_color(hex(FG)).child(name.to_string()))
     }
 
     /// The open file: SKILL.md rendered (front matter apart), or any file's text.
-    fn skill_viewer(
-        &self,
-        skill: &LibrarySkill,
-        file: Option<&str>,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let panel = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(brand::panel_raised());
+    fn skill_viewer(&self, skill: &LibrarySkill, file: Option<&str>, cx: &mut Context<Self>) -> Div {
+        let mono = fonts::mono(cx);
+        let panel = div().flex_1().min_w_0().flex().flex_col().px(px(26.0)).py(px(18.0));
         let Some(file) = file else {
             return panel
-                .p_4()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("No files.")
-                .into_any_element();
+                .text_size(px(13.0))
+                .text_color(hex(MUTED))
+                .child("No files.");
         };
         let path = if skill.folder.is_file() {
             skill.folder.clone()
@@ -1717,169 +2015,226 @@ impl Shell {
             .items_center()
             .justify_between()
             .gap_3()
-            .px_4()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
+            .mb_3()
             .child(
                 div()
-                    .text_sm()
-                    .font_family(fonts::mono(cx))
+                    .font_family(mono.clone())
+                    .text_size(px(12.0))
+                    .text_color(hex(MUTED))
                     .truncate()
                     .child(file.to_string()),
             )
             .when(markdown, |this| {
-                this.child(
-                    Tabs::new("skill-view", usize::from(self.skl.source_view))
-                        .tab("Preview")
-                        .tab("Source")
-                        .on_select(cx.listener(|this, ix: &usize, _, cx| {
-                            this.skl.source_view = *ix == 1;
-                            cx.notify();
-                        })),
-                )
+                this.child(self.skill_seg(
+                    "skill-view",
+                    vec![
+                        (None, "Preview".to_string(), None, !self.skl.source_view),
+                        (None, "Source".to_string(), None, self.skl.source_view),
+                    ],
+                    |this, ix| this.skl.source_view = ix == 1,
+                    cx,
+                ))
             });
         let body = match self.skill_text(&path) {
             None => div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
+                .text_size(px(13.0))
+                .text_color(hex(MUTED))
                 .child("This file is too large or isn't text."),
             Some(text) if source_view => div()
                 .flex()
                 .flex_col()
-                .text_xs()
-                .font_family(fonts::mono(cx))
+                .font_family(mono.clone())
+                .text_size(px(12.5))
+                .text_color(hex(0xD9D8D6))
                 .children(
                     text.lines()
                         .take(2000)
-                        .map(|line| div().min_h(px(16.0)).child(line.to_string())),
+                        .map(|line| div().min_h(px(18.0)).child(line.to_string())),
                 ),
             Some(text) => {
                 let (front, rest) = split_front_matter(&text);
                 div()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_2()
+                    .text_size(px(13.5))
+                    .text_color(hex(0xD9D8D6))
                     .children(front.map(|front| {
+                        let line = |text: String| div().child(text);
                         div()
+                            .mb_2()
                             .flex()
                             .flex_col()
-                            .p_3()
-                            .rounded_md()
-                            .bg(brand::panel())
-                            .text_xs()
-                            .font_family(fonts::mono(cx))
-                            .text_color(theme.muted_foreground)
-                            .children(front.lines().map(|line| div().child(line.to_string())))
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(hex(DIVIDER))
+                            .bg(hex(FRONT_BG))
+                            .font_family(mono.clone())
+                            .text_size(px(12.5))
+                            .line_height(px(20.0))
+                            .text_color(hex(MUTED))
+                            .child(line("---".into()))
+                            .children(front.lines().map(|text| match text.split_once(':') {
+                                Some((key, value)) if !key.starts_with(' ') && !key.is_empty() => div()
+                                    .flex()
+                                    .child(div().text_color(brand::apricot()).child(format!("{key}:")))
+                                    .child(div().flex_1().min_w_0().child(value.to_string())),
+                                _ => line(text.to_string()),
+                            }))
+                            .child(line("---".into()))
                     }))
-                    .children(crate::shell::organisms::markdown::render_text(
+                    .children(crate::shell::organisms::markdown::render_text_compact(
                         rest, "skill-md", cx,
                     ))
             }
         };
-        probed_wide(
-            "skill-viewer",
-            panel.child(head).child(div().p_4().child(body)),
-        )
-        .into_any_element()
+        panel.child(head).child(body)
     }
 
     fn skill_source_card(
         &self,
         skill: &LibrarySkill,
-        theme: &Theme,
+        update: Option<&Update>,
         cx: &mut Context<Self>,
     ) -> Div {
         let mono = fonts::mono(cx);
-        let mut card = side_card("Source", None, theme).child(fact(
+        let mono_text = |text: String, color: u32| {
+            div()
+                .font_family(mono.clone())
+                .text_size(px(12.5))
+                .text_color(hex(color))
+                .child(text)
+        };
+        let mut facts = div().flex().flex_col().gap(px(7.0)).child(fact(
             "From",
             div()
                 .flex()
                 .items_center()
-                .gap_1p5()
-                .child(
-                    icon(source_icon(&skill.source))
-                        .size(px(13.0))
-                        .text_color(theme.foreground),
-                )
+                .gap(px(7.0))
+                .child(icon(source_icon(&skill.source)).size(px(14.0)).text_color(hex(FG)))
                 .child(skill.source.label()),
-            theme,
         ));
         if let Some(key) = skill.key() {
-            card = card.child(fact(
-                "Key",
-                div().font_family(mono.clone()).text_xs().child(key),
-                theme,
-            ));
+            facts = facts.child(fact("Key", mono_text(key, FG)));
         }
         let commit = match &skill.source {
             Source::SkillsSh { commit, .. } if !commit.is_empty() => Some(commit.clone()),
             _ => skill.commit.clone(),
         };
-        card = card.child(fact(
-            "Version",
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_x_2()
-                .child(skill.version.clone().unwrap_or_else(|| "—".into()))
-                .children(commit.map(|commit| {
-                    div()
-                        .font_family(mono.clone())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(commit.chars().take(7).collect::<String>())
-                })),
-            theme,
-        ));
-        if let Source::SkillsSh { installed_at, .. } = &skill.source
-            && installed_at.len() >= 10
-        {
-            card = card.child(fact("Installed", installed_at[..10].to_string(), theme));
-        }
-        card = card.child(fact(
-            "Folder",
-            div()
-                .font_family(mono.clone())
-                .text_xs()
-                .child(short_path(&skill.entry)),
-            theme,
-        ));
-        if skill.linked {
-            card = card.child(fact(
-                "Links to",
+        if skill.version.is_some() || commit.is_some() {
+            facts = facts.child(fact(
+                "Version",
                 div()
-                    .font_family(mono)
-                    .text_xs()
-                    .child(short_path(&skill.folder)),
-                theme,
+                    .flex()
+                    .flex_wrap()
+                    .gap_x_2()
+                    .children(skill.version.clone().map(|version| mono_text(version, FG)))
+                    .children(commit.map(|commit| {
+                        mono_text(format!("commit {}", commit.chars().take(7).collect::<String>()), DIM)
+                    })),
+            ));
+        } else if let Some(at) = skill.edited {
+            facts = facts.child(fact(
+                "Edited",
+                loomfox_core::time::ago(at, loomfox_core::time::now_secs()),
             ));
         }
-        let (line, color) = if self.skl.updating.contains(&skill.folder) {
-            ("Updating…".to_string(), theme.muted_foreground)
+        if let Source::SkillsSh { installed_at, .. } = &skill.source
+            && let Some(date) = short_date(installed_at)
+        {
+            facts = facts.child(fact("Installed", date));
+        }
+        facts = facts.child(fact(
+            "Folder",
+            mono_text(short_path(&skill.entry), MUTED).text_size(px(12.0)).line_height(px(18.0)),
+        ));
+        if skill.linked {
+            facts = facts.child(fact(
+                "Links to",
+                mono_text(short_path(&skill.folder), MUTED).text_size(px(12.0)).line_height(px(18.0)),
+            ));
+        }
+
+        let status = div()
+            .pt_3()
+            .border_t_1()
+            .border_color(hex(DIVIDER))
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
+        let status = if self.skl.updating.contains(&skill.folder) {
+            status.text_size(px(13.0)).text_color(hex(MUTED)).child("Updating…")
         } else {
-            match self.skill_check(skill) {
-                Some(Ok(Some(update))) => {
-                    (update_sentence(&skill.name, update), brand::fox_orange())
+            match (self.skill_check(skill), update) {
+                (_, Some(update)) => {
+                    let headline = match (update.version.as_deref(), update.behind) {
+                        (Some(version), _) => format!("{version} is available"),
+                        (None, Some(commits)) => format!("{} behind", plural(commits, "commit", "commits")),
+                        (None, None) => "An update is available".to_string(),
+                    };
+                    let folder = skill.folder.clone();
+                    status
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(brand::apricot())
+                                .child(icon(ARROW_UP).size(px(12.0)).text_color(brand::apricot()))
+                                .child(headline),
+                        )
+                        .children(changes_sentence(&update.files).map(|line| {
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(19.0))
+                                .text_color(hex(MUTED))
+                                .child(line)
+                        }))
+                        .when(!update.diff.is_empty(), |this| {
+                            this.child(probed(
+                                "skill-diff",
+                                div()
+                                    .id("skill-diff")
+                                    .cursor_pointer()
+                                    .text_size(px(12.5))
+                                    .text_color(brand::apricot())
+                                    .hover(|style| style.text_color(brand::fox_orange()))
+                                    .child("See the diff")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.skl.diff = Some(vec![folder.clone()]);
+                                        cx.notify();
+                                    })),
+                            ))
+                        })
                 }
-                Some(Ok(None)) => ("Up to date.".to_string(), theme.muted_foreground),
-                Some(Err(error)) => (format!("Couldn't check: {error}"), theme.destructive),
-                None if skill.source == Source::Local => (
-                    "A local skill has nowhere to update from.".to_string(),
-                    theme.muted_foreground,
-                ),
-                None => ("Not checked yet.".to_string(), theme.muted_foreground),
+                (Some(Ok(None)), None) => status.text_size(px(13.0)).text_color(hex(MUTED)).child("Up to date."),
+                (Some(Err(error)), None) => status
+                    .text_size(px(13.0))
+                    .text_color(hex(DANGER))
+                    .child(format!("Couldn't check: {error}")),
+                (None, None) if skill.source == Source::Local => status
+                    .text_size(px(13.0))
+                    .text_color(hex(MUTED))
+                    .child("A local skill has nowhere to update from."),
+                (None | Some(Ok(Some(_))), None) => status
+                    .text_size(px(13.0))
+                    .text_color(hex(MUTED))
+                    .child("Not checked yet."),
             }
         };
-        card.child(
-            div()
-                .pt_3()
-                .border_t_1()
-                .border_color(theme.border)
-                .text_sm()
-                .text_color(color)
-                .child(line),
-        )
+        card()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px_4()
+            .py(px(14.0))
+            .child(card_title("Source", None, mono.clone()))
+            .child(facts)
+            .child(status)
     }
 
     fn skill_workers_card(
@@ -1887,20 +2242,23 @@ impl Shell {
         company: &CompanyView,
         skill: &LibrarySkill,
         workers: &[&FoxView],
-        theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
+        let mono = fonts::mono(cx);
         let have = users(company, skill).len();
-        let card = side_card(
-            "Bots with this skill",
-            Some(format!("{have} of {}", workers.len())),
-            theme,
+        let card = card().flex().flex_col().overflow_hidden().child(
+            card_title("Bots with this skill", Some(format!("{have} of {}", workers.len())), mono)
+                .px(px(14.0))
+                .pt_3()
+                .pb_2(),
         );
         if workers.is_empty() {
             return card.child(
                 div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .px(px(14.0))
+                    .pb_3()
+                    .text_size(px(13.0))
+                    .text_color(hex(MUTED))
                     .child("No bots yet."),
             );
         }
@@ -1921,25 +2279,36 @@ impl Shell {
                     None => role,
                 }
             };
-            let (id, name) = (fox.id.clone(), skill.name.clone());
-            let this = cx.entity().downgrade();
+            let (id, name, level) = (fox.id.clone(), skill.name.clone(), skill.level);
+            let enabled = !own && skill.level != Level::Fox;
             div()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(fox_badge(&fox.name, fox.portrait.as_ref(), 26.0))
+                .gap(px(10.0))
+                .px(px(14.0))
+                .py_2()
+                .border_t_1()
+                .border_color(hex(DIVIDER))
+                .child(face_tile(&fox.name, fox.portrait.as_ref(), 24.0))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_sm().truncate().child(fox.name.clone()))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(hex(FG))
+                                .truncate()
+                                .child(fox.name.clone()),
+                        )
                         .when(!line.is_empty(), |this| {
                             this.child(
                                 div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .text_size(px(12.0))
+                                    .text_color(hex(MUTED))
                                     .truncate()
                                     .child(line),
                             )
@@ -1947,12 +2316,11 @@ impl Shell {
                 )
                 .child(probed(
                     format!("skill-give-{}", fox.id),
-                    Switch::new(("skill-give", ix), on)
-                        .disabled(own || skill.level == Level::Fox)
-                        .on_toggle(move |on, _, cx| {
-                            let (id, name, on) = (id.clone(), name.clone(), *on);
-                            let _ = this.update(cx, |this, cx| this.give_skill(&id, &name, on, cx));
-                        }),
+                    toggle(("skill-give", ix), on, enabled).when(enabled, |this| {
+                        this.on_click(cx.listener(move |this, _, _, cx| {
+                            this.give_skill(&id, &name, level, !on, cx)
+                        }))
+                    }),
                 ))
         }))
     }
@@ -2012,47 +2380,70 @@ impl Shell {
                                 cx.notify();
                             })),
                     )
-                    .child(
+                    .child(probed(
+                        "skill-remove-confirm",
                         Button::new("skill-remove-confirm", "Remove")
                             .variant(ButtonVariant::Destructive)
                             .on_click(cx.listener(|this, _, _, cx| this.remove_company_skill(cx))),
-                    ),
+                    )),
             )
             .into_any_element()
     }
 
-    /// Add skill: skills.sh, a git URL or a folder; who gets it; where it is saved.
+    /// Add skill: a sheet from the top over the dimmed library. skills.sh, a git URL or a
+    /// folder; who gets it; where it is saved.
     pub(in crate::shell) fn skill_add_dialog(
         &self,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(form) = self.skl.add.as_ref() else {
-            return Dialog::new("skill-add", false).into_any_element();
+            return Modal::new("skill-add", false).into_any_element();
         };
         let Some(company) = self.current_company() else {
             return div().into_any_element();
         };
         let mono = fonts::mono(cx);
-        let tabs = Tabs::new("skill-add-tabs", form.tab)
-            .tab_with_icon(BOX, "skills.sh")
-            .tab_with_icon(GITHUB, "GitHub URL")
-            .tab_with_icon(FOLDER, "Local folder")
-            .on_select(cx.listener(|this, ix: &usize, _, cx| {
+        let tabs = self.skill_seg(
+            "skill-add-tab",
+            [(BOX, "skills.sh"), (GITHUB, "GitHub URL"), (FOLDER, "Local folder")]
+                .into_iter()
+                .enumerate()
+                .map(|(ix, (glyph, label))| (Some(glyph), label.to_string(), None, form.tab == ix))
+                .collect(),
+            |this, ix| {
                 if let Some(form) = this.skl.add.as_mut() {
-                    form.tab = *ix;
+                    form.tab = ix;
                     form.error = None;
                 }
-                cx.notify();
-            }));
+            },
+            cx,
+        );
+        let field = |focused: bool| {
+            div()
+                .w_full()
+                .h(px(36.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px(px(12.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(hex(if focused { PICKED_LINE } else { LINE }))
+                .bg(hex(FIELD))
+        };
         let source: AnyElement = match form.tab {
-            SKILLS_SH => self.skills_sh_tab(company, form, theme, cx),
+            SKILLS_SH => self.skills_sh_tab(company, form, field(true), cx),
             GIT_URL => div()
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(form.url.clone())
-                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                .child(
+                    field(true)
+                        .child(icon(GITHUB).size(px(14.0)).text_color(hex(DIM)))
+                        .child(div().flex_1().min_w_0().child(form.url.clone())),
+                )
+                .child(div().text_size(px(12.0)).text_color(hex(DIM)).child(
                     "A repository with SKILL.md at its top. Loomfox clones it into the company's skills, so Check for updates can fetch it.",
                 ))
                 .into_any_element(),
@@ -2060,28 +2451,33 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(
-                    Button::new("skill-add-choose", "Choose folder…")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Sm)
-                        .leading(icon(FOLDER).size(px(14.0)).text_color(theme.foreground))
+                .child(probed(
+                    "skill-add-choose",
+                    ghost("skill-add-choose", "Choose folder…", true)
+                        .child(icon(FOLDER).size(px(13.0)).text_color(hex(FG)))
+                        .flex_row_reverse()
                         .on_click(cx.listener(|this, _, window, cx| this.choose_skill_folder(window, cx))),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
+                        .text_color(hex(MUTED))
+                        .truncate()
+                        .child(match &form.folder {
+                            Some(folder) => short_path(folder),
+                            None => "A folder with a SKILL.md. Loomfox copies it into the company's skills.".into(),
+                        }),
                 )
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(match &form.folder {
-                    Some(folder) => short_path(folder),
-                    None => "A folder with a SKILL.md. Loomfox copies it into the company's skills.".into(),
-                }))
                 .into_any_element(),
         };
 
         let workers: Vec<&FoxView> = company.profiles.iter().filter(|fox| !fox.pending).collect();
-        let primary = theme.primary;
-        let primary_fg = theme.primary_foreground;
-        let border = theme.border;
         let give = div()
             .flex()
             .flex_wrap()
-            .gap_2()
+            .gap(px(6.0))
             .children(workers.iter().enumerate().map(|(ix, fox)| {
                 let on = form.give.contains(&fox.id);
                 let id = fox.id.clone();
@@ -2091,30 +2487,35 @@ impl Shell {
                         .id(("skill-add-give", ix))
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .pl_2()
-                        .pr_3()
+                        .gap(px(7.0))
+                        .pl(px(6.0))
+                        .pr(px(9.0))
                         .py_1()
-                        .rounded_full()
+                        .rounded(px(9.0))
                         .border_1()
-                        .border_color(if on { primary.opacity(0.6) } else { border })
+                        .border_color(hex(if on { PICKED_LINE } else { LINE }))
+                        .bg(hex(if on { PICKED_BG } else { FRONT_BG }))
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hex(if on { FG } else { MUTED }))
                         .cursor_pointer()
                         .child(
                             div()
-                                .size(px(14.0))
+                                .size(px(15.0))
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .justify_center()
-                                .rounded_sm()
+                                .rounded(px(4.0))
                                 .border_1()
-                                .border_color(if on { primary } else { border })
+                                .border_color(if on { brand::done() } else { hex(RADIO_OFF) })
                                 .when(on, |this| {
-                                    this.bg(primary)
-                                        .child(icon(CHECK).size(px(10.0)).text_color(primary_fg))
+                                    this.bg(brand::done())
+                                        .child(icon(CHECK).size(px(10.0)).text_color(hex(FIELD)))
                                 }),
                         )
-                        .child(fox_badge(&fox.name, fox.portrait.as_ref(), 18.0))
-                        .child(div().text_sm().child(fox.name.clone()))
+                        .child(face_tile(&fox.name, fox.portrait.as_ref(), 20.0))
+                        .child(fox.name.clone())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(form) = this.skl.add.as_mut()
                                 && !form.give.remove(&id)
@@ -2135,111 +2536,24 @@ impl Shell {
         });
         let saved = name
             .as_ref()
-            .map(|name| short_path(&company.path.join("skills").join(name)));
-        let saved_note = match form.tab {
-            SKILLS_SH => {
-                "It goes in your skills.sh library and the company links to it, so one update reaches every bot that has it."
-            }
-            GIT_URL => "A git checkout: Check for updates fetches it and Update fast-forwards it.",
-            _ => "A copy: changing the original folder later doesn't change it.",
-        };
-        let label = |text: &'static str, aside: Option<String>| {
+            .map(|name| short_path(&company.path.join("skills").join(name)))
+            .unwrap_or_else(|| short_path(&company.path.join("skills")));
+        let given: Vec<String> = workers
+            .iter()
+            .filter(|fox| form.give.contains(&fox.id))
+            .map(|fox| fox.name.clone())
+            .collect();
+        let note = saved_note(&given, form.tab != LOCAL_FOLDER);
+        let heading = |text: &'static str| {
             div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(text))
-                .children(aside.map(|aside| {
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(aside)
-                }))
+                .text_size(px(14.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hex(FG))
+                .child(text)
         };
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(tabs)
-            .child(source)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(label(
-                        "Give it to",
-                        Some(format!(
-                            "{} of {} · you can change this later",
-                            form.give.len(),
-                            plural(workers.len(), "bot", "bots")
-                        )),
-                    ))
-                    .child(if workers.is_empty() {
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("No bots yet: every bot you hire gets it.")
-                    } else {
-                        give
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(label("Saved to", None))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .bg(brand::panel())
-                            .border_1()
-                            .border_color(theme.border)
-                            .child(
-                                icon(FOLDER)
-                                    .size(px(13.0))
-                                    .text_color(theme.muted_foreground),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .font_family(mono)
-                                    .child(saved.unwrap_or_else(|| {
-                                        short_path(&company.path.join("skills"))
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(saved_note),
-                    ),
-            )
-            .children(
-                form.error
-                    .clone()
-                    .or_else(|| {
-                        taken.then(|| "The company already has a skill of that name.".into())
-                    })
-                    .map(|error| div().text_sm().text_color(theme.destructive).child(error)),
-            );
 
         let summary = match (&name, form.tab) {
-            (Some(name), SKILLS_SH) => form
-                .pick
-                .and_then(|ix| form.results.as_ref()?.get(ix))
-                .map(|found| format!("{name} from {}", found.source))
-                .unwrap_or_default(),
+            (Some(name), SKILLS_SH) => format!("{name} from skills.sh"),
             (Some(name), GIT_URL) => format!(
                 "{name} from {}",
                 skill_library::short_url(form.url.read(cx).text().trim())
@@ -2248,91 +2562,207 @@ impl Shell {
             (None, _) => String::new(),
         };
         let ready = name.is_some() && !taken && !form.busy;
-        Dialog::new("skill-add", true)
-            .width(px(720.0))
-            .title(format!("Add a skill to {}", company.name))
-            .description("From skills.sh, a git repository or a folder on this computer.")
+        let busy = form.busy;
+        let error = form
+            .error
+            .clone()
+            .or_else(|| taken.then(|| "The company already has a skill of that name.".into()));
+
+        let panel = div()
+            .mt(px(44.0))
+            .mx_auto()
+            .w(px(800.0))
+            .flex()
+            .flex_col()
+            .bg(hex(CARD))
+            .border_1()
+            .border_t_0()
+            .border_color(hex(LINE))
+            .rounded_b(px(14.0))
+            .shadow_2xl()
+            .child(
+                div()
+                    .px(px(24.0))
+                    .pt(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(24.0))
+                                    .font_family(fonts::headline())
+                                    .text_color(brand::done())
+                                    .child(format!("Add a skill to {}", company.name)),
+                            )
+                            .child(
+                                div()
+                                    .font_family(mono.clone())
+                                    .text_size(px(11.0))
+                                    .text_color(hex(DIM))
+                                    .child("esc"),
+                            ),
+                    )
+                    .child(div().flex().child(tabs))
+                    .child(source),
+            )
+            .child(
+                div()
+                    .mx(px(24.0))
+                    .mt_2()
+                    .pt(px(14.0))
+                    .border_t_1()
+                    .border_color(hex(DIVIDER))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .justify_between()
+                            .child(heading("Give it to"))
+                            .child(div().text_size(px(12.5)).text_color(hex(DIM)).child(format!(
+                                "{} of {} · you can change this later",
+                                given.len(),
+                                plural(workers.len(), "bot", "bots")
+                            ))),
+                    )
+                    .child(if workers.is_empty() {
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(hex(MUTED))
+                            .child("No bots yet: every bot you hire gets it.")
+                    } else {
+                        give
+                    }),
+            )
+            .child(
+                div()
+                    .mx(px(24.0))
+                    .mt(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(heading("Saved to"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px(px(10.0))
+                            .py_2()
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(hex(DIVIDER))
+                            .bg(hex(FRONT_BG))
+                            .child(icon(FOLDER).size(px(13.0)).text_color(hex(MUTED)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(mono.clone())
+                                    .text_size(px(12.0))
+                                    .text_color(hex(0xD9D8D6))
+                                    .child(saved),
+                            ),
+                    )
+                    .child(div().text_size(px(12.0)).text_color(hex(DIM)).child(note)),
+            )
+            .children(error.map(|error| {
+                div()
+                    .mx(px(24.0))
+                    .mt_3()
+                    .text_size(px(13.0))
+                    .text_color(hex(DANGER))
+                    .child(error)
+            }))
+            .child(
+                div()
+                    .mt(px(18.0))
+                    .px(px(24.0))
+                    .py(px(14.0))
+                    .border_t_1()
+                    .border_color(hex(DIVIDER))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(hex(MUTED))
+                            .child(summary),
+                    )
+                    .child(probed(
+                        "skill-add-cancel",
+                        ghost("skill-add-cancel", "Cancel", !busy).when(!busy, |this| {
+                            this.on_click(cx.listener(|this, _, _, cx| {
+                                this.skl.add = None;
+                                cx.notify();
+                            }))
+                        }),
+                    ))
+                    .child(probed(
+                        "skill-add-submit",
+                        pill("skill-add-submit", if busy { "Adding…" } else { "Add skill" }, ready).when(
+                            ready,
+                            |this| this.on_click(cx.listener(|this, _, _, cx| this.submit_add_skill(cx))),
+                        ),
+                    )),
+            );
+        let _ = theme;
+        Modal::new("skill-add", true)
+            .placement(ModalPlacement::Top)
+            .scrim_color(gpui::rgba(0x0505_069e).into())
+            .initial_focus(form.query.focus_handle(cx))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open && !this.skl.add.as_ref().is_some_and(|form| form.busy) {
                     this.skl.add = None;
                     cx.notify();
                 }
             }))
-            .child(body)
-            .footer(
-                div()
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(summary),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .gap_2()
-                            .child(
-                                Button::new("skill-add-cancel", "Cancel")
-                                    .variant(ButtonVariant::Outline)
-                                    .disabled(form.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.skl.add = None;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(probed(
-                                "skill-add-submit",
-                                Button::new(
-                                    "skill-add-submit",
-                                    if form.busy { "Adding…" } else { "Add skill" },
-                                )
-                                .disabled(!ready)
-                                .on_click(cx.listener(|this, _, _, cx| this.submit_add_skill(cx))),
-                            )),
-                    ),
-            )
+            .panel(panel)
             .into_any_element()
     }
 
+    /// The skills.sh tab: a search box (Enter, or a pause in typing, searches) and the results
+    /// as a list to pick one from.
     fn skills_sh_tab(
         &self,
         company: &CompanyView,
         form: &AddForm,
-        theme: &Theme,
+        field: Div,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let search = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                icon(SEARCH)
-                    .size(px(14.0))
-                    .text_color(theme.muted_foreground),
-            )
-            .child(div().flex_1().child(form.query.clone()))
-            .child(
-                Button::new(
-                    "skill-add-search",
-                    if form.searching {
-                        "Searching…"
-                    } else {
-                        "Search"
-                    },
-                )
-                .variant(ButtonVariant::Outline)
-                .size(ButtonSize::Sm)
-                .disabled(form.searching)
-                .on_click(cx.listener(|this, _, _, cx| this.search_skills(cx))),
-            );
+        let count = if form.searching {
+            "Searching…".to_string()
+        } else {
+            match &form.results {
+                Some(results) => plural(results.len(), "result", "results"),
+                None => "↵ to search".to_string(),
+            }
+        };
+        let search = probed(
+            "skill-add-search",
+            field
+                .child(icon(SEARCH).size(px(14.0)).text_color(hex(DIM)))
+                .child(div().flex_1().min_w_0().child(form.query.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(12.0))
+                        .text_color(hex(DIM))
+                        .child(count),
+                ),
+        );
         let Some(results) = &form.results else {
             return div()
                 .flex()
@@ -2341,76 +2771,99 @@ impl Shell {
                 .child(search)
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_size(px(12.0))
+                        .text_color(hex(DIM))
                         .child("Search the skills.sh directory, then pick one."),
                 )
                 .into_any_element();
         };
-        let accent = theme.accent;
-        let primary = theme.primary;
-        let border = theme.border;
+        let mono = fonts::mono(cx);
         let rows: Vec<AnyElement> = results
             .iter()
             .enumerate()
             .map(|(ix, found)| {
                 let added = company.library.iter().any(|skill| skill.name == found.name);
                 let on = form.pick == Some(ix);
-                let row =
-                    div()
-                        .id(("skill-found", ix))
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .when(on, |this| this.bg(accent))
-                        .when(!added, |this| {
-                            this.cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(form) = this.skl.add.as_mut() {
-                                        form.pick = Some(ix);
-                                        form.error = None;
-                                    }
-                                    cx.notify();
-                                }))
-                        })
-                        .child(
-                            div()
-                                .size(px(14.0))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded_full()
-                                .border_1()
-                                .border_color(if on { primary } else { border })
-                                .when(on, |this| {
-                                    this.child(div().size(px(6.0)).rounded_full().bg(primary))
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .truncate()
-                                        .child(found.name.clone()),
-                                )
-                                .child(mono_xs(found.key(), theme, cx).truncate()),
-                        )
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            if added {
+                let radio = div()
+                    .mt(px(2.0))
+                    .size(px(16.0))
+                    .flex_none()
+                    .rounded_full()
+                    .when(on, |this| this.border(px(5.0)).border_color(brand::done()))
+                    .when(!on, |this| {
+                        this.border(px(1.5))
+                            .border_color(hex(RADIO_OFF))
+                            .when(added, |this| this.border_dashed())
+                    });
+                let row = div()
+                    .id(("skill-found", ix))
+                    .flex()
+                    .items_start()
+                    .gap_3()
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(9.0))
+                    .when(on, |this| this.bg(hex(0x1F1F22)).border_1().border_color(hex(0x4A4A4E)))
+                    .when(added, |this| this.opacity(0.55))
+                    .when(!added, |this| {
+                        this.cursor_pointer()
+                            .when(!on, |this| this.hover(|style| style.bg(hex(ROW_HOVER))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(form) = this.skl.add.as_mut() {
+                                    form.pick = Some(ix);
+                                    form.error = None;
+                                }
+                                cx.notify();
+                            }))
+                    })
+                    .child(radio)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(hex(FG))
+                                            .child(found.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(mono.clone())
+                                            .text_size(px(12.0))
+                                            .text_color(hex(DIM))
+                                            .child(found.key()),
+                                    ),
+                            )
+                            .children(found_description(found).map(|text| {
+                                div()
+                                    .mt_0p5()
+                                    .text_size(px(12.5))
+                                    .text_color(hex(MUTED))
+                                    .child(text)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.0))
+                            .text_color(hex(DIM))
+                            .child(if added {
                                 "Already added".to_string()
                             } else {
                                 format!("{} installs", found.installs)
-                            },
-                        ));
+                            }),
+                    );
                 probed_wide(format!("skill-found-{ix}"), row)
             })
             .collect();
@@ -2421,25 +2874,114 @@ impl Shell {
             .child(search)
             .child(
                 div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(match results.len() {
-                        0 => "Nothing on skills.sh matches.".to_string(),
-                        n => format!("{} on skills.sh", plural(n, "result", "results")),
-                    }),
-            )
-            .child(
-                div()
                     .id("skill-found-list")
                     .flex()
                     .flex_col()
-                    .max_h(px(240.0))
+                    .gap_0p5()
+                    .max_h(px(300.0))
                     .overflow_y_scroll()
-                    .p_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(theme.border)
+                    .mx(px(-10.0))
+                    .when(results.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .px(px(12.0))
+                                .py_2()
+                                .text_size(px(13.0))
+                                .text_color(hex(MUTED))
+                                .child("Nothing on skills.sh matches."),
+                        )
+                    })
                     .children(rows),
+            )
+            .into_any_element()
+    }
+
+    /// Review changes / See the diff: what each update changes, as a diff.
+    pub(in crate::shell) fn skill_diff_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(folders) = self.skl.diff.as_ref() else {
+            return Dialog::new("skill-diff", false).into_any_element();
+        };
+        let Some(company) = self.current_company() else {
+            return div().into_any_element();
+        };
+        let mono = fonts::mono(cx);
+        let skills: Vec<(&LibrarySkill, &Update)> = folders
+            .iter()
+            .filter_map(|folder| {
+                let skill = listed(company).find(|skill| &skill.folder == folder)?;
+                Some((skill, self.skill_update(skill)?))
+            })
+            .collect();
+        let sections = skills.iter().map(|(skill, update)| {
+            let lines = update.diff.lines().take(4000).map(|line| {
+                div()
+                    .min_h(px(17.0))
+                    .text_color(hex(diff_line_color(line)))
+                    .child(line.to_string())
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_baseline()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(hex(FG))
+                                .child(skill.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(hex(MUTED))
+                                .child(update_short(update)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(hex(DIVIDER))
+                        .bg(hex(FRONT_BG))
+                        .font_family(mono.clone())
+                        .text_size(px(12.0))
+                        .when(update.diff.is_empty(), |this| {
+                            this.text_color(hex(MUTED)).child("No diff to show.")
+                        })
+                        .children(lines),
+                )
+        });
+        let title = match skills.as_slice() {
+            [(skill, _)] => format!("What updating {} changes", skill.name),
+            _ => "What the updates change".to_string(),
+        };
+        Dialog::new("skill-diff", true)
+            .width(px(860.0))
+            .title(title)
+            .description("Installed files on the − side, the newer ones on the + side.")
+            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
+                if !*open {
+                    this.skl.diff = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .id("skill-diff-scroll")
+                    .max_h(px(560.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .children(sections),
             )
             .into_any_element()
     }
@@ -2482,28 +3024,107 @@ mod tests {
 
     #[test]
     fn says_what_an_update_brings() {
+        let newer = |behind, version: Option<&str>| Update {
+            behind,
+            version: version.map(String::from),
+            ..Default::default()
+        };
+        assert_eq!(update_short(&newer(None, Some("1.5.0"))), "1.5.0 available");
+        assert_eq!(update_short(&newer(Some(1), None)), "1 commit behind");
+        assert_eq!(update_short(&newer(None, None)), "update available");
         assert_eq!(
-            update_short(&Update::Changed {
-                version: Some("1.5.0".into())
-            }),
-            "1.5.0 available"
-        );
-        assert_eq!(
-            update_short(&Update::Behind {
-                commits: 1,
-                version: None
-            }),
-            "1 commit behind"
-        );
-        assert_eq!(
-            update_sentence(
-                "release-checklist",
-                &Update::Behind {
-                    commits: 2,
-                    version: Some("1.2.0".into())
-                }
-            ),
+            update_sentence("release-checklist", &newer(Some(2), Some("1.2.0"))),
             "release-checklist is 2 commits behind its repository (1.2.0)."
         );
+        assert_eq!(
+            update_sentence("youtube-upload", &newer(None, Some("1.5.0"))),
+            "youtube-upload 1.5.0 is available."
+        );
+    }
+
+    #[test]
+    fn stacks_four_faces_then_a_count() {
+        assert_eq!(stack_split(0), (0, 0));
+        assert_eq!(stack_split(4), (4, 0));
+        assert_eq!(stack_split(6), (4, 2));
+    }
+
+    #[test]
+    fn says_who_gets_a_new_skill() {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(names_list(&names(&["Fern", "Scout", "Bram"])), "Fern, Scout and Bram");
+        assert_eq!(
+            saved_note(&names(&["Bram"]), true),
+            "Bram gets it from this folder, so a later update reaches it."
+        );
+        assert_eq!(
+            saved_note(&names(&["Bram", "Ivy"]), true),
+            "Bram and Ivy get it from this folder, so a later update reaches both."
+        );
+        assert_eq!(
+            saved_note(&names(&["Bram", "Ivy", "Pip"]), true),
+            "Bram, Ivy and Pip get it from this folder, so a later update reaches all of them."
+        );
+        assert!(saved_note(&names(&["Bram"]), false).contains("It is a copy"));
+        assert!(saved_note(&[], true).starts_with("No bot gets it yet."));
+    }
+
+    #[test]
+    fn shortens_an_install_date() {
+        assert_eq!(short_date("2026-12-02T10:00:00Z").as_deref(), Some("Dec 2"));
+        assert_eq!(short_date("2026-01-31").as_deref(), Some("Jan 31"));
+        assert_eq!(short_date("2026-13-02"), None);
+        assert_eq!(short_date("yesterday"), None);
+    }
+
+    #[test]
+    fn describes_only_loomfox_preset_results() {
+        let preset = &loomfox_core::bots::presets()[0];
+        let found = |source: &str, name: &str| Found {
+            source: source.into(),
+            name: name.into(),
+            installs: "1K".into(),
+        };
+        assert_eq!(
+            found_description(&found("loomfoxAI/bots", &preset.name.to_uppercase())),
+            Some(preset.description.as_str())
+        );
+        assert_eq!(found_description(&found("someone/else", &preset.name)), None);
+        assert_eq!(found_description(&found("loomfoxai/bots", "not-a-preset")), None);
+    }
+
+    #[test]
+    fn names_the_changed_files() {
+        let files = |n: usize| (0..n).map(|ix| format!("f{ix}")).collect::<Vec<_>>();
+        assert_eq!(changes_sentence(&[]), None);
+        assert_eq!(
+            changes_sentence(&["SKILL.md".into(), "scripts/chapters.py".into()]).as_deref(),
+            Some("Changes SKILL.md and scripts/chapters.py.")
+        );
+        assert_eq!(
+            changes_sentence(&files(5)).as_deref(),
+            Some("Changes f0, f1, f2 and 2 other files.")
+        );
+    }
+
+    #[test]
+    fn searches_names_and_descriptions_ignoring_case() {
+        let skill = LibrarySkill {
+            name: "youtube-upload".into(),
+            description: Some("Uploads a finished cut".into()),
+            version: None,
+            level: Level::Company,
+            entry: PathBuf::new(),
+            folder: PathBuf::new(),
+            skill_md: PathBuf::new(),
+            linked: false,
+            source: Source::Local,
+            commit: None,
+            edited: None,
+        };
+        assert!(matches_query(&skill, ""));
+        assert!(matches_query(&skill, " YouTube "));
+        assert!(matches_query(&skill, "finished CUT"));
+        assert!(!matches_query(&skill, "caption"));
     }
 }

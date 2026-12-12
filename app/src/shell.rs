@@ -181,6 +181,9 @@ pub struct Shell {
     /// Startup is putting tabs back (in their saved panes).
     restoring_now: bool,
     refreshing: bool,
+    /// A refresh was asked for while one was running: run another after it, since the running
+    /// one may have read the folders before the change that asked.
+    refresh_again: bool,
     /// Stale references were looked for once, on the first load.
     pruned_once: bool,
     /// Host sessions this app has shown (or closed): only others are picked up.
@@ -344,6 +347,7 @@ impl Shell {
             file_status: HashMap::new(),
             restoring_now: false,
             refreshing: false,
+            refresh_again: false,
             pruned_once: false,
             seen_sessions: Default::default(),
             _watcher: None,
@@ -546,6 +550,7 @@ impl Shell {
         // Plan usage is asked at most every 5 minutes (refresh_plans keeps to that).
         self.refresh_plans(false, cx);
         if self.refreshing {
+            self.refresh_again = true;
             return;
         }
         self.refreshing = true;
@@ -578,6 +583,9 @@ impl Shell {
                 this.file_status = files;
                 this.globes = globes;
                 this.apply(companies, git, cx);
+                if std::mem::take(&mut this.refresh_again) {
+                    this.refresh(cx);
+                }
             });
         })
         .detach();
