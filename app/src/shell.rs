@@ -530,7 +530,7 @@ impl Shell {
             shell.globe_menu.open = true;
         }
         // References left from an earlier run to a project folder that is gone now.
-        shell.forget_missing_projects(&[]);
+        shell.forget_missing_projects(&[], cx);
         shell.restoring_now = true;
         shell.restore_tabs(cx);
         shell.restoring_now = false;
@@ -619,7 +619,7 @@ impl Shell {
             .min(self.companies.len().saturating_sub(1));
         self.sync_agents(cx);
         self.note_reviews(&before);
-        self.forget_missing_projects(&before);
+        self.forget_missing_projects(&before, cx);
         let still_there = self.selected.as_ref().is_some_and(|path| self.rows().iter().any(|row| &row.path == path));
         if !still_there {
             self.selected = self.rows().first().map(|row| row.path.clone());
@@ -640,7 +640,7 @@ impl Shell {
     /// When a project folder went away (removed, trashed, moved by hand): forgets what points at
     /// it (layouts, quick-command approvals, trusted repositories, Activity), quietly. Nothing
     /// is made again; its sessions in the host are not shown as tabs.
-    fn forget_missing_projects(&mut self, before: &[CompanyView]) {
+    fn forget_missing_projects(&mut self, before: &[CompanyView], cx: &mut Context<Self>) {
         let paths = |companies: &[CompanyView]| -> std::collections::BTreeSet<PathBuf> {
             companies.iter().flat_map(|company| company.projects.iter().map(|project| project.path.clone())).collect()
         };
@@ -657,9 +657,17 @@ impl Shell {
         if self.activity.log.prune_missing_projects() {
             self.activity.log.save();
         }
-        // Tab sets of rows that are gone and whose folder is gone too.
+        // Tab sets of rows that are gone and whose folder is gone too: their programs end with
+        // them, as "folder gone" (the host would otherwise keep them running, unseen).
         let rows: std::collections::BTreeSet<PathBuf> = self.rows().iter().map(|row| row.path.clone()).collect();
-        self.tab_sets.retain(|path, _| rows.contains(path) || path.exists());
+        let gone: Vec<PathBuf> = self.tab_sets.keys().filter(|path| !rows.contains(*path) && !path.exists()).cloned().collect();
+        for path in gone {
+            if let Some(set) = self.tab_sets.remove(&path) {
+                for view in set.tabs().filter_map(|tab| tab.terminal().cloned()) {
+                    view.update(cx, |view, _| view.end(loomfox_core::run_end::How::FolderGone));
+                }
+            }
+        }
     }
 
     fn select_company(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -892,7 +900,7 @@ impl Shell {
         if log && let Some(host) = &host {
             eprintln!("loomfox: session host pid {} has {} sessions", host.host_pid, sessions.len());
         }
-        self.pick_up(sessions, log, cx);
+        let _ = self.pick_up(sessions, log, cx);
         // What ended while no app was open (a crash, a reboot) is recorded before it is shown.
         self.settle_runs(cx);
     }
@@ -910,17 +918,18 @@ impl Shell {
         .detach();
     }
 
-    /// Shows the host's sessions this app hasn't shown yet, each as a tab in its row: those
-    /// from before it started, and those started since by the CLI. Each is settled first
-    /// ([`crate::host::settle::settle`]): one whose program exited is recorded and forgotten,
-    /// one whose folder is gone is ended and killed; neither becomes a tab.
-    fn pick_up(&mut self, sessions: Vec<crate::host::Info>, log: bool, cx: &mut Context<Self>) {
-        let Some(host) = crate::host::shared() else { return };
+    /// Settles every session the host lists ([`crate::host::settle::settle`]: one whose program
+    /// exited is recorded and forgotten, one whose folder is gone is ended and killed, whether
+    /// or not it is a tab here), then shows those this app hasn't shown yet, each as a tab in
+    /// its row: those from before it started, and those started since by the CLI. Whether it
+    /// showed any.
+    fn pick_up(&mut self, sessions: Vec<crate::host::Info>, log: bool, cx: &mut Context<Self>) -> bool {
+        let Some(host) = crate::host::shared() else { return false };
+        let standing = crate::host::settle::settle(&host, sessions);
         let unseen: Vec<crate::host::Info> =
-            sessions.into_iter().filter(|info| self.seen_sessions.insert((host.host_pid, info.id))).collect();
-        let standing = crate::host::settle::settle(&host, unseen);
+            standing.into_iter().filter(|info| self.seen_sessions.insert((host.host_pid, info.id))).collect();
         let mut restored = Vec::new();
-        for info in standing {
+        for info in unseen {
             let Some(path) = info.meta["worktree"].as_str().map(PathBuf::from) else { continue };
             let fox = info.meta["fox"].as_str().map(str::to_string);
             let launch = match info.meta["launch"].as_str() {
@@ -948,7 +957,8 @@ impl Shell {
             restored.push(view.clone());
             self.add_terminal_tab(&path, view, fox, cx);
         }
-        if log && !restored.is_empty() {
+        let showed = !restored.is_empty();
+        if log && showed {
             // What each restored tab shows once its output has been replayed.
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(std::time::Duration::from_millis(1500)).await;
@@ -965,6 +975,7 @@ impl Shell {
             })
             .detach();
         }
+        showed
     }
 
     /// Opens a tab that isn't a terminal in the selected row, as its fox.

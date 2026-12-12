@@ -397,6 +397,14 @@ impl Link {
         lock(&self.state).generation
     }
 
+    /// The pid of the host answering in its folder now, without starting one (None: none
+    /// answers). A connection can end with its host still alive: compare with the old pid.
+    pub fn probe(&self) -> Option<u32> {
+        let host = Host::connect(&self.dir).ok()?;
+        host.close();
+        Some(host.host_pid)
+    }
+
     /// The host this link last reached went away, and none answers yet.
     pub fn is_lost(&self) -> bool {
         lock(&self.state).host.as_ref().is_none_or(|host| host.is_closed())

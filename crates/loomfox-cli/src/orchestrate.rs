@@ -359,11 +359,15 @@ pub fn dispatches(global: &Global, command: DispatchCommand) -> Result<Out> {
         let state = match (running, run.ended.is_some(), run.ended_how.as_deref()) {
             (true, _, _) => "running",
             (false, true, None | Some("done")) => "done",
-            (false, true, Some(how)) => how,
+            (false, true, Some("exited")) => "exited",
+            (false, true, Some("closed")) => "closed",
+            (false, true, Some("host_lost")) => "lost",
+            (false, true, Some("folder_gone")) => "no folder",
+            (false, true, Some(_)) => "failed",
             (false, false, _) => "stopped",
         };
         lines.push(format!(
-            "dispatch:{:<3} {state:<8} {who}  {}  {}{}",
+            "dispatch:{:<3} {state:<9} {who}  {}  {}{}",
             run.n,
             run.task.as_deref().unwrap_or("-"),
             run.agent,

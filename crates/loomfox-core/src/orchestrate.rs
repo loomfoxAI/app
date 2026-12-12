@@ -91,8 +91,13 @@ pub fn route(company: &Company, sender: &Sender, to: &str, live: Live) -> Result
         vec![Mailbox::God]
     } else if let Some(n) = to.strip_prefix("dispatch:") {
         let n: u32 = n.trim().parse().map_err(|_| format!("\"{to}\" isn't a dispatch number."))?;
-        dispatch::get(company, n).ok_or_else(|| format!("There is no dispatch {n} in {}.", company.name))?;
-        vec![Mailbox::Dispatch(n)]
+        let run = dispatch::get(company, n).ok_or_else(|| format!("There is no dispatch {n} in {}.", company.name))?;
+        match (&run.ended, &run.worker) {
+            // A run that is over reads no mail: it goes where its waiting mail went
+            // ([`crate::run_end::hand_back`]), its worker's live run or its next one.
+            (Some(_), Some(worker)) => return route(company, sender, &format!("worker:{worker}"), live),
+            _ => vec![Mailbox::Dispatch(n)],
+        }
     } else if let Some(id) = to.strip_prefix("worker:") {
         let id = id.trim();
         if !company.foxes().iter().any(|fox| fox.id == id) {

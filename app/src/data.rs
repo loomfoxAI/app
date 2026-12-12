@@ -927,10 +927,13 @@ fn home(
     let by_session = usage::spend_by_session(company, &month);
     let now = loomfox_core::time::now_secs();
     let app_started = app_started(now);
-    // A shell tab counts once an agent in it has said something (its hooks, or the host seeing
-    // a choice on its screen), as the Code sidebar shows it; a plain shell never does.
-    let sessions: Vec<usage::Session> =
-        usage::sessions(company).into_iter().filter(|session| session.agent != "shell" || session.status.is_some()).collect();
+    // A shell tab counts while an agent in it asks you something (the host saw a choice on its
+    // screen), as the Code sidebar shows it; a plain shell, or what the watcher put back once
+    // the choice went, never does.
+    let sessions: Vec<usage::Session> = usage::sessions(company)
+        .into_iter()
+        .filter(|session| session.agent != "shell" || session.status.as_deref() == Some("needs_you"))
+        .collect();
     // Each open task's latest session speaks for it; older ones and those of finished tasks are over.
     let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
     for session in &sessions {

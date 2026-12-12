@@ -313,6 +313,38 @@ mod tests {
         assert_eq!(mail::waiting(&company.path, &Mailbox::Dispatch(next.n)).len(), 1);
     }
 
+    /// Mail sent to a run after it ended (a message, or your answer to a question it asked
+    /// before it crashed) goes where its waiting mail went: never into a box nobody reads.
+    #[test]
+    fn mail_to_a_run_that_ended_reaches_its_worker() {
+        use crate::orchestrate::{self, Message, Sender, Sent};
+        let (_dir, company) = company();
+        let run = launched(&company, "ren", 0);
+        let asked = post(&company.path, &Mailbox::God, NewMail {
+            from: run.handle(),
+            from_name: "REN".into(),
+            to: GOD.into(),
+            kind: Kind::Question,
+            subject: "Colours".into(),
+            body: "Orange or cream?".into(),
+            reply_to: None,
+            task: None,
+            interrupt: false,
+        })
+        .unwrap();
+        end_session(&run.session_file, How::HostLost).unwrap();
+        let to = run.handle();
+        let message = Message { to: &to, kind: Kind::Message, subject: String::new(), body: "Still there?".into(), reply_to: None, task: None, interrupt: false };
+        let sent = orchestrate::send(&company, &Sender::You, message, &[]).unwrap();
+        assert!(matches!(&sent, Sent::Posted(boxes) if boxes.iter().all(|(mailbox, _)| *mailbox == Mailbox::Worker("ren".into()))), "{sent:?}");
+        orchestrate::reply(&company, &Sender::You, &asked.id, "Cream.".into(), &[]).unwrap();
+        assert!(mail::waiting(&company.path, &Mailbox::Dispatch(run.n)).is_empty());
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Worker("ren".into())).len(), 2);
+        // Its next run is handed both.
+        let next = launched(&company, "ren", 0);
+        assert_eq!(mail::waiting(&company.path, &Mailbox::Dispatch(next.n)).len(), 2);
+    }
+
     #[test]
     fn mail_of_an_ended_run_goes_to_its_workers_live_run() {
         let (_dir, company) = company();

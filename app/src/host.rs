@@ -26,13 +26,13 @@ pub fn shared() -> Option<std::sync::Arc<loomfox_host::client::Host>> {
     link()?.get()
 }
 
-/// Whether this app uses a session host at all.
-pub fn used() -> bool {
-    link().is_some()
-}
-
 /// How many hosts this app has connected to: a change means a new host, whose sessions are
 /// shown and against which the runs the old one took are settled.
 pub fn generation() -> u64 {
     link().map_or(0, loomfox_host::client::Link::generation)
+}
+
+/// The pid of the session host answering now, if any (never starts one).
+pub fn probe() -> Option<u32> {
+    link()?.probe()
 }

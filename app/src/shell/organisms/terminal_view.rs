@@ -477,7 +477,11 @@ impl TerminalView {
             // The session host ends the programs it runs; if the host itself went away, its
             // programs went with it and nobody else will say so.
             if hosted {
-                if self.host.as_ref().is_some_and(|host| host.went_away()) {
+                // The connection can end with the host alive (then the program is too): only a
+                // host no longer answering, or another one in its place, took it along.
+                if let Some(host) = self.host.as_ref().filter(|host| host.went_away())
+                    && crate::host::probe() != Some(host.host_pid)
+                {
                     loomfox_core::run_end::end_session(&session.path, loomfox_core::run_end::How::HostLost);
                 }
                 return;
@@ -845,9 +849,14 @@ impl TerminalView {
     /// The tab was closed: end its program (in the session host too), recorded as closed by
     /// you before the program's own exit can say otherwise.
     pub fn close(&mut self) {
+        self.end(loomfox_core::run_end::How::Closed);
+    }
+
+    /// Ends its program, recorded as `how` (closed by you, its folder gone) first.
+    pub fn end(&mut self, how: loomfox_core::run_end::How) {
         let running = self.terminal.as_ref().is_some_and(|terminal| terminal.exit().is_none());
         if running && let Some(session) = &self.session {
-            loomfox_core::run_end::end_session(&session.path, loomfox_core::run_end::How::Closed);
+            loomfox_core::run_end::end_session(&session.path, how);
         }
         if let Some(path) = self.own_session.take() {
             crate::data::app_session_ended(&path);

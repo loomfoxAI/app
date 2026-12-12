@@ -107,8 +107,11 @@ impl Shell {
                         let Some((pid, generation, Ok(sessions))) = listed else {
                             // No word from the host: what it runs is unknown, not what it last
                             // said. Its sessions go Unknown, then Unreachable (see data.rs).
-                            if crate::data::host_unknown() || !crate::host::used() {
-                                this.rederive(cx);
+                            // Re-derived each time (it reads no file), so Unknown turns Unreachable
+                            // once its grace is up, not at the next minute's re-derive.
+                            crate::data::host_unknown();
+                            if crate::data::rederive(&mut this.companies) {
+                                cx.notify();
                             }
                             if tick.is_multiple_of(SETTLE_EVERY) {
                                 this.settle_runs(cx);
@@ -120,6 +123,18 @@ impl Shell {
                         // A new host (the old one went away): the runs the old one took with it
                         // are settled against this one's list.
                         let reconnected = std::mem::replace(&mut this.host_generation, generation) != generation;
+                        if reconnected {
+                            // Only sessions a tab still shows stay seen: one whose tab lost
+                            // its connection (the same host, still running it) is shown again.
+                            let held: std::collections::HashSet<(u32, u64)> = this
+                                .tab_sets
+                                .values()
+                                .flat_map(|set| set.tabs())
+                                .filter_map(|tab| tab.terminal())
+                                .filter_map(|view| view.read(cx).exit().is_none().then(|| view.read(cx).host_key()).flatten())
+                                .collect();
+                            this.seen_sessions.retain(|key| held.contains(key));
+                        }
                         let new = sessions.iter().any(|info| !this.seen_sessions.contains(&(pid, info.id)));
                         if changed || reconnected || tick.is_multiple_of(SETTLE_EVERY) {
                             this.settle_runs(cx);
@@ -130,7 +145,10 @@ impl Shell {
                         if new {
                             // Its task row may be new too.
                             this.refresh(cx);
-                            this.pick_up(sessions, false, cx);
+                        }
+                        // Every listed session is settled (an exited one forgotten, one whose
+                        // folder went killed), and the new ones shown.
+                        if this.pick_up(sessions, false, cx) || new {
                             cx.notify();
                         }
                     })

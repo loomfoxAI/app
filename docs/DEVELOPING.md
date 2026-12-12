@@ -395,7 +395,8 @@ Three records say a session is over: the exit line, the session host's `exited`,
 dispatch's `ended` in `runs/{n}.toml`. `run_end::end_session` writes them together: the exit
 line if missing, then `ended` and `ended_how` (`done` for `loomfox done`, else the exit line's
 `how`), hands the mail waiting in `dispatch-{n}/new` to another live run of the worker or to
-the worker's box (its next run gets it), and runs `workflow_run::reconcile`, which fails (or,
+the worker's box (its next run gets it; mail sent to `dispatch:N` after it ended, and answers
+to what it asked, go the same way), and runs `workflow_run::reconcile`, which fails (or,
 for `closed`, stops) the step at once; only `done` keeps the minute's grace. It is idempotent: a
 run already ended keeps its end. Callers: the host when a program exits or is killed
 (`closed` when an app killed it), the app when a tab closes, when a tab's own program exits or
@@ -412,9 +413,13 @@ host's latest list, as a `run_end::LiveSet` (paths compared canonically, so a ro
 through a symlink is one root). With no answer from the host it is Unknown for 15 s
 (`UNKNOWN_GRACE`), then Unreachable. The host connection is a `client::Link`: when the host goes
 away, the next tick connects again (starting a host), backing off from 2 s to a minute; host
-sessions are keyed by host pid and id, so a new host's sessions are picked up. Picked-up
-sessions go through `settle::settle`: an exited one is recorded and forgotten in the host (not
-restored as a tab), a running one whose folder is gone is ended `folder_gone` and killed.
+sessions are keyed by host pid and id, so a new host's sessions are picked up. Every session the
+host lists goes through `settle::settle` on each tick: an exited one is recorded and forgotten
+in the host (not restored as a tab), a running one whose folder is gone is ended `folder_gone`
+and killed, tab or not; a tab set dropped because its folder went ends its tabs the same way. A
+tab whose connection ended ends its run `host_lost` only if that host no longer answers (or
+another took its place); the same host still answering shows it again. The Code sidebar's chips
+take their shape from the session's task state where Home lists it.
 - Each line is a single append write.
 
 The tab's shell gets `LOOMFOX_SESSION` (the file), `LOOMFOX_COMPANY`, `LOOMFOX_PROJECT` and
@@ -1458,9 +1463,8 @@ address and title).
     program the app runs itself (the host couldn't start it) is ended "host lost" by a host that
     starts later, though its program still runs in the app; and a second host (another
     `LOOMFOX_HOST_DIR`) on the same Loomfox folder ends the first one's runs when it starts.
-  - The Code sidebar's chips still come from each tab's own status (`TerminalView::status`),
-    not from `task_state::derive`; they agree on exits through the shared exit line, and "N
-    tabs" counts only tabs whose program runs.
+  - Code sidebar chips of tabs that aren't a listed session (plain shells, one-off commands)
+    come from the tab's own status (`TerminalView::status`).
   - A bot's page has seven tabs: Profile (its `SOUL.md` in an editor, Identity, and "What
     {name} may do"), Skills & memories, Connectors, Tasks, Runs, Costs and Budget. "What {name}
     may do" lists only rules the bot already has (its connectors, `[permissions]` and what it does
