@@ -29,7 +29,8 @@ use crate::shell::organisms::terminal_view::Launch;
 use crate::tokens::theme::Theme;
 use crate::ui::button::{Button, ButtonSize, ButtonVariant};
 use crate::ui::dropdown_menu::{DropdownMenu, MenuItem};
-use crate::ui::input::TextInput;
+use crate::ui::input::{InputEvent, TextInput};
+use crate::ui::kbd::Kbd;
 use crate::ui::popover::Side;
 use crate::ui::textarea::Textarea;
 use crate::shell::organisms::browser::{BrowserView, Driver};
@@ -80,6 +81,8 @@ pub(in crate::shell) struct TaskPageData {
     pub bot: Option<loomfox_core::worker::Settings>,
     /// The company the task is in.
     pub company: PathBuf,
+    /// Its done report (`loomfox done` keeps it next to the task), when there is one.
+    pub report: Option<String>,
 }
 
 pub(in crate::shell) struct TaskPageUi {
@@ -106,6 +109,8 @@ pub(in crate::shell) struct TaskPageUi {
     pub subtask: Option<Entity<TextInput>>,
     /// Mark waiting on…: what it waits on you for, being typed.
     pub block: Option<Entity<TextInput>>,
+    /// Request changes: the note for its bot, being typed (Enter sends it back).
+    pub send_back: Option<(Entity<TextInput>, gpui::Subscription)>,
     pub notice: Option<String>,
     pub focus: FocusHandle,
 }
@@ -130,6 +135,7 @@ impl TaskPageUi {
             reply: cx.new(|cx| Textarea::new(cx).bare().placeholder(reply_placeholder(None))),
             subtask: None,
             block: None,
+            send_back: None,
             notice: None,
             focus: cx.focus_handle(),
         }
@@ -250,7 +256,7 @@ fn quiet_value(text: &'static str) -> AnyElement {
     div().text_color(gpui::rgb(0x6f6e72)).child(text).into_any_element()
 }
 
-/// An outlined pill button, as the boards draw secondary actions ("+ Sub-task", "Properties ]").
+/// An outlined pill button, as the boards draw secondary actions ("+ Sub-task", "Properties").
 fn ghost_pill(theme: &Theme) -> gpui::Div {
     div()
         .flex_none()
@@ -316,6 +322,45 @@ fn banner_button(
     } else {
         probed(id, Button::new(id, label).variant(ButtonVariant::Outline).size(ButtonSize::Sm).on_click(on_click))
     }
+}
+
+/// The line under "Ready for your review.": its report's first paragraph, else what its last run
+/// said it did, else only that its bot sent it. Only what the task has; nothing made up.
+fn review_words(worker: Option<&str>, report: Option<&str>, last_run: Option<&str>, task_title: &str) -> String {
+    let said = report
+        .and_then(|report| report.split("\n\n").map(str::trim).find(|part| !part.is_empty()))
+        .map(|part| part.lines().map(str::trim).collect::<Vec<_>>().join(" "))
+        .or_else(|| Some(run_title(last_run, task_title)).filter(|line| line != task_title));
+    match (worker, said) {
+        (Some(worker), Some(said)) => format!("{worker}: {said}"),
+        (None, Some(said)) => said,
+        (Some(worker), None) => format!("{worker} sent this for your review."),
+        (None, None) => "This was sent for your review.".into(),
+    }
+}
+
+/// "3 files changed · +40 −2", for the files its branch changed against its base.
+fn files_line(files: &[(String, usize, usize)]) -> String {
+    let (added, removed) = files.iter().fold((0, 0), |(a, r), (_, added, removed)| (a + added, r + removed));
+    format!("{} · +{added} −{removed}", crate::shell::templates::companies::plural(files.len(), "file changed", "files changed"))
+}
+
+/// Approve: the task moves to Done as it stands, which logs "done" as `loomfox task move <task>
+/// done` does. Nothing is merged or removed (Code's Merge does that).
+pub(in crate::shell) fn approve(project: &loomfox_core::Project, task: &Task) -> Result<Task, String> {
+    task::set_status(project, task, TaskStatus::Done)
+}
+
+/// Send back: the note goes in the task's chat from you, as a reply does (its bot reads it
+/// there), and the task moves back to In progress, which logs "started" as `loomfox task move
+/// <task> doing` does.
+pub(in crate::shell) fn send_back(project: &loomfox_core::Project, task: &Task, note: &str) -> Result<Task, String> {
+    let note = note.trim();
+    if note.is_empty() {
+        return Err("Say what to change first.".into());
+    }
+    task::post(project, task, GOD, note)?;
+    task::set_status(project, task, TaskStatus::Doing)
 }
 
 /// Whether `text` names `id` as a whole word.
@@ -432,6 +477,10 @@ impl Shell {
                 (item.started() && item.base.is_some() && project.repo().is_some()).then(|| task::diff(&project, item).ok()).flatten()
             };
             let files = changed(&task);
+            let report = std::fs::read_to_string(loomfox_core::orchestrate::report_file(&project, &task))
+                .ok()
+                .map(|text| text.trim().to_string())
+                .filter(|text| !text.is_empty());
             let edits = edited(&runs);
             let mine: Vec<String> = files.iter().flatten().map(|file| file.path.clone()).collect();
             let overlaps: Vec<(String, String, Vec<String>)> = if mine.is_empty() {
@@ -487,6 +536,7 @@ impl Shell {
                 rules,
                 bot,
                 company: company_path.clone(),
+                report,
             })
         });
         cx.spawn(async move |this, cx| {
@@ -612,7 +662,7 @@ impl Shell {
         };
         let id = task.id.clone().unwrap_or_else(|| format!("#{}", task.key));
 
-        // Top bar: breadcrumb, ‹ ›, Properties ] and ⋯.
+        // Top bar: breadcrumb, ‹ ›, Properties (its `]` key shown as a hint) and ⋯.
         let goal = task.goal.and_then(|n| company.home.goals.iter().find(|goal| goal.n == n));
         let crumb = |text: String, id: &'static str| {
             div()
@@ -674,7 +724,8 @@ impl Shell {
                 .id("tp-panel")
                 .cursor_pointer()
                 .hover(|this| this.border_color(theme.ring))
-                .child("Properties ]")
+                .child("Properties")
+                .child(Kbd::new("]").radius(px(4.0)))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.tp.panel = !this.tp.panel;
                     cx.notify();
@@ -704,13 +755,6 @@ impl Shell {
                 .font_weight(FontWeight::MEDIUM)
                 .child(glyph_word(Glyph::Working, format!("{} · {}", Glyph::Working.word(), age(run.started, now)), "tp-live", theme, cx))
         });
-        // The diff and the terminal are in Code, which only the top bar switches to.
-        let review = (task.status == TaskStatus::Review).then(|| {
-            probed(
-                "tp-review",
-                div().text_xs().text_color(theme.muted_foreground).child("To review the changes, switch to Code in the top bar."),
-            )
-        });
         let title_row = div()
             .flex()
             .items_center()
@@ -722,8 +766,7 @@ impl Shell {
             .children(goal.map(|goal| {
                 div().min_w_0().truncate().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(format!("Goal: {}", goal.title))
             }))
-            .child(div().flex_1())
-            .children(review);
+            .child(div().flex_1());
         let made = match (&task.parent, &task.by) {
             (Some(parent), Some(by)) => Some(format!("Created from {parent} by {}", name_of(by))),
             (Some(parent), None) => Some(format!("Created from {parent}")),
@@ -817,6 +860,74 @@ impl Shell {
                         },
                     )),
                 )
+        });
+
+        // In review: what was done, from what the task has (its report, else its last run's
+        // line, and the files its branch changed), with Approve and Request changes right here.
+        let review = (task.status == TaskStatus::Review).then(|| {
+            let worker = task.fox.as_deref().map(name_of);
+            let words = review_words(worker.as_deref(), data.report.as_deref(), data.runs.last().and_then(|run| run.session.detail.as_deref()), &task.title);
+            let files = data.files.as_ref().filter(|files| !files.is_empty()).map(|files| files_line(files));
+            let note_form = self.tp.send_back.as_ref().map(|(input, _)| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(probed("tp-send-back-note", input.clone())))
+                    .child(probed(
+                        "tp-send-back",
+                        Button::new("tp-send-back", "Send back").size(ButtonSize::Sm).on_click(cx.listener(|this, _, _, cx| this.send_back_review(cx))),
+                    ))
+                    .child(probed(
+                        "tp-send-back-cancel",
+                        Button::new("tp-send-back-cancel", "Cancel").variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.tp.send_back = None;
+                                cx.notify();
+                            },
+                        )),
+                    ))
+            });
+            let asking = self.tp.send_back.is_some();
+            probed(
+                "tp-review",
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .px_4()
+                    .py(px(12.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(gpui::rgba(0x8ab4ff73))
+                    .bg(gpui::rgb(0x11151f))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(crate::shell::glyph_mark(Glyph::of(&state), 14.0, "tp-review-mark", theme, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Ready for your review."))
+                                    .child(div().text_sm().text_color(theme.muted_foreground).child(words))
+                                    .children(files.map(|line| {
+                                        div().mt_1().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(line)
+                                    })),
+                            )
+                            .when(!asking, |this| {
+                                this.child(banner_button("tp-request-changes", "Request changes", false, cx.listener(|this, _, window, cx| {
+                                    this.start_send_back(window, cx)
+                                })))
+                            })
+                            .child(banner_button("tp-approve", "Approve & mark done", true, cx.listener(|this, _, _, cx| this.approve_review(cx)))),
+                    )
+                    .children(note_form),
+            )
         });
 
         // Waiting on you: a question in its session, as the badge says.
@@ -1118,6 +1229,7 @@ impl Shell {
                         .pb_5()
                         .child(header)
                         .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
+                        .children(review)
                         .children(banner)
                         .children(ended)
                         .children(held)
@@ -1150,6 +1262,7 @@ impl Shell {
                     .when_some(self.co.error.clone(), |this, error| this.child(crate::shell::templates::companies::error_line(error, theme)))
                     .when_some(self.tp.notice.clone(), |this, notice| this.child(quiet(&notice, theme)))
                     .children(crate::shell::atoms::changes::confirmation("task-copied", probed("tp-copied", quiet("Copied the task as markdown.", theme)), cx))
+                    .children(review)
                     .children(banner)
                     .children(ended)
                     .children(held)
@@ -1682,6 +1795,54 @@ impl Shell {
         self.reload(cx);
         self.load_task_page(cx);
         cx.notify();
+    }
+
+    /// Request changes: a box for the note to its bot; Enter or Send back sends it.
+    fn start_send_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let worker = self.tp.data.as_ref().and_then(|data| data.task.fox.clone());
+        let name = worker.as_deref().and_then(|id| self.current_company()?.profile(id).map(|fox| fox.name.clone()));
+        let placeholder = match name {
+            Some(name) => format!("What should {name} change?"),
+            None => "What should change?".into(),
+        };
+        let input = cx.new(|cx| TextInput::new(cx).placeholder(placeholder));
+        let submit = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if let InputEvent::Submit(_) = event {
+                this.send_back_review(cx);
+            }
+        });
+        let handle = input.read(cx).focus_handle(cx);
+        self.tp.send_back = Some((input, submit));
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn approve_review(&mut self, cx: &mut Context<Self>) {
+        self.tp.send_back = None;
+        self.change_task(cx, approve);
+    }
+
+    /// Sends the typed note back to the task's bot; a session waiting on you gets it typed in,
+    /// as a reply does.
+    fn send_back_review(&mut self, cx: &mut Context<Self>) {
+        let Some((input, _)) = &self.tp.send_back else { return };
+        let note = input.read(cx).text().trim().to_string();
+        if note.is_empty() {
+            self.co.error = Some("Say what to change first.".into());
+            cx.notify();
+            return;
+        }
+        let run = self.current_company().and_then(|company| {
+            let (row, info) = self.shown_task_row(company)?;
+            let project = company.projects.get(row.project)?.id.clone();
+            company.home.runs.iter().find(|run| run.project == project && run.task_key.as_deref() == Some(info.key.as_str())).cloned()
+        });
+        self.tp.send_back = None;
+        let text = note.clone();
+        self.change_task(cx, move |project, task| send_back(project, task, &text));
+        if self.co.error.is_none() {
+            self.tp.notice = run.filter(|run| run.needs_you).map(|run| deliver_answer(&run, &note));
+        }
     }
 
     /// Activity: what it cost, its runs, and its history.
@@ -3332,6 +3493,57 @@ mod tests {
         let text = as_markdown(&task);
         assert!(text.starts_with("# KTS-4 Draft the shop page\n"));
         assert!(text.contains("Assigned to: sam") && text.ends_with("Warm and plain.\n"));
+    }
+
+    /// A project inside a company (`companies/co/projects/shop`), so moves are logged.
+    fn review_task() -> (tempfile::TempDir, loomfox_core::Project, PathBuf, Task) {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("companies/kitsune");
+        let path = company.join("projects/shop");
+        std::fs::create_dir_all(&path).unwrap();
+        let project = loomfox_core::Project::open(path);
+        let made = task::create(&project, &NewTask { title: "Product listings".into(), fox: Some("sam".into()), ..NewTask::default() }).unwrap();
+        let made = task::set_status(&project, &made, TaskStatus::Review).unwrap();
+        (dir, project, company, made)
+    }
+
+    #[test]
+    fn approve_moves_a_review_to_done_and_logs_it() {
+        let (_dir, project, company, made) = review_task();
+        let done = approve(&project, &made).unwrap();
+        assert_eq!(done.status, TaskStatus::Done);
+        assert_eq!(task::get(&project, &[], &made.key).unwrap().status, TaskStatus::Done);
+        let events = loomfox_core::activity::recent(&company, 1);
+        assert_eq!((events[0].verb.as_str(), events[0].task.as_deref()), (verb::DONE, made.id.as_deref()));
+        assert!(task::chat(&project, &made).is_empty(), "approving says nothing in the chat");
+    }
+
+    #[test]
+    fn send_back_posts_the_note_and_moves_it_back_to_in_progress() {
+        let (_dir, project, company, made) = review_task();
+        assert_eq!(send_back(&project, &made, "   ").unwrap_err(), "Say what to change first.");
+        assert_eq!(task::get(&project, &[], &made.key).unwrap().status, TaskStatus::Review);
+        let back = send_back(&project, &made, " Use the brand font. ").unwrap();
+        assert_eq!(back.status, TaskStatus::Doing);
+        let said: Vec<(String, String)> = task::chat(&project, &back).into_iter().map(|m| (m.by, m.text)).collect();
+        assert_eq!(said, [(GOD.to_string(), "Use the brand font.".to_string())]);
+        let events = loomfox_core::activity::recent(&company, 1);
+        assert_eq!((events[0].verb.as_str(), events[0].task.as_deref()), (verb::STARTED, made.id.as_deref()));
+    }
+
+    #[test]
+    fn the_review_banner_says_only_what_the_task_has() {
+        let title = "Product listings";
+        assert_eq!(
+            review_words(Some("Sam"), Some("All 12 listings are done.\nPrices kept.\n\nDetails below."), Some("Wrote 8"), title),
+            "Sam: All 12 listings are done. Prices kept."
+        );
+        assert_eq!(review_words(Some("Sam"), None, Some("Wrote all 12 listings"), title), "Sam: Wrote all 12 listings");
+        assert_eq!(review_words(Some("Sam"), Some("  "), Some("Stop"), title), "Sam sent this for your review.");
+        assert_eq!(review_words(None, None, None, title), "This was sent for your review.");
+        let files = [("a.md".to_string(), 30, 2), ("b.md".to_string(), 10, 0)];
+        assert_eq!(files_line(&files), "2 files changed · +40 −2");
+        assert_eq!(files_line(&files[..1]), "1 file changed · +30 −2");
     }
 
     fn test_task() -> Task {

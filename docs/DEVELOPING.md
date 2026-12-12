@@ -1606,9 +1606,13 @@ loomfox browser click N | fill N --text T | send N | pay N | download N
   code comments); the Tasks tab heads each list (Parent, Sub-tasks, Waiting on, Blocking). The
   Sub-tasks card shows each sub-task with its state shape, its state line (struck through once
   done) and badge, and a progress bar. The layout follows the TaskDetail boards: a top bar
-  over the column (company › parent › id, the neighbours "KTS-8 ‹ › KTS-10", Properties ] and
-  ⋯ as outlined pills), the content no wider than 820, the header line (shape, id, badge,
-  "Working · 4m", "Goal: …"), Output on one line (file pills, then branch and count), Runs,
+  over the column (company › parent › id, the neighbours "KTS-8 ‹ › KTS-10", Properties with
+  its `]` key hint and ⋯ as outlined pills), the content no wider than 820, the header line (shape, id, badge,
+  "Working · 4m", "Goal: …"), for a task in review a banner (TaskDetailReview): "Ready for your
+  review.", its report's first paragraph (else its last run's line), the files its branch
+  changed, Approve & mark done (to Done, logged "done") and Request changes (a note, Enter or
+  Send back: posted in its chat from you as a reply is, typed into a session waiting on you, and
+  the task back to In progress, logged "started"), Output on one line (file pills, then branch and count), Runs,
   History (with each actor's face) and Related's lists as cards with a count, and the reply
   box addressed by name ("Reply to Sam", "Sam reads it at the next step"). The title keeps the
   serif of TaskDetail-xf2d (the three ALX-4 boards draw it in Inter). The right panel has tabs: Properties (work with Reviewer, links that
