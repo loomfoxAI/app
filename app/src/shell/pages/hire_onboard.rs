@@ -1,8 +1,8 @@
 //! Hire a bot, the short way: "What's your goal?" (a template from the loomfoxAI/bots list, or a
-//! blank bot), then "Make it yours" (a face and a name). A dialog over the Hire page; it opens by
-//! itself for a company's first hire (no bots but its CEO), and from "Browse templates" after
-//! that. Hiring here writes the bot through the Hire page's own path, with the template applied;
-//! "Customize everything" lands on that page instead, filled in.
+//! blank bot), then "Make it yours" (a face and a name). A dialog over the Hire page; every way to
+//! hire a bot opens it, and so does the page's "Browse templates". Hiring here writes the bot
+//! through the Hire page's own path, with the template applied; "Customize everything" lands on
+//! that page instead, filled in.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -64,6 +64,9 @@ pub(in crate::shell) struct OnboardUi {
     pub tab: FaceTab,
     pub fox: usize,
     pub tint: usize,
+    /// Opened to hire (not from the page's "Browse templates"): Escape on the first step drops
+    /// the hire, back where it started, rather than showing the page.
+    pub cancels: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -98,6 +101,7 @@ impl OnboardUi {
             tab: FaceTab::Foxes,
             fox: 0,
             tint: 0,
+            cancels: false,
             _subscriptions: subscriptions,
         }
     }
@@ -255,17 +259,11 @@ fn chip(name: &str, preset: bool, mono: &SharedString) -> gpui::Div {
 }
 
 impl Shell {
-    /// Whether the company has hired no bot yet but its CEO.
-    pub(in crate::shell) fn first_hire(&self) -> bool {
-        self.current_company().is_some_and(|company| {
-            company.profiles.iter().all(|fox| fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case("ceo")))
-        })
-    }
-
-    /// Opens the dialog on its first step.
+    /// Opens the dialog on its first step, over the Hire page.
     pub(in crate::shell) fn open_onboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ui = &mut self.hire.onboard;
         ui.step = Some(Step::Goal);
+        ui.cancels = false;
         ui.search.update(cx, |input, cx| input.set_text("", window, cx));
         if ui.pick.as_deref().and_then(bots::template).is_none() {
             ui.pick = bots::templates().first().map(|t| t.id.clone());
@@ -447,6 +445,10 @@ impl Shell {
                         ("up", Some(Step::Goal)) => this.onboard_move(-1, cx),
                         ("enter", Some(Step::Goal)) => this.onboard_continue(window, cx),
                         ("enter", Some(Step::Face)) => this.onboard_hire(window, cx),
+                        ("escape", Some(Step::Goal)) if this.hire.onboard.cancels => {
+                            this.hire.onboard.step = None;
+                            this.close_settings(cx);
+                        },
                         ("escape", Some(Step::Goal)) => this.close_onboard(window, cx),
                         ("escape", Some(Step::Face)) => {
                             this.hire.onboard.step = Some(Step::Goal);

@@ -1317,7 +1317,7 @@ impl Shell {
                     _ => TaskTab::Browser,
                 };
             },
-            // Hire a bot; on a first hire its dialog opens on its own. `hire-goal:<template>`
+            // Hire a bot: its dialog opens on its own, as on every hire. `hire-goal:<template>`
             // opens the dialog with that template picked, `hire-face:<template>` goes on to Make
             // it yours, and `hire-page:<template>` fills the page from it.
             "hire" | "hire-goal" | "hire-face" | "hire-page" => {

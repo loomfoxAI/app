@@ -184,10 +184,11 @@ impl Shell {
         }
         self.open_settings_section(SettingsSection::Hire, window, cx);
         self.new_fox.open = true;
-        // A company's first hire starts from a goal; later ones from the page, with the
-        // templates a click away.
-        if self.first_hire() && !loomfox_core::bots::templates().is_empty() {
+        // Every hire starts from a goal, then a face; the page under it is where "Describe who
+        // you need instead" and Start from scratch land.
+        if !loomfox_core::bots::templates().is_empty() {
             self.open_onboard(window, cx);
+            self.hire.onboard.cancels = true;
         } else {
             let handle = gpui::Focusable::focus_handle(self.hire.brief.read(cx), cx);
             window.focus(&handle, cx);
