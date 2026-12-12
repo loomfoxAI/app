@@ -427,9 +427,14 @@ fn wait_for_host(dir: &Path) -> io::Result<Arc<Host>> {
     }
 }
 
-/// Starts `loomfox session-host` for `dir`, in its own session so it outlives this app, with
-/// its errors in `host.log`.
+/// Starts this executable as the session host for `dir` ([`start_host`]).
 fn start(dir: &Path) -> io::Result<()> {
+    start_host(dir, &std::env::current_exe()?)
+}
+
+/// Starts `program session-host` for `dir`, in its own session so it outlives this app, with
+/// its errors in `host.log`.
+pub fn start_host(dir: &Path, program: &Path) -> io::Result<()> {
     prepare_dir(dir)?;
     let paths = Paths::new(dir);
     let log = std::fs::OpenOptions::new()
@@ -438,7 +443,7 @@ fn start(dir: &Path) -> io::Result<()> {
         .open(&paths.log)
         .map(Stdio::from)
         .unwrap_or_else(|_| Stdio::null());
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command = Command::new(program);
     command
         .arg("session-host")
         .env("LOOMFOX_HOST_DIR", dir)

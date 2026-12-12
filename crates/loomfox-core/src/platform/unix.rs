@@ -19,6 +19,16 @@ pub fn catch_stop() {
     extern "C" fn on_stop(_: libc::c_int) {
         super::STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     }
+    // A program inherits the signal mask of the thread that started it (Rust's Command keeps it),
+    // and the app starts the session host from its background threads, which block most signals:
+    // with SIGTERM blocked, Stop would never arrive. Nothing stays blocked here, and the threads
+    // and programs this one starts from now on inherit that.
+    // SAFETY: sigemptyset fills `none`; pthread_sigmask only reads it.
+    unsafe {
+        let mut none: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut none);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
+    }
     for signal in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
         // SAFETY: the handler only stores to an atomic, which is safe in a signal handler.
         unsafe { libc::signal(signal, on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t) };

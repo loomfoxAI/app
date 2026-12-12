@@ -2357,6 +2357,78 @@ while [ ! -f '{stubs}/finish' ]; do sleep 0.1; done"#
     std::fs::write(env.stubs.join("finish"), "").unwrap();
 }
 
+/// Runs `f` on a thread that blocks every signal, as the app's background threads (where it
+/// starts the session host) do.
+#[cfg(unix)]
+fn with_signals_blocked<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                // SAFETY: sigfillset fills `all`; pthread_sigmask changes only this thread's mask.
+                unsafe {
+                    let mut all: libc::sigset_t = std::mem::zeroed();
+                    libc::sigfillset(&mut all);
+                    libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+                }
+                f()
+            })
+            .join()
+            .unwrap()
+    })
+}
+
+/// A program inherits the signal mask of the thread that starts it, and the app starts the
+/// session host from background threads that block SIGTERM, SIGHUP and SIGINT: such a host
+/// never got Stop and kept running until SIGKILL. Started that way, as `client::Link` does and
+/// with a plain spawn too, the host stops within 3 s of SIGTERM and takes its files with it.
+#[cfg(unix)]
+#[test]
+fn a_host_started_from_a_thread_that_blocks_signals_stops_on_sigterm() {
+    let env = Env::new();
+    // The host, through a wrapper that points it at this test's folders (exec keeps the mask).
+    env.stub(
+        "host",
+        &format!(
+            "exec env HOME='{}' LOOMFOX_ROOT='{}' LOOMFOX_STATE_DIR='{}' LOOMFOX_HOST_DIR='{}' '{}' \"$@\"",
+            env.home.display(),
+            env.root.display(),
+            env.home.join("state").display(),
+            env.host.display(),
+            assert_cmd::cargo::cargo_bin("loomfox").display()
+        ),
+    );
+    let wrapper = env.stubs.join("host");
+    for how in ["as the app starts it", "with a plain spawn"] {
+        with_signals_blocked(|| {
+            if how == "as the app starts it" {
+                loomfox_host::client::start_host(&env.host, &wrapper).unwrap();
+            } else {
+                let mut child = Process::new(&wrapper)
+                    .arg("session-host")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                std::thread::spawn(move || child.wait());
+            }
+        });
+        let pid_file = env.host.join("host.pid");
+        wait_until("the host", || loomfox_host::client::Host::connect(&env.host).is_ok());
+        let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        assert!(Process::new("kill").args(["-TERM", &pid.to_string()]).status().unwrap().success());
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while loomfox_core::platform::process_alive(pid) {
+            if std::time::Instant::now() > deadline {
+                let _ = Process::new("kill").args(["-KILL", &pid.to_string()]).status();
+                panic!("the host started {how} ignored SIGTERM");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!env.host.join("host.sock").exists() && !pid_file.exists(), "{how}: its files go");
+    }
+}
+
 /// A session's program killed under it (no tab, nobody watching): its run ends by itself, as
 /// exited by a signal, and its task keeps its status.
 #[cfg(unix)]
