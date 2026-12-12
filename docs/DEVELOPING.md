@@ -681,7 +681,15 @@ Integration tests run `/bin/sh` and check:
     folders, an agent's or a plain terminal's, in the order they opened. A row shows who runs it
     (your face, or the bot's face and name), the agent's mark and name (or "Terminal"), and its
     own state's shape and words ("Needs you: Allow Bash?", "Failed: exit 2") with the branch
-    it runs on, quiet, in mono. A click brings its tab up. A row lasts exactly as long as its
+    it runs on, quiet, in mono. A session running in your checkout hangs under the You row
+    (`nest_items`), on the same left rule, and drops what that row already says: no "You", no
+    branch ("✳ Claude Code / — Idle"); a bot's keeps its face and name. A session in a worktree
+    has no folder row and stays a row of its own with its branch. Under a Claude Code session
+    hang its subagents, one level further down: each `Agent` (formerly `Task`) call in its
+    transcript (`jobs::Scan::subagents`), running until its result (a background one: its task
+    notification), then done or failed; every running one shows and the last three finished.
+    They are read-only and a click brings the session's tab up. Other agents write no such
+    signal, so their sessions show none. Clicking a session row brings its tab up. A row lasts exactly as long as its
     tab: closing it takes the row away and deletes nothing (folder, branch and task stay). Code
     mode shows no tasks: no task titles, task states or task menus here; a task's sessions are
     listed on its page in Companies. "+ New worktree" ends the list.

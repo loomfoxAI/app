@@ -6,6 +6,9 @@
 //! for it, a stop of its id (`KillShell`, `TaskStop`), or an error starting it. The transcript is
 //! read as it grows, from where the last read stopped, so a long session costs only its new
 //! lines.
+//!
+//! The same read gives its subagents: each `Agent` (formerly `Task`) tool call, running until
+//! its result comes back, or, for one sent to the background, until its task notification.
 
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -24,6 +27,28 @@ pub struct Job {
     pub started: Option<String>,
 }
 
+/// A subagent its session started (Claude Code's `Agent` tool), as its transcript tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Subagent {
+    /// The tool call's id.
+    pub id: String,
+    /// What it is for: the call's description, else its type ("Explore").
+    pub label: String,
+    /// Its type, when named ("Explore", "general-purpose").
+    pub kind: Option<String>,
+    pub state: SubagentState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubagentState {
+    Running,
+    Done,
+    Failed,
+}
+
+/// The tools that start a subagent: `Agent`, called `Task` before Claude Code 2.
+const SUBAGENT_TOOLS: [&str; 2] = ["Agent", "Task"];
+
 /// A transcript, read as it grows.
 #[derive(Debug, Default)]
 pub struct Scan {
@@ -34,6 +59,10 @@ pub struct Scan {
     open: Vec<Job>,
     /// A job's own id (what a stop names) to its tool call's id.
     ids: HashMap<String, String>,
+    /// Every subagent so far, in the order they started.
+    agents: Vec<Subagent>,
+    /// The subagents sent to the background: their result only says they started.
+    background: Vec<String>,
 }
 
 /// The tools that stop a background job, by its id.
@@ -46,6 +75,11 @@ impl Scan {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The subagents read so far (call [`Scan::update`] first), in the order they started.
+    pub fn subagents(&self) -> &[Subagent] {
+        &self.agents
     }
 
     /// Reads what was added since the last call, and returns the jobs still open.
@@ -80,8 +114,12 @@ impl Scan {
     fn read_line(&mut self, line: &str) {
         // A task notification names the job's tool call and its own id; either ends it.
         if line.contains("<task-notification>") {
+            let failed = tagged(line, "status").iter().any(|status| status == "failed" || status == "killed");
             for id in tagged(line, "tool-use-id").into_iter().chain(tagged(line, "task-id")) {
                 self.end(&id);
+                if self.background.contains(&id) {
+                    self.settle(&id, if failed { SubagentState::Failed } else { SubagentState::Done });
+                }
             }
         }
         let Ok(json) = serde_json::from_str::<Value>(line) else { return };
@@ -103,6 +141,21 @@ impl Scan {
                                 .to_string();
                             self.open.push(Job { id: id.to_string(), label, started: started.clone() });
                         }
+                    } else if SUBAGENT_TOOLS.contains(&name) && !id.is_empty() {
+                        if !self.agents.iter().any(|agent| agent.id == id) {
+                            let kind = input["subagent_type"].as_str().map(str::trim).filter(|kind| !kind.is_empty()).map(String::from);
+                            let label = input["description"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|text| !text.is_empty())
+                                .map(String::from)
+                                .or_else(|| kind.clone())
+                                .unwrap_or_else(|| "Subagent".into());
+                            self.agents.push(Subagent { id: id.to_string(), label, kind, state: SubagentState::Running });
+                            if input["run_in_background"].as_bool() == Some(true) {
+                                self.background.push(id.to_string());
+                            }
+                        }
                     } else if STOPS.contains(&name) {
                         for key in ["shell_id", "task_id", "bash_id"] {
                             if let Some(id) = input[key].as_str() {
@@ -113,6 +166,12 @@ impl Scan {
                 },
                 Some("tool_result") => {
                     let id = item["tool_use_id"].as_str().unwrap_or_default();
+                    let error = item["is_error"].as_bool() == Some(true);
+                    if error {
+                        self.settle(id, SubagentState::Failed);
+                    } else if !self.background.iter().any(|agent| agent == id) {
+                        self.settle(id, SubagentState::Done);
+                    }
                     if !self.open.iter().any(|job| job.id == id) {
                         continue;
                     }
@@ -131,6 +190,13 @@ impl Scan {
                 },
                 _ => {},
             }
+        }
+    }
+
+    /// Settles a running subagent (by its tool call id).
+    fn settle(&mut self, id: &str, state: SubagentState) {
+        if let Some(agent) = self.agents.iter_mut().find(|agent| agent.id == id && agent.state == SubagentState::Running) {
+            agent.state = state;
         }
     }
 
@@ -223,5 +289,44 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         assert!(labels(&mut scan).is_empty());
         assert!(Scan::new(&tmp.path().join("missing")).update().is_empty());
+    }
+
+    fn agent(tool: &str, id: &str, description: &str, kind: &str, background: bool) -> String {
+        serde_json::json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": id, "name": tool, "input": {"description": description, "prompt": "Look around", "subagent_type": kind, "run_in_background": background}}
+        ]}})
+        .to_string()
+    }
+
+    fn states(scan: &mut Scan) -> Vec<(String, SubagentState)> {
+        scan.update();
+        scan.subagents().iter().map(|agent| (agent.label.clone(), agent.state)).collect()
+    }
+
+    #[test]
+    fn a_subagent_runs_until_its_result_and_a_background_one_until_its_notification() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("t.jsonl");
+        append(&path, &[
+            agent("Agent", "toolu_a", "Find the sidebar code", "Explore", false),
+            agent("Task", "toolu_b", "", "general-purpose", false),
+            agent("Agent", "toolu_c", "Run the long check", "general-purpose", true),
+            result("toolu_c", "Async agent launched successfully. agentId: a1b2c3"),
+            bash("toolu_x", "Not an agent", false),
+        ]);
+        let mut scan = Scan::new(&path);
+        use SubagentState::{Done, Failed, Running};
+        assert_eq!(states(&mut scan), [
+            ("Find the sidebar code".to_string(), Running),
+            ("general-purpose".to_string(), Running),
+            ("Run the long check".to_string(), Running),
+        ]);
+        assert_eq!(scan.subagents()[0].kind.as_deref(), Some("Explore"));
+        let failed = serde_json::json!({"message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_b", "is_error": true, "content": "no"}]}}).to_string();
+        append(&path, &[result("toolu_a", "Found it in code_sidebar.rs"), failed]);
+        assert_eq!(states(&mut scan).iter().map(|(_, state)| *state).collect::<Vec<_>>(), [Done, Failed, Running]);
+        let notice = serde_json::json!({"type": "attachment", "attachment": {"prompt": "<task-notification>\n<task-id>a1b2c3</task-id>\n<tool-use-id>toolu_c</tool-use-id>\n<status>completed</status>\n</task-notification>"}}).to_string();
+        append(&path, &[notice, agent("Agent", "toolu_a", "Find the sidebar code", "Explore", false)]);
+        assert_eq!(states(&mut scan).iter().map(|(_, state)| *state).collect::<Vec<_>>(), [Done, Failed, Done], "a repeated call is the same subagent");
     }
 }
