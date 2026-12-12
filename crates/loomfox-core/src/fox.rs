@@ -420,7 +420,13 @@ pub fn set_reports_to(company: &Path, id: &str, to: &str) -> Result<(), String> 
             }
         }
     }
-    set_top_level(&fox_dir(company, id)?.join("fox.toml"), "reports_to", to)
+    let before = reports_to_of(company, id).filter(|before| !before.is_empty()).unwrap_or_else(|| GOD.to_string());
+    set_top_level(&fox_dir(company, id)?.join("fox.toml"), "reports_to", to)?;
+    if before != to {
+        let event = crate::activity::Event::new(crate::activity::verb::REPORTS_TO).fox(Some(id)).detail(format!("{before}>{to}"));
+        crate::activity::append(company, &event);
+    }
+    Ok(())
 }
 
 /// `reports_to` in fox `id`'s `fox.toml`, trimmed.
@@ -727,6 +733,28 @@ mod tests {
     use super::*;
     use crate::fixture;
     use crate::{Loomfox, Scope};
+
+    #[test]
+    fn a_change_of_manager_is_written_to_the_activity_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let company = dir.path().join("company");
+        for (id, to) in [("piper", GOD), ("ash", GOD), ("wren", "piper")] {
+            create_fox(&company, &NewFox { id: id.into(), name: id.into(), reports_to: to.into(), ..NewFox::default() }).unwrap();
+        }
+        set_reports_to(&company, "wren", "ash").unwrap();
+        // Setting the same manager again isn't a change.
+        set_reports_to(&company, "wren", "ash").unwrap();
+        set_reports_to(&company, "wren", GOD).unwrap();
+        let moves: Vec<(Option<String>, Option<String>)> = crate::activity::recent(&company, 10)
+            .into_iter()
+            .filter(|event| event.verb == crate::activity::verb::REPORTS_TO)
+            .map(|event| (event.fox, event.detail))
+            .collect();
+        assert_eq!(
+            moves,
+            vec![(Some("wren".into()), Some("ash>GOD".into())), (Some("wren".into()), Some("piper>ash".into()))]
+        );
+    }
 
     #[test]
     fn planted_symlinks_are_replaced_not_followed() {

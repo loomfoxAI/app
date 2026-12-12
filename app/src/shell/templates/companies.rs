@@ -353,8 +353,14 @@ pub(in crate::shell) struct CompaniesUi {
     pub org_menu: Option<String>,
     /// Remove {name} from the company?: the worker, and Keep its skills and memory.
     pub org_remove: Option<(String, bool)>,
-    /// A card dropped on another, waiting for Change manager: (worker, new manager).
-    pub org_move: Option<(String, String)>,
+    /// The bot held over the org chart, and the card it is over (`GOD`: You), while dragging.
+    pub org_drag: Option<(String, Option<String>)>,
+    /// The last change of manager made on the org chart, while Undo shows.
+    pub org_undo: Option<crate::shell::organisms::org_move::OrgUndo>,
+    /// Counts the org chart's moves, so an older move's countdown can't close a newer Undo.
+    pub org_undo_gen: u64,
+    /// The org chart page's focus: it takes Esc during a drag and ⌘Z while Undo shows.
+    pub org_focus: Option<gpui::FocusHandle>,
     /// The org chart's last drawn width (and height), to fit a wide chart.
     pub org_view: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
     /// Hard stops already written (or tried) this month, by (month, company, worker): a write
@@ -617,6 +623,9 @@ impl Shell {
         // What arrived while the page was open, and the page opened, are read.
         let left = self.co.page.clone();
         self.mark_read(&[&left, &page]);
+        if page == Page::Org && self.co.org_focus.is_none() {
+            self.co.org_focus = Some(cx.focus_handle());
+        }
         self.co.page = page;
         self.co.error = None;
         self.co.reports_menu = None;

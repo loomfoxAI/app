@@ -4,6 +4,7 @@
 
 use gpui::{AnyElement, Context, Div, Focusable, FontWeight, Hsla, SharedString, div, prelude::*, px};
 use loomfox_core::fox::GOD;
+use loomfox_core::mail::{Kind as MailKind, Mail};
 use loomfox_core::task::TaskStatus;
 use loomfox_core::task_state::TaskState;
 use loomfox_core::workflow::{Who, Workflow};
@@ -138,6 +139,13 @@ pub(in crate::shell) fn worker_runs<'a>(fox: &FoxView, company: &'a CompanyView)
     runs
 }
 
+/// The newest question `fox` mailed you that is still waiting: a bot can need you with no
+/// session behind it. Shared by the org chart and anything else that shows a bot's live status.
+pub(in crate::shell) fn mail_question<'a>(fox: &FoxView, company: &'a CompanyView) -> Option<&'a Mail> {
+    let from = format!("worker:{}", fox.id);
+    company.home.mail.iter().rev().find(|mail| mail.from == from && mail.kind == MailKind::Question && !mail.answered)
+}
+
 /// The worker's tasks, with the id of the project each is in.
 fn worker_tasks<'a>(fox: &FoxView, company: &'a CompanyView) -> impl Iterator<Item = (&'a str, &'a TaskRow)> {
     let id = fox.id.clone();
@@ -156,7 +164,12 @@ pub(in crate::shell) fn standing(fox: &FoxView, company: &CompanyView) -> Standi
         WorkerState::Paused => return Standing::Paused,
         _ => {},
     }
-    if let Some(run) = worker_runs(fox, company).first() {
+    let top = worker_runs(fox, company).into_iter().next();
+    // A question it mailed you outranks anything but a session that asks you too.
+    if mail_question(fox, company).is_some() && top.is_none_or(|run| urgency(run) > 0) {
+        return Standing::NeedsYou;
+    }
+    if let Some(run) = top {
         return Standing::of_glyph(Glyph::of(&run.state));
     }
     match state {
@@ -186,7 +199,11 @@ pub(in crate::shell) fn node_line(fox: &FoxView, company: &CompanyView) -> NodeL
         Standing::Paused => return line(Glyph::Paused, "Paused".into()),
         _ => {},
     }
-    if let Some(run) = worker_runs(fox, company).first() {
+    let top = worker_runs(fox, company).into_iter().next();
+    if let Some(mail) = mail_question(fox, company).filter(|_| top.is_none_or(|run| urgency(run) > 0)) {
+        return line(Glyph::NeedsYou, mail_title(mail));
+    }
+    if let Some(run) = top {
         let what = run.task.clone().or_else(|| run.detail.clone()).unwrap_or_else(|| run.project.clone());
         return line(Glyph::of(&run.state), what);
     }
@@ -198,6 +215,36 @@ pub(in crate::shell) fn node_line(fox: &FoxView, company: &CompanyView) -> NodeL
         return line(Glyph::Queued, title);
     }
     line(Glyph::Idle, Glyph::Idle.word().into())
+}
+
+/// The branch a session works on: its task's, else its worktree folder's name.
+fn run_branch(company: &CompanyView, run: &RunView) -> Option<String> {
+    let task = run.task_key.as_deref().and_then(|key| {
+        company
+            .task_rows()
+            .filter(|row| company.projects.get(row.project).is_some_and(|project| project.id == run.project))
+            .filter_map(|row| row.task.as_ref())
+            .find(|task| task.key == key)
+    });
+    task.and_then(|task| task.branch.clone())
+        .or_else(|| run.worktree.as_ref().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned()))
+}
+
+/// Who a task in review waits on: the bot named its reviewer, else you ("you").
+pub(in crate::shell) fn reviewer_name(company: &CompanyView, project: &str, task: &TaskRow) -> String {
+    match company.reviewers.get(&(project.to_string(), task.key.clone())).filter(|id| id.as_str() != GOD) {
+        Some(id) => company.fox_name(id),
+        None => "you".to_string(),
+    }
+}
+
+/// What a mailed question is about: its subject, else the start of its body.
+fn mail_title(mail: &Mail) -> String {
+    let subject = mail.subject.trim();
+    if !subject.is_empty() {
+        return subject.to_string();
+    }
+    mail.body.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("A question for you").to_string()
 }
 
 /// "2 working · 1 needs you · …": each standing with workers in it, in [`Standing::ORDER`].
@@ -232,6 +279,8 @@ pub(in crate::shell) fn selected_worker<'a>(picked: Option<&str>, company: &'a C
 
 /// One of the panel's live tasks: a live session, or a task of the worker's with none.
 pub(in crate::shell) enum LiveTask<'a> {
+    /// A question it mailed you, with no session behind it.
+    Mail(&'a Mail),
     Run(&'a RunView),
     Task { project: &'a str, task: &'a TaskRow },
 }
@@ -250,7 +299,7 @@ pub(in crate::shell) fn live_tasks<'a>(fox: &FoxView, company: &'a CompanyView) 
         _ => 2,
     };
     tasks.sort_by_key(|(_, task)| order(task.status));
-    runs.into_iter().map(LiveTask::Run).chain(tasks.into_iter().map(|(project, task)| LiveTask::Task { project, task })).collect()
+    mail_question(fox, company).map(LiveTask::Mail).into_iter().chain(runs.into_iter().map(LiveTask::Run)).chain(tasks.into_iter().map(|(project, task)| LiveTask::Task { project, task })).collect()
 }
 
 /// A worker's day: tasks finished today, sessions started today and how long they ran, what
@@ -500,13 +549,10 @@ impl Shell {
         let cards: Vec<AnyElement> = live.into_iter().enumerate().map(|(ix, item)| self.org_live_task(company, item, ix, now, theme, cx)).collect();
 
         let day = today(fox, company, now);
-        let row = |label: &'static str, value: String| {
-            div()
-                .flex()
-                .text_size(px(13.0))
-                .child(div().flex_none().w(px(110.0)).text_color(theme.foreground).child(label))
-                .child(div().min_w_0().text_color(theme.foreground).child(value))
-        };
+        // Just moved: its reporting line and history stand where its tasks and day were.
+        let undo = self.co.org_undo.as_ref().filter(|undo| undo.id == fox.id);
+        let just_moved = undo.is_some();
+        let moved = undo.map(|undo| self.org_moved_body(company, fox, undo, theme, cx));
         let month = match day.limit {
             Some(limit) => format!("{} of {}", dollars(day.month), dollars(limit)),
             None => dollars(day.month),
@@ -530,24 +576,41 @@ impl Shell {
                 .child(head)
                 .child(actions)
                 .child(div().h(px(1.0)).my(px(2.0)).bg(line_color()))
-                .child(section("Live tasks", Some(count), theme))
-                .when(cards.is_empty(), |this| this.child(div().text_size(px(13.0)).text_color(theme.muted_foreground).child("No live tasks.")))
-                .children(cards)
-                .child(section("Today", None, theme).mt(px(4.0)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(probed("org-today-done", row("Done", crate::shell::templates::companies::plural(day.done, "task", "tasks"))))
-                        .child(probed(
-                            "org-today-runs",
-                            row("Runs", if day.runs == 0 { "0".into() } else { format!("{} · {}", day.runs, duration(day.secs)) }),
-                        ))
-                        .child(probed("org-today-spend", row("Spend", dollars(day.spend))))
-                        .child(probed("org-today-month", row("This month", month))),
-                ),
+                .when_some(moved, |this, moved| this.children(moved))
+                .when(!just_moved, |this| this.child(self.org_panel_day(count, cards, day, month, theme)))
         )
+    }
+
+    /// The panel's live tasks and the bot's day.
+    fn org_panel_day(&self, count: usize, cards: Vec<AnyElement>, day: Today, month: String, theme: &Theme) -> Div {
+        let row = |label: &'static str, value: String| {
+            div()
+                .flex()
+                .text_size(px(13.0))
+                .child(div().flex_none().w(px(110.0)).text_color(theme.foreground).child(label))
+                .child(div().min_w_0().text_color(theme.foreground).child(value))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(section("Live tasks", Some(count), theme))
+            .when(cards.is_empty(), |this| this.child(div().text_size(px(13.0)).text_color(theme.muted_foreground).child("No live tasks.")))
+            .children(cards)
+            .child(section("Today", None, theme).mt(px(4.0)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(probed("org-today-done", row("Done", crate::shell::templates::companies::plural(day.done, "task", "tasks"))))
+                    .child(probed(
+                        "org-today-runs",
+                        row("Runs", if day.runs == 0 { "0".into() } else { format!("{} · {}", day.runs, duration(day.secs)) }),
+                    ))
+                    .child(probed("org-today-spend", row("Spend", dollars(day.spend))))
+                    .child(probed("org-today-month", row("This month", month))),
+            )
     }
 
     /// One live task in the panel: its title and id, its state on one line, a question it
@@ -595,6 +658,25 @@ impl Shell {
             .border_color(line_color())
             .bg(node_bg());
         let card = match item {
+            LiveTask::Mail(mail) => {
+                let asked = loomfox_core::time::parse_rfc3339(&mail.at).map(|at| format!("Needs you · asked {}", loomfox_core::time::ago(at, now)));
+                let reply = mail.clone();
+                let answer = probed(
+                    format!("org-live-{ix}-answer"),
+                    action_pill(("org-live-answer", ix), "Answer", true).on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.need_action(NeedAction::Reply(reply.clone()), window, cx)
+                    })),
+                );
+                let body = mail.body.trim().to_string();
+                card.child(title_row(mail_title(mail), None))
+                    .child(state_row(Glyph::NeedsYou, asked.unwrap_or_else(|| "Needs you".into())))
+                    .when(!body.is_empty() && body != mail_title(mail), |this| {
+                        this.child(div().text_size(px(13.5)).line_height(px(19.5)).text_color(brand::cream()).child(body))
+                    })
+                    .child(div().flex().gap(px(6.0)).child(answer))
+                    .into_any_element()
+            },
             LiveTask::Run(run) => {
                 let face = run.state.face(now);
                 let glyph = Glyph::of(&run.state);
@@ -606,10 +688,9 @@ impl Shell {
                 };
                 let state = match &run.state {
                     TaskState::NeedsYou { since, .. } => format!("Needs you · asked {}", loomfox_core::time::ago(*since, now)),
-                    _ => [Some(face.label.clone()), run.worktree.as_ref().and_then(|dir| dir.file_name()).map(|name| name.to_string_lossy().into_owned())]
+                    _ => [Some(face.label.clone()), run_branch(company, run), Some(duration(now.saturating_sub(run.started)))]
                         .into_iter()
                         .flatten()
-                        .chain([crate::shell::templates::companies::elapsed(run.started, now)])
                         .collect::<Vec<_>>()
                         .join(" · "),
                 };
@@ -685,13 +766,13 @@ impl Shell {
             LiveTask::Task { project, task } => {
                 let (glyph, state) = match task.status {
                     TaskStatus::Doing => (Glyph::Queued, "No agent on it".to_string()),
-                    TaskStatus::Review => (Glyph::Review, "In review".to_string()),
+                    TaskStatus::Review => (Glyph::Review, format!("In review · waiting on {}", reviewer_name(company, project, task))),
                     _ if !task.deps.is_empty() => (Glyph::Queued, format!("Queued · starts after {}", task.deps.join(", "))),
                     _ => (Glyph::Queued, "Queued".to_string()),
                 };
                 let state = match &task.branch {
-                    Some(branch) => format!("{state} · {branch}"),
-                    None => state,
+                    Some(branch) if task.status != TaskStatus::Review => format!("{state} · {branch}"),
+                    _ => state,
                 };
                 let (open_project, key) = (project.to_string(), task.key.clone());
                 let review = (task.status == TaskStatus::Review).then(|| {
@@ -1020,6 +1101,40 @@ mod tests {
     }
 
     #[test]
+    fn a_question_mailed_to_you_shows_the_bot_needs_you() {
+        let mut company = studio(loomfox_core::time::now_secs());
+        let mail = |from: &str, kind: loomfox_core::mail::Kind, subject: &str| loomfox_core::mail::Mail {
+            id: "m1".into(),
+            from: format!("worker:{from}"),
+            from_name: from.into(),
+            to: GOD.into(),
+            kind,
+            subject: subject.into(),
+            body: "Keep it, or stop it at 6pm?".into(),
+            reply_to: None,
+            task: None,
+            interrupt: false,
+            answered: false,
+            at: "2026-12-12T05:00:00Z".into(),
+            file: PathBuf::new(),
+        };
+        company.home.mail = vec![
+            mail("piper", loomfox_core::mail::Kind::Question, "Keep the dev server up overnight?"),
+            mail("reed", loomfox_core::mail::Kind::Message, "FYI"),
+        ];
+        let piper = company.profile("piper").unwrap();
+        assert_eq!(node_line(piper, &company), NodeLine { glyph: Some(Glyph::NeedsYou), text: "Keep the dev server up overnight?".into() });
+        assert_eq!(super::standing(piper, &company), Standing::NeedsYou);
+        assert!(matches!(live_tasks(piper, &company).first(), Some(LiveTask::Mail(_))));
+        // A plain message isn't a question waiting on you.
+        assert_eq!(super::standing(company.profile("reed").unwrap(), &company), Standing::Review);
+        // A session asking you speaks first; one only working gives way to the question.
+        company.home.mail[0].from = "worker:fern".into();
+        assert_eq!(node_line(company.profile("fern").unwrap(), &company).glyph, Some(Glyph::NeedsYou));
+        assert_eq!(node_line(company.profile("fern").unwrap(), &company).text, "Keep the dev server up overnight?");
+    }
+
+    #[test]
     fn the_strip_counts_each_bot_once_by_what_it_is_doing() {
         let company = studio(loomfox_core::time::now_secs());
         assert_eq!(
@@ -1053,6 +1168,7 @@ mod tests {
         let keys: Vec<String> = live_tasks(fern, &company)
             .into_iter()
             .map(|item| match item {
+                LiveTask::Mail(mail) => format!("mail {}", mail.id),
                 LiveTask::Run(run) => format!("run {}", run.task_key.clone().unwrap_or_default()),
                 LiveTask::Task { task, .. } => format!("task {}", task.key),
             })

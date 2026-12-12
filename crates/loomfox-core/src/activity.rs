@@ -42,6 +42,9 @@ pub mod verb {
     pub const INTERRUPTED: &str = "interrupted";
     /// A task's agent failed (`detail`: why).
     pub const FAILED: &str = "failed";
+    /// A worker's manager changed (`fox`: the worker, `detail`: "{old}>{new}", worker ids or
+    /// `GOD`).
+    pub const REPORTS_TO: &str = "reports_to";
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

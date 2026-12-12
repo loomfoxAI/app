@@ -13,6 +13,7 @@ use loomfox_core::fox::{self, GOD};
 
 use crate::shell::templates::companies::{Page, WorkerState, error_line, worker_state};
 use crate::shell::pages::onboarding::probed;
+use crate::shell::organisms::org_move::drop_target;
 use crate::shell::organisms::org_side;
 use crate::shell::{Shell, glyph_mark};
 use crate::tokens::brand;
@@ -336,6 +337,12 @@ impl Shell {
         let k = move |value: f32| px(value * scale);
         let selected = org_side::selected_worker(self.co.org_selected.as_deref(), company);
         let selected_id = selected.map(|fox| fox.id.clone());
+        // A bot held over the chart, and the card under it. A drag let go elsewhere leaves the
+        // fields behind; only a live drag counts.
+        let held = self.co.org_drag.as_ref().filter(|_| cx.has_active_drag()).and_then(|(id, over)| company.profile(id).map(|fox| (fox, over.clone())));
+        let dragging = held.as_ref().map(|(fox, _)| fox.id.clone());
+        let over = held.as_ref().and_then(|(fox, over)| over.clone().filter(|to| drop_target(company, &fox.id, to)));
+        let just_moved = self.co.org_undo.as_ref().map(|undo| undo.id.clone());
 
         let segments = tree.segments.iter().map(|segment| {
             let line = div().absolute().left(k(segment.x)).top(k(segment.y));
@@ -347,7 +354,10 @@ impl Shell {
             }
         });
 
+        let you_target = over.as_deref() == Some(GOD);
+        let you_dim = dragging.as_ref().is_some_and(|id| !drop_target(company, id, GOD));
         let you = div()
+            .id("org-you")
             .absolute()
             .left(k(tree.you.0))
             .top(k(tree.you.1))
@@ -371,7 +381,11 @@ impl Shell {
                     .gap(k(3.0))
                     .child(name_row(self.user_label(), Some("GOD".into()), scale, theme))
                     .child(div().text_size(k(12.5)).text_color(theme.muted_foreground).child("Approves runs")),
-            );
+            )
+            .when(you_target, |this| this.border_2().border_color(brand::fox_orange()).bg(hex(0x1f1610)).shadow(drop_ring()).child(drop_chip("Reports to you", scale)))
+            .when(you_dim, |this| this.opacity(0.38))
+            .on_drag_move::<OrgDrag>(cx.listener(|this, event: &gpui::DragMoveEvent<OrgDrag>, _, cx| this.drag_over(event, GOD, cx)))
+            .on_drop(cx.listener(|this, drag: &OrgDrag, window, cx| this.drop_on(&drag.id, GOD, window, cx)));
 
         let mut nodes: Vec<AnyElement> = Vec::new();
         let mut hanging: Vec<AnyElement> = Vec::new();
@@ -387,10 +401,16 @@ impl Shell {
                 None => brand::apricot(),
             };
             let id = fox.id.clone();
-            let target = fox.id.clone();
+            let drop_to = fox.id.clone();
             let hired = !fox.pending;
             let pending = fox.pending;
             let selected = selected_id.as_deref() == Some(fox.id.as_str());
+            // While a bot is held: its own card is a dashed space, a card it can drop on lights
+            // up under it, and a card it can't go under (its own reports) fades.
+            let lifted = dragging.as_deref() == Some(fox.id.as_str());
+            let target = over.as_deref() == Some(fox.id.as_str());
+            let dim = dragging.as_ref().is_some_and(|id| !lifted && (fox.pending || reports_up_to(&company.profiles, &fox.id, id)));
+            let just = just_moved.as_deref() == Some(fox.id.as_str());
             let group: SharedString = format!("org-group-{ix}").into();
             let node = div()
                 .id(("org-node", ix))
@@ -412,32 +432,59 @@ impl Shell {
                 .when(selected, |this| this.border_color(brand::fox_orange()).bg(hex(0x1f1610)))
                 .when(!selected, |this| this.hover(|this| this.border_color(hex(0x4a4a4e))))
                 .when(matches!(state, WorkerState::Paused | WorkerState::OverBudget), |this| this.opacity(0.8))
+                .when(just, |this| this.border_color(brand::fox_orange()).shadow(just_ring()))
+                .when(lifted, |this| this.border_dashed().border_color(hex(0x4a4a4e)).bg(gpui::transparent_black()))
+                .when(target, |this| this.border_2().border_color(brand::fox_orange()).bg(hex(0x1f1610)).shadow(drop_ring()))
+                .when(dim, |this| this.opacity(0.38))
                 .cursor_pointer()
-                .child(org_face(fox, 30.0 * scale))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .size_full()
                         .flex()
-                        .flex_col()
-                        .gap(k(3.0))
-                        .child(name_row(fox.name.clone(), role, scale, theme))
+                        .items_center()
+                        .gap(k(10.0))
+                        .when(lifted, |this| this.invisible())
+                        .child(org_face(fox, 30.0 * scale))
                         .child(
                             div()
-                                .flex()
-                                .items_start()
-                                .gap(k(7.0))
+                                .flex_1()
                                 .min_w_0()
-                                .text_size(k(12.5))
-                                .line_height(k(16.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(color)
-                                .children(line.glyph.map(|glyph| {
-                                    div().flex_none().mt(k(2.0)).child(glyph_mark(glyph, 12.0 * scale, format!("org-node-glyph-{ix}"), theme, cx))
-                                }))
-                                .child(div().min_w_0().line_clamp(2).child(line.text)),
-                        ),
+                                .flex()
+                                .flex_col()
+                                .gap(k(3.0))
+                                .child(name_row(fox.name.clone(), role.clone(), scale, theme))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap(k(7.0))
+                                        .min_w_0()
+                                        .text_size(k(12.5))
+                                        .line_height(k(16.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(color)
+                                        .children(line.glyph.map(|glyph| {
+                                            div().flex_none().mt(k(2.0)).child(glyph_mark(glyph, 12.0 * scale, format!("org-node-glyph-{ix}"), theme, cx))
+                                        }))
+                                        .child(div().min_w_0().line_clamp(2).child(line.text)),
+                                ),
+                        )
+                        // A handle to drag by, over the card's right edge: on hover, and on every
+                        // card while a bot is held.
+                        .when(hired, |this| {
+                            this.child(
+                                div()
+                                    .absolute()
+                                    .right(k(6.0))
+                                    .top(k(ORG_H / 2.0 - 6.0))
+                                    .invisible()
+                                    .group_hover(group.clone(), |this| this.visible())
+                                    .when(dragging.is_some() || just, |this| this.visible())
+                                    .child(grip(scale)),
+                            )
+                        }),
                 )
+                .when(target, |this| this.child(drop_chip(format!("Reports to {}", fox.name), scale)))
                 // The ⋯ menu shows on hover, over the card's top right.
                 .when(hired, |this| {
                     this.child(
@@ -452,10 +499,19 @@ impl Shell {
                     )
                 })
                 .when(hired, |this| {
-                    let drag = OrgDrag { id: fox.id.clone(), name: fox.name.clone() };
-                    this.on_drag(drag, |drag: &OrgDrag, _, _, cx| cx.new(|_| drag.clone()))
-                        .drag_over::<OrgDrag>(|style, _, _, _| style.border_color(brand::fox_orange()).bg(hex(0x1c1c1f)))
-                        .on_drop(cx.listener(move |this, drag: &OrgDrag, _, cx| this.drop_on(&drag.id, &target, cx)))
+                    let from = crate::shell::templates::companies::manager_name(company, fox);
+                    let drag = OrgDrag { id: fox.id.clone(), fox: fox.clone(), role: role.clone(), from };
+                    let focus = self.co.org_focus.clone();
+                    let over_id = fox.id.clone();
+                    this.on_drag(drag, move |drag: &OrgDrag, _, window, cx| {
+                        // Esc reaches the page while the bot is held.
+                        if let Some(focus) = &focus {
+                            window.focus(focus, cx);
+                        }
+                        cx.new(|_| drag.clone())
+                    })
+                    .on_drag_move::<OrgDrag>(cx.listener(move |this, event: &gpui::DragMoveEvent<OrgDrag>, _, cx| this.drag_over(event, &over_id, cx)))
+                    .on_drop(cx.listener(move |this, drag: &OrgDrag, window, cx| this.drop_on(&drag.id, &drop_to, window, cx)))
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // A hire waiting for you has no panel to show yet: its page says what's next.
@@ -472,7 +528,7 @@ impl Shell {
                 }));
             // On hover, a + under the card: hire someone who reports to this bot.
             let ring = ADD + ADD_RING * 2.0;
-            let add = hired.then(|| {
+            let add = (hired && dragging.is_none()).then(|| {
                 let under = fox.id.clone();
                 let plus = div()
                     .id(("org-add", ix))
@@ -615,10 +671,19 @@ impl Shell {
             .overflow_hidden()
             .child(dots())
             .when(!empty, |this| this.child(div().mb(px(18.0)).child(self.org_status_strip(company, theme, cx))))
-            .child(measured);
+            .child(measured)
+            .children(held.as_ref().map(|(fox, _)| self.org_move_hint(company, fox, over.as_deref(), theme)));
 
+        let toast = self.co.org_undo.as_ref().and_then(|undo| self.org_undo_toast(company, undo, theme, cx));
+        let panel = match &held {
+            Some((fox, over)) => Some(self.org_move_panel(company, fox, over.as_deref(), theme)),
+            None => selected.map(|fox| self.org_panel(company, fox, theme, cx)),
+        };
         // The panel runs the page's full height, beside the header and the chart.
         div()
+            .id("org-page")
+            .when_some(self.co.org_focus.as_ref(), |this, focus| this.track_focus(focus))
+            .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| this.org_key(event, window, cx)))
             .flex_1()
             .w_full()
             .min_h_0()
@@ -626,6 +691,7 @@ impl Shell {
             .flex()
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -643,9 +709,10 @@ impl Shell {
                             .when_some(self.co.error.clone(), |this, error| this.child(div().px_4().py_3().child(error_line(error, theme))))
                             .child(probed("org-chart", card))
                             .children(self.org_workflow_strip(company, theme, cx)),
-                    ),
+                    )
+                    .children(toast),
             )
-            .children(selected.map(|fox| self.org_panel(company, fox, theme, cx)))
+            .children(panel)
             .into_any_element()
     }
 
@@ -821,9 +888,9 @@ impl Shell {
         for (to, label) in managers {
             let checked = fox.reports_to == to;
             let id = id.clone();
-            reports = reports.item(MenuItem::new(label).checked(checked).on_select(cx.listener(move |this, _, _, cx| {
+            reports = reports.item(MenuItem::new(label).checked(checked).on_select(cx.listener(move |this, _, window, cx| {
                 this.co.org_menu = None;
-                this.set_manager(&id, &to, cx);
+                this.move_manager(&id, &to, window, cx);
             })));
         }
         let paused = fox.paused_reason.is_some();
@@ -889,34 +956,55 @@ impl Shell {
         self.open_hire(Some(id.to_string()), window, cx);
     }
 
-    /// `id` now reports to `to` ([`GOD`]: you). A line that would come back round is refused.
-    fn set_manager(&mut self, id: &str, to: &str, cx: &mut Context<Self>) {
+    /// A card dropped on another (or on You): `id` reports to `to` at once, with Undo. A drop
+    /// where it can't go does nothing, and a circle says why.
+    fn drop_on(&mut self, id: &str, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.co.org_drag = None;
         let Some(company) = self.current_company() else { return };
-        if let Some(refusal) = loop_refusal(company, id, to) {
-            self.co.error = Some(refusal);
+        if !drop_target(company, id, to) {
+            if let Some(refusal) = loop_refusal(company, id, to).filter(|_| id != to) {
+                self.co.error = Some(refusal);
+            }
             cx.notify();
             return;
         }
-        let path = company.path.clone();
-        self.co.error = fox::set_reports_to(&path, id, to).err();
-        self.reload(cx);
-        cx.notify();
+        self.move_manager(id, to, window, cx);
     }
 
-    /// A card dropped on another: ask before `id` reports to `to`; refuse a circle.
-    fn drop_on(&mut self, id: &str, to: &str, cx: &mut Context<Self>) {
-        let Some(company) = self.current_company() else { return };
-        if id == to || company.profile(id).is_some_and(|fox| fox.reports_to == to) {
+    /// The held bot is over `target`'s card, or has left it.
+    fn drag_over(&mut self, event: &gpui::DragMoveEvent<OrgDrag>, target: &str, cx: &mut Context<Self>) {
+        let id = event.drag(cx).id.clone();
+        let inside = event.bounds.contains(&event.event.position);
+        let current = self.co.org_drag.as_ref().filter(|(held, _)| *held == id).map(|(_, over)| over.clone());
+        let over = current.clone().flatten();
+        let next = if inside {
+            Some(target.to_string())
+        } else if over.as_deref() == Some(target) {
+            None
+        } else {
+            over
+        };
+        if current != Some(next.clone()) {
+            self.co.org_drag = Some((id, next));
+            cx.notify();
+        }
+    }
+
+    /// Esc lets go of a held bot; ⌘Z puts the last move back while Undo shows.
+    fn org_key(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keys = &event.keystroke;
+        if keys.key == "escape" && cx.has_active_drag() && self.co.org_drag.is_some() {
+            cx.stop_active_drag(window);
+            self.co.org_drag = None;
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
-        match loop_refusal(company, id, to) {
-            Some(refusal) => self.co.error = Some(refusal),
-            None => {
-                self.co.error = None;
-                self.co.org_move = Some((id.to_string(), to.to_string()));
-            },
+        let focused = self.co.org_focus.as_ref().is_some_and(|focus| focus.is_focused(window));
+        if keys.key == "z" && keys.modifiers.platform && !keys.modifiers.shift && focused && self.co.org_undo.is_some() {
+            cx.stop_propagation();
+            self.undo_move(cx);
         }
-        cx.notify();
     }
 
     /// Pause {name}: its agent sessions stop until Resume.
@@ -960,9 +1048,9 @@ impl Shell {
         cx.notify();
     }
 
-    /// The org chart's confirmations: Remove {name} from the company?, and a drop's new manager.
+    /// The org chart's confirmation: Remove {name} from the company?
     pub(in crate::shell) fn org_dialogs(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        div().child(self.remove_dialog(theme, cx)).child(self.move_dialog(theme, cx)).into_any_element()
+        div().child(self.remove_dialog(theme, cx)).into_any_element()
     }
 
     fn remove_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1022,45 +1110,6 @@ impl Shell {
             .into_any_element()
     }
 
-    fn move_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let company = self.current_company();
-        let names = self.co.org_move.as_ref().and_then(|(id, to)| {
-            let company = company?;
-            let fox = company.profile(id)?;
-            let to = if to == GOD { "you".to_string() } else { company.profile(to)?.name.clone() };
-            Some((fox.name.clone(), to, crate::shell::templates::companies::manager_name(company, fox)))
-        });
-        let (who, to, now) = names.clone().unwrap_or_default();
-        let footer = div()
-            .flex()
-            .gap_2()
-            .on_children_prepainted(|bounds, _, _| crate::probe::record_all("org-move-footer-", &bounds))
-            .child(Button::new("org-move-cancel", "Cancel").variant(ButtonVariant::Ghost).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.co.org_move = None;
-                    cx.notify();
-                },
-            )))
-            .child(Button::new("org-move-confirm", "Change manager").on_click(cx.listener(|this, _, _, cx| {
-                if let Some((id, to)) = this.co.org_move.take() {
-                    this.set_manager(&id, &to, cx);
-                }
-            })));
-        Dialog::new("org-move", names.is_some())
-            .width(px(400.0))
-            .title(format!("Make {who} report to {to}?"))
-            .on_open_change(cx.listener(|this, open: &bool, _, cx| {
-                if !*open {
-                    this.co.org_move = None;
-                    cx.notify();
-                }
-            }))
-            .child(div().text_sm().text_color(theme.muted_foreground).child(format!(
-                "{who} reports to {now} now. Anyone who reports to {who} moves with them."
-            )))
-            .footer(footer)
-            .into_any_element()
-    }
 }
 
 /// Why `id` can't report to `to`, when `to` already reports (up the chart) to `id`.
@@ -1131,7 +1180,7 @@ pub(in crate::shell) fn org_badge(fox: &FoxView, scale: f32) -> AnyElement {
 }
 
 /// [`org_badge`] `size` across.
-fn org_face(fox: &FoxView, size: f32) -> AnyElement {
+pub(in crate::shell) fn org_face(fox: &FoxView, size: f32) -> AnyElement {
     let scale = size / 32.0;
     let radius = px(6.0 * scale);
     let size = px(size);
@@ -1233,27 +1282,103 @@ pub(in crate::shell) fn grid() -> AnyElement {
     .into_any_element()
 }
 
-/// A worker card being dragged onto another, to change who it reports to.
+/// A bot card being dragged onto another, to change who it reports to.
 #[derive(Clone)]
 pub(in crate::shell) struct OrgDrag {
     id: String,
-    name: String,
+    fox: FoxView,
+    role: Option<String>,
+    /// Its manager's name now.
+    from: String,
 }
 
 impl Render for OrgDrag {
+    /// The card follows the pointer: its face, name and role, and whom it is moving from.
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
-            .px_3()
-            .py_2()
-            .rounded(px(8.0))
+            .w(px(ORG_W))
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(11.0))
+            .py(px(9.0))
+            .rounded(px(10.0))
             .border_1()
             .border_color(brand::fox_orange())
-            .bg(node_bg())
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(cream())
-            .child(self.name.clone())
+            .bg(hex(0x1b1b1e))
+            .shadow_lg()
+            .cursor_grabbing()
+            .relative()
+            .pr(px(22.0))
+            .child(org_face(&self.fox, 30.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(6.0))
+                            .whitespace_nowrap()
+                            .child(div().flex_none().text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).text_color(hex(0xf6f5f4)).child(self.fox.name.clone()))
+                            .children(self.role.clone().map(|role| div().min_w_0().truncate().text_size(px(12.5)).text_color(hex(0xaaa9ad)).child(role))),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(hex(0xaaa9ad))
+                            .child(format!("Moving from {}", self.from)),
+                    ),
+            )
+            .child(div().absolute().right(px(8.0)).top(px(25.0)).child(grip(1.0)))
     }
+}
+
+/// Six dots: a card can be dragged by them.
+fn grip(scale: f32) -> AnyElement {
+    let dot = || div().size(px(3.0 * scale)).rounded_full().bg(hex(0x8e8d91));
+    let column = || div().flex().flex_col().gap(px(3.0 * scale)).child(dot()).child(dot()).child(dot());
+    div().flex().gap(px(3.0 * scale)).opacity(0.7).child(column()).child(column()).into_any_element()
+}
+
+/// "Reports to Ash", over the top of the card a held bot would drop on.
+fn drop_chip(text: impl Into<SharedString>, scale: f32) -> AnyElement {
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .top(px(-13.0 * scale))
+        .flex()
+        .justify_center()
+        .child(
+            div()
+                .px(px(9.0 * scale))
+                .py(px(3.0 * scale))
+                .rounded_full()
+                .bg(brand::fox_orange())
+                .text_size(px(11.5 * scale))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(hex(0x0b0b0c))
+                .whitespace_nowrap()
+                .child(text.into()),
+        )
+        .into_any_element()
+}
+
+/// The soft orange ring round a card a held bot would drop on.
+fn drop_ring() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow { color: gpui::hsla(0.074, 1.0, 0.65, 0.18), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(4.0), inset: false }]
+}
+
+/// The fainter ring round the card that just moved.
+fn just_ring() -> Vec<gpui::BoxShadow> {
+    vec![gpui::BoxShadow { color: gpui::hsla(0.074, 1.0, 0.65, 0.12), offset: gpui::point(px(0.0), px(0.0)), blur_radius: px(0.0), spread_radius: px(5.0), inset: false }]
 }
 
 /// Whether `to` is `id` or reports, up the chart, to `id`.

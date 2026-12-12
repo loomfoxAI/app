@@ -50,6 +50,8 @@ pub struct CompanyView {
     pub runs: HashMap<PathBuf, RunFace>,
     /// `workflows/*/workflow.toml`, by name.
     pub workflows: Vec<loomfox_core::workflow::Workflow>,
+    /// Who reviews each task before you, by (project id, task key), where one is named.
+    pub reviewers: HashMap<(String, String), String>,
     /// Each workflow's runs, newest first, by its id.
     pub workflow_runs: std::collections::HashMap<String, Vec<loomfox_core::workflow_run::Run>>,
     /// What each workflow step's dispatch spent this month, by dispatch number.
@@ -557,6 +559,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
     let library = loomfox_core::skill_library::library(&company.path, &globe.path, loomfox_core::skills::home().as_deref());
     let mut projects = Vec::new();
     let mut rows = Vec::new();
+    let mut reviewers = HashMap::new();
     for (ix, project) in company.projects().into_iter().enumerate() {
         let repo = project.repo();
         let current_branch = repo.as_deref().and_then(git::current_branch);
@@ -584,6 +587,9 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
             for item in task::list(&project, &foxes, &names) {
                 if item.status == TaskStatus::Discarded {
                     continue;
+                }
+                if let Some(reviewer) = item.reviewer.clone().filter(|reviewer| !reviewer.is_empty()) {
+                    reviewers.insert((project.id.clone(), item.key.clone()), reviewer);
                 }
                 let exists = item.dir.is_dir();
                 let kind = if repo.is_some() && (!exists || item.dir.join(".git").exists()) {
@@ -707,6 +713,7 @@ fn company(globe: &Globe, company: loomfox_core::Company) -> CompanyView {
         projects,
         rows,
         folder_rows,
+        reviewers,
         channels,
         arrivals,
         runs,
