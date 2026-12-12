@@ -1422,23 +1422,27 @@ impl Shell {
             }
             // Your mention of a bot mid-run went to that run: it reads it between steps.
             let mut busy = Vec::new();
+            let mut wake = Vec::new();
             for call in posted.calls {
                 if let (channel::Mention::Worker(id), Outcome::Sent(Sent::Posted(_))) = (&call.mention, &call.outcome) {
                     busy.push(id.clone());
                 }
                 match call.outcome {
-                    Outcome::Wake(worker) => {
-                        let host = || crate::host::shared().ok_or_else(|| "The session host isn't running".to_string());
-                        // Waiting: the mention went as mail, and a note in the thread says why;
-                        // it is shown under the composer too.
-                        match summon::answer(host, &globe, &company, &item, &posted.post, &worker) {
-                            Woken::Started(n) => woke.push((worker, n)),
-                            Woken::Waiting(why) => failed.push(summon::waiting_line(&why)),
-                        }
-                    },
+                    Outcome::Wake(worker) => wake.push(worker),
                     Outcome::Failed(error) => failed.push(error),
                     Outcome::Sent(_) => {},
                 }
+            }
+            if !wake.is_empty() {
+                let host = || crate::host::shared().ok_or_else(|| "The session host isn't running".to_string());
+                // Those that can't be woken get the post as mail, and one note in the thread
+                // says why for all of them; it is shown under the composer too.
+                let answered = summon::answer_all(host, &globe, &company, &item, &posted.post, &wake);
+                woke.extend(answered.each.into_iter().filter_map(|(worker, woken)| match woken {
+                    Woken::Started(n) => Some((worker, n)),
+                    Woken::Waiting(_) => None,
+                }));
+                failed.extend(answered.note);
             }
             // A post to every bot can fail the same way for each: say it once.
             let mut seen = std::collections::HashSet::new();

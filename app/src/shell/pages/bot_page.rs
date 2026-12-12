@@ -1622,7 +1622,8 @@ impl Shell {
             let task: (String, Option<String>) = match (&session.task, found) {
                 (Some(_), Some((id, title))) => (title.clone(), id.clone()),
                 (Some(key), None) => (format!("Task {key}"), None),
-                (None, _) => ("Chat".to_string(), Some(session.project.clone())),
+                // A run in a channel's own folder has no project to name.
+                (None, _) => ("Chat".to_string(), Some(session.project.clone()).filter(|project| !project.is_empty())),
             };
             let end = if live.is_some_and(|live| live.reachable) { now } else { session.last };
             (glyph, word, task, end.saturating_sub(session.started), live.is_some_and(|live| live.running(now)))

@@ -1267,14 +1267,11 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
     assert_eq!(answered["calls"][0]["result"]["to"], serde_json::json!(["GOD"]), "{answered}");
     let read = env.ok(&["channel", "read", "standup"]);
     assert!(read.contains("↳") && read.contains("Only the copy."), "{read}");
-    // Kit has no run: your mention wakes Kit, but only once #standup says which project.
-    let waiting = env.json(&["channel", "post", "standup", "--body", "@kit a banner for this?"]);
-    assert!(waiting["calls"][0]["waiting"].as_str().unwrap().starts_with("Link #standup to a project"), "{waiting}");
-    std::fs::write(standup.join("channel.toml"), "name = \"standup\"\nproject = \"booking\"\nmembers = [\"ren\"]\n").unwrap();
+    // Kit has no run: your mention wakes Kit, in #standup's own folder (no project is linked).
     let woke = env.json(&["channel", "post", "standup", "--body", "@kit a banner for this?"]);
     let n = woke["calls"][0]["woke"].as_u64().unwrap_or_else(|| panic!("{woke}"));
     let run = env.json(&["dispatch", "list"])["dispatches"].as_array().unwrap().iter().find(|run| run["n"] == n).cloned().unwrap();
-    assert_eq!((run["worker"].as_str(), run["project"].as_str()), (Some("kit"), Some("booking")), "{run}");
+    assert_eq!((run["worker"].as_str(), run["project"].as_str()), (Some("kit"), Some("")), "{run}");
     // Asked again while that run is going: a message to it, not a second run.
     let again = env.json(&["channel", "post", "standup", "--body", "@kit and a footer?"]);
     assert!(again["calls"][0]["result"]["to"] == serde_json::json!([format!("dispatch:{n}")]), "{again}");
@@ -1282,8 +1279,8 @@ fn dispatches_mail_each_other_and_done_merges_memory() {
         let output = env.cmd(&["channel", "post", "standup", "--body", "@ren hi"]).env("LOOMFOX_SESSION", &session).output().unwrap();
         assert!(!output.status.success(), "an unknown session posted");
     }
-    // Yours, ren's, the note on why Kit waited, and your three to Kit.
-    assert_eq!(env.json(&["channel", "read", "standup"])["posts"].as_array().unwrap().len(), 6);
+    // Yours, ren's, and your two to Kit: no note, Kit was woken.
+    assert_eq!(env.json(&["channel", "read", "standup"])["posts"].as_array().unwrap().len(), 4);
 
     let inbox = env.json(&["inbox"]);
     let odd: Vec<&Value> = inbox["messages"].as_array().unwrap().iter().filter(|mail| mail["subject"] == "Odd").collect();

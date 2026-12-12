@@ -35,7 +35,8 @@ pub struct Owner {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Run {
     pub n: u32,
-    /// The project's id (folder name).
+    /// The project's id (folder name); empty for a run in a channel's own folder (a channel
+    /// with no project, [`crate::channel::Channel::folder`]).
     pub project: String,
     /// The task's short id or key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,11 +182,14 @@ pub fn read(file: &Path) -> Option<Run> {
     Some(run)
 }
 
-/// Every run in `company`, oldest first.
+/// Every run in `company`, oldest first: those of its projects, and those woken in a channel
+/// with no project ([`crate::channel::Channel::folder`]).
 pub fn list(company: &crate::Company) -> Vec<Run> {
+    let channels = crate::channel::list(&company.path).iter().map(crate::channel::Channel::folder).collect::<Vec<_>>();
     let mut runs: Vec<Run> = company
         .projects()
         .iter()
+        .chain(&channels)
         .flat_map(|project| {
             crate::list_dir(&runs_dir(project))
                 .into_iter()

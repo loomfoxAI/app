@@ -252,6 +252,7 @@ pub fn channel(global: &Global, command: crate::cli::ChannelCommand) -> Result<O
             };
             let mut lines = vec![format!("Posted to #{} as {}.", item.name, posted.post.id)];
             let mut calls = Vec::new();
+            let mut wake = Vec::new();
             for call in posted.calls {
                 let who = match &call.mention {
                     channel::Mention::Worker(id) => id.clone(),
@@ -264,24 +265,27 @@ pub fn channel(global: &Global, command: crate::cli::ChannelCommand) -> Result<O
                         lines.push(out.text);
                         calls.push(json!({ "mention": who, "result": out.json }));
                     },
-                    channel::Outcome::Wake(worker) => {
-                        let dir = loomfox_host::dir().ok_or("No session host folder: set LOOMFOX_HOST_DIR or HOME.")?;
-                        match loomfox_host::summon::answer(|| loomfox_host::summon::host_in(&dir), &here.globe, &here.company, &item, &posted.post, &worker) {
-                            loomfox_host::summon::Woken::Started(n) => {
-                                lines.push(format!("Woke {who}: dispatch:{n} is reading the thread and will answer there."));
-                                calls.push(json!({ "mention": who, "woke": n }));
-                            },
-                            loomfox_host::summon::Woken::Waiting(why) => {
-                                lines.push(loomfox_host::summon::waiting_line(&why));
-                                calls.push(json!({ "mention": who, "waiting": why }));
-                            },
-                        }
-                    },
+                    channel::Outcome::Wake(worker) => wake.push(worker),
                     channel::Outcome::Failed(error) => {
                         lines.push(format!("Couldn't call {who}: {error}"));
                         calls.push(json!({ "mention": who, "error": error }));
                     },
                 }
+            }
+            if !wake.is_empty() {
+                let dir = loomfox_host::dir().ok_or("No session host folder: set LOOMFOX_HOST_DIR or HOME.")?;
+                // Those that can't be woken share one note in the thread, and one line here.
+                let answered = loomfox_host::summon::answer_all(|| loomfox_host::summon::host_in(&dir), &here.globe, &here.company, &item, &posted.post, &wake);
+                for (who, woken) in answered.each {
+                    match woken {
+                        loomfox_host::summon::Woken::Started(n) => {
+                            lines.push(format!("Woke {who}: dispatch:{n} is reading the thread and will answer there."));
+                            calls.push(json!({ "mention": who, "woke": n }));
+                        },
+                        loomfox_host::summon::Woken::Waiting(why) => calls.push(json!({ "mention": who, "waiting": why })),
+                    }
+                }
+                lines.extend(answered.note);
             }
             Ok(Out::new(lines.join("\n"), json!({ "post": posted.post, "calls": calls })))
         },
