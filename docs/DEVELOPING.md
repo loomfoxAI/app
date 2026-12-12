@@ -122,7 +122,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   if it is a link. A bot's session can't browse as you and yours can't name a bot; outside a
   Loomfox session `--worker` (or `LOOMFOX_FOX`) still names the bot. In the app the driver is
   `Driver { fox: None, .. }`, and its Browser tab opens in the You row of the folder the
-  session runs in (`dir` in the request), else that project's You row.
+  session runs in (`dir` in the request), else your first You row. A task of yours (no bot)
+  shows its Browser tab on the task page as yours, under your rules.
 - `Scope::new(globe, company, fox)` resolves:
   - `skills()`: one entry per name, the most specific level winning (fox, then company, then globe).
     A company or globe skill named in the fox's `fox.toml` `skills_off = [...]` is left out; the
@@ -220,7 +221,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     a day, not decline: declining trashes the pending bot) and Hire. Nothing is shown that the
     approval and the pending bot's folder don't hold.
   - A connector ask (`loomfox connector request ID --access read|ask|write --why …` from a
-    bot; `Kind::Connector` with `[connector] id/fox/access`; only ids in the bundled connectors
+    bot, or from your own session or shell as `GOD` with `--for BOT`: connectors go to bots, and
+    it still waits for your decision; `Kind::Connector` with `[connector] id/fox/access`; only ids in the bundled connectors
     list) shows as "Connect Notion · for Wren · asks before changing" with Not now (snooze) and
     Connect. Connect is `approval::decide` Approved, which adds the connector to the company
     from the list (or shares the globe's), gives it to the bot and sets its access level, the
