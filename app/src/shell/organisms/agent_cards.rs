@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{App, Context};
-use loomfox_agents::jobs::{self, Job, Scan};
+use loomfox_agents::jobs::{self, Job, Scan, Subagent};
 use loomfox_agents::session::{Tail, TurnClock};
 
 use crate::shell::Shell;
@@ -22,11 +22,12 @@ const JOBS_EVERY: Duration = Duration::from_secs(2);
 
 /// A session as last read off the UI thread: when its row's age counts from (its last
 /// finished turn, else its start; Unix seconds) and, for a running Claude Code session, the
-/// commands it left running. Render only reads this.
+/// commands it left running and the subagents it started. Render only reads this.
 #[derive(Clone, Default, PartialEq)]
 pub(in crate::shell) struct JobsSeen {
     since: Option<u64>,
     jobs: Vec<Job>,
+    pub agents: Vec<Subagent>,
 }
 
 /// Where the poll keeps reading a session: its records so far, its transcript's scan and the
@@ -53,7 +54,7 @@ fn read_sessions(wanted: &HashMap<PathBuf, bool>, readings: &mut HashMap<PathBuf
         for record in reading.tail.poll() {
             reading.clock.feed(&record);
         }
-        let mut jobs = Vec::new();
+        let (mut jobs, mut agents) = (Vec::new(), Vec::new());
         if wants_jobs {
             let len = std::fs::metadata(session).map_or(0, |meta| meta.len());
             if reading.scan.is_none() || len != reading.session_len {
@@ -66,9 +67,10 @@ fn read_sessions(wanted: &HashMap<PathBuf, bool>, readings: &mut HashMap<PathBuf
             }
             if let Some(scan) = reading.scan.as_mut() {
                 jobs = scan.update().to_vec();
+                agents = scan.subagents().to_vec();
             }
         }
-        seen.insert(session.clone(), JobsSeen { since: reading.clock.since(), jobs });
+        seen.insert(session.clone(), JobsSeen { since: reading.clock.since(), jobs, agents });
     }
     seen
 }

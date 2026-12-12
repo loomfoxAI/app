@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, App, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, rgb};
 use loomfox_agents::SessionStatus;
+use loomfox_agents::jobs::{Subagent, SubagentState};
 use loomfox_core::task_state::TaskState;
 
 use crate::data::{CompanyView, WorktreeRow};
@@ -73,6 +74,8 @@ pub(in crate::shell) struct SessionRow {
     pub words: String,
     /// When its tab opened: rows keep that order.
     pub opened: u64,
+    /// The subagents it started, from its transcript (Claude Code only).
+    pub subagents: Vec<Subagent>,
 }
 
 /// What an open session says of itself, on its row and its tab: how its program ended once it
@@ -129,20 +132,53 @@ pub(in crate::shell) fn sessions_in<T>(layout: &crate::panes::Layout<T>, is_sess
     out
 }
 
-/// What an open project lists, in order: you on main (when it has a checkout), one row per
-/// open session, then New worktree (for a git project).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What an open project lists, in order: you on main (when it has a checkout) with the sessions
+/// running there nested under it, then the sessions in folders with no row of their own, then
+/// New worktree (for a git project).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::shell) enum NestItem {
-    You,
+    /// You on main, and the sessions (by index) that run in it.
+    You(Vec<usize>),
     Session(usize),
     NewWorktree,
 }
 
-pub(in crate::shell) fn nest_items(has_main: bool, sessions: usize, git: bool) -> Vec<NestItem> {
-    let mut out: Vec<NestItem> = has_main.then_some(NestItem::You).into_iter().collect();
-    out.extend((0..sessions).map(NestItem::Session));
+/// [`NestItem`]s for a project whose main checkout is `main` (if any), with sessions running in
+/// `sessions` (each one's folder, in row order).
+pub(in crate::shell) fn nest_items(main: Option<&Path>, sessions: &[&Path], git: bool) -> Vec<NestItem> {
+    let inside = |path: &Path| main.is_some_and(|main| main == path);
+    let mut out: Vec<NestItem> = main
+        .map(|_| NestItem::You(sessions.iter().enumerate().filter(|(_, path)| inside(path)).map(|(n, _)| n).collect()))
+        .into_iter()
+        .collect();
+    out.extend(sessions.iter().enumerate().filter(|(_, path)| !inside(path)).map(|(n, _)| NestItem::Session(n)));
     out.extend(git.then_some(NestItem::NewWorktree));
     out
+}
+
+/// The line rows nested one level down hang from: a session's under its folder, a subagent's
+/// under its session.
+fn nest_group(children: Vec<AnyElement>) -> Div {
+    div().min_w_0().flex().flex_col().gap(px(2.0)).ml(px(9.0)).pl(px(9.0)).border_l_1().border_color(line()).children(children)
+}
+
+/// The finished subagents a session's row keeps under it, newest last; running ones all show.
+const SUBAGENTS_DONE_SHOWN: usize = 3;
+
+/// The subagents a session's row shows: every running one, and the last few finished.
+pub(in crate::shell) fn shown_subagents(agents: &[Subagent]) -> Vec<&Subagent> {
+    let finished = agents.iter().filter(|agent| agent.state != SubagentState::Running).count();
+    let mut skip = finished.saturating_sub(SUBAGENTS_DONE_SHOWN);
+    agents
+        .iter()
+        .filter(|agent| {
+            if agent.state == SubagentState::Running || skip == 0 {
+                return true;
+            }
+            skip -= 1;
+            false
+        })
+        .collect()
 }
 
 /// Where a session runs, as its row says it quietly: the folder's branch, else its name.
@@ -329,7 +365,15 @@ impl Shell {
                     Launch::Shell => view.front_agent().map(|spec| (spec.id.clone(), spec.name.clone())),
                 };
                 let (glyph, words) = self.terminal_face(company, tab.fox.as_deref(), view, now);
-                out.push(SessionRow { path: path.clone(), pane, ix, fox: tab.fox.clone(), agent, glyph, words, opened: view.opened() });
+                // Its subagents come from its transcript, read off the UI thread.
+                let subagents = match view.session_path() {
+                    Some(session) => {
+                        self.tasks.jobs_wanted.borrow_mut().insert(session.to_path_buf(), true);
+                        self.tasks.jobs.borrow().get(session).map(|seen| seen.agents.clone()).unwrap_or_default()
+                    },
+                    None => Vec::new(),
+                };
+                out.push(SessionRow { path: path.clone(), pane, ix, fox: tab.fox.clone(), agent, glyph, words, opened: view.opened(), subagents });
             }
         }
         out.sort_by(|a, b| (a.opened, &a.path, a.pane, a.ix).cmp(&(b.opened, &b.path, b.pane, b.ix)));
@@ -999,17 +1043,25 @@ impl Shell {
             .into_any_element()
     }
 
-    /// An open project's sessions, on a line down from its row: you on main, then one row per
-    /// open session, then New worktree.
+    /// An open project's sessions, on a line down from its row: you on main with the sessions
+    /// running there under it, then the sessions in other folders, then New worktree.
     fn project_nest(&self, company: &CompanyView, ix: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let main = company.rows.iter().find(|row| row.project == ix && row.kind == loomfox_core::WorktreeKind::Main);
         let sessions = self.session_rows(ix, cx);
         let git = company.projects.get(ix).is_some_and(|project| project.repo.is_some());
-        let items: Vec<AnyElement> = nest_items(main.is_some(), sessions.len(), git)
+        let folders: Vec<&Path> = sessions.iter().map(|row| row.path.as_path()).collect();
+        let items: Vec<AnyElement> = nest_items(main.map(|row| row.path.as_path()), &folders, git)
             .into_iter()
             .filter_map(|item| match item {
-                NestItem::You => main.map(|row| self.you_row(ix, row, theme, cx)),
-                NestItem::Session(n) => Some(self.session_row(ix, n, &sessions[n], theme, cx)),
+                NestItem::You(inside) => main.map(|row| {
+                    let you = self.you_row(ix, row, theme, cx);
+                    if inside.is_empty() {
+                        return you;
+                    }
+                    let nested = inside.into_iter().map(|n| self.session_row(ix, n, &sessions[n], true, theme, cx)).collect();
+                    div().min_w_0().flex().flex_col().gap(px(2.0)).child(you).child(nest_group(nested)).into_any_element()
+                }),
+                NestItem::Session(n) => Some(self.session_row(ix, n, &sessions[n], false, theme, cx)),
                 NestItem::NewWorktree => Some(
                     row_probe(
                         format!("left-new-worktree-{ix}"),
@@ -1034,19 +1086,7 @@ impl Shell {
                 ),
             })
             .collect();
-        div()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .mt(px(2.0))
-            .mb(px(8.0))
-            .ml(px(9.0))
-            .pl(px(9.0))
-            .border_l_1()
-            .border_color(line())
-            .children(items)
-            .into_any_element()
+        nest_group(items).mt(px(2.0)).mb(px(8.0)).into_any_element()
     }
 
     /// Selects worktree `path`, and its tab `(pane, ix)` when given.
@@ -1102,10 +1142,12 @@ impl Shell {
     }
 
     /// An open session's row: who runs it, its agent (or Terminal), its own state and the
-    /// folder it runs in; a click brings its tab up.
-    fn session_row(&self, ix: usize, n: usize, row: &SessionRow, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// folder it runs in; a click brings its tab up. Nested under its folder's row (`nested`) it
+    /// drops what that row already says: the folder, and "You" for yours (a bot's keeps its face
+    /// and name). Its subagents hang under it, one level down.
+    fn session_row(&self, ix: usize, n: usize, row: &SessionRow, nested: bool, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(company) = self.current_company() else { return div().into_any_element() };
-        let (face, name) = self.who(company, row.fox.as_deref(), 18.0, theme);
+        let who = (!nested || row.fox.is_some()).then(|| self.who(company, row.fox.as_deref(), 18.0, theme));
         let (mark, what) = match &row.agent {
             Some((agent, name)) => (agent_mark(agent, name, 13.0).into_any_element(), name.clone()),
             None => (
@@ -1113,14 +1155,17 @@ impl Shell {
                 "Terminal".to_string(),
             ),
         };
-        let place = session_place(&row.path, self.git.get(&row.path).and_then(|status| status.branch.as_deref()));
+        let place = (!nested).then(|| session_place(&row.path, self.git.get(&row.path).and_then(|status| status.branch.as_deref())));
         let selected = self.selected.as_ref() == Some(&row.path)
             && self.tab_sets.get(&row.path).is_some_and(|layout| layout.focused == row.pane && layout.focused().active == row.ix);
         let (path, at) = (row.path.clone(), (row.pane, row.ix));
         let id = ix * 1000 + n;
         let glyph = row.glyph;
         let tone = if glyph.quiet() { theme.muted_foreground } else { glyph.color(theme) };
-        row_probe(
+        // The state line starts under the agent's name: past the face, or past the mark alone.
+        let indent = if who.is_some() { 25.0 } else { 20.0 };
+        let what_tone = if who.is_some() { theme.muted_foreground } else { brand::cream() };
+        let row_el = row_probe(
             format!("session-{ix}-{n}-{}", glyph.name()),
             div()
                 .id(("left-session", id))
@@ -1134,28 +1179,41 @@ impl Shell {
                 .cursor_pointer()
                 .when(selected, |this| this.bg(selected_bg()))
                 .hover(|style| style.bg(hover_bg()))
-                .on_click(cx.listener(move |this, _, window, cx| this.open_left(path.clone(), Some(at), window, cx)))
+                .on_click(cx.listener({
+                    let path = path.clone();
+                    move |this, _, window, cx| this.open_left(path.clone(), Some(at), window, cx)
+                }))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(px(7.0))
                         .min_w_0()
-                        .child(face)
+                        .when_some(who, |this, (face, name)| {
+                            this.child(face).child(
+                                div()
+                                    .map(|this| if short_name(&name) { this.flex_none() } else { this.flex_shrink(1.0).min_w(px(NAME_MIN)).truncate() })
+                                    .text_size(px(13.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(brand::cream())
+                                    .child(name),
+                            )
+                        })
+                        .child(div().flex_none().child(mark))
                         .child(
                             div()
-                                .map(|this| if short_name(&name) { this.flex_none() } else { this.flex_shrink(1.0).min_w(px(NAME_MIN)).truncate() })
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(brand::cream())
-                                .child(name),
-                        )
-                        .child(div().flex_none().child(mark))
-                        .child(div().flex_shrink(GIVES_WAY).min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(what)),
+                                .flex_shrink(GIVES_WAY)
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .text_color(what_tone)
+                                .when(nested && row.fox.is_none(), |this| this.text_size(px(13.0)).font_weight(FontWeight::MEDIUM))
+                                .child(what),
+                        ),
                 )
                 .child(
                     div()
-                        .pl(px(25.0))
+                        .pl(px(indent))
                         .flex()
                         .items_center()
                         .gap(px(5.0))
@@ -1163,8 +1221,55 @@ impl Shell {
                         .text_xs()
                         .child(crate::shell::glyph_mark(glyph, 12.0, format!("session-{id}"), theme, cx))
                         .child(div().flex_shrink(1.0).min_w_0().truncate().text_color(tone).child(row.words.clone()))
-                        .child(div().flex_shrink(GIVES_WAY).min_w_0().truncate().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(place)),
+                        .when_some(place, |this, place| {
+                            this.child(div().flex_shrink(GIVES_WAY).min_w_0().truncate().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(place))
+                        }),
                 ),
+        );
+        let agents = shown_subagents(&row.subagents);
+        if agents.is_empty() {
+            return row_el;
+        }
+        let subs = agents.into_iter().enumerate().map(|(k, agent)| self.subagent_row(id, k, agent, path.clone(), at, theme, cx)).collect();
+        div().min_w_0().flex().flex_col().gap(px(2.0)).child(row_el).child(nest_group(subs)).into_any_element()
+    }
+
+    /// A subagent its session started: its state's glyph and what it is for, read
+    /// from the session's transcript. It has no tab of its own: a click brings its session's up.
+    #[allow(clippy::too_many_arguments)]
+    fn subagent_row(
+        &self,
+        session: usize,
+        k: usize,
+        agent: &Subagent,
+        path: PathBuf,
+        at: (PaneId, usize),
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let glyph = match agent.state {
+            SubagentState::Running => Glyph::Working,
+            SubagentState::Done => Glyph::Done,
+            SubagentState::Failed => Glyph::Failed,
+        };
+        let tone = if agent.state == SubagentState::Running { theme.foreground } else { theme.muted_foreground };
+        row_probe(
+            format!("subagent-{session}-{k}-{}", glyph.name()),
+            div()
+                .id(SharedString::from(format!("left-subagent-{session}-{k}")))
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(8.0))
+                .text_xs()
+                .cursor_pointer()
+                .hover(|style| style.bg(hover_bg()))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_left(path.clone(), Some(at), window, cx)))
+                .child(crate::shell::glyph_mark(glyph, 12.0, format!("subagent-{session}-{k}"), theme, cx))
+                .child(div().flex_shrink(1.0).min_w_0().truncate().text_color(tone).child(agent.label.clone())),
         )
     }
 
@@ -1314,12 +1419,16 @@ mod tests {
         layout.focused_mut().push((true, "terminal"));
         let rows = |layout: &Layout<(bool, &str)>| sessions_in(layout, |tab| tab.0);
         assert_eq!(rows(&layout), vec![(0, 0), (0, 2)]);
-        assert_eq!(nest_items(true, rows(&layout).len(), true), vec![NestItem::You, NestItem::Session(0), NestItem::Session(1), NestItem::NewWorktree]);
+        let main = dir.path().join("projects/booking/repo");
+        assert_eq!(
+            nest_items(Some(&main), &[worktree.as_path(); 2][..rows(&layout).len()], true),
+            vec![NestItem::You(vec![]), NestItem::Session(0), NestItem::Session(1), NestItem::NewWorktree]
+        );
         layout.take(0, 2);
         assert_eq!(rows(&layout), vec![(0, 0)]);
         layout.take(0, 0);
         assert!(rows(&layout).is_empty());
-        assert_eq!(nest_items(true, 0, true), vec![NestItem::You, NestItem::NewWorktree], "you on main always");
+        assert_eq!(nest_items(Some(&main), &[], true), vec![NestItem::You(vec![]), NestItem::NewWorktree], "you on main always");
         assert!(worktree.is_dir() && task_file.is_file(), "closing sessions deletes nothing");
         // A worktree is the project's by its folder, the checkout too; another project's isn't.
         let project = dir.path().join("projects/booking");
@@ -1345,7 +1454,33 @@ mod tests {
         assert_eq!(session_face(None, SessionStatus::Ready, Some(Some(0)), None, None, false, 0), (Glyph::Done, "Done".into()));
         layout.take(0, 0);
         assert!(rows(&layout).is_empty());
-        assert_eq!(nest_items(true, rows(&layout).len(), true), vec![NestItem::You, NestItem::NewWorktree]);
+        assert_eq!(nest_items(Some(Path::new("/p/repo")), &[], true), vec![NestItem::You(vec![]), NestItem::NewWorktree]);
+    }
+
+    /// Sessions running in the main checkout hang under its row (once each, in row order);
+    /// a session in a folder with no row of its own stays a row of its own, keeping its place.
+    #[test]
+    fn sessions_in_main_nest_under_its_row_and_others_stay_loose() {
+        let main = Path::new("/g/projects/forge/repo");
+        let work = Path::new("/g/projects/forge/work/2-calm-otter");
+        assert_eq!(
+            nest_items(Some(main), &[main, work, Path::new("/g/projects/forge/repo/"), work], true),
+            vec![NestItem::You(vec![0, 2]), NestItem::Session(1), NestItem::Session(3), NestItem::NewWorktree],
+            "a trailing slash is the same folder"
+        );
+        assert_eq!(nest_items(None, &[main, work], false), vec![NestItem::Session(0), NestItem::Session(1)], "no main row: every session loose");
+        assert_eq!(nest_items(Some(main), &[work], false), vec![NestItem::You(vec![]), NestItem::Session(0)]);
+    }
+
+    /// A session shows every running subagent and only its last few finished ones, in order.
+    #[test]
+    fn a_session_keeps_its_running_subagents_and_its_last_finished_ones() {
+        let agent = |label: &str, state| Subagent { id: label.into(), label: label.into(), kind: None, state };
+        use SubagentState::{Done, Failed, Running};
+        let agents = vec![agent("a", Done), agent("b", Running), agent("c", Failed), agent("d", Done), agent("e", Done), agent("f", Running)];
+        let shown: Vec<&str> = shown_subagents(&agents).iter().map(|agent| agent.label.as_str()).collect();
+        assert_eq!(shown, ["b", "c", "d", "e", "f"]);
+        assert!(shown_subagents(&[]).is_empty());
     }
 
     /// A session's row and tab say its own state in the board's words: never a task's status.
