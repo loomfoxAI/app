@@ -66,9 +66,9 @@ const DONE: usize = 8;
 /// The fifth step by path; the coder's is left out when there is nothing to bring.
 const ENTREPRENEUR_ORDER: [usize; 6] = [NAME, COMPANY, PATH, AGENTS, CEO, DONE];
 const CODER_ORDER: [usize; 6] = [NAME, COMPANY, PATH, AGENTS, BRING, DONE];
-/// The CEO every company starts with on the entrepreneur's path, and the sample portrait it wears
-/// (the fox in the suit).
-const CEO_NAME: &str = "Reed";
+/// The role of the lead the entrepreneur's path hires when the company has none (its name is the
+/// first free suggested name), and the sample portrait it wears (the fox in the suit). Finding
+/// the lead never reads the role: see `Shell::ceo`.
 const CEO_ROLE: &str = "CEO";
 const CEO_PORTRAIT: usize = 0;
 /// The CEO step's examples: a chip's label, and the brief it fills in.
@@ -1229,32 +1229,37 @@ impl Shell {
         made
     }
 
-    /// The company's CEO: the worker whose role is CEO.
+    /// The company's lead: its top bot, a CEO first (`CompanyView::lead`, the rule channels use
+    /// too). Structural, so a renamed role keeps its lead.
     pub(in crate::shell) fn ceo(&self) -> Option<(&crate::data::CompanyView, &crate::data::FoxView)> {
         let company = self.current_company()?;
-        let fox = company
-            .profiles
-            .iter()
-            .find(|fox| !fox.pending && fox.role.as_deref().is_some_and(|role| role.eq_ignore_ascii_case(CEO_ROLE)))?;
-        Some((company, fox))
+        Some((company, company.lead(None)?))
     }
 
-    /// Hires the CEO the entrepreneur's company starts with, unless it has one: Reed, in the
-    /// suit, reporting to you, on the recommended agent.
+    /// The name the lead gets when [`Self::ensure_ceo`] hires one: the first suggested name no
+    /// bot in the company has.
+    fn lead_name_to_hire(&self) -> String {
+        let taken: Vec<String> = self.current_company().map(|company| company.profiles.iter().map(|fox| fox.name.clone()).collect()).unwrap_or_default();
+        crate::shell::molecules::foxes::suggested_name(&taken)
+    }
+
+    /// Hires the lead the entrepreneur's company starts with, unless it has one: a suggested
+    /// name, in the suit, reporting to you, on the recommended agent.
     fn ensure_ceo(&mut self, cx: &mut Context<Self>) {
         if self.ceo().is_some() {
             return;
         }
+        let name = self.lead_name_to_hire();
         let Some(company) = self.current_company() else { return };
         let agent = self.onboarding.status.as_ref().map(|status| status.recommended().to_string()).unwrap_or_default();
         let portrait = loomfox_core::fox::Portrait::from_bytes(crate::shell::molecules::portraits::SAMPLES[CEO_PORTRAIT].to_vec()).ok();
         let new = loomfox_core::fox::NewFox {
-            name: CEO_NAME.into(),
+            name: name.clone(),
             role: CEO_ROLE.into(),
             reports_to: loomfox_core::fox::GOD.into(),
             agent,
             portrait,
-            soul: loomfox_core::fox::soul_starter(CEO_NAME),
+            soul: loomfox_core::fox::soul_starter(&name),
             ..Default::default()
         };
         if let Err(error) = loomfox_core::fox::create_fox(&company.path, &new) {
@@ -1820,7 +1825,7 @@ impl Shell {
                     .on_click(cx.listener(|this, _, window, cx| this.setup_back(window, cx))),
             )
         });
-        let ceo = self.ceo().map(|(_, fox)| fox.name.clone()).unwrap_or_else(|| CEO_NAME.into());
+        let ceo = self.ceo().map(|(_, fox)| fox.name.clone()).unwrap_or_else(|| self.lead_name_to_hire());
         let (primary, keys): (String, bool) = match kind {
             _ if detail => ("Done".into(), true),
             AGENTS if !self.unconnected().is_empty() => ("Connect all and continue".into(), true),
@@ -2423,16 +2428,21 @@ impl Shell {
 
     /// Step 5, entrepreneur: the CEO, and what the user is building.
     fn ceo_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let (name, portrait, agent) = match self.ceo() {
-            Some((_, fox)) => (fox.name.clone(), fox.portrait.clone(), fox.agent.clone()),
-            None => (CEO_NAME.to_string(), None, String::new()),
+        let (name, portrait, agent, role) = match self.ceo() {
+            Some((_, fox)) => (
+                fox.name.clone(),
+                fox.portrait.clone(),
+                fox.agent.clone(),
+                fox.role.clone().filter(|role| !role.trim().is_empty()).unwrap_or_else(|| CEO_ROLE.into()),
+            ),
+            None => (self.lead_name_to_hire(), None, String::new(), CEO_ROLE.to_string()),
         };
-        let agent_name = self
-            .onboarding
-            .status
-            .as_ref()
+        // The agent it runs on (the one it would be hired on, before it is), named by the registry.
+        let status = self.onboarding.status.as_ref();
+        let agent = if agent.is_empty() { status.map(|status| status.recommended().to_string()).unwrap_or_default() } else { agent };
+        let agent_name = status
             .and_then(|status| status.agents.iter().find(|found| found.id == agent).map(|found| found.name.clone()))
-            .unwrap_or_else(|| "Claude Code".into());
+            .unwrap_or_else(|| self.agent_label(&agent));
         let face = match &portrait {
             Some(path) => crate::shell::molecules::foxes::fox_avatar(&name, Some(path), 72.0),
             None => gpui::img(crate::shell::molecules::portraits::sample_image(CEO_PORTRAIT))
@@ -2469,9 +2479,9 @@ impl Shell {
                         .flex()
                         .flex_col()
                         .gap(px(6.0))
-                        .child(headline(&format!("Meet {name},"), "your CEO."))
+                        .child(headline(&format!("Meet {name},"), &format!("your {role}.")))
                         .child(div().text_xs().font_family(self.mono.clone()).text_color(brand::apricot()).child(format!(
-                            "{CEO_ROLE} · reports to {} · runs on {agent_name}",
+                            "{role} · reports to {} · runs on {agent_name}",
                             self.first_name(cx).unwrap_or_else(|| "you".into())
                         ))),
                 ),

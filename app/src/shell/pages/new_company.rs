@@ -23,8 +23,8 @@ use crate::ui::popover::Side;
 
 const STEPS: [&str; 5] = ["Name", "What you’re building", "First team", "Connect", "Review"];
 const PREVIEW_W: f32 = 520.0;
-/// The CEO's name and sample portrait until you pick others on First team.
-const CEO_NAME: &str = "Reed";
+/// The lead's sample portrait until you pick another on First team. Its name starts as the first
+/// suggested one (a new company has no bots yet).
 const CEO_PORTRAIT: usize = 0;
 const STARTERS: [&str; 5] =
     ["Ship a new app", "Grow a newsletter", "Run support for a product", "Research a market", "Maintain an open-source repo"];
@@ -112,7 +112,7 @@ impl Shell {
         let goal = input("One sentence about what you’re working on", cx);
         let channel = input("channel-name", cx);
         let budget = cx.new(|cx| TextInput::new(cx).placeholder("No limit").default_value("100"));
-        let ceo = cx.new(|cx| TextInput::new(cx).placeholder("CEO name").default_value(CEO_NAME));
+        let ceo = cx.new(|cx| TextInput::new(cx).placeholder("CEO name").default_value(crate::shell::molecules::foxes::suggested_name(&[])));
         let mut subscriptions = Vec::new();
         for (field, spot) in [(&name, Spot::Name), (&goal, Spot::Goal), (&channel, Spot::Channel), (&budget, Spot::Team), (&ceo, Spot::Team)] {
             subscriptions.push(cx.subscribe_in(field, window, move |this, _, event: &InputEvent, window, cx| match event {

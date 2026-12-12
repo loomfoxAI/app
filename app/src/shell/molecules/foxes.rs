@@ -136,14 +136,14 @@ pub(in crate::shell) fn set_you_picture(file: &std::path::Path) -> Result<(), St
 const SUGGESTED_NAMES: [&str; 12] =
     ["Reed", "Riley", "Sage", "Quinn", "Avery", "Rowan", "Emery", "Parker", "Reese", "Jordan", "Casey", "Skyler"];
 
-/// The first suggested name no worker in the company has yet; past the list, "Worker N".
+/// The first suggested name no bot in the company has yet; past the list, "Bot N".
 pub(in crate::shell) fn suggested_name(taken: &[String]) -> String {
     let free = |name: &str| !taken.iter().any(|other| other.trim().eq_ignore_ascii_case(name));
     SUGGESTED_NAMES
         .iter()
         .find(|name| free(name))
         .map(|name| name.to_string())
-        .unwrap_or_else(|| (2..).map(|n| format!("Agent {n}")).find(|name| free(name)).unwrap_or_default())
+        .unwrap_or_else(|| (2..).map(|n| format!("Bot {n}")).find(|name| free(name)).unwrap_or_default())
 }
 
 pub(in crate::shell) fn plural(count: usize, one: &str, many: &str) -> String {
@@ -299,6 +299,6 @@ mod tests {
         assert_eq!(suggested_name(&[]), "Reed");
         assert_eq!(suggested_name(&["reed".into(), "Riley".into()]), "Sage");
         let all: Vec<String> = super::SUGGESTED_NAMES.iter().map(|name| name.to_string()).collect();
-        assert_eq!(suggested_name(&all), "Agent 2");
+        assert_eq!(suggested_name(&all), "Bot 2");
     }
 }

@@ -434,8 +434,8 @@ pub enum FoxCommand {
 /// Who browses and for which task; every browser step takes these.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct BrowserWho {
-    /// The bot whose browser and rules to use. Default: the bot this session runs as; a bot
-    /// can't name another.
+    /// The bot whose browser and rules to use. Default: the bot this session runs as, or you
+    /// in a session of your own; a session can't name another bot.
     #[arg(long = "worker", value_name = "WORKER")]
     pub worker: Option<String>,
     /// The task the step is for (default: the session's task, `LOOMFOX_TASK`).
@@ -445,7 +445,7 @@ pub struct BrowserWho {
 
 #[derive(Subcommand, Debug)]
 pub enum BrowserCommand {
-    /// A bot's browser rules: sites, what it may do, and the password switches.
+    /// A bot's (or your) browser rules: sites, what it may do, and the password switches.
     Rules {
         #[arg(long = "worker", value_name = "WORKER")]
         worker: Option<String>,

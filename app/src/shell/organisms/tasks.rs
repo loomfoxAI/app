@@ -99,6 +99,8 @@ pub(in crate::shell) struct MergeForm {
     pub commit_all: bool,
     pub busy: bool,
     pub error: Option<String>,
+    /// The local branch it merges into (`task::base_branch`), once read.
+    pub base: Option<String>,
 }
 
 pub(in crate::shell) struct DiscardForm {
@@ -205,6 +207,7 @@ impl TaskUi {
                 commit_all: false,
                 busy: false,
                 error: None,
+                base: None,
             },
             discard: DiscardForm { open: false, path: PathBuf::new(), dirty: Vec::new(), unmerged: None, busy: false, error: None },
             status_open: false,
@@ -876,11 +879,13 @@ impl Shell {
         form.commit_all = false;
         form.busy = true;
         form.error = None;
+        form.base = item.base.as_deref().map(|base| task::merge_target(base).to_string());
         cx.notify();
         let job = cx.background_executor().spawn(async move {
+            let base = project.repo().and_then(|repo| task::base_branch(&repo, &item)).map(|base| task::merge_target(&base).to_string());
             let (commits, files) = task::merge_preview(&project, &item)?;
             let dirty = if dir.is_dir() { loomfox_core::git::dirty_files(&dir)? } else { Vec::new() };
-            Ok::<_, String>((commits, files.into_iter().map(|file| file.path).collect::<Vec<_>>(), dirty))
+            Ok::<_, String>((base, commits, files.into_iter().map(|file| file.path).collect::<Vec<_>>(), dirty))
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = job.await;
@@ -888,7 +893,8 @@ impl Shell {
                 let form = &mut this.tasks.merge;
                 form.busy = false;
                 match result {
-                    Ok((commits, files, dirty)) => {
+                    Ok((base, commits, files, dirty)) => {
+                        form.base = base.or(form.base.take());
                         form.commits = commits;
                         form.files = files;
                         form.commit_all = !dirty.is_empty();
@@ -1414,11 +1420,7 @@ impl Shell {
         let form = &self.tasks.merge;
         let row = self.company_view().and_then(|company| company.rows.iter().find(|row| row.path == form.path));
         let title = row.and_then(|row| row.task.as_ref()).map(|task| task.title.clone()).unwrap_or_default();
-        let base = row
-            .and_then(|row| row.task.as_ref())
-            .and_then(|task| task.base.as_deref())
-            .map(|base| task::merge_target(base).to_string())
-            .unwrap_or_else(|| "main".into());
+        let base = form.base.clone();
         let mono = self.mono.clone();
         let list = |items: &[String], empty: &'static str| {
             div()
@@ -1486,8 +1488,8 @@ impl Shell {
             );
         Dialog::new("merge-task", form.open)
             .width(px(520.0))
-            .title(format!("Merge into {base}"))
-            .description(format!("\"{title}\" joins {base}; its folder and branch are removed."))
+            .title(merge_title(base.as_deref()))
+            .description(format!("\"{title}\" joins {}; its folder and branch are removed.", base.as_deref().unwrap_or("its base branch")))
             .on_open_change(cx.listener(|this, open: &bool, _, cx| {
                 if !*open {
                     this.tasks.merge.open = false;
@@ -1616,9 +1618,20 @@ pub(in crate::shell) fn with_prompt(mut spec: AgentSpec, title: &str, body: &str
     spec
 }
 
+/// The merge dialog's title: "Merge into main", or "Merge" while its base isn't known.
+fn merge_title(base: Option<&str>) -> String {
+    base.map(|base| format!("Merge into {base}")).unwrap_or_else(|| "Merge".into())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::repo_name;
+    use super::{merge_title, repo_name};
+
+    #[test]
+    fn the_merge_dialog_names_the_real_base_or_none() {
+        assert_eq!(merge_title(Some("trunk")), "Merge into trunk");
+        assert_eq!(merge_title(None), "Merge");
+    }
 
     #[test]
     fn a_clone_is_named_for_its_repository() {

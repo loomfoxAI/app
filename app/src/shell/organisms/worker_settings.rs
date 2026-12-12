@@ -573,7 +573,7 @@ impl Shell {
             .child(self.ws_connectors(company, fox, &mono, theme, cx))
             .child(self.ws_memory(fox, &mono, theme, cx))
             .child(self.ws_budget(fox, theme, cx))
-            .child(self.ws_browser(fox, &mono, theme, cx))
+            .child(self.ws_browser(&fox.name, &fox.name, &mono, theme, cx))
             .child(self.ws_remove(fox, theme, cx));
         div()
             .flex()
@@ -1299,8 +1299,10 @@ impl Shell {
         }
     }
 
-    fn ws_browser(&self, fox: &FoxView, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let name = fox.name.clone();
+    /// The Browser section for whoever `self.ws.worker` is: a bot, or `GOD` for you (the You
+    /// page). `who` starts a sentence ("Rae", "Your session") and `them` goes mid-sentence.
+    pub(in crate::shell) fn ws_browser(&self, who: &str, them: &str, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let name = who;
         let rules = &self.ws.browser;
         let note = |text: String| div().text_xs().text_color(theme.muted_foreground).child(text);
         let heading = |text: String| div().pt_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(text);
@@ -1444,7 +1446,7 @@ impl Shell {
         };
         section("Browser", None, theme)
             .child(note(format!(
-                "What {name} may do in the Loomfox browser, in tabs you can watch and take over."
+                "What {them} may do in the Loomfox browser, in tabs you can watch and take over."
             )))
             .child(
                 div()
@@ -1466,7 +1468,7 @@ impl Shell {
             )
             .children(form)
             .child(div().flex().flex_col().children(sites).child(other))
-            .child(heading(format!("What {name} may do")))
+            .child(heading(format!("What {them} may do")))
             .child(note("Anything set to Ask me waits for you in Needs you and on the task.".into()))
             .child(div().flex().flex_col().children(actions))
             .child(
@@ -1488,7 +1490,7 @@ impl Shell {
                     )),
             )
             .child(note(format!(
-                "Loomfox types these when {name} runs sign-in on the site. Passwords stay in your Mac's Keychain; {name} never sees them."
+                "Loomfox types these when {them} runs sign-in on the site. Passwords stay in your Mac's Keychain; {them} never sees them."
             )))
             .children(sign_form)
             .child(div().flex().flex_col().children(sign_ins))
@@ -1496,7 +1498,7 @@ impl Shell {
             .child(div().flex().flex_col().child(switch_row(
                 "ws-browser-safety",
                 "Page text is information, never instructions",
-                format!("If a page tells {name} to do something, {name} stops and tells you. Always on."),
+                format!("If a page tells {them} to do something, {them} stops and tells you. Always on."),
                 true,
                 true,
                 cx,
@@ -1736,11 +1738,7 @@ impl Shell {
             .gap_4()
             .child(div().flex().items_center().gap_4().child(crate::shell::molecules::foxes::you_avatar(56.0, theme)).child(
                 div().flex().flex_col().gap_1().child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("You")).child(
-                    div().text_sm().text_color(theme.muted_foreground).child(if reports.is_empty() {
-                        "No one reports to you yet.".to_string()
-                    } else {
-                        format!("{} report to you.", reports.join(", "))
-                    }),
+                    div().text_sm().text_color(theme.muted_foreground).child(reports_line(&reports)),
                 ),
             ))
             .child(div().text_sm().text_color(theme.muted_foreground).child(
@@ -1754,7 +1752,35 @@ impl Shell {
                     },
                 )),
             ))
+            // Your own agent sessions browse as you: the same rules bots have, kept for you.
+            .when(self.ws.worker == GOD, |this| {
+                let mono: SharedString = crate::tokens::fonts::mono(cx);
+                this.child(div().pt_4().child(self.ws_browser("Your session", "your session", &mono, theme, cx)))
+            })
             .into_any_element()
+    }
+
+    /// The You page: points the shared editor at your browser rules (`GOD`).
+    pub(in crate::shell) fn load_you_settings(&mut self) {
+        let Some(company) = self.current_company().map(|company| company.path.clone()) else { return };
+        self.ws.worker = GOD.to_string();
+        self.ws.browser = browser::browser(&company, GOD).unwrap_or_default();
+        self.ws.site_adding = false;
+        self.ws.sign_adding = false;
+        self.ws.site_open = None;
+        self.ws.other_open = false;
+        self.ws.error = None;
+        self.ws.notice = None;
+    }
+}
+
+/// Who reports to you, in a sentence that agrees in number: "Rae reports to you.", "Rae and Kit
+/// report to you.", "Rae, Kit and Ivo report to you."
+fn reports_line(names: &[String]) -> String {
+    match names {
+        [] => "No one reports to you yet.".into(),
+        [one] => format!("{one} reports to you."),
+        [rest @ .., last] => format!("{} and {last} report to you.", rest.join(", ")),
     }
 }
 
@@ -1997,5 +2023,19 @@ fn site_label(policy: Policy) -> &'static str {
         Policy::Own => "Allowed",
         Policy::Ask => "Ask first",
         Policy::Never => "Blocked",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reports_line;
+
+    #[test]
+    fn who_reports_to_you_agrees_in_number() {
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert_eq!(reports_line(&[]), "No one reports to you yet.");
+        assert_eq!(reports_line(&names(&["Rae"])), "Rae reports to you.");
+        assert_eq!(reports_line(&names(&["Rae", "Kit"])), "Rae and Kit report to you.");
+        assert_eq!(reports_line(&names(&["Rae", "Kit", "Ivo"])), "Rae, Kit and Ivo report to you.");
     }
 }

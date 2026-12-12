@@ -1082,6 +1082,32 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
 /// done with a memory merge, and `@company` held for your approval. The user's own agent
 /// settings are never touched.
 #[test]
+fn a_session_of_yours_mails_any_bot_as_your_session_without_asking() {
+    let env = Env::new();
+    env.booking();
+    env.stub("claude", "sleep 60");
+    let task = env.json(&["task", "create", "--project", "booking", "--title", "Look around"]);
+    let mine = env.json(&["task", "start", task["id"].as_str().unwrap(), "--agent", "claude"]);
+    let file = mine["session_file"].as_str().unwrap().to_string();
+    let rens = env.json(&["task", "create", "--project", "booking", "--title", "Calendar", "--fox", "ren"]);
+    env.json(&["task", "start", rens["id"].as_str().unwrap(), "--agent", "claude"]);
+    let as_mine = |args: &[&str]| -> Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let output = env.cmd(&all).env("LOOMFOX_SESSION", &file).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    // Straight to a bot, as you could: no approval.
+    let sent = as_mine(&["send", "--to", "worker:ren", "--subject", "Hi", "--body", "Can you check the calendar?"]);
+    assert!(sent.get("approval").is_none(), "{sent}");
+    // Everyone at once still asks, and the card says it's your session, not you.
+    let held = as_mine(&["send", "--to", "@company", "--body", "Freeze."]);
+    let filed = env.json(&["approval", "show", &held["approval"].to_string()]);
+    assert_eq!(filed["requested_by"], format!("dispatch:{}", mine["dispatch"]), "{filed}");
+}
+
+#[test]
 fn dispatches_mail_each_other_and_done_merges_memory() {
     let env = Env::new();
     env.booking();
@@ -1455,6 +1481,59 @@ fn a_bot_browses_only_as_itself() {
 
 #[cfg(unix)]
 #[test]
+fn your_own_session_browses_as_you_and_a_bot_only_as_itself() {
+    let env = Env::new();
+    let yours = session_file(&env, "claude", "");
+    let ren = session_file(&env, "claude", "ren");
+    let run = |session: &PathBuf, args: &[&str]| env.cmd(args).env("LOOMFOX_SESSION", session).output().unwrap();
+    let stderr = |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).to_string();
+
+    // Your session reads your rules: the bots' defaults, until you change them.
+    let output = run(&yours, &["--json", "browser", "rules"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let rules: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!((rules["worker"].as_str(), rules["other_sites"].as_str()), (Some("GOD"), Some("ask")));
+    assert_eq!(rules["actions"]["send"], "ask");
+    assert!(String::from_utf8_lossy(&run(&yours, &["browser", "rules"]).stdout).contains("Your browser rules"));
+    std::fs::create_dir_all(env.company().join("you")).unwrap();
+    std::fs::write(env.company().join("you/browser.toml"), "[browser]\nsites = [{ host = \"shop.example.com\", access = \"own\" }]\n").unwrap();
+    let output = run(&yours, &["--json", "browser", "check", "open", "--url", "https://shop.example.com/"]);
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["verdict"], "go", "{}", stderr(&output));
+    let output = run(&yours, &["--json", "browser", "check", "open", "--url", "https://shop.example.com/", "--worker", "ren"]);
+    assert_eq!(output.status.code(), Some(3), "a session of yours doesn't browse as a bot");
+    assert!(stderr(&output).contains("browses as you"), "{}", stderr(&output));
+
+    // A bot's session browses only as its own bot, never as another or as you.
+    for other in ["kit", "GOD"] {
+        let output = run(&ren, &["browser", "rules", "--worker", other]);
+        assert_eq!(output.status.code(), Some(3), "{other}");
+        assert!(stderr(&output).contains("browses as itself"), "{}", stderr(&output));
+    }
+    let output = run(&ren, &["--json", "browser", "rules"]);
+    assert_eq!(serde_json::from_slice::<Value>(&output.stdout).unwrap()["worker"], "ren");
+    // A session file Loomfox can't read isn't taken for yours.
+    let output = run(&env.home.join("no-such-session.jsonl"), &["browser", "rules"]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+
+    // Your steps go to the app as you, with the folder the session runs in.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    loomfox_host::browser::serve(&env.host, move |request| {
+        log.lock().unwrap().push(request.clone());
+        serde_json::json!({ "status": "done", "page": { "url": "https://shop.example.com/", "title": "Kiln Supply" } })
+    })
+    .unwrap();
+    let output = run(&yours, &["browser", "open", "https://shop.example.com/"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(run(&ren, &["browser", "read"]).status.success());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0]["worker"], "GOD");
+    assert!(seen[0]["dir"].as_str().is_some_and(|dir| !dir.is_empty()), "{}", seen[0]);
+    assert_eq!(seen[1]["worker"], "ren");
+}
+
+#[cfg(unix)]
+#[test]
 fn browser_steps_go_to_the_app_and_its_answer_sets_the_exit_code() {
     let env = Env::new();
     let missing = env.fails(&["browser", "open", "https://shop.example.com/", "--worker", "ren"], 1);
@@ -1721,8 +1800,8 @@ fn skills_are_given_and_taken_and_worker_show_lists_them() {
 fn a_bot_asks_for_a_connector_and_your_approval_gives_it() {
     let env = Env::new();
     assert!(env.ok(&["connector", "list"]).contains("notion"));
-    // Only a bot asks.
-    assert!(env.fails(&["connector", "request", "notion", "--access", "read", "--why", "x"], 1).contains("Only a bot"));
+    // Connectors go to bots: asking as you names the bot.
+    assert!(env.fails(&["connector", "request", "notion", "--access", "read", "--why", "x"], 1).contains("--for WORKER"));
     let agent = session_file(&env, "claude", "ren");
     let as_agent = |args: &[&str]| {
         let mut command = env.cmd(args);
@@ -1742,4 +1821,31 @@ fn a_bot_asks_for_a_connector_and_your_approval_gives_it() {
     let fox = std::fs::read_to_string(env.company().join("foxes/ren/fox.toml")).unwrap();
     assert!(fox.contains("notion") && fox.contains("ask"), "{fox}");
     assert!(env.ok(&["connector", "list"]).contains("(the company has it)"));
+}
+
+#[test]
+fn your_own_session_asks_for_a_bots_connector_as_you_and_you_decide() {
+    let env = Env::new();
+    let yours = session_file(&env, "claude", "");
+    let as_you = |args: &[&str]| env.cmd(args).env("LOOMFOX_SESSION", &yours).output().unwrap();
+    let out = as_you(&["connector", "request", "notion", "--access", "read", "--why", "x"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--for WORKER"));
+    let out = as_you(&["--json", "connector", "request", "notion", "--access", "read", "--why", "Ren reads the notes.", "--for", "ren"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let asked: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((asked["requested_by"].as_str(), asked["requested_by_name"].as_str()), (Some("GOD"), Some("You")));
+    assert_eq!(asked["connector"], serde_json::json!({ "id": "notion", "worker": "ren", "access": "read" }));
+    assert_eq!(asked["status"], "pending", "it waits in Needs you");
+    // The agent in your session still can't decide it.
+    let n = asked["number"].to_string();
+    assert_eq!(as_you(&["approval", "approve", &n]).status.code(), Some(3));
+    env.ok(&["approval", "approve", &n]);
+    assert!(std::fs::read_to_string(env.company().join("foxes/ren/fox.toml")).unwrap().contains("notion"));
+    // A session file Loomfox can't read doesn't ask as you.
+    let unknown = env.cmd(&["connector", "request", "notion", "--access", "read", "--why", "x", "--for", "ren"])
+        .env("LOOMFOX_SESSION", env.home.join("no-such-session.jsonl"))
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(3));
 }

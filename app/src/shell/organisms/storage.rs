@@ -470,11 +470,12 @@ impl Shell {
             "Every rule is off, so nothing is cleared. Turn one on to have it checked every hour.".into()
         };
         let mut rule_rows: Vec<AnyElement> = Vec::new();
+        let own_line = format!("Worktrees you made from + with no commits or edits after {}.", days(cleanup::OWN_MIN_AGE_SECS / 86_400));
         for (rule, title, line) in [
-            (Rule::Merged, "Clear worktrees of merged tasks", "The task is Done and its branch is in main."),
+            (Rule::Merged, "Clear worktrees of merged tasks", "The task is Done and its branch is in its base branch."),
             (Rule::Cancelled, "Clear worktrees of cancelled tasks", "The task was discarded and has no uncommitted changes."),
             (Rule::Inactive, "Clear inactive worktrees", "No commits, edits or task changes for"),
-            (Rule::OwnUnchanged, "Clear your own unchanged worktrees", "Worktrees you made from + with no commits or edits after 1 day."),
+            (Rule::OwnUnchanged, "Clear your own unchanged worktrees", own_line.as_str()),
         ] {
             rule_rows.push(self.rule_row(rule, title, line, &rules, &mono, theme, cx));
         }
@@ -511,7 +512,7 @@ impl Shell {
         let kept = [
             "A bot or terminal is running in it",
             "The task is in progress, in review or blocked, or waits on an approval",
-            "Uncommitted changes, unpushed commits, or a branch not in main yet",
+            "Uncommitted changes, unpushed commits, or a branch not in its base branch yet",
             "An unresolved memory merge from a run in it",
             "Pinned (locked) worktrees, and every project’s main checkout",
         ];
@@ -550,7 +551,7 @@ impl Shell {
             switch_row(
                 "storage-trim-runs",
                 rules.trim_runs,
-                "Trim run logs after 90 days",
+                &format!("Trim run logs after {}", days(cleanup::RUN_LOG_DAYS)),
                 "The records of finished runs and their memory copies. Run numbers aren't reused, and a run whose memory you haven't settled stays.",
                 None,
                 theme,
@@ -562,7 +563,7 @@ impl Shell {
             switch_row(
                 "storage-trim-mail",
                 rules.trim_mail,
-                "Clear delivered mail after 30 days",
+                &format!("Clear delivered mail after {}", days(cleanup::MAIL_DAYS)),
                 "Messages between bots and to you, once read. Unread mail always stays.",
                 None,
                 theme,
@@ -1043,6 +1044,11 @@ impl Shell {
 }
 
 /// "cleared 4 worktrees and freed 1.9 GB", for the Last run line.
+/// "1 day", "90 days".
+fn days(n: u64) -> String {
+    crate::shell::molecules::foxes::plural(n as usize, "day", "days")
+}
+
 fn last_run_did(run: &LastRun) -> String {
     match run.cleared {
         0 => "cleared nothing".into(),

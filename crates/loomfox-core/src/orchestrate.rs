@@ -60,6 +60,7 @@ impl Sender {
                     .find(|fox| fox.id == *worker)
                     .map(|fox| fox.name)
                     .unwrap_or_else(|| worker.clone()),
+                None if run.is_yours() => format!("You · session {}", run.n),
                 None => format!("Your session {}", run.n),
             },
             Sender::Unregistered => UNREGISTERED.into(),
@@ -138,8 +139,10 @@ fn line_of(company: &Company, run: &Run) -> Vec<String> {
 
 /// Why a message from `sender` to `boxes` has to wait for your approval, if it does. You never
 /// wait. An unregistered agent reaches only you freely. A dispatch freely reaches you, the
-/// sessions under its own goal, and the workers it answers to ([`line_of`]); anything past them,
-/// or more than [`RATE_PER_MINUTE`] messages a minute, waits. `free` is a mailbox it may reach
+/// sessions under its own goal, and the workers it answers to ([`line_of`]); a session of yours
+/// ([`Run::is_yours`]) stands where you stand and reaches every bot and session. Anything past
+/// that, more than [`RATE_PER_MINUTE`] messages a minute, or every session at once (`@company`,
+/// a channel's members) waits, for a session of yours too. `free` is a mailbox it may reach
 /// anyway (a reply's original sender).
 pub fn needs_approval(company: &Company, sender: &Sender, to: &str, boxes: &[Mailbox], free: Option<&Mailbox>) -> Option<String> {
     let outside = |mailbox: &&Mailbox| -> bool {
@@ -147,6 +150,9 @@ pub fn needs_approval(company: &Company, sender: &Sender, to: &str, boxes: &[Mai
             return false;
         }
         let Some(me) = sender.run() else { return true };
+        if me.is_yours() {
+            return false;
+        }
         let line = line_of(company, me);
         match mailbox {
             Mailbox::God => false,
@@ -697,6 +703,37 @@ mod tests {
         assert_ne!(item.requested_by, GOD);
         assert_eq!(crate::approval::requester_words(&item.requested_by).as_deref(), Some("Run #7 (no bot)"));
         assert_eq!(crate::approval::requester_words("sam"), None);
-        assert_eq!(crate::approval::requester_words(GOD), None);
+        assert_eq!(crate::approval::requester_words(GOD).as_deref(), Some("You"));
+    }
+
+    #[test]
+    fn a_session_of_yours_reaches_everyone_but_stays_itself_and_rate_limited() {
+        let (_dir, company) = company();
+        let sam = saved(&company, 1, "sam", Some(1));
+        let other = saved(&company, 2, "fern", Some(2));
+        let mut mine = run(&company, 9, "sam", Some(GOD));
+        mine.worker = None;
+        let live = vec![sam.session_file.clone(), other.session_file.clone(), mine.session_file.clone()];
+        let from_me = Sender::Run(Box::new(mine.clone()));
+        // Any bot or session, with no approval: you stand at the top of every line.
+        for to in ["worker:sam", "worker:reed", "dispatch:1", "dispatch:2"] {
+            let Sent::Posted(posted) = send(&company, &from_me, note(to, "x"), &live).unwrap() else { panic!("{to} was held") };
+            assert_eq!((posted[0].1.from.as_str(), posted[0].1.from_name.as_str()), ("dispatch:9", "You · session 9"), "{to}");
+        }
+        // Never you, and everyone at once still asks.
+        assert!(matches!(send(&company, &from_me, note("@company", "x"), &live).unwrap(), Sent::Approval(_)));
+        let held = crate::approval::list(&company.path);
+        assert_eq!(held.last().map(|item| item.requested_by.as_str()), Some("dispatch:9"));
+        // The rate limit holds it too.
+        let mut last = None;
+        for _ in 0..RATE_PER_MINUTE {
+            last = Some(send(&company, &from_me, note("worker:sam", "x"), &live).unwrap());
+        }
+        assert!(matches!(last, Some(Sent::Approval(_))), "past {RATE_PER_MINUTE} a minute it waits");
+        // A run with no worker that a bot started isn't yours.
+        let mut bots = run(&company, 10, "sam", Some("fern"));
+        bots.worker = None;
+        assert!(!bots.is_yours() && mine.is_yours());
+        assert!(matches!(send(&company, &Sender::Run(Box::new(bots)), note("worker:reed", "x"), &live).unwrap(), Sent::Approval(_)));
     }
 }
