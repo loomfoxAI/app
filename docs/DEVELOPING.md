@@ -118,7 +118,8 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
   takes for you. Your rules are the same `[browser]` table, in the company's
   `you/browser.toml` (absent: the bots' defaults), your steps go to `you/browser.jsonl`, and
   your browser approvals are filed with `requested_by` and `[browser] fox` = `GOD` (shown as
-  "You"); "Always on this site" writes your `always`. `you/` is made on first use and refused
+  "You"); "Always on this site" writes your `always`. Settings › You › **Browser** edits your
+  rules with the bots' Browser section (`ws_browser`, pointed at `GOD` by `load_you_settings`). `you/` is made on first use and refused
   if it is a link. A bot's session can't browse as you and yours can't name a bot; outside a
   Loomfox session `--worker` (or `LOOMFOX_FOX`) still names the bot. In the app the driver is
   `Driver { fox: None, .. }`, and its Browser tab opens in the You row of the folder the

@@ -105,7 +105,7 @@ loomfox approval show 4                                # status: pending, approv
 Any Loomfox agent session can use the Loomfox browser (the app must be open). A bot's session
 browses as its bot, under the rules the user sets in Settings › the bot › Browser. A session the
 user runs as themselves (no bot) browses as the user: the Browser tab opens in their own row,
-with the same default rules and approvals (kept in the company's `you/browser.toml`). A session
+with the same default rules and approvals, which the user sets in Settings › You › Browser. A session
 can't browse as another bot.
 
 ```sh
