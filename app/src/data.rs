@@ -97,9 +97,9 @@ pub struct HomeView {
     pub approvals: Vec<Approval>,
     /// Live agent sessions: working, or asking you something.
     pub runs: Vec<RunView>,
-    /// Open tasks whose latest session (an agent's or a shell's) you ended on purpose, by
-    /// (project id, task key): when. Such a task is Closed, not "No update", and not in Needs you.
-    pub closed: HashMap<(String, String), u64>,
+    /// Every open session (an agent's or a shell's, of a task or of none) you didn't close,
+    /// with its own state: what a task's linked sessions and a tab's state are read from.
+    pub sessions: Vec<SessionView>,
     /// Runs a channel's post woke that have ended, oldest first: their summary goes in that
     /// channel.
     pub channel_runs: Vec<ChannelRun>,
@@ -218,6 +218,25 @@ pub struct RunView {
     pub status: Option<TaskStatus>,
     pub session: usage::Session,
     pub open_jobs: Vec<String>,
+}
+
+/// An open session as itself: its own state ([`task_state::for_session`]), never its task's
+/// status. A task is formed from any number of these, by any bots and you.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionView {
+    pub session: usage::Session,
+    pub state: TaskState,
+    /// Its dispatch ended with `loomfox done`.
+    pub reported: bool,
+    pub open_jobs: Vec<String>,
+}
+
+impl SessionView {
+    /// Whether it belongs to task `key` of project `project` (a project's id).
+    #[cfg(test)]
+    pub fn of_task(&self, project: &str, key: &str) -> bool {
+        self.session.project == project && self.session.task.as_deref() == Some(key)
+    }
 }
 
 impl RunView {
@@ -934,31 +953,6 @@ fn over_before_move(state: &TaskState, last: u64, moved: Option<u64>, now: u64) 
     !state.face(now).running && moved.is_some_and(|moved| last < moved)
 }
 
-/// The open tasks whose latest session, shells included, you closed (and that haven't moved
-/// status since): when, by (project id, task key).
-fn closed_tasks(
-    sessions: &[usage::Session],
-    statuses: &HashMap<(String, String), TaskStatus>,
-    moved: &HashMap<(String, String), u64>,
-) -> HashMap<(String, String), u64> {
-    let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
-    for session in sessions {
-        let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
-        if !statuses.get(&key).is_some_and(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) {
-            continue;
-        }
-        let slot = latest.entry(key).or_insert(session);
-        if (session.started, session.last) > (slot.started, slot.last) {
-            *slot = session;
-        }
-    }
-    latest
-        .into_iter()
-        .filter(|(key, session)| session.closed && moved.get(key).is_none_or(|moved| session.last >= *moved))
-        .map(|(key, session)| (key, session.last))
-        .collect()
-}
-
 /// A session without a task asks you for at most this long (the host may have gone away
 /// without saying so).
 const QUESTION_FRESH: u64 = 24 * 60 * 60;
@@ -979,7 +973,26 @@ fn home(
     let now = loomfox_core::time::now_secs();
     let app_started = app_started(now);
     let every = usage::sessions(company);
-    let closed = closed_tasks(&every, statuses, moved);
+    // Sessions whose dispatch ended with `loomfox done`: Done as sessions, whatever runs after.
+    let reported: std::collections::HashSet<&std::path::Path> = dispatched
+        .iter()
+        .filter(|run| run.ended_how.as_deref() == Some(loomfox_core::run_end::How::Done.word()))
+        .map(|run| run.session_file.as_path())
+        .collect();
+    let open_sessions: Vec<SessionView> = every
+        .iter()
+        .filter(|session| task_state::linked(session) && !session.exited && may_run(liveness(&session.file)))
+        .map(|session| {
+            let facts = facts(session);
+            let reported = reported.contains(session.file.as_path());
+            SessionView {
+                state: task_state::for_session(&facts, reported, app_started, now),
+                open_jobs: facts.open_jobs.clone(),
+                reported,
+                session: session.clone(),
+            }
+        })
+        .collect();
     // A shell tab counts while an agent in it asks you something (the host saw a choice on its
     // screen), as the Code sidebar shows it; a plain shell, or what the watcher put back once
     // the choice went, never does.
@@ -987,20 +1000,30 @@ fn home(
         .into_iter()
         .filter(|session| session.agent != "shell" || session.status.as_deref() == Some("needs_you"))
         .collect();
-    // Each open task's latest session speaks for it; older ones and those of finished tasks are over.
-    let mut latest: HashMap<(String, String), &usage::Session> = HashMap::new();
-    for session in &sessions {
+    // Of each open task's sessions (by any bots and you) the one that most needs saying speaks
+    // for it, the latest among equals ([`task_state::urgency`]); those of finished tasks are
+    // over. One you closed is unlinked from its task: it never speaks for it.
+    type Rank = (u8, u64, u64);
+    let mut latest: HashMap<(String, String), (&usage::Session, Rank)> = HashMap::new();
+    for session in sessions.iter().filter(|session| task_state::linked(session)) {
         let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
-        if statuses.get(&key).is_some_and(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) {
-            let slot = latest.entry(key).or_insert(session);
-            if (session.started, session.last) > (slot.started, slot.last) {
-                *slot = session;
-            }
+        let Some(status) = statuses.get(&key).filter(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) else {
+            continue;
+        };
+        let state = task_state::derive(*status, &[facts(session)], app_started, now);
+        let rank = (task_state::urgency(&state, now), session.started, session.last);
+        let slot = latest.entry(key).or_insert((session, rank));
+        if rank > slot.1 {
+            *slot = (session, rank);
         }
     }
+    let latest: HashMap<(String, String), &usage::Session> = latest.into_iter().map(|(key, (session, _))| (key, session)).collect();
     let runs = sessions
         .iter()
         .filter_map(|session| {
+            if !task_state::linked(session) {
+                return None;
+            }
             let key = session.task.clone().map(|task| (session.project.clone(), task));
             let task_status = match &key {
                 Some(key) if statuses.contains_key(key) => {
@@ -1058,7 +1081,7 @@ fn home(
         spend_by_project: usage::spend_by_project(company, &month),
         spend_by_task: usage::spend_by_task(company),
         runs,
-        closed,
+        sessions: open_sessions,
         channel_runs,
         doing: tasks().filter(|task| task.status == TaskStatus::Doing).count(),
         review: tasks().filter(|task| task.status == TaskStatus::Review).count(),
@@ -1144,6 +1167,18 @@ pub fn rederive(companies: &mut [CompanyView]) -> bool {
             shown(run.status.is_some(), &run.state, now)
         });
         changed |= company.home.runs.len() != before;
+        let before = company.home.sessions.len();
+        company.home.sessions.retain_mut(|open| {
+            let liveness = liveness(&open.session.file);
+            let facts = SessionFacts { session: &open.session, liveness, open_jobs: open.open_jobs.clone() };
+            let state = task_state::for_session(&facts, open.reported, app_started, now);
+            if state != open.state {
+                open.state = state;
+                changed = true;
+            }
+            may_run(liveness)
+        });
+        changed |= company.home.sessions.len() != before;
     }
     changed
 }
@@ -1744,9 +1779,9 @@ mod rederive_tests {
     }
 
     /// The bug: a task's agent tab you closed came back as "was interrupted" in Needs you on every
-    /// load, for good. With the closed mark it is in no list of runs, its task reads Closed,
-    /// and a reload (an app restart) keeps it so; Dismiss writes the same mark for one closed
-    /// before the mark existed.
+    /// load, for good. With the closed mark it is in no list of runs and unlinked from its task,
+    /// whose status stays Doing, and a reload (an app restart) keeps it so; Dismiss writes the
+    /// same mark for one closed before the mark existed.
     #[test]
     fn a_session_you_closed_leaves_needs_you_for_good() {
         use loomfox_core::task::{self, NewTask};
@@ -1782,14 +1817,15 @@ mod rederive_tests {
         assert_eq!(runs.len(), 1);
         assert!(matches!(runs[0].state, TaskState::Interrupted { .. }), "{:?}", runs[0].state);
         assert!(runs[0].needs_you);
-        assert!(before[0].home.closed.is_empty());
 
         // Dismissed (a tab's close ends it the same way): read on every load after.
         loomfox_core::run_end::end_session(&file, loomfox_core::run_end::How::Closed);
         for _restart in 0..2 {
             let after = super::load(Some(root.clone()));
             assert!(after[0].home.runs.is_empty(), "not in Needs you nor running: {:?}", after[0].home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
-            assert!(after[0].home.closed.contains_key(&key), "its task knows you closed it");
+            assert!(!after[0].home.sessions.iter().any(|open| open.of_task(&key.0, &key.1)), "unlinked from its task");
+            let row = after[0].rows.iter().find(|row| row.task.as_ref().is_some_and(|task| task.key == key.1)).unwrap();
+            assert_eq!(row.task.as_ref().unwrap().status, TaskStatus::Doing, "closing a session never moves its task");
         }
         assert!(loomfox_core::usage::closed_by_you(&file), "an app that starts doesn't make it a tab again");
 
@@ -1801,6 +1837,53 @@ mod rederive_tests {
         std::fs::write(sessions.join("2026-12-12-090100-def456.jsonl"), format!("{shell}\n{closed}\n{exit}\n")).unwrap();
         let shells = super::load(Some(root));
         assert!(shells[0].home.runs.is_empty());
-        assert!(shells[0].home.closed.contains_key(&key));
+        assert!(!shells[0].home.sessions.iter().any(|open| open.of_task(&key.0, &key.1)));
+    }
+
+    /// A task formed from two sessions, by two bots: closing one unlinks only that one, and the
+    /// task keeps its status (Review here; Doing with its last one closed lists none).
+    #[test]
+    fn closing_one_of_a_tasks_sessions_unlinks_only_it_and_keeps_the_status() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let project_dir = company.join("projects/booking");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::write(project_dir.join("project.toml"), "name = \"Booking\"\n").unwrap();
+        let project = loomfox_core::Project::open(project_dir.clone());
+        let made = task::create(&project, &NewTask { title: "Captions".into(), ..NewTask::default() }).unwrap();
+        let made = task::set_status(&project, &made, TaskStatus::Review).unwrap();
+        let at = |secs: u64| loomfox_core::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(loomfox_core::time::now_secs() + secs));
+        let sessions = project_dir.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let open = |name: &str, fox: &str| {
+            let file = sessions.join(name);
+            let start = serde_json::json!({"ts": at(1), "event": "start", "agent": "claude", "fox": fox, "project": "booking", "task": made.key});
+            let working = serde_json::json!({"ts": at(2), "event": "status", "status": "working"});
+            std::fs::write(&file, format!("{start}\n{working}\n")).unwrap();
+            file
+        };
+        let ren = open("2026-12-12-090000-aaa111.jsonl", "ren");
+        let fern = open("2026-12-12-090100-bbb222.jsonl", "fern");
+        let linked = |companies: &[super::CompanyView]| -> Vec<Option<String>> {
+            companies[0].home.sessions.iter().filter(|open| open.of_task("booking", &made.key)).map(|open| open.session.fox.clone()).collect()
+        };
+        let status = |companies: &[super::CompanyView]| {
+            companies[0].task_rows().find_map(|row| row.task.as_ref().filter(|task| task.key == made.key)).unwrap().status
+        };
+        let both = super::load(Some(root.clone()));
+        assert_eq!(linked(&both).len(), 2);
+        assert!(both[0].home.sessions.iter().all(|open| matches!(open.state, TaskState::Working { .. })), "each its own state");
+        loomfox_core::run_end::end_session(&ren, loomfox_core::run_end::How::Closed);
+        let one = super::load(Some(root.clone()));
+        assert_eq!(linked(&one), vec![Some("fern".to_string())]);
+        assert_eq!(status(&one), TaskStatus::Review);
+        // Moved back to Doing, its last session closed: it lists none and stays Doing.
+        task::set_status(&project, &task::get(&project, &[], &made.key).unwrap(), TaskStatus::Doing).unwrap();
+        loomfox_core::run_end::end_session(&fern, loomfox_core::run_end::How::Closed);
+        let none = super::load(Some(root));
+        assert!(linked(&none).is_empty());
+        assert_eq!(status(&none), TaskStatus::Doing);
     }
 }

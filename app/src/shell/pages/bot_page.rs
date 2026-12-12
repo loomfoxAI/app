@@ -531,8 +531,7 @@ fn state_rank(state: &TaskState) -> u8 {
         | TaskState::WaitingOn { .. }
         | TaskState::Paused { .. }
         | TaskState::Idle
-        | TaskState::Unheard { .. }
-        | TaskState::Closed { .. } => 3,
+        | TaskState::Unheard { .. } => 3,
         TaskState::Review => 4,
         TaskState::Done => 5,
     }

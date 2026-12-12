@@ -49,7 +49,7 @@ impl Glyph {
             TaskState::WaitingOn { .. } => Glyph::WaitingOn,
             TaskState::Paused { .. } => Glyph::Paused,
             // Nothing runs and nothing waits: as quiet as a bot with nothing to do.
-            TaskState::Idle | TaskState::Closed { .. } => Glyph::Idle,
+            TaskState::Idle => Glyph::Idle,
         }
     }
 
@@ -262,17 +262,14 @@ mod tests {
             TaskState::WaitingOn { on: "KTS-4".into() },
             TaskState::Paused { reason: None },
             TaskState::Idle,
-            TaskState::Closed { since: 0 },
         ];
         for kind in Kind::ALL {
             assert!(examples.iter().any(|state| state.kind() == kind), "no example of {kind:?}");
         }
         let glyphs: std::collections::HashSet<Glyph> = examples.iter().map(Glyph::of).collect();
         // Queued and no agent on it share the hollow circle, a task waiting on you takes the
-        // question, nothing heard takes No update's, and one you closed is as quiet as Idle;
-        // every other state has its own.
-        assert_eq!(glyphs.len(), examples.len() - 4);
-        assert_eq!(Glyph::of(&TaskState::Closed { since: 0 }), Glyph::Idle);
+        // question and nothing heard takes No update's; every other state has its own.
+        assert_eq!(glyphs.len(), examples.len() - 3);
         assert_eq!(Glyph::of(&examples[12]), Glyph::NeedsYou);
         // Each glyph's word is its state's name.
         for state in &examples {
@@ -280,7 +277,6 @@ mod tests {
             match state {
                 TaskState::NoSession => assert_eq!(glyph.word(), "Queued"),
                 TaskState::StoppedNoReport { .. } => assert_eq!(glyph.word(), "Stopped"),
-                TaskState::Closed { .. } => assert_eq!(glyph.word(), "Idle"),
                 state => assert_eq!(glyph.word(), state.name(), "{state:?}"),
             }
         }

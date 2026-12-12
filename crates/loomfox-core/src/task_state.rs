@@ -10,9 +10,13 @@
 //!
 //! A turn that ended without `loomfox done` is [`TaskState::StoppedNoReport`], not still in
 //! progress; a program that is gone without saying so (a crash, a kill, the app or host
-//! restarting) is [`TaskState::Interrupted`]; one you ended on purpose (closed its tab, or
-//! dismissed it) is [`TaskState::Closed`], which needs nothing from you; working evidence older than [`STALE_AFTER`] says
+//! restarting) is [`TaskState::Interrupted`]; working evidence older than [`STALE_AFTER`] says
 //! only when it last heard ("No update in 1h"), never that it still works.
+//!
+//! A session you ended on purpose (closed its tab, or dismissed it) is no longer linked to its
+//! task: it doesn't speak for the task, and the task's status stays as it was. A task is formed
+//! from any number of sessions, by any bots and you; [`for_session`] is one session's own state,
+//! with no task status in it.
 
 use crate::task::{Blocked, TaskStatus};
 use crate::usage::Session;
@@ -52,7 +56,7 @@ pub struct SessionFacts<'a> {
 pub enum TaskState {
     /// Not started: no session yet, or none since it went back to the queue.
     Queued,
-    /// In progress with no agent session on it (someone works on it by hand).
+    /// In progress with no session linked to it: its plain status, Doing.
     NoSession,
     /// The agent is working; `detail` is what its hooks last said.
     Working { detail: Option<String> },
@@ -68,9 +72,6 @@ pub enum TaskState {
     /// Its program is gone mid-work: killed, crashed, or the app or host restarted. Nothing
     /// resumes it yet: its terminal is where to start it again.
     Interrupted { since: u64 },
-    /// You ended its session on purpose: closed its tab, or dismissed it from Needs you. Not
-    /// a crash and not a missing report: nothing needs you, nothing runs.
-    Closed { since: u64 },
     /// Working evidence is old (`after_restart`: from before this app started, not heard from
     /// since) while its program may still run. Only the last fact is told.
     Unverified { since: u64, after_restart: bool },
@@ -121,7 +122,6 @@ pub enum Kind {
     Monitoring,
     Failed,
     Interrupted,
-    Closed,
     Unverified,
     Unheard,
     Review,
@@ -133,7 +133,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 16] = [
         Kind::Queued,
         Kind::NoSession,
         Kind::Working,
@@ -142,7 +142,6 @@ impl Kind {
         Kind::Monitoring,
         Kind::Failed,
         Kind::Interrupted,
-        Kind::Closed,
         Kind::Unverified,
         Kind::Unheard,
         Kind::Review,
@@ -253,7 +252,6 @@ impl TaskState {
             TaskState::Monitoring { .. } => Kind::Monitoring,
             TaskState::Failed { .. } => Kind::Failed,
             TaskState::Interrupted { .. } => Kind::Interrupted,
-            TaskState::Closed { .. } => Kind::Closed,
             TaskState::Unverified { .. } => Kind::Unverified,
             TaskState::Unheard { .. } => Kind::Unheard,
             TaskState::Review => Kind::Review,
@@ -270,7 +268,7 @@ impl TaskState {
     pub fn name(&self) -> &'static str {
         match self {
             TaskState::Queued => "Queued",
-            TaskState::NoSession => "No agent",
+            TaskState::NoSession => "Doing",
             TaskState::Working { .. } => "Working",
             TaskState::Monitoring { .. } => "Monitoring",
             TaskState::Unverified { after_restart: false, .. } => "No update",
@@ -279,7 +277,6 @@ impl TaskState {
             TaskState::NeedsYou { .. } => "Needs you",
             TaskState::StoppedNoReport { .. } => "Stopped without reporting",
             TaskState::Interrupted { .. } => "Interrupted",
-            TaskState::Closed { .. } => "Closed",
             TaskState::Failed { .. } => "Failed",
             TaskState::Review => "In review",
             TaskState::Done => "Done",
@@ -349,7 +346,7 @@ impl TaskState {
         };
         let face = match self {
             TaskState::Queued => face("Queued".into(), Tone::Quiet, false, false, &[]),
-            TaskState::NoSession => face("No agent on it".into(), Tone::Quiet, false, false, &[]),
+            TaskState::NoSession => face("Doing".into(), Tone::Quiet, false, false, &[]),
             TaskState::Working { .. } => face("Working".into(), Tone::Live, false, true, &[OpenTerminal]),
             TaskState::NeedsYou { question, .. } => {
                 let label = if question.is_empty() { "Needs you".to_string() } else { format!("Needs you: {question}") };
@@ -373,9 +370,6 @@ impl TaskState {
                 false,
                 &[OpenTerminal, Review],
             ),
-            TaskState::Closed { since } => {
-                face(format!("Closed by you {}", crate::time::ago(*since, now)), Tone::Quiet, false, false, &[])
-            },
             TaskState::Unverified { since, after_restart: true } => {
                 face(format!("Working {}, after restart", crate::time::ago(*since, now)), Tone::Quiet, false, true, &[OpenTerminal])
             },
@@ -414,19 +408,25 @@ pub fn paused_line(reason: Option<&str>) -> String {
     }
 }
 
-/// Where a task stands. `sessions`: the task's sessions in any order (the latest started one
-/// counts); `app_started`: when this app started (Unix seconds), so evidence from before it is
-/// told as such.
+/// Where a task stands. `sessions`: the task's sessions in any order, by any bots and you; the
+/// one that most needs saying speaks for it ([`urgency`], the latest started among equals), and
+/// one you closed is unlinked and never does; `app_started`: when this app started (Unix
+/// seconds), so evidence from before it is told as such. With none linked, its plain status.
 pub fn derive(status: TaskStatus, sessions: &[SessionFacts], app_started: u64, now: u64) -> TaskState {
     match status {
         TaskStatus::Done | TaskStatus::Discarded => return TaskState::Done,
         TaskStatus::Review => return TaskState::Review,
         TaskStatus::Todo | TaskStatus::Doing => {},
     }
-    let Some(facts) = sessions.iter().max_by_key(|facts| (facts.session.started, facts.session.last)) else {
+    let Some(state) = sessions
+        .iter()
+        .filter(|facts| linked(facts.session))
+        .map(|facts| (session_state(facts, app_started, now), facts.session.started, facts.session.last))
+        .max_by_key(|(state, started, last)| (urgency(state, now), *started, *last))
+        .map(|(state, ..)| state)
+    else {
         return if status == TaskStatus::Doing { TaskState::NoSession } else { TaskState::Queued };
     };
-    let state = session_state(facts, app_started, now);
     // Sent back to the queue: a session that is over no longer speaks for it.
     if status == TaskStatus::Todo && !state.face(now).running {
         return TaskState::Queued;
@@ -453,12 +453,41 @@ pub fn for_task(
     };
     // Quiet for hours is no update; quiet because it waits is the wait.
     match state {
-        TaskState::Unheard { .. } if sessions.is_empty() => {
+        TaskState::Unheard { .. } if !sessions.iter().any(|facts| linked(facts.session)) => {
             let held = TaskState::NoSession.held_by(holds);
             if held == TaskState::NoSession { state } else { held }
         },
         state => state.held_by(holds),
     }
+}
+
+/// How much a session's state needs saying for its task: a question asked now first, then
+/// what runs, then what ended badly or without a report, then the rest. A session that ended
+/// doesn't outshout one still at work on the task.
+pub fn urgency(state: &TaskState, now: u64) -> u8 {
+    let face = state.face(now);
+    match state {
+        TaskState::NeedsYou { .. } => 5,
+        _ if face.running => 4,
+        TaskState::Failed { .. } => 3,
+        _ if face.badge.is_some() => 2,
+        _ => 1,
+    }
+}
+
+/// Whether a session still belongs to its task: every one but those you ended on purpose
+/// (closed its tab, or dismissed it). Its file keeps its task for history and spend.
+pub fn linked(session: &Session) -> bool {
+    !session.closed
+}
+
+/// One session's own state, whatever its task's status: Done once its agent ran `loomfox done`
+/// (`reported`) or its program exited cleanly, else what its program and hooks last said.
+pub fn for_session(facts: &SessionFacts, reported: bool, app_started: u64, now: u64) -> TaskState {
+    if reported || (facts.session.exited && facts.session.exit_code == Some(0)) {
+        return TaskState::Done;
+    }
+    session_state(facts, app_started, now)
 }
 
 fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState {
@@ -472,10 +501,6 @@ fn session_state(facts: &SessionFacts, app_started: u64, now: u64) -> TaskState 
         .filter(|detail| !detail.is_empty() && !detail.chars().all(|ch| ch.is_ascii_alphabetic()));
     let turn_ended = matches!(status, Some("ready") | Some("idle"));
     let failed = |why: Option<String>| TaskState::Failed { why: why.unwrap_or_else(|| "the agent's turn failed".into()), since };
-    // You ended it: whatever its exit says, it was no crash and owes no report.
-    if session.closed {
-        return TaskState::Closed { since };
-    }
     if session.exited {
         return match session.exit_code {
             Some(0) => TaskState::StoppedNoReport { since, last_message: detail },
@@ -558,7 +583,6 @@ mod tests {
             TaskState::Monitoring { commands: vec!["npm run dev".into()] },
             TaskState::Failed { why: "rate limited".into(), since: NOW },
             TaskState::Interrupted { since: NOW - HOUR },
-            TaskState::Closed { since: NOW - HOUR },
             TaskState::Unverified { since: NOW - HOUR, after_restart: false },
             TaskState::Unheard { since: NOW - HOUR },
             TaskState::Review,
@@ -593,9 +617,9 @@ mod tests {
         assert_eq!(badge(&examples[6]), Some(Badge::Failed));
         assert_eq!(badge(&examples[7]), Some(Badge::Interrupted));
         assert_eq!(badge(&examples[8]), None);
-        assert_eq!(badge(&examples[10]), None);
-        assert_eq!(badge(&examples[13]), Some(Badge::NeedsYou));
-        assert_eq!(badge(&examples[14]), None);
+        assert_eq!(badge(&examples[9]), None);
+        assert_eq!(badge(&examples[12]), Some(Badge::NeedsYou));
+        assert_eq!(badge(&examples[13]), None);
         assert_eq!(Badge::NeedsYou.word(), "Needs you");
         assert_eq!(Badge::NeedsYou.counted(1), "1 needs you");
         assert_eq!(Badge::NeedsYou.counted(2), "2 need you");
@@ -639,7 +663,6 @@ mod tests {
             (TaskState::NeedsYou { question: "Which tone?".into(), since: NOW }, "Needs you", Some(Action::Answer)),
             (TaskState::StoppedNoReport { since: NOW, last_message: None }, "Stopped without reporting", Some(Action::Reply)),
             (TaskState::Interrupted { since: NOW }, "Interrupted", Some(Action::OpenTerminal)),
-            (TaskState::Closed { since: NOW }, "Closed", None),
             (TaskState::Failed { why: "exit 1".into(), since: NOW }, "Failed", Some(Action::Reply)),
             (TaskState::Review, "In review", Some(Action::Review)),
             (TaskState::Done, "Done", None),
@@ -733,28 +756,92 @@ mod tests {
         assert!(!state(&working, Liveness::Unreachable).face(NOW).running);
     }
 
-    /// You closed its tab (or dismissed it): whether its turn had ended or it was mid-work, and
-    /// whatever exit followed, it neither needs you nor runs, after a restart too.
+    /// A session you closed (its tab, or dismissed it) is unlinked from its task: the task's
+    /// status stays, and with no other session it has none speaking for it.
     #[test]
-    fn a_session_you_closed_needs_nothing() {
+    fn a_session_you_closed_no_longer_speaks_for_its_task() {
         for status in ["working", "ready", "needs_you"] {
             let mut closed = session(Some(status), 5 * 60);
             closed.closed = true;
             closed.exited = true;
             for liveness in [Liveness::Gone, Liveness::Unknown, Liveness::Alive] {
-                let state = state(&closed, liveness);
-                assert_eq!(state, TaskState::Closed { since: NOW - 5 * 60 }, "{status} {liveness:?}");
-                let face = state.face(NOW);
-                assert!(!face.needs_you && !face.running && face.badge.is_none(), "{face:?}");
-                assert_eq!(face.label, "Closed by you 5m ago");
+                assert_eq!(state(&closed, liveness), TaskState::NoSession, "{status} {liveness:?}");
+                assert_eq!(derive(TaskStatus::Review, &[facts(&closed, liveness)], 0, NOW), TaskState::Review);
             }
             let task = for_task(TaskStatus::Doing, &[facts(&closed, Liveness::Gone)], &Holds::default(), NOW - 5 * HOUR, NOW - 3 * HOUR, NOW);
-            assert_eq!(task.kind(), Kind::Closed, "not 'No update' however old the task");
+            assert_eq!(task.kind(), Kind::Unheard, "a task quiet for hours with no session left");
         }
+        // Another session of the task, by another bot, still speaks for it.
+        let mut closed = session(Some("working"), 60);
+        closed.closed = true;
+        closed.exited = true;
+        closed.started = NOW - 60;
+        let mut other = session(Some("needs_you"), 120);
+        other.fox = Some("fern".into());
+        other.detail = Some("Allow Bash?".into());
+        let both = [facts(&closed, Liveness::Gone), facts(&other, Liveness::Alive)];
+        assert_eq!(derive(TaskStatus::Doing, &both, 0, NOW).kind(), Kind::NeedsYou);
         // The same session without the mark is what a crash looks like.
         let mut cut = session(Some("working"), 5 * 60);
         cut.exited = true;
         assert_eq!(state(&cut, Liveness::Gone).kind(), Kind::Interrupted);
+    }
+
+    /// A task formed from sessions by several bots says what most needs saying of any of them,
+    /// not just its latest one's.
+    #[test]
+    fn a_tasks_state_rolls_up_all_its_sessions() {
+        let mut asking = session(Some("needs_you"), 10 * 60);
+        asking.fox = Some("fern".into());
+        asking.started = NOW - 3 * HOUR;
+        let mut working = session(Some("working"), 60);
+        working.fox = Some("reed".into());
+        working.started = NOW - 60;
+        let both = [facts(&working, Liveness::Alive), facts(&asking, Liveness::Alive)];
+        assert_eq!(derive(TaskStatus::Doing, &both, 0, NOW).kind(), Kind::NeedsYou, "an older question still asks");
+        let mut failed = session(Some("working"), 60);
+        failed.exited = true;
+        failed.exit_code = Some(1);
+        let two = [facts(&working, Liveness::Alive), facts(&failed, Liveness::Gone)];
+        assert_eq!(derive(TaskStatus::Doing, &two, 0, NOW).kind(), Kind::Working, "one still at work speaks over one that ended");
+        let mut quiet = session(None, 3 * HOUR);
+        quiet.exited = true;
+        quiet.exit_code = Some(0);
+        quiet.status = Some("ready".into());
+        quiet.started = NOW - 30;
+        let ended = [facts(&failed, Liveness::Gone), facts(&quiet, Liveness::Gone)];
+        assert_eq!(derive(TaskStatus::Doing, &ended, 0, NOW).kind(), Kind::Failed, "a failure over a newer quiet end");
+        // No linked session: its plain status.
+        assert_eq!(derive(TaskStatus::Doing, &[], 0, NOW).face(NOW).label, "Doing");
+        assert_eq!(derive(TaskStatus::Review, &both, 0, NOW), TaskState::Review);
+    }
+
+    /// A session's own state never carries its task's status: Review or Done on the task
+    /// leaves the session saying what its program does.
+    #[test]
+    fn a_sessions_state_is_its_own() {
+        let at = |session: &Session, liveness, reported| for_session(&facts(session, liveness), reported, NOW - 3 * HOUR, NOW);
+        assert_eq!(at(&session(Some("working"), 60), Liveness::Alive, false), TaskState::Working { detail: None });
+        let mut asking = session(Some("needs_you"), 60);
+        asking.detail = Some("Allow Bash?".into());
+        assert_eq!(at(&asking, Liveness::Alive, false).face(NOW).label, "Needs you: Allow Bash?");
+        let mut failed = session(Some("working"), 60);
+        failed.exited = true;
+        failed.exit_code = Some(2);
+        assert_eq!(at(&failed, Liveness::Gone, false).face(NOW).label, "Failed: exited with code 2");
+        let mut clean = session(Some("ready"), 60);
+        clean.exited = true;
+        clean.exit_code = Some(0);
+        assert_eq!(at(&clean, Liveness::Gone, false), TaskState::Done, "a clean exit is done");
+        assert_eq!(at(&session(Some("ready"), 60), Liveness::Alive, true), TaskState::Done, "`loomfox done` ran");
+        let quiet = session(Some("ready"), HOUR);
+        let jobs = SessionFacts { session: &quiet, liveness: Liveness::Alive, open_jobs: vec!["npm run dev".into()] };
+        assert_eq!(for_session(&jobs, false, 0, NOW).face(NOW).label, "Monitoring: npm run dev");
+        assert_eq!(at(&session(Some("working"), HOUR), Liveness::Alive, false).kind(), Kind::Unverified);
+        let mut cut = session(Some("working"), 60);
+        cut.exited = true;
+        assert_eq!(at(&cut, Liveness::Gone, false).kind(), Kind::Interrupted);
+        assert_eq!(at(&session(Some("ready"), 60), Liveness::Alive, false).kind(), Kind::StoppedNoReport);
     }
 
     #[test]
