@@ -1180,7 +1180,20 @@ impl Shell {
                 self.reload(cx);
                 cx.notify();
             },
-            NeedAction::Settle(worker) => self.open_bot(&worker, crate::shell::pages::bot_page::BotTab::Memory, window, cx),
+            NeedAction::Settle(worker) => {
+                // Only the top nav changes mode: Code mode says where to settle it, in place.
+                if self.mode == CODE_MODE {
+                    let name = self.current_company().and_then(|c| c.profile(&worker)).map(|fox| fox.name.clone()).unwrap_or(worker);
+                    self.bar.notice = Some((
+                        format!("Settle {name}'s memory"),
+                        format!("Two runs changed the same lines of {name}'s memory. Change it on {name}'s page in Companies."),
+                    ));
+                    self.bar.notice_link = None;
+                    cx.notify();
+                } else {
+                    self.open_bot(&worker, crate::shell::pages::bot_page::BotTab::Memory, window, cx);
+                }
+            },
             NeedAction::Review(run) => {
                 if let Some(key) = run.task_key.clone() {
                     self.open_task_page(&run.project, &key, window, cx);

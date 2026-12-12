@@ -1612,8 +1612,10 @@ address and title).
     with Remove for its own, and its memories), Connectors (give, take away and access, plus a
     custom MCP server), Tasks, Runs, Costs, Budget (limits, alerts, when it runs out, and what it
     asks you before) and Browser (sites, actions, sign-ins, passwords). No skills show on
-    Profile. Every old way into a bot's settings (Needs you's Settle, the Code-mode budget row,
-    the menu bar) opens its page on the matching tab (`bot_edit::settings_tab`), in Companies.
+    Profile. Every old way into a bot's settings opens its page on the matching tab
+    (`bot_edit::settings_tab`), but never switches mode (only the top nav does): in Code mode
+    the bot budgets popover's row says "Change it on {name}'s page in Companies" under itself,
+    and Settle shows a notice saying the same, both in place.
   - Edits on a bot's page wait in a draft (`bot_draft::BotDraft`, filled from its files when
     the page opens): while it differs from what is saved, a bar under the page says Unsaved
     changes with Discard and Save ⌘S. Save writes each changed field through the same `fox` /
