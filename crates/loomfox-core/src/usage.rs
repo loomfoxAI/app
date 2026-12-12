@@ -308,6 +308,8 @@ pub struct Session {
     /// The program's exit code, once it exited; `None` after a signal (closing its tab) or
     /// while it runs.
     pub exit_code: Option<i32>,
+    /// You ended it on purpose (closed its tab, or dismissed it), and no work came after.
+    pub closed: bool,
     /// The last status its hooks reported (`working`, `needs_you`, …).
     pub status: Option<String>,
     pub detail: Option<String>,
@@ -320,6 +322,9 @@ impl Session {
     /// "stopped" when a signal ended it mid-turn (a closed tab), "completed" after a clean exit or
     /// a finished turn, else "ended".
     pub fn outcome(&self) -> String {
+        if self.closed {
+            return "closed by you".to_string();
+        }
         let status = self.status.as_deref();
         match self.exit_code {
             Some(code) if code != 0 => return format!("failed (exit {code})"),
@@ -363,7 +368,13 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
             Some("status") => {
                 session.status = str_of("status");
                 session.detail = str_of("detail");
+                // Work after you closed it (you wrote to it again) opens it again; a hook's last
+                // word as it goes down doesn't.
+                if matches!(session.status.as_deref(), Some("working") | Some("needs_you")) {
+                    session.closed = false;
+                }
             },
+            Some("closed") => session.closed = true,
             Some("transcript") => {
                 if let Some(path) = str_of("path").map(PathBuf::from)
                     && !session.transcripts.contains(&path)
@@ -379,6 +390,12 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
         }
     }
     started.then_some(session)
+}
+
+/// Whether you closed the session in `file` (its tab, or dismissed it) with no work after: an
+/// app that starts doesn't bring it back as a tab.
+pub fn closed_by_you(file: &Path) -> bool {
+    read_session(file, "").is_some_and(|session| session.closed)
 }
 
 /// Every session of the company's projects.
@@ -1187,6 +1204,16 @@ mod tests {
         assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":0}"#]), (Some(0), "completed".into()));
         assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "completed".into()));
         assert_eq!(run(&[working, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "stopped".into()));
+        // You closed it: not stopped, however it went down; work after it opens it again.
+        let closed = r#"{"ts":"t","event":"closed"}"#;
+        let hangup = r#"{"ts":"t","event":"exit","code":null}"#;
+        assert_eq!(run(&[working, closed, hangup]), (None, "closed by you".into()));
+        assert_eq!(run(&[working, closed, ready, hangup]), (None, "closed by you".into()), "a hook's last word keeps it closed");
+        assert_eq!(run(&[ready, closed, working]).1, "ended");
+        std::fs::write(dir.path().join("c.jsonl"), [r#"{"ts":"2026-12-03T14:00:00Z","event":"start","agent":"claude"}"#, working, closed].join("\n")).unwrap();
+        assert!(closed_by_you(&dir.path().join("c.jsonl")));
+        assert!(!closed_by_you(&dir.path().join("s.jsonl")));
+        assert!(!closed_by_you(&dir.path().join("missing.jsonl")));
         assert_eq!(run(&[failed]), (None, "failed".into()));
         assert_eq!(run(&[asking]), (None, "blocked".into()));
         assert_eq!(run(&[ready]), (None, "ended".into()));
