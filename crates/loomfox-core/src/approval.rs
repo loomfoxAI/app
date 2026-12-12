@@ -218,10 +218,14 @@ pub struct HeldMail {
     pub reply_to: Option<String>,
 }
 
-/// Plain words for who asked, when it isn't a worker or you: an agent session's handle, as an
+/// Plain words for who asked, when it isn't a worker: an agent session's handle, as an
 /// agent's held message files it (`agent:unregistered`, or `dispatch:<n>` for a run with no
-/// worker). None for a worker id or GOD.
+/// worker), or "You" for GOD (your own agent session's browser steps ask as you). None for a
+/// worker id.
 pub fn requester_words(requested_by: &str) -> Option<String> {
+    if requested_by == crate::fox::GOD {
+        return Some("You".into());
+    }
     if requested_by == crate::orchestrate::UNREGISTERED_HANDLE {
         return Some("An unregistered agent session".into());
     }

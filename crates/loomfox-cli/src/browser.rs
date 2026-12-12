@@ -1,11 +1,15 @@
-//! `loomfox browser …`: a bot's steps in the Loomfox browser. `rules` and `check` read the bot's
-//! browser rules (`loomfox_core::browser`); the steps go to the app over its browser socket
-//! (`loomfox_host::browser`), and the app applies the rules to each one.
+//! `loomfox browser …`: steps in the Loomfox browser, by a bot or by you. `rules` and `check`
+//! read the driver's browser rules (`loomfox_core::browser`); the steps go to the app over its
+//! browser socket (`loomfox_host::browser`), and the app applies the rules to each one.
+//!
+//! A bot's session browses as that bot. A session that runs as you (no bot) browses as you
+//! (`GOD`): your own rules and step log, the same approvals, in the Browser tab of your row.
 //!
 //! Exit codes: 0 done, 3 refused by the rules (or by the user), 4 waiting for the user's
 //! approval (the number is in the message; run the step again once it is approved).
 
 use loomfox_core::browser::{self, ACTIONS, Policy, Verdict};
+use loomfox_core::fox::GOD;
 use serde_json::{Value, json};
 
 use crate::approval::agent_session;
@@ -13,23 +17,35 @@ use crate::cli::{BrowserCommand, BrowserWho};
 use crate::context::{self, Global, Here};
 use crate::{Fail, Out, Result};
 
-/// The bot that browses: the session's own bot, else `--worker`, else `LOOMFOX_FOX`.
+/// Who browses: a bot's session as its bot, a session of yours as you ([`GOD`]); outside a
+/// session, `--worker`, else `LOOMFOX_FOX`.
 fn who(here: &Here, named: Option<String>) -> Result<String> {
     let id = match agent_session() {
-        Some(session) => match (session.fox, named) {
+        Some(session) => match (session.fox.clone().filter(|fox| !fox.is_empty()), named) {
             (Some(own), Some(named)) if own != named => {
                 return Err(Fail { message: format!("A bot browses as itself: this session is {own}'s."), code: 3 });
             },
             (Some(own), _) => own,
-            (None, _) => {
-                return Err(Fail { message: "Only a bot's session can use the Loomfox browser.".into(), code: 3 });
+            (None, Some(named)) => {
+                return Err(Fail { message: format!("This session is yours: it browses as you, not as {named}."), code: 3 });
             },
+            // A session file Loomfox can't read says nothing about who runs it: not you.
+            (None, None) if session.agent == "unknown" => {
+                return Err(Fail { message: "Loomfox can't read this session's file, so it can't tell who browses.".into(), code: 3 });
+            },
+            (None, None) => return Ok(GOD.to_string()),
         },
+        // Outside a Loomfox session nothing says who you are, so it names a bot.
         None => named
             .or_else(|| std::env::var("LOOMFOX_FOX").ok().filter(|fox| !fox.is_empty()))
-            .ok_or("Say which bot browses: --worker ID.")?,
+            .ok_or("Say which bot browses: --worker ID. (Your own agent sessions in Loomfox browse as you.)")?,
     };
     Ok(here.fox(&id)?.id)
+}
+
+/// "Rae's" or "Your".
+fn whose(here: &Here, fox: &str) -> String {
+    if fox == GOD { "Your".into() } else { format!("{}'s", here.fox_name(fox)) }
 }
 
 fn policy_words(policy: Policy) -> &'static str {
@@ -50,7 +66,7 @@ fn site_words(policy: Policy) -> &'static str {
 
 fn rules(here: &Here, fox: &str) -> Result<Out> {
     let rules = browser::browser(&here.company.path, fox)?;
-    let mut text = format!("{}'s browser rules\n\nSites:\n", here.fox_name(fox));
+    let mut text = format!("{} browser rules\n\nSites:\n", whose(here, fox));
     for site in &rules.sites {
         text.push_str(&format!("  {:<32} {}\n", site.host, site_words(site.access)));
     }
@@ -132,6 +148,8 @@ fn step(here: &Here, step: &str, url: Option<String>, target: Option<String>, te
         "task": who_.task.or_else(|| env("LOOMFOX_TASK")),
         "project": env("LOOMFOX_PROJECT"),
         "session": env("LOOMFOX_SESSION"),
+        // Where the session runs: the app opens your Browser tab in the row of this folder.
+        "dir": std::env::current_dir().ok(),
         "step": step,
         "url": url,
         "target": target,

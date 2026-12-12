@@ -93,13 +93,43 @@ struct PageState {
     changed: bool,
 }
 
-/// The bot a Browser tab belongs to, when one drives it (`loomfox browser`).
+/// Who drives a Browser tab through `loomfox browser`: a bot, or (`fox: None`) one of your own
+/// agent sessions, which browses as you under your browser rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Driver {
     pub company: PathBuf,
-    pub fox: String,
+    /// The bot's id; None for you.
+    pub fox: Option<String>,
     pub name: String,
     pub task: Option<String>,
+}
+
+impl Driver {
+    /// A tab your own agent session drives.
+    pub fn you(company: PathBuf, task: Option<String>) -> Self {
+        Self { company, fox: None, name: "You".into(), task }
+    }
+
+    /// The id `loomfox_core::browser` keeps its rules, log and approvals under: the bot's, or
+    /// `GOD` for you.
+    pub fn id(&self) -> &str {
+        self.fox.as_deref().unwrap_or(loomfox_core::fox::GOD)
+    }
+
+    /// Who takes the steps, in a sentence: "Rae", or "Your session".
+    pub fn who(&self) -> String {
+        if self.fox.is_some() { self.name.clone() } else { "Your session".into() }
+    }
+
+    /// [`Self::who`] mid-sentence: "Rae", or "your session".
+    pub fn them(&self) -> String {
+        if self.fox.is_some() { self.name.clone() } else { "your session".into() }
+    }
+
+    /// "Rae's", or "Your session's".
+    pub fn whose(&self) -> String {
+        format!("{}'s", self.who())
+    }
 }
 
 /// What a bot's tab lets a page do on its own: links and redirects follow the bot's rules.
@@ -123,7 +153,7 @@ impl Guard {
             .pass_host
             .as_deref()
             .is_some_and(|pass| loomfox_core::browser::host_of(url).is_ok_and(|host| host == pass));
-        let allowed = passed || loomfox_core::browser::may_go(&driver.company, &driver.fox, url);
+        let allowed = passed || loomfox_core::browser::may_go(&driver.company, driver.id(), url);
         if !allowed {
             self.blocked = Some(url.to_string());
         }
@@ -455,7 +485,7 @@ impl BrowserView {
         let Some(first) = self.asking.first() else {
             return bar
                 .text_color(theme.muted_foreground)
-                .child(format!("{}'s browser. Links and redirects follow its browser rules.", driver.name))
+                .child(format!("{} browser. Links and redirects follow its browser rules.", driver.whose()))
                 .into_any_element();
         };
         let n = first.n;
@@ -474,7 +504,7 @@ impl BrowserView {
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .truncate()
-                            .child(format!("{} asks: {} (#{n})", driver.name, first.title)),
+                            .child(format!("{} asks: {} (#{n})", driver.who(), first.title)),
                     )
                     .when(!first.detail.is_empty() || more > 0, |this| {
                         let mut line = first.detail.clone();
@@ -539,11 +569,11 @@ impl BrowserView {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .truncate()
-                            .child(format!("Sign in, then hand the tab back to {}", driver.name)),
+                            .child(format!("Sign in, then hand the tab back to {}", driver.them())),
                     )
                     .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(format!(
                         "{} can't see this tab or what you type. The sign-in stays with {company}.",
-                        driver.name
+                        driver.who()
                     ))),
             )
             .child(
@@ -553,7 +583,7 @@ impl BrowserView {
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Deny(n)))),
             )
             .child(
-                Button::new("web-signin-back", SharedString::from(format!("Hand back to {}", driver.name)))
+                Button::new("web-signin-back", SharedString::from(format!("Hand back to {}", driver.them())))
                     .variant(ButtonVariant::Default)
                     .size(ButtonSize::Sm)
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(BrowserEvent::Allow(n)))),
@@ -566,11 +596,11 @@ impl BrowserView {
         let driver = driver?;
         let waiting = self.asking.first().is_some_and(|ask| ask.signs_in);
         let text = if waiting {
-            format!("Waiting for you · {} paused", driver.name)
+            format!("Waiting for you · {} paused", driver.who())
         } else if let Some(ask) = self.asking.first() {
-            format!("{} asks: {}", driver.name, ask.title)
+            format!("{} asks: {}", driver.who(), ask.title)
         } else {
-            format!("{}'s browser · links and redirects follow its browser rules", driver.name)
+            format!("{} browser · links and redirects follow its browser rules", driver.whose())
         };
         Some(
             div()
@@ -853,7 +883,7 @@ mod tests {
         assert!(mine.allows("https://other.example.org/"), "a tab the user drives goes anywhere on the web");
         assert!(!mine.allows("file:///etc/passwd"));
 
-        let driver = Driver { company, fox: "rae".into(), name: "Rae".into(), task: None };
+        let driver = Driver { company, fox: Some("rae".into()), name: "Rae".into(), task: None };
         let mut bots = Guard { driver: Some(driver), ..Guard::default() };
         assert!(bots.allows("https://shop.example.com/kilns"));
         assert!(bots.allows("about:blank"));
