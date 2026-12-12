@@ -1875,6 +1875,10 @@ ends, ends the runs an earlier host left going when it starts, and leaves
 once nothing runs and no app has been connected for 10 minutes (`LOOMFOX_HOST_IDLE_SECS`).
 `LOOMFOX_HOST_DIR` moves its folder; `LOOMFOX_NO_HOST=1` runs tabs inside the app as before.
 To stop it: `kill $(cat ~/Library/Application\ Support/Loomfox/host.pid)` (this ends every tab).
+SIGTERM, SIGINT and SIGHUP stop it within a few seconds (`server::stop`, after the `session-host`
+command's `platform::catch_stop`): it hangs up on every program's process group, kills the groups
+still there after 2 s, ends each run "host lost", removes `host.sock` and `host.pid` and exits 0.
+The app's link then starts a fresh host as after any other loss. Quit and updates never signal it.
 
 For testing, `LOOMFOX_BUNDLE_OUT`, `LOOMFOX_INSTALL_DIR` and `LOOMFOX_UPDATE_STATUS` move the bundle,
 the install folder and the progress file; `LOOMFOX_UPDATE_POLL_SECS` sets how often the app looks

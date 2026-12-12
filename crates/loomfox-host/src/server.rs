@@ -108,6 +108,10 @@ struct State {
     /// This host's folder: the runs it starts are recorded as its own
     /// ([`loomfox_core::run_end::claim`]).
     dir: PathBuf,
+    /// Stopping on a signal ([`stop`]): what still runs goes with the host, "host lost".
+    stopping: bool,
+    /// Sessions whose exit isn't recorded yet ([`wait`] still to finish).
+    ending: usize,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -135,7 +139,9 @@ impl Paths {
     }
 }
 
-/// Runs the host in `dir` until it has been idle for [`IDLE`] (`LOOMFOX_HOST_IDLE_SECS`).
+/// Runs the host in `dir` until it has been idle for [`IDLE`] (`LOOMFOX_HOST_IDLE_SECS`), or
+/// until it is asked to stop (SIGTERM, SIGINT or SIGHUP, once the `session-host` command has
+/// called [`loomfox_core::platform::catch_stop`]): then its sessions end ([`stop`]) first.
 /// Returns at once if another host holds the lock.
 pub fn run(dir: &Path) -> io::Result<()> {
     run_in(dir, None)
@@ -193,6 +199,10 @@ pub fn run_in(dir: &Path, root: Option<PathBuf>) -> io::Result<()> {
             },
             Err(error) => eprintln!("loomfox host: accept: {error}"),
         }
+        if loomfox_core::platform::stop_requested() {
+            stop(&state);
+            break;
+        }
         let state = lock(&state);
         let running = state.sessions.values().any(|session| session.info.exited.is_none());
         if !running && state.alone_since.is_some_and(|since| since.elapsed() >= idle) {
@@ -201,7 +211,42 @@ pub fn run_in(dir: &Path, root: Option<PathBuf>) -> io::Result<()> {
     }
     let _ = fs::remove_file(&paths.socket);
     let _ = fs::remove_file(&paths.pid);
+    loomfox_core::platform::stop_done();
     Ok(())
+}
+
+/// Asked to stop: hangs up on every running program's process group, kills the groups still
+/// there after [`KILL_GRACE`], and waits (a few seconds at most) for each exit to be recorded,
+/// its run ended "host lost" ([`wait`]), so nothing is left running or marked going.
+fn stop(state: &Shared) {
+    let running = |state: &State| -> Vec<loomfox_term::PtyProcess> {
+        state
+            .sessions
+            .values()
+            .filter(|session| session.info.exited.is_none())
+            .filter_map(|session| session.pty.as_ref().map(HostPty::process))
+            .collect()
+    };
+    let programs = {
+        let mut state = lock(state);
+        state.stopping = true;
+        running(&state)
+    };
+    eprintln!("loomfox host: stopping, ending {} sessions", programs.len());
+    for program in &programs {
+        program.hang_up();
+    }
+    let deadline = Instant::now() + KILL_GRACE;
+    while Instant::now() < deadline && !running(&lock(state)).is_empty() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for program in running(&lock(state)) {
+        program.kill();
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline && lock(state).ending > 0 {
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// One app: frames in on this thread, frames out on a writer thread.
@@ -373,6 +418,7 @@ fn spawn(state: &Shared, client: u64, sender: &Sender<Frame>, token: u64, reques
     let info =
         Info { id, pid, program: spec.program.clone(), size, exited: None, meta: request["meta"].clone(), input_idle_ms: None, last_input_ms: None };
     reply(json!({ "info": info.to_json() }));
+    guard.ending += 1;
     guard.sessions.insert(
         id,
         Session {
@@ -531,6 +577,12 @@ pub fn asks_trust(output: &[u8]) -> Option<&'static str> {
 /// Waits for the program to exit, then records it: in the session, to the watching apps, and
 /// as the exit line of the tab's session file.
 fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<()>) {
+    record_exit(state, id, exit, reader);
+    let mut state = lock(state);
+    state.ending = state.ending.saturating_sub(1);
+}
+
+fn record_exit(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<()>) {
     let code = exit.wait();
     // On Windows the output ends only once the console is closed, which the program's exit
     // doesn't do: close it now, so the last output arrives before EXITED is sent.
@@ -544,8 +596,9 @@ fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<
     while !reader.is_finished() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let (pty, session_file, skills, killed) = {
+    let (pty, session_file, skills, killed, stopping) = {
         let mut state = lock(state);
+        let stopping = state.stopping;
         let Some(session) = state.sessions.get_mut(&id) else { return };
         let killed = session.killed;
         session.info.exited = Some(code);
@@ -557,13 +610,20 @@ fn wait(state: &Shared, id: u64, exit: PtyExit, reader: std::thread::JoinHandle<
         if session.killed {
             state.sessions.remove(&id);
         }
-        (pty, file, state.skills.clone(), killed)
+        (pty, file, state.skills.clone(), killed, stopping)
     };
     // Dropping the PTY closes it (the program is already reaped).
     drop(pty);
     if let Some(path) = session_file {
-        // The exit line and the dispatch's end, together: an app closed it, or it exited.
-        let how = if killed { loomfox_core::run_end::How::Closed } else { loomfox_core::run_end::How::Exited(code) };
+        // The exit line and the dispatch's end, together: an app closed it, the host was
+        // stopped under it, or it exited.
+        let how = if killed {
+            loomfox_core::run_end::How::Closed
+        } else if stopping {
+            loomfox_core::run_end::How::HostLost
+        } else {
+            loomfox_core::run_end::How::Exited(code)
+        };
         loomfox_core::run_end::end_session(&path, how);
         // The session's skill plugin, if it had one, is named after its session file.
         if let Some(id) = path.file_stem() {
