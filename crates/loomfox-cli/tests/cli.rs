@@ -2072,6 +2072,78 @@ fn when_the_host_is_killed_the_app_reconnects_and_its_runs_end() {
     host.close();
 }
 
+/// A session's program killed under it (no tab, nobody watching): its run ends by itself, as
+/// exited by a signal, and its task keeps its status.
+#[cfg(unix)]
+#[test]
+fn a_killed_program_ends_its_run_and_leaves_its_task_alone() {
+    let env = Env::new();
+    let (n, file) = start_one(&env, "sleep 60");
+    wait_until("the session in the host", || hosted(&env, &file).is_some());
+    let pid = hosted(&env, &file).unwrap().pid;
+    assert!(Process::new("kill").args(["-9", &pid.to_string()]).status().unwrap().success());
+    wait_until("the run to end", || run_record(&env, n).ended.is_some());
+    assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("exited"));
+    assert_eq!(loomfox_core::run_end::exit_line(&file), Some((None, Some("exited".into()))));
+    let tasks = env.json(&["task", "list"]);
+    assert_eq!(tasks[0]["status"], "doing", "{tasks}");
+    assert_eq!(env.json(&["dispatch", "list", "--live"])["dispatches"].as_array().unwrap().len(), 0);
+}
+
+/// SIGTERM (and SIGINT) stop the host within a few seconds: every session it runs ends, even a
+/// program that ignores the hangup (its process group is killed after the grace), each run is
+/// ended "host lost", the host's socket and pid files go, and it exits 0.
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_the_host_and_ends_its_sessions() {
+    for signal in ["-TERM", "-INT"] {
+        let env = Env::new();
+        let pids = env.home.join("pids");
+        // One program that leaves on the hangup, one that ignores it (and a child of its own).
+        let (n, file) = start_one(&env, &format!("echo $$ >> {0}; trap '' HUP; sleep 60 & echo $! >> {0}; wait", pids.display()));
+        wait_until("the session in the host", || hosted(&env, &file).is_some());
+        wait_until("its pids", || std::fs::read_to_string(&pids).is_ok_and(|text| text.lines().count() == 2));
+        let old = host_pid(&env);
+        let alive = |pid: i32| {
+            Process::new("kill").args(["-0", &pid.to_string()]).stderr(std::process::Stdio::null()).status().unwrap().success()
+        };
+        let started = std::time::Instant::now();
+        assert!(Process::new("kill").args([signal, &old.to_string()]).status().unwrap().success());
+        while alive(old) && started.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!alive(old), "{signal}: the host stopped");
+        assert!(started.elapsed() < Duration::from_secs(6), "{signal}: within a few seconds");
+        for pid in std::fs::read_to_string(&pids).unwrap().lines() {
+            let pid: i32 = pid.trim().parse().unwrap();
+            wait_until("the program to go", || !alive(pid));
+        }
+        assert_eq!(run_record(&env, n).ended_how.as_deref(), Some("host_lost"), "{signal}");
+        assert_eq!(loomfox_core::run_end::exit_line(&file).and_then(|(_, how)| how).as_deref(), Some("host_lost"));
+        assert!(!env.host.join("host.pid").exists() && !env.host.join("host.sock").exists(), "{signal}: its files went");
+        // The app's link starts a fresh host in the same folder.
+        let starter: loomfox_host::client::Starter = {
+            let (home, root, dir) = (env.home.clone(), env.root.clone(), env.host.clone());
+            Box::new(move |_: &Path| {
+                Process::new(assert_cmd::cargo::cargo_bin("loomfox"))
+                    .arg("session-host")
+                    .env("HOME", &home)
+                    .env("LOOMFOX_ROOT", &root)
+                    .env("LOOMFOX_HOST_DIR", &dir)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map(|mut child| {
+                        std::thread::spawn(move || child.wait());
+                    })
+            })
+        };
+        let link = loomfox_host::client::Link::with_starter(&env.host, Some(starter));
+        wait_until("a new host", || link.get().is_some_and(|host| host.host_pid as i32 != old));
+    }
+}
+
 /// A reboot: no host, and runs still marked going. The first host to start ends them all.
 #[cfg(unix)]
 #[test]

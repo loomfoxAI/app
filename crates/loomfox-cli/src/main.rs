@@ -88,6 +88,8 @@ fn main() -> ExitCode {
                 eprintln!("loomfox session-host: no HOME");
                 return ExitCode::FAILURE;
             };
+            // SIGTERM, SIGINT and SIGHUP stop it tidily: its sessions end, then it exits 0.
+            loomfox_core::platform::catch_stop();
             return match loomfox_host::server::run_in(&dir, loomfox_host::data_root()) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {

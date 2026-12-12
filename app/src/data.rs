@@ -100,6 +100,9 @@ pub struct HomeView {
     /// Every open session (an agent's or a shell's, of a task or of none) you didn't close,
     /// with its own state: what a task's linked sessions and a tab's state are read from.
     pub sessions: Vec<SessionView>,
+    /// Open tasks' sessions that ended by themselves (exited, failed, cut off), each with how it
+    /// ended: no longer part of their task, read only for the activity log's one line each.
+    pub ended: Vec<RunView>,
     /// Runs a channel's post woke that have ended, oldest first: their summary goes in that
     /// channel.
     pub channel_runs: Vec<ChannelRun>,
@@ -316,13 +319,43 @@ pub fn live_now() -> Option<LiveSet> {
 
 /// Settles the runs under `root` that are over though their records say otherwise
 /// ([`loomfox_core::run_end::reconcile_root`]): with the host's word, those whose program it
-/// doesn't run; always, those whose session file says they exited. Reads every run's record, so
-/// off the UI thread. Never in screenshot runs (their sessions are fixtures). How many it ended.
+/// doesn't run; always, those whose session file says they exited. Then every other session
+/// whose program is gone ([`end_dead_sessions`]). Reads every run's record, so off the UI
+/// thread. Never in screenshot runs (their sessions are fixtures). How many it ended.
 pub fn reconcile(root: &std::path::Path) -> usize {
     if stub_sessions() {
         return 0;
     }
-    loomfox_core::run_end::reconcile_root(root, live_now().as_ref()).len()
+    reconcile_in(root, live_now().as_ref(), liveness)
+}
+
+/// [`reconcile`] with what runs (`live`) and each session file's liveness (`judge`) given.
+fn reconcile_in(root: &std::path::Path, live: Option<&LiveSet>, judge: impl Fn(&std::path::Path) -> Liveness) -> usize {
+    let runs = loomfox_core::run_end::reconcile_root(root, live).len();
+    // Only on the host's word: with no answer, nobody can say a program is gone.
+    runs + if live.is_some() { end_dead_sessions(root, judge) } else { 0 }
+}
+
+/// Ends each session under `root` whose program is gone though its file has no exit line (a
+/// tab's own shell or agent with no run record, cut off with the host or a crash): "folder gone"
+/// when its folder went, else "host lost". Nothing in it can be acted on, so it ends by itself
+/// and leaves its task (whose status stays). Not one younger than the launch grace.
+fn end_dead_sessions(root: &std::path::Path, judge: impl Fn(&std::path::Path) -> Liveness) -> usize {
+    use loomfox_core::run_end::{self, How};
+    let Ok(loomfox) = loomfox_core::Loomfox::open(root) else { return 0 };
+    let now = loomfox_core::time::now_secs();
+    let mut ended = 0;
+    for company in loomfox.globes().iter().flat_map(|globe| globe.companies()) {
+        for session in usage::sessions(&company.path) {
+            if session.exited || session.started + run_end::SPAWN_GRACE > now || judge(&session.file) != Liveness::Gone {
+                continue;
+            }
+            let how = if session.worktree.as_deref().is_some_and(|folder| !folder.is_dir()) { How::FolderGone } else { How::HostLost };
+            run_end::end_session(&session.file, how);
+            ended += 1;
+        }
+    }
+    ended
 }
 
 /// Screenshot runs show session files no program stands behind (the fixtures' stand-in agents):
@@ -1005,7 +1038,8 @@ fn home(
     // over. One you closed is unlinked from its task: it never speaks for it.
     type Rank = (u8, u64, u64);
     let mut latest: HashMap<(String, String), (&usage::Session, Rank)> = HashMap::new();
-    for session in sessions.iter().filter(|session| task_state::linked(session)) {
+    // A program known gone is as good as ended: it never speaks for its task either.
+    for session in sessions.iter().filter(|session| task_state::linked(session) && liveness(&session.file) != Liveness::Gone) {
         let Some(key) = session.task.clone().map(|task| (session.project.clone(), task)) else { continue };
         let Some(status) = statuses.get(&key).filter(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing)) else {
             continue;
@@ -1067,6 +1101,39 @@ fn home(
             })
         })
         .collect();
+    // Each open task's sessions that ended by themselves, with how (Failed, Interrupted,
+    // Stopped without reporting): for the activity log only.
+    let ended = sessions
+        .iter()
+        .filter(|session| !session.closed && (session.exited || liveness(&session.file) == Liveness::Gone))
+        .filter_map(|session| {
+            let key = session.task.clone().map(|task| (session.project.clone(), task))?;
+            let status = *statuses.get(&key).filter(|status| matches!(status, TaskStatus::Todo | TaskStatus::Doing))?;
+            let state = task_state::of_session(&facts(session), app_started, now);
+            if over_before_move(&state, session.last, moved.get(&key).copied(), now) {
+                return None;
+            }
+            Some(RunView {
+                file: session.file.clone(),
+                worktree: session.worktree.clone(),
+                usd: by_session.get(&session.id).copied().unwrap_or(0.0),
+                fox: session.fox.clone(),
+                task_key: session.task.clone(),
+                last: session.last,
+                task: titles.get(&key).cloned().or_else(|| session.task.clone()),
+                project: session.project.clone(),
+                agent: session.agent.clone(),
+                started: session.started,
+                needs_you: false,
+                reachable: false,
+                state,
+                detail: session.detail.clone(),
+                status: Some(status),
+                session: session.clone(),
+                open_jobs: Vec::new(),
+            })
+        })
+        .collect();
     let channel_runs = channel_runs(company, dispatched, &sessions);
     let tasks = || rows.iter().filter_map(|row| row.task.as_ref());
     let lines = usage::read_month(company, &month);
@@ -1082,6 +1149,7 @@ fn home(
         spend_by_task: usage::spend_by_task(company),
         runs,
         sessions: open_sessions,
+        ended,
         channel_runs,
         doing: tasks().filter(|task| task.status == TaskStatus::Doing).count(),
         review: tasks().filter(|task| task.status == TaskStatus::Review).count(),
@@ -1220,14 +1288,20 @@ pub fn scan_usage(root: Option<PathBuf>) {
 
 /// Writes to the activity log when a task's agent asks, stops without reporting, is
 /// interrupted or fails: once per change (a later turn that ends the same way is written again).
+/// A session that ended this way gets just this one line: it left its task, and nothing waits
+/// on you for it.
 /// For each company, by its view: run by the reconciliation pass, not by a reload.
 pub fn note_states(companies: &[CompanyView]) {
     for company in companies {
-        note_task_states(&company.path, &company.home.runs, &company.task_ids);
+        note_task_states(&company.path, company.home.runs.iter().chain(&company.home.ended), &company.task_ids);
     }
 }
 
-fn note_task_states(company: &std::path::Path, runs: &[RunView], ids: &HashMap<(String, String), (Option<String>, String)>) {
+fn note_task_states<'a>(
+    company: &std::path::Path,
+    runs: impl IntoIterator<Item = &'a RunView>,
+    ids: &HashMap<(String, String), (Option<String>, String)>,
+) {
     use loomfox_core::activity::{self, Event, verb};
     for run in runs {
         let Some((id, title)) = run.task_key.as_ref().and_then(|key| ids.get(&(run.project.clone(), key.clone()))) else { continue };
@@ -1779,9 +1853,9 @@ mod rederive_tests {
     }
 
     /// The bug: a task's agent tab you closed came back as "was interrupted" in Needs you on every
-    /// load, for good. With the closed mark it is in no list of runs and unlinked from its task,
-    /// whose status stays Doing, and a reload (an app restart) keeps it so; Dismiss writes the
-    /// same mark for one closed before the mark existed.
+    /// load, for good. Now a session that ended (closed, or cut off with no one to say so) is in
+    /// no list of runs and unlinked from its task, whose status stays Doing, and a reload (an app
+    /// restart) keeps it so: nothing is left to dismiss.
     #[test]
     fn a_session_you_closed_leaves_needs_you_for_good() {
         use loomfox_core::task::{self, NewTask};
@@ -1811,14 +1885,12 @@ mod rederive_tests {
         std::fs::write(&file, format!("{start}\n{working}\n{exit}\n")).unwrap();
         let key = ("booking".to_string(), made.key.clone());
 
-        // Without the mark: the old behaviour, a crash in Needs you (what Dismiss is for).
+        // Without the mark (a crash): it ended, so it is in no run and Needs you has nothing.
         let before = super::load(Some(root.clone()));
-        let runs = &before[0].home.runs;
-        assert_eq!(runs.len(), 1);
-        assert!(matches!(runs[0].state, TaskState::Interrupted { .. }), "{:?}", runs[0].state);
-        assert!(runs[0].needs_you);
+        assert!(before[0].home.runs.is_empty(), "{:?}", before[0].home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
+        assert!(!before[0].home.runs.iter().any(|run| run.needs_you));
 
-        // Dismissed (a tab's close ends it the same way): read on every load after.
+        // Closed (a tab's close): read on every load after.
         loomfox_core::run_end::end_session(&file, loomfox_core::run_end::How::Closed);
         for _restart in 0..2 {
             let after = super::load(Some(root.clone()));
@@ -1838,6 +1910,76 @@ mod rederive_tests {
         let shells = super::load(Some(root));
         assert!(shells[0].home.runs.is_empty());
         assert!(!shells[0].home.sessions.iter().any(|open| open.of_task(&key.0, &key.1)));
+    }
+
+    /// A session whose program died (the host lost it, or it was killed) with no tab open ends by
+    /// itself on one reconcile pass: its run ends "host lost" (and one with no run record gets
+    /// its exit line), it leaves its task, whose status stays Doing, Needs you has nothing for
+    /// it, and the activity log gets one line, once.
+    #[test]
+    fn a_dead_session_ends_itself_on_one_reconcile_pass() {
+        use loomfox_core::task::{self, NewTask};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("loomfox");
+        let company = root.join("globes/demo/companies/kitsune_studio");
+        let folder = company.join("projects/booking");
+        std::fs::create_dir_all(folder.join("sessions")).unwrap();
+        std::fs::write(company.join("company.toml"), "name = \"Kitsune Studio\"\n").unwrap();
+        std::fs::write(folder.join("project.toml"), "name = \"Booking\"\nkind = \"folder\"\n").unwrap();
+        let project = loomfox_core::Project::open(&folder);
+        let made = task::create(&project, &NewTask { title: "Retry flaky payment test".into(), ..NewTask::default() }).unwrap();
+        task::set_status(&project, &made, TaskStatus::Doing).unwrap();
+        let hour_ago = loomfox_core::time::rfc3339(std::time::UNIX_EPOCH + std::time::Duration::from_secs(loomfox_core::time::now_secs() - 3600));
+        let write = |name: &str, agent: &str, fox: &str| {
+            let file = folder.join("sessions").join(name);
+            let start = serde_json::json!({"ts": hour_ago, "event": "start", "agent": agent, "fox": fox, "project": "booking", "task": made.key, "worktree": folder});
+            let working = serde_json::json!({"ts": hour_ago, "event": "status", "status": "working"});
+            std::fs::write(&file, format!("{start}\n{working}\n")).unwrap();
+            file
+        };
+        // Fern's Codex, a dispatch; and a session of yours with no run record.
+        let fern = write("2026-12-12-090000-fe01.jsonl", "codex", "fern");
+        let mine = write("2026-12-12-090100-ab02.jsonl", "claude", "");
+        let opened = loomfox_core::Company::open(&company).unwrap();
+        let mut run = loomfox_core::dispatch::start(&opened.path, loomfox_core::dispatch::NewRun {
+            project: &project,
+            task: Some(made.key.clone()),
+            worker: Some("fern".into()),
+            by: None,
+            goal: None,
+            channel: None,
+            agent: "codex".into(),
+            session_id: "fe01".into(),
+            session_file: fern.clone(),
+        })
+        .unwrap();
+        run.started = hour_ago.clone();
+        loomfox_core::dispatch::save(&run).unwrap();
+
+        // The host answered, and runs neither.
+        let ended = reconcile_in(&root, Some(&LiveSet::default()), |_| Liveness::Gone);
+        assert_eq!(ended, 2);
+        assert_eq!(loomfox_core::dispatch::list(&opened).iter().find(|other| other.n == run.n).unwrap().ended_how.as_deref(), Some("host_lost"));
+        for file in [&fern, &mine] {
+            assert_eq!(loomfox_core::run_end::exit_line(file).and_then(|(_, how)| how).as_deref(), Some("host_lost"));
+        }
+        // A second pass has nothing left to end.
+        assert_eq!(reconcile_in(&root, Some(&LiveSet::default()), |_| Liveness::Gone), 0);
+
+        let companies = super::load(Some(root.clone()));
+        let home = &companies[0].home;
+        // Needs you's questions are these runs' (`companies::needs`): none.
+        assert!(home.runs.is_empty(), "{:?}", home.runs.iter().map(|run| &run.state).collect::<Vec<_>>());
+        assert!(home.sessions.is_empty(), "no open session left");
+        let row = companies[0].task_rows().find(|row| row.task.as_ref().is_some_and(|task| task.key == made.key)).unwrap();
+        assert_eq!(row.task.as_ref().unwrap().status, TaskStatus::Doing, "its task is unchanged");
+        // At most one informational line in the activity log (one per task and moment), never
+        // written twice.
+        note_states(&companies);
+        note_states(&companies);
+        let lines = loomfox_core::activity::recent(&company, 20);
+        let interrupted = lines.iter().filter(|event| event.verb == loomfox_core::activity::verb::INTERRUPTED).count();
+        assert_eq!(interrupted, 1, "{lines:?}");
     }
 
     /// A task formed from two sessions, by two bots: closing one unlinks only that one, and the

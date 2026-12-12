@@ -67,6 +67,8 @@ fn main() {
             eprintln!("loomfox session-host: no HOME");
             std::process::exit(1);
         };
+        // SIGTERM, SIGINT and SIGHUP stop it tidily: its sessions end, then it exits 0.
+        loomfox_core::platform::catch_stop();
         if let Err(error) = host::server::run_in(&dir, host::data_root()) {
             eprintln!("loomfox session-host: {error}");
             std::process::exit(1);

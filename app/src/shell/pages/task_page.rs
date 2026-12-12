@@ -3507,9 +3507,10 @@ mod tests {
         assert_eq!(shown("needs_you", false, Liveness::Alive, 60).1, LiveShown::Question);
         // Working now: the card, no banner.
         assert_eq!(shown("working", false, Liveness::Alive, 60).1, LiveShown::Working);
-        // Its turn ended without a report, its program gone: the badge says so, and neither the
-        // banner (nothing asks) nor "Working for 33h" shows.
-        assert_eq!(shown("ready", false, Liveness::Gone, 60), ("Stopped without reporting".to_string(), LiveShown::Neither));
+        // Its turn ended without a report, its program gone: the session is over, so the badge
+        // is the task's plain status, and neither the banner (nothing asks) nor "Working for
+        // 33h" shows.
+        assert_eq!(shown("ready", false, Liveness::Gone, 60), ("Doing".to_string(), LiveShown::Neither));
         assert_eq!(shown("ready", true, Liveness::Unknown, 60).1, LiveShown::Neither);
         // A question whose program is gone isn't waiting on you any more.
         assert_eq!(shown("needs_you", false, Liveness::Gone, 60).1, LiveShown::Neither);
@@ -3738,7 +3739,8 @@ mod tests {
         finished_run(&project, &made, loomfox_core::time::now_secs());
         let (status, state) = page_shows(&root, &made.key);
         assert_eq!(status, TaskStatus::Doing);
-        assert!(matches!(state, TaskState::StoppedNoReport { .. }), "a run after the move speaks for it: {state:?}");
+        // It ended, so it says nothing of the task: its plain status.
+        assert_eq!(state, TaskState::NoSession, "a run that ended leaves the plain status");
 
         // In progress → In review (what `loomfox done` does), then Request changes → Send back.
         // The move must be a later second than the run's end.

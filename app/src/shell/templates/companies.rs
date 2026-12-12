@@ -1057,22 +1057,6 @@ impl Shell {
                 this.need_action(act.clone(), window, cx);
             },
         ));
-        // A session that no longer runs can also be let go, beside its own button.
-        let dismiss = match need {
-            Need::Question(run) if action != DISMISS => run_need_actions(run, now).into_iter().find(|(label, _)| *label == DISMISS).map(|(_, act)| {
-                let id = format!("{place}-dismiss-{ix}");
-                probed(
-                    id.clone(),
-                    Button::new(SharedString::from(id), DISMISS).variant(ButtonVariant::Ghost).size(ButtonSize::Sm).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.need_action(act.clone(), window, cx);
-                        },
-                    )),
-                )
-            }),
-            _ => None,
-        };
         let row = div()
             .id((SharedString::from(format!("{place}-need")), ix))
             .cursor_pointer()
@@ -1087,7 +1071,6 @@ impl Shell {
                         )),
                         _ => None,
                     })
-                    .children(dismiss)
                     .child(probed(format!("{place}-act-{ix}"), button)),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.open_need(open.clone(), open_action.clone(), window, cx)));
@@ -1197,12 +1180,6 @@ impl Shell {
                 }
             },
             NeedAction::MarkDone(run) => self.mark_run_done(&run, cx),
-            NeedAction::Dismiss(run) => {
-                // The one end: its exit line says closed, its run ends as closed, its mail goes back.
-                loomfox_core::run_end::end_session(&run.file, loomfox_core::run_end::How::Closed);
-                self.reload(cx);
-                cx.notify();
-            },
             NeedAction::OpenTab(path, pane, ix) => {
                 if self.mode != CODE_MODE {
                     // The tab is in Code. Companies shows the task or project it belongs to.
@@ -1678,9 +1655,6 @@ pub(in crate::shell) enum NeedAction {
     Review(RunView),
     /// Finish the session's task as `loomfox done` would.
     MarkDone(RunView),
-    /// You've seen it and want it gone: the session is marked closed by you (as closing its tab
-    /// does), so it leaves Needs you and stays gone after a restart. The task is untouched.
-    Dismiss(RunView),
 }
 
 /// What a session in Needs you is about, in a line: "Sam asks: …", "bright-heron stopped
@@ -1699,13 +1673,12 @@ pub(in crate::shell) fn run_need_title(run: &RunView, who: &str, now: u64) -> St
 }
 
 /// The buttons a session in Needs you offers, from its state's actions: Reply only while its
-/// program runs to read it; and last, Dismiss for one whose program is gone (one that still
-/// runs is let go by closing its tab).
+/// program runs to read it. A session whose program is gone isn't here at all: it ended by
+/// itself and left its task.
 pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'static str, NeedAction)> {
     use loomfox_core::task_state::{Action, TaskState};
     let alive = run.reachable && !matches!(run.state, TaskState::Interrupted { .. });
     let face = run.state.face(now);
-    let dismiss = (face.needs_you && !face.running && !run.reachable).then(|| (DISMISS, NeedAction::Dismiss(run.clone())));
     face
         .actions
         .iter()
@@ -1724,12 +1697,8 @@ pub(in crate::shell) fn run_need_actions(run: &RunView, now: u64) -> Vec<(&'stat
                 Action::Stop | Action::CheckIn | Action::Resume => return None,
             })
         })
-        .chain(dismiss)
         .collect()
 }
-
-/// The word on [`NeedAction::Dismiss`]'s button.
-pub(in crate::shell) const DISMISS: &str = "Dismiss";
 
 use loomfox_core::mail::Kind as MailKind;
 
