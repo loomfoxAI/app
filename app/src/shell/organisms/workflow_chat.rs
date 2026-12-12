@@ -33,6 +33,8 @@ pub(in crate::shell) struct DirectUi {
     pub budget_changed: bool,
     /// "Reed is drafting…" while a reply is on its way.
     pub busy: Option<String>,
+    /// When the reply on its way was asked for (Unix seconds): its live line says how long.
+    pub busy_since: Option<u64>,
     /// Why the last reply couldn't be read; Try again asks again.
     pub error: Option<String>,
     /// Bumped per call: a reply to an older one is dropped.
@@ -86,6 +88,7 @@ impl DirectUi {
             changed: Vec::new(),
             budget_changed: false,
             busy: None,
+            busy_since: None,
             error: None,
             run: 0,
             input,
@@ -242,6 +245,8 @@ impl Shell {
         let run = self.direct.run;
         self.direct.busy = Some(format!("{who} is drafting…"));
         crate::platform::play_sent_sound();
+        self.direct.busy_since = Some(loomfox_core::time::now_secs());
+        self.tick_while_live(cx);
         self.direct.error = None;
         self.direct.created = None;
         cx.notify();
@@ -303,6 +308,8 @@ impl Shell {
         let run = self.direct.run;
         self.direct.busy = Some(format!("{who} is writing…"));
         crate::platform::play_sent_sound();
+        self.direct.busy_since = Some(loomfox_core::time::now_secs());
+        self.tick_while_live(cx);
         self.direct.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -477,7 +484,21 @@ impl Shell {
             rows
         };
         let status = match (&dm.busy, &dm.error) {
-            (Some(busy), _) => Some(probed("dm-busy", div().text_sm().text_color(brand::apricot()).child(busy.clone()))),
+            // The answer on its way: who, and how long it has thought (the lead drafts).
+            (Some(_), _) => {
+                let secs = loomfox_core::time::now_secs().saturating_sub(dm.busy_since.unwrap_or_else(loomfox_core::time::now_secs));
+                let verb = if self.direct_is_lead() { "Drafting" } else { "Thinking" };
+                let face = crate::shell::molecules::foxes::fox_avatar(&lead.name, lead.portrait.as_ref(), 24.0);
+                let line = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(crate::shell::molecules::chat::dots("dm-busy", theme, cx))
+                    .child(format!("{verb} · {}", crate::shell::molecules::chat::short_elapsed(secs)));
+                Some(probed("dm-busy", crate::shell::molecules::chat::bot_row(face, lead.name.clone(), line, theme).px_0()))
+            },
             (None, Some(error)) => Some(probed(
                 "dm-error",
                 div()
