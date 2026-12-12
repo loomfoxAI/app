@@ -58,25 +58,6 @@ pub(in crate::shell) fn card_text(title: impl Into<SharedString>, line: Option<S
         }))
 }
 
-/// A bot's initials in a warm tile, for a bot that has no face yet (a hire).
-pub(in crate::shell) fn initials_tile(name: &str, size: f32) -> AnyElement {
-    let letters: String = name.split_whitespace().flat_map(|word| word.chars().take(1)).take(2).collect::<String>();
-    let letters = if letters.chars().count() < 2 { name.chars().take(2).collect::<String>() } else { letters };
-    div()
-        .flex_none()
-        .size(px(size))
-        .rounded(px((size / 4.0).max(3.0)))
-        .bg(gpui::rgb(0x2a2320))
-        .text_color(brand::apricot())
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_xs()
-        .font_weight(FontWeight::BOLD)
-        .child(letters.to_uppercase())
-        .into_any_element()
-}
-
 /// A round mark with one character on it (× for a failure, $ for money), in `color`.
 pub(in crate::shell) fn round_mark(text: &'static str, color: Hsla) -> AnyElement {
     div()

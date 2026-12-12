@@ -19,6 +19,7 @@ use loomfox_host::summon::{self, Woken};
 use crate::shell::Shell;
 use crate::shell::atoms::changes;
 use crate::shell::atoms::glyphs::Glyph;
+use crate::shell::molecules::chat::{self, CardTone};
 use crate::ui::motion;
 use crate::shell::templates::companies::{Page, quiet};
 use crate::shell::pages::onboarding::probed;
@@ -142,6 +143,18 @@ pub(in crate::shell) struct Finished {
     pub usd: Option<f64>,
 }
 
+/// A finished task's card line: "2 files changed · $0.90", None when neither is known.
+pub(in crate::shell) fn finished_words(work: &Finished) -> Option<String> {
+    let mut words: Vec<String> = Vec::new();
+    if let Some(files) = work.files {
+        words.push(crate::shell::templates::companies::plural(files, "file changed", "files changed"));
+    }
+    if let Some(usd) = work.usd {
+        words.push(crate::shell::templates::companies::dollars(usd));
+    }
+    (!words.is_empty()).then(|| words.join(" · "))
+}
+
 /// The company's tasks in review or done: (short id, project folder, project id, key).
 fn finished_tasks(company: &CompanyView) -> Vec<(String, std::path::PathBuf, String, String)> {
     use loomfox_core::task::TaskStatus;
@@ -171,12 +184,16 @@ pub(in crate::shell) struct Reading {
     /// Its agent has begun its session (the session file has something in it): until then it
     /// is starting up.
     pub talking: bool,
+    /// Its run's session id, once its record is read: its live line follows that session.
+    pub session: Option<String>,
 }
 
 /// Your post on its way, shown in the stream until it is in the channel: "Sending…", or
 /// "Not sent · Retry" when it failed (the composer is cleared as it goes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::shell) struct Pending {
+    /// Its own number: Retry and the answer from the send find it by this.
+    pub id: u64,
     pub channel: String,
     pub thread: Option<String>,
     pub also: bool,
@@ -224,7 +241,10 @@ pub(in crate::shell) struct ChannelUi {
     pub preview_focus: gpui::FocusHandle,
     pub reading: Vec<Reading>,
     pub sending: bool,
-    pub pending: Option<Pending>,
+    /// Your posts on their way, oldest first: each until the channel has it, or failed.
+    pub pending: Vec<Pending>,
+    /// The last [`Pending::id`] given.
+    pub pending_seq: u64,
     /// The hire proposal whose Details is open beside the stream, by approval number.
     pub proposal: Option<u32>,
     /// The stream's scroll and the thread's: they go to the bottom when your post or a bot
@@ -232,6 +252,9 @@ pub(in crate::shell) struct ChannelUi {
     pub scroll: gpui::ScrollHandle,
     pub thread_scroll: gpui::ScrollHandle,
     pub link_menu: bool,
+    /// A picture a post shows, open large: the post's id and which of its pictures.
+    pub viewing: Option<(String, usize)>,
+    pub viewing_focus: gpui::FocusHandle,
     /// The note whose Send to a channel menu is open.
     pub send_menu: Option<usize>,
     /// Your own skills (name, description), read when your notes open.
@@ -254,6 +277,9 @@ pub(in crate::shell) struct ChannelUi {
     pub more_menu: bool,
     /// Your notes show only what is pinned.
     pub pinned_only: bool,
+    /// Your posts the channel doesn't have yet: sending, or not sent.
+    /// A one-second tick redraws the live lines ("Thinking · 12s") while any shows.
+    pub ticking: bool,
 }
 
 impl ChannelUi {
@@ -283,11 +309,14 @@ impl ChannelUi {
             preview_focus: cx.focus_handle(),
             reading: Vec::new(),
             sending: false,
-            pending: None,
+            pending: Vec::new(),
+            pending_seq: 0,
             proposal: None,
             scroll: gpui::ScrollHandle::new(),
             thread_scroll: gpui::ScrollHandle::new(),
             link_menu: false,
+            viewing: None,
+            viewing_focus: cx.focus_handle(),
             send_menu: None,
             skills: Vec::new(),
             skill_runs: std::collections::HashMap::new(),
@@ -300,6 +329,7 @@ impl ChannelUi {
             invite_menu: false,
             more_menu: false,
             pinned_only: false,
+            ticking: false,
         }
     }
 }
@@ -665,18 +695,24 @@ impl Shell {
         self.ch.loading = true;
         let finished_ids = done;
         let job = cx.background_executor().spawn(async move {
+            // Screenshot runs hold the read back this many ms, to show the loading rows.
+            #[cfg(feature = "screenshot")]
+            if let Some(ms) = std::env::var("LOOMFOX_SCREENSHOT_LOAD_DELAY").ok().and_then(|ms| ms.parse().ok()) {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
             let posts = channel::posts(&channel);
             // A woken worker stops "reading" once it posts in the thread after the mention, or
             // its run ends.
             let company = loomfox_core::Company::open(&company_path);
-            // Each woken run's start and whether its agent has begun.
-            let started: Vec<(u32, u64, bool)> = reading
+            // Each woken run's start, whether its agent has begun, and its session (its live line
+            // follows that session once it is up).
+            let started: Vec<(u32, u64, bool, String)> = reading
                 .iter()
                 .filter_map(|item| {
                     let run = loomfox_core::dispatch::get(company.as_ref()?, item.n)?;
                     let since = loomfox_core::time::parse_rfc3339(&run.started).unwrap_or(item.since);
                     let talking = std::fs::metadata(&run.session_file).is_ok_and(|meta| meta.len() > 0);
-                    Some((item.n, since, talking))
+                    Some((item.n, since, talking, run.session_id))
                 })
                 .collect();
             let done: Vec<u32> = reading
@@ -746,8 +782,8 @@ impl Shell {
                 this.ch.loading = false;
                 this.ch.reading.retain(|item| !done.contains(&item.n));
                 for item in &mut this.ch.reading {
-                    if let Some((_, since, talking)) = runs.iter().find(|(n, ..)| *n == item.n) {
-                        (item.since, item.talking) = (*since, *talking);
+                    if let Some((_, since, talking, session)) = runs.iter().find(|(n, ..)| *n == item.n) {
+                        (item.since, item.talking, item.session) = (*since, *talking, Some(session.clone()));
                     }
                 }
                 if this.shown_key().as_deref() == Some(data.name.as_str()) {
@@ -1332,7 +1368,11 @@ impl Shell {
         let in_thread = thread.is_some();
         // A post you typed shows in the stream as it goes, and the box is free for the next.
         let shown = skill.is_none() && key != NOTES && clear.is_some();
-        self.ch.pending = shown.then(|| Pending { channel: key.clone(), thread: thread.clone(), also, text: text.clone(), failed: false });
+        self.ch.pending_seq += 1;
+        let mine = self.ch.pending_seq;
+        if shown {
+            self.ch.pending.push(Pending { id: mine, channel: key.clone(), thread: thread.clone(), also, text: text.clone(), failed: false });
+        }
         if shown && let Some(input) = &clear {
             input.update(cx, |input, cx| input.prefill("", cx));
             if in_thread { &self.ch.thread_scroll } else { &self.ch.scroll }.scroll_to_bottom();
@@ -1397,14 +1437,13 @@ impl Shell {
                 this.ch.sending = false;
                 match result {
                     Ok((key, post, woke, failed, busy)) => {
-                        this.ch.pending = None;
+                        this.ch.pending.retain(|pending| pending.id != mine);
                         let names: Vec<String> = match this.current_company() {
                             Some(company) => busy.iter().map(|id| company.fox_name(id)).collect(),
                             None => busy,
                         };
                         this.ch.heads_up = busy_line(&names).map(|line| (in_thread, line));
-                        if let Some(input) = &clear {
-                            input.update(cx, |input, cx| input.prefill("", cx));
+                        if clear.is_some() {
                             this.ch.also = false;
                             crate::platform::play_sent_sound();
                         }
@@ -1418,9 +1457,11 @@ impl Shell {
                                 n,
                                 since: loomfox_core::time::now_secs(),
                                 talking: false,
+                                session: None,
                             });
                             if in_thread { &this.ch.thread_scroll } else { &this.ch.scroll }.scroll_to_bottom();
                         }
+                        this.tick_while_live(cx);
                         let mut notice = (!failed.is_empty()).then(|| failed.join(" "));
                         match (&skill, known) {
                             (Some(_), true) => {
@@ -1440,8 +1481,10 @@ impl Shell {
                         this.ch.notice = notice;
                     },
                     Err(error) => {
-                        if let Some(pending) = &mut this.ch.pending {
+                        if let Some(pending) = this.ch.pending.iter_mut().find(|pending| pending.id == mine) {
                             pending.failed = true;
+                            // Back in view, should the stream have grown since.
+                            if in_thread { &this.ch.thread_scroll } else { &this.ch.scroll }.scroll_to_bottom();
                         }
                         this.ch.notice = Some(error);
                     },
@@ -1449,6 +1492,32 @@ impl Shell {
                 this.load_channel(cx);
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Redraws every second while a live line shows how long ("Thinking · 12s"): a woken bot in
+    /// a channel, or a DM's answer on its way. Stops by itself once none shows.
+    pub(in crate::shell) fn tick_while_live(&mut self, cx: &mut Context<Self>) {
+        if self.ch.ticking || (self.ch.reading.is_empty() && self.direct.busy.is_none()) {
+            return;
+        }
+        self.ch.ticking = true;
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                let going = this.update(cx, |this, cx| {
+                    let going = !this.ch.reading.is_empty() || this.direct.busy.is_some();
+                    this.ch.ticking = going;
+                    if going {
+                        cx.notify();
+                    }
+                    going
+                });
+                if !matches!(going, Ok(true)) {
+                    break;
+                }
+            }
         })
         .detach();
     }
@@ -2220,10 +2289,13 @@ impl Shell {
             body.push(self.post_row(company, post, ix, open, &known, &owners, footer, theme, cx));
         }
         card_rows(None, &mut body, &mut last_day, cx);
-        // Your post on its way, then the bots your mention woke, at the foot of the stream.
-        body.extend(self.pending_row(company, name, None, theme, cx));
+        // Your posts on their way, then the bots your mention woke, at the foot of the stream.
+        body.extend(self.pending_rows(company, name, None, theme, cx));
         body.extend(self.waking_rows(company, name, None, theme, cx));
-        if body.is_empty() {
+        if self.ch.data.as_ref().is_none_or(|data| data.name != name) {
+            // Not read yet: rows shaped like posts, never "No messages yet" first.
+            body = vec![div().w_full().child(probed("ch-loading", div().w_full().child(chat::loading_posts("ch-loading", cx)))).into_any_element()];
+        } else if body.is_empty() {
             body.push(quiet("No messages yet. @-mention a bot to hand them work.", theme));
         }
         let main = div()
@@ -2265,7 +2337,144 @@ impl Shell {
                 })
             })
             .or_else(|| self.ch.panel.map(|view| self.channel_panel(company, item, &tasks, view, theme, cx)));
-        div().relative().flex_1().min_h_0().flex().child(main).children(panel).children(self.attach_preview(theme, cx)).into_any_element()
+        div().relative().flex_1().min_h_0().flex().child(main).children(panel).children(self.attach_preview(theme, cx)).children(self.picture_view(theme, cx)).into_any_element()
+    }
+
+    /// The pictures of the post whose picture is open.
+    fn viewing_pictures(&self) -> Vec<std::path::PathBuf> {
+        let Some((post, _)) = &self.ch.viewing else { return Vec::new() };
+        self.ch.data.as_ref().and_then(|data| data.files.get(post)).into_iter().flatten().filter(|path| is_image(path)).cloned().collect()
+    }
+
+    /// A post's picture, large over the channel: its name, which of how many and its size,
+    /// with the others a step away (‹ ›, or the arrow keys), Show in folder, and Close (Esc, or a
+    /// click outside it).
+    fn picture_view(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, k) = self.ch.viewing.clone()?;
+        let pictures = self.viewing_pictures();
+        let path = pictures.get(k)?.clone();
+        let count = pictures.len();
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let facts = image_facts(&path);
+        let about = if facts.is_empty() { format!("{} of {count}", k + 1) } else { format!("{} of {count} · {facts}", k + 1) };
+        let step = move |by: isize| {
+            move |this: &mut Self, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                cx.stop_propagation();
+                if let Some((_, k)) = &mut this.ch.viewing {
+                    *k = (*k as isize + by).rem_euclid(count as isize) as usize;
+                }
+                cx.notify();
+            }
+        };
+        let arrow = |id: &'static str, glyph: &'static str, by: isize, cx: &mut Context<Self>| {
+            probed(
+                id,
+                div()
+                    .id(id)
+                    .flex_none()
+                    .size(px(36.0))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(brand::panel_raised())
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_lg()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.accent))
+                    .child(glyph)
+                    .on_click(cx.listener(step(by))),
+            )
+        };
+        let shown = path.clone();
+        let bar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                    .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(about)),
+            )
+            .child(probed(
+                "ch-picture-reveal",
+                Button::new("ch-picture-reveal", "Show in folder").variant(ButtonVariant::Outline).size(ButtonSize::Xs).rounded_full().on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        crate::shell::organisms::projects::reveal(&shown);
+                    },
+                )),
+            ))
+            .child(probed(
+                "ch-picture-close",
+                Button::new("ch-picture-close", "Close · Esc").variant(ButtonVariant::Ghost).size(ButtonSize::Xs).rounded_full().on_click(cx.listener(
+                    |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ch.viewing = None;
+                        cx.notify();
+                    },
+                )),
+            ));
+        let picture = div()
+            .id("ch-picture-shown")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            // A click on the picture itself leaves it open.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(gpui::img(path).max_w_full().max_h_full().object_fit(gpui::ObjectFit::Contain));
+        let view = div()
+                .id("ch-picture-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                // Esc closes it and ← → step through the post's pictures (it takes focus on open).
+                .track_focus(&self.ch.viewing_focus)
+                .on_key_down(cx.listener(move |this, event: &gpui::KeyDownEvent, _, cx| {
+                    let by = match event.keystroke.key.as_str() {
+                        "escape" => {
+                            this.ch.viewing = None;
+                            cx.notify();
+                            return;
+                        },
+                        "left" => -1,
+                        "right" => 1,
+                        _ => return,
+                    };
+                    if let Some((_, k)) = &mut this.ch.viewing {
+                        *k = (*k as isize + by).rem_euclid(count as isize) as usize;
+                    }
+                    cx.notify();
+                }))
+                .bg(theme.background.opacity(0.97))
+                .flex()
+                .flex_col()
+                .gap_3()
+                .p_6()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.ch.viewing = None;
+                    cx.notify();
+                }))
+                .child(bar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .items_center()
+                        .gap_4()
+                        .when(count > 1, |this| this.child(arrow("ch-picture-prev", "‹", -1, cx)))
+                        .child(picture)
+                        .when(count > 1, |this| this.child(arrow("ch-picture-next", "›", 1, cx))),
+                );
+        // Over the channel and its side panel, above the posts' own layers.
+        Some(gpui::deferred(view).with_priority(3).into_any_element())
     }
 
     /// The channel's details at the right: who is in it (with Invite a bot), the tasks its posts
@@ -2798,7 +3007,9 @@ impl Shell {
                 .into_any_element();
             body.push((format!("post-{}", post.id), None, self.post_row(company, post, ix, false, &known, &owners, Some(footer), theme, cx)));
         }
-        if body.is_empty() {
+        if self.ch.data.as_ref().is_none_or(|data| data.name != NOTES) {
+            body = vec![("loading".into(), None, div().w_full().child(probed("nt-loading", div().w_full().child(chat::loading_posts("nt-loading", cx)))).into_any_element())];
+        } else if body.is_empty() {
             body.push(("empty".into(), None, quiet("Nothing here yet. Write a note for later, or @ a bot to send it on.", theme)));
         }
         let list = format!("notes-{}", company.path.display());
@@ -2823,6 +3034,7 @@ impl Shell {
                     .child(self.channel_composer(company, false, "Write a note · / for your skills · @ to send to a bot", theme, cx)),
             )
             .children(self.attach_preview(theme, cx))
+            .children(self.picture_view(theme, cx))
             .into_any_element()
     }
 
@@ -2894,7 +3106,6 @@ impl Shell {
         .detach();
     }
 
-    /// "Fern is reading the thread…" for workers woken in `channel` (in `thread`, when given).
     /// [`busy_line`] under the box it was posted from (the thread's, or the channel's).
     fn heads_up(&self, in_thread: bool, theme: &Theme) -> Option<AnyElement> {
         let (posted_in_thread, line) = self.ch.heads_up.clone()?;
@@ -2904,10 +3115,12 @@ impl Shell {
 
     /// The bots your mention woke, each as a row where its answer will come: "Starting up ·
     /// reading #channel" until its agent begins (the Waking state on the Chat elements board),
-    /// then "Thinking · 12s" (Thinking), until it posts in the thread or its run ends. In a
-    /// thread, only those reading it.
-    fn waking_rows(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
+    /// then "Thinking · 12s" (Thinking), or, once its live session says what step it runs,
+    /// "Working for 2m · running cargo test" with Stop (Working); until it posts in the thread or
+    /// its run ends. In a thread, only those reading it.
+    fn waking_rows(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = loomfox_core::time::now_secs();
+        let place = if thread.is_some() { "the thread".to_string() } else { format!("#{channel}") };
         let mut seen = BTreeSet::new();
         self.ch
             .reading
@@ -2919,45 +3132,78 @@ impl Shell {
                 let name = fox.map(|fox| fox.name.clone()).unwrap_or_else(|| item.worker.clone());
                 let face = crate::shell::molecules::foxes::fox_avatar(&name, fox.and_then(|fox| fox.portrait.as_ref()), 28.0);
                 let key = format!("ch-waking-{}-{}", if thread.is_some() { "thread" } else { "main" }, item.worker);
-                let (mark, words) = if item.talking {
-                    (thinking_dots(&key, theme, cx), format!("Thinking · {}", thinking_for(now.saturating_sub(item.since))))
-                } else {
-                    let place = if thread.is_some() { "the thread".to_string() } else { format!("#{channel}") };
-                    (crate::shell::glyph_mark(Glyph::Working, 10.0, key.clone(), theme, cx), format!("Starting up · reading {place}"))
-                };
-                probed(
-                    key,
-                    div()
-                        .flex()
-                        .items_start()
-                        .gap_3()
-                        .px_2()
-                        .py_1()
-                        .child(face)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_baseline()
-                                        .gap_2()
-                                        .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
-                                        .child(div().text_xs().px_1().rounded_sm().border_1().border_color(theme.border).text_color(theme.muted_foreground).child("AI")),
+                let run = item.session.as_ref().and_then(|id| company.home.runs.iter().find(|run| run.session.id == *id));
+                let state = chat::waking(item.talking, item.since, run.and_then(|run| run.detail.as_deref()), now);
+                let words = chat::waking_words(&state, &place);
+                let line = match &state {
+                    chat::Waking::Working(_, detail) => {
+                        let stop = run.cloned();
+                        chat::card(CardTone::Live, theme)
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(chat::spin(key.clone(), theme, cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .gap_1()
+                                    .text_sm()
+                                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(brand::working()).child(words))
+                                    .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("· {detail}"))),
+                            )
+                            .children(stop.map(|stop| {
+                                probed(
+                                    format!("{key}-stop"),
+                                    Button::new(SharedString::from(format!("{key}-stop")), "Stop")
+                                        .variant(ButtonVariant::Outline)
+                                        .size(ButtonSize::Xs)
+                                        .rounded_full()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.co.stop = Some(stop.clone());
+                                            cx.notify();
+                                        })),
                                 )
-                                .child(div().flex().items_center().gap_2().text_sm().text_color(theme.muted_foreground).child(mark).child(words)),
-                        ),
-                )
+                            }))
+                            .into_any_element()
+                    },
+                    chat::Waking::Thinking(_) => {
+                        div().flex().items_center().gap_2().text_sm().text_color(theme.muted_foreground).child(chat::dots(&key, theme, cx)).child(words).into_any_element()
+                    },
+                    chat::Waking::Starting => div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(chat::spin(key.clone(), theme, cx))
+                        .child(words)
+                        .into_any_element(),
+                };
+                probed(key, chat::bot_row(face, name, line, theme))
             })
             .collect()
     }
 
-    /// Your post on its way to `channel` (in `thread`, or the channel itself), dimmed, with
-    /// "Sending…" under it; "Not sent · Retry" once it failed. Retry sends it again.
-    fn pending_row(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pending = self.ch.pending.as_ref().filter(|pending| pending.channel == channel && pending.thread.as_deref() == thread)?;
-        let place = if thread.is_some() { "ch-thread-pending" } else { "ch-pending" };
+    /// Your posts on their way to `channel` (in `thread`, or the channel itself), each dimmed,
+    /// with "Sending…" under it; "Not sent · Retry" once it failed. Retry sends that one again.
+    fn pending_rows(&self, company: &CompanyView, channel: &str, thread: Option<&str>, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        self.ch
+            .pending
+            .iter()
+            .filter(|pending| pending.channel == channel && pending.thread.as_deref() == thread)
+            .enumerate()
+            .map(|(k, pending)| self.pending_row(company, pending, k, theme, cx))
+            .collect()
+    }
+
+    fn pending_row(&self, company: &CompanyView, pending: &Pending, k: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let base = if pending.thread.is_some() { "ch-thread-pending" } else { "ch-pending" };
+        // The first keeps the plain probe names; later ones get their place in the list.
+        let place = if k == 0 { base.to_string() } else { format!("{base}-{k}") };
+        let id = pending.id;
         let status = if pending.failed {
             div()
                 .flex()
@@ -2974,13 +3220,13 @@ impl Shell {
                         .text_color(brand::apricot())
                         .hover(|this| this.underline())
                         .child("Retry")
-                        .on_click(cx.listener(|this, _, _, cx| this.retry_pending(cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.retry_pending(id, cx))),
                 ))
                 .into_any_element()
         } else {
             div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child("Sending…").into_any_element()
         };
-        Some(probed(
+        probed(
             place,
             div()
                 .flex()
@@ -3010,10 +3256,10 @@ impl Shell {
                         }))
                         .child(div().mt_0p5().child(status)),
                 ),
-        ))
+        )
     }
 
-    /// For screenshots: `waking` bots (`id` or `id:thinking`) woken in the open channel or
+    /// For screenshots: `waking` bots (`id`, `id:thinking`, or `id:<dispatch run>`) woken in the open channel or
     /// thread, and your post `pending` on its way there (`!text`: failed). Nothing runs.
     #[cfg(feature = "screenshot")]
     pub(crate) fn screenshot_chat_states(&mut self, waking: Option<&str>, pending: Option<&str>, cx: &mut Context<Self>) {
@@ -3027,9 +3273,11 @@ impl Shell {
                 post: String::new(),
                 thread: thread.clone().unwrap_or_default(),
                 worker: worker.to_string(),
-                n: 900_000 + n as u32,
+                // `id:7`: that bot on dispatch run 7, its live session read as it would be.
+                n: state.parse().unwrap_or(900_000 + n as u32),
                 since: now - 12,
                 talking: state == "thinking",
+                session: None,
             });
         }
         if let Some(text) = pending {
@@ -3037,9 +3285,13 @@ impl Shell {
                 Some(text) => (true, text),
                 None => (false, text),
             };
-            self.ch.pending = Some(Pending { channel, thread: thread.clone(), also: false, text: text.to_string(), failed });
+            self.ch.pending_seq += 1;
+            self.ch.pending.push(Pending { id: self.ch.pending_seq, channel, thread: thread.clone(), also: false, text: text.to_string(), failed });
         }
         if thread.is_some() { &self.ch.thread_scroll } else { &self.ch.scroll }.scroll_to_bottom();
+        // A bot on a real run (`id:7`) gets its run's start and live session from the next read.
+        self.tick_while_live(cx);
+        self.load_channel(cx);
         cx.notify();
     }
 
@@ -3051,11 +3303,20 @@ impl Shell {
         cx.notify();
     }
 
-    /// Sends the post that failed again, from where it was written.
-    fn retry_pending(&mut self, cx: &mut Context<Self>) {
-        let Some(pending) = self.ch.pending.clone().filter(|pending| pending.failed) else { return };
+    /// Sends the post `id` that failed again, from where it was written. Whatever you have
+    /// typed since stays in the box.
+    fn retry_pending(&mut self, id: u64, cx: &mut Context<Self>) {
+        if self.ch.sending {
+            return;
+        }
+        let Some(ix) = self.ch.pending.iter().position(|pending| pending.id == id && pending.failed) else { return };
+        let pending = self.ch.pending.remove(ix);
         let input = if pending.thread.is_some() { self.ch.reply.clone() } else { self.ch.composer.clone() };
-        self.post_text(pending.channel, pending.text, pending.thread, pending.also, Some(input), cx);
+        let draft = input.read(cx).text();
+        self.post_text(pending.channel, pending.text, pending.thread, pending.also, Some(input.clone()), cx);
+        if !draft.is_empty() {
+            input.update(cx, |input, cx| input.prefill(&draft, cx));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3107,14 +3368,53 @@ impl Shell {
         let data = self.ch.data.as_ref();
         let session = post.run.and_then(|run| data.and_then(|data| data.session(run)));
         // The files it names that are there; a click shows one in its folder.
-        let chips: Vec<AnyElement> = data
-            .and_then(|data| data.files.get(&post.id))
-            .into_iter()
-            .flatten()
+        let named: Vec<&std::path::PathBuf> = data.and_then(|data| data.files.get(&post.id)).into_iter().flatten().collect();
+        // Pictures show as pictures; a click opens one large (see `picture_view`).
+        let pictures: Vec<AnyElement> = named
+            .iter()
+            .filter(|path| is_image(path))
+            .enumerate()
+            .map(|(k, path)| {
+                let post_id = post.id.clone();
+                let shown = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                probed(
+                    format!("ch-picture-{ix}-{k}"),
+                    div()
+                        .id(SharedString::from(format!("ch-picture-{ix}-{k}")))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w(px(160.0))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .w(px(160.0))
+                                .h(px(120.0))
+                                .rounded_lg()
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(theme.border)
+                                .bg(brand::panel_raised())
+                                .hover(|this| this.border_color(theme.muted_foreground))
+                                .child(gpui::img((*path).clone()).size_full().object_fit(gpui::ObjectFit::Cover)),
+                        )
+                        .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).truncate().child(shown))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.ch.viewing = Some((post_id.clone(), k));
+                            window.focus(&this.ch.viewing_focus, cx);
+                            cx.notify();
+                        })),
+                )
+            })
+            .collect();
+        let chips: Vec<AnyElement> = named
+            .iter()
+            .filter(|path| !is_image(path))
             .enumerate()
             .map(|(k, path)| {
                 let shown = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-                let path = path.clone();
+                let path = (*path).clone();
                 probed(
                     format!("ch-file-{ix}-{k}"),
                     div()
@@ -3166,6 +3466,7 @@ impl Shell {
                             .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(when))),
                     )
                     .child(div().text_sm().line_height(px(21.0)).child(StyledText::new(text).with_highlights(highlights)))
+                    .when(!pictures.is_empty(), |this| this.child(div().mt_2().flex().flex_wrap().gap_2().children(pictures)))
                     .when(!chips.is_empty(), |this| this.child(div().mt_2().flex().flex_wrap().gap_2().children(chips)))
                     .children(cards)
                     .children(self.ask_box(company, post, ix, theme, cx))
@@ -3242,7 +3543,7 @@ impl Shell {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().flex_none().size(px(6.0)).rounded_full().bg(brand::working()))
+                .child(chat::spin(format!("ch-task-live-{key}"), theme, cx))
                 .child(small(words))
                 .child(probed(
                     format!("ch-task-stop-{key}"),
@@ -3258,51 +3559,43 @@ impl Shell {
                 ))
         });
         let finished = self.ch.data.as_ref().and_then(|data| data.finished.get(id)).filter(|_| run.is_none());
-        let done = finished.and_then(|work| {
-            let mut words: Vec<String> = Vec::new();
-            if let Some(files) = work.files {
-                words.push(crate::shell::templates::companies::plural(files, "file changed", "files changed"));
-            }
-            if let Some(usd) = work.usd {
-                words.push(crate::shell::templates::companies::dollars(usd));
-            }
-            // Diff only where its branch has changes to show.
-            let diff = work.files.is_some_and(|files| files > 0).then(|| {
-                let open = id.to_string();
-                probed(
-                    format!("ch-task-diff-{key}"),
-                    Button::new(SharedString::from(format!("ch-task-diff-{key}")), "Diff")
-                        .variant(ButtonVariant::Outline)
-                        .size(ButtonSize::Xs)
-                        .rounded_full()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.open_task_id(&open, window, cx);
-                            this.tp.panel = true;
-                            this.tp.panel_tab = crate::shell::pages::task_page::PanelTab::Files;
-                            cx.notify();
-                        })),
-                )
-            });
-            (!words.is_empty() || diff.is_some()).then(|| div().flex().items_center().gap_2().child(small(words.join(" · "))).children(diff))
+        // Diff only where its branch has changes to show.
+        let diff = finished.filter(|work| work.files.is_some_and(|files| files > 0)).map(|_| {
+            let open = id.to_string();
+            probed(
+                format!("ch-task-diff-{key}"),
+                Button::new(SharedString::from(format!("ch-task-diff-{key}")), "Diff")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Xs)
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.open_task_id(&open, window, cx);
+                        this.tp.panel = true;
+                        this.tp.panel_tab = crate::shell::pages::task_page::PanelTab::Files;
+                        cx.notify();
+                    })),
+            )
         });
+        // In review or done: what it changed and cost, in place of who and the branch.
+        let line = finished.and_then(finished_words).unwrap_or(line);
+        // Failed: what broke, in one line, under a red frame.
+        let state = crate::shell::organisms::home_work::row_state(company, task, now);
+        let broke = match &state {
+            loomfox_core::task_state::TaskState::Failed { why, .. } => Some(why.trim().to_string()),
+            _ => None,
+        };
+        let review = task.status == loomfox_core::task::TaskStatus::Review;
         let top = div()
             .flex()
             .items_center()
             .gap_3()
             .child(div().flex_none().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).child(id.to_string()))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_sm().truncate().child(task.title.clone()))
-                    .child(div().text_xs().font_family(mono.clone()).text_color(theme.muted_foreground).truncate().child(line)),
-            )
+            .child(chat::card_text(task.title.clone(), Some(line), mono.clone(), theme))
             .child(task_badge(company, task, format!("ch-task-{key}"), theme, cx))
-            .child(
-                Button::new(SharedString::from(format!("ch-task-open-{key}")), "Open task")
+            .child(probed(
+                format!("ch-task-open-{key}"),
+                Button::new(SharedString::from(format!("ch-task-open-{key}")), if review { "Review" } else { "Open task" })
                     .variant(ButtonVariant::Outline)
                     .size(ButtonSize::Xs)
                     .rounded_full()
@@ -3310,24 +3603,24 @@ impl Shell {
                         cx.stop_propagation();
                         this.open_task_id(&open, window, cx);
                     })),
-            );
-        let under = live.or(done);
+            ))
+            .children(diff);
+        let failed = broke.as_ref().map(|why| {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(chat::round_mark("×", brand::failed()))
+                .child(small(if why.is_empty() { "Failed".to_string() } else { why.clone() }))
+        });
+        let under = live.or(failed);
+        let tone = if broke.is_some() { CardTone::Failed } else { CardTone::Plain };
         probed(
             format!("ch-task-{key}"),
-            div()
-                .mt_2()
-                .w_full()
-                .min_w_0()
-                .max_w(px(560.0))
+            chat::card(tone, theme)
                 .flex()
                 .flex_col()
                 .gap_2()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme.border)
-                .bg(brand::panel_raised())
                 .child(top)
                 .when_some(under, |this, under| this.child(div().pt_2().border_t_1().border_color(theme.border).child(under))),
         )
@@ -3351,7 +3644,6 @@ impl Shell {
         if answered {
             return None;
         }
-        let who = company.profile(&post.by).map(|fox| fox.name.clone()).unwrap_or_else(|| post.by_name.clone());
         // The task it holds up: one the question names, else the first its thread names.
         let task = mail.task.clone().or_else(|| {
             channel::task_ids(&post.text)
@@ -3373,8 +3665,8 @@ impl Shell {
                 probed(
                     format!("ch-ask-choice-{ix}-{n}"),
                     Button::new(SharedString::from(format!("ch-ask-choice-{ix}-{n}")), choice.clone())
-                        .variant(if n == 0 { ButtonVariant::Default } else { ButtonVariant::Outline })
-                        .size(ButtonSize::Sm)
+                        .variant(ButtonVariant::Outline)
+                        .size(ButtonSize::Xs)
                         .rounded_full()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -3389,7 +3681,7 @@ impl Shell {
                 format!("ch-ask-reply-{ix}"),
                 Button::new(SharedString::from(format!("ch-ask-reply-{ix}")), "Reply…")
                     .variant(ButtonVariant::Ghost)
-                    .size(ButtonSize::Sm)
+                    .size(ButtonSize::Xs)
                     .rounded_full()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -3405,27 +3697,30 @@ impl Shell {
             )
             .into_any_element(),
         );
-        let mut waits = "Also in Needs you".to_string();
-        if let Some(task) = task {
-            waits.push_str(&format!(" · {task} is waiting on this"));
-        }
+        let waits = task.map(|task| format!("{task} is waiting on this"));
+        // One card: the choices to answer in place, Reply… for anything else, and the Needs you
+        // pill (it waits there too).
         Some(probed(
             format!("ch-ask-box-{ix}"),
-            div()
-                .mt_2()
-                .max_w(px(560.0))
+            chat::card(CardTone::Attention, theme)
                 .flex()
                 .flex_col()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .rounded_lg()
-                .border_1()
-                .border_color(brand::fox_orange().opacity(0.4))
-                .bg(brand::fox_orange().opacity(0.06))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(format!("{who} asks you")))
-                .child(div().flex().flex_wrap().gap_2().children(buttons))
-                .child(div().text_xs().text_color(theme.muted_foreground).child(waits))
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().flex().flex_wrap().gap_2().children(buttons))
+                        .child(crate::shell::molecules::task_state::glyph_badge(
+                            crate::shell::atoms::glyphs::Glyph::NeedsYou,
+                            crate::shell::atoms::glyphs::Glyph::NeedsYou.word(),
+                            format!("ch-ask-{ix}"),
+                            theme,
+                            cx,
+                        )),
+                )
+                .children(waits.map(|waits| div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(waits)))
                 .into_any_element(),
         ))
     }
@@ -3454,7 +3749,7 @@ impl Shell {
         for (n, reply) in replies.iter().enumerate() {
             rows.push(self.post_row(company, reply, 10_001 + n, false, known, &owners, None, theme, cx));
         }
-        rows.extend(self.pending_row(company, &item.name, Some(&first.id), theme, cx));
+        rows.extend(self.pending_rows(company, &item.name, Some(&first.id), theme, cx));
         rows.extend(self.waking_rows(company, &item.name, Some(&first.id), theme, cx));
         div()
             .flex_none()
@@ -4040,44 +4335,6 @@ pub(in crate::shell) fn answers_line(company: &CompanyView, answers: &Answers) -
 /// What sending `text` does with a `/name` command at its start: `None` when it names no
 /// skill (an ordinary message), else the skill's name if it is one of your `skills`, or why it
 /// is refused.
-/// How long a woken bot has been thinking: "12s", "2m", "1h 5m".
-pub(in crate::shell) fn thinking_for(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m", secs / 60),
-        _ => format!("{}h {}m", secs / 3600, secs / 60 % 60),
-    }
-}
-
-/// Three dots that brighten in turn (the Thinking state); still under Reduce Motion.
-fn thinking_dots(key: &str, theme: &Theme, cx: &App) -> AnyElement {
-    let reduced = motion::reduced(cx);
-    let color = theme.muted_foreground;
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(3.0))
-        .children((0..3).map(|k| {
-            let dot = div().size(px(5.0)).rounded_full().bg(color);
-            if reduced {
-                return dot.opacity(0.6).into_any_element();
-            }
-            dot.with_animation(
-                SharedString::from(format!("{key}-dot-{k}")),
-                Animation::new(std::time::Duration::from_millis(1200)).repeat(),
-                move |dot, t| {
-                    // Each dot peaks 0.15s after the one before it.
-                    let phase = (t - k as f32 * 0.125).rem_euclid(1.0);
-                    let lit = if phase < 0.4 { phase / 0.4 } else if phase < 0.8 { 1.0 - (phase - 0.4) / 0.4 } else { 0.0 };
-                    dot.opacity(0.25 + 0.75 * lit)
-                },
-            )
-            .into_any_element()
-        }))
-        .into_any_element()
-}
-
 pub(in crate::shell) fn slash_command<'a>(text: &'a str, skills: &[(String, String)]) -> Option<Result<&'a str, String>> {
     let (name, _) = loomfox_core::notes_skill::parse(text)?;
     Some(if skills.iter().any(|(skill, _)| skill == name) { Ok(name) } else { Err(format!("No skill named /{name}")) })
@@ -4211,15 +4468,6 @@ mod tests {
         assert_eq!(who_answers(&CompanyView::default(), &general, &[], None, "hello"), Answers::Nobody, "no bots yet");
     }
 
-    #[test]
-    fn thinking_time_reads_short() {
-        assert_eq!(thinking_for(0), "0s");
-        assert_eq!(thinking_for(12), "12s");
-        assert_eq!(thinking_for(59), "59s");
-        assert_eq!(thinking_for(60), "1m");
-        assert_eq!(thinking_for(3599), "59m");
-        assert_eq!(thinking_for(3900), "1h 5m");
-    }
 
     #[test]
     fn the_answers_line_names_them() {
@@ -4397,4 +4645,11 @@ mod tests {
         assert_eq!(sent_line(&[]), None);
         assert_eq!(sent_line(&["Wren".into()]).as_deref(), Some("Wren got this as a message · replies land in Needs you"));
     }
+
+    #[test]
+    fn a_finished_card_says_what_changed_and_cost() {
+        assert_eq!(finished_words(&Finished { files: Some(2), usd: None }).as_deref(), Some("2 files changed"));
+        assert_eq!(finished_words(&Finished::default()), None);
+    }
+
 }

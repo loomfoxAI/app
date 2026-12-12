@@ -1047,8 +1047,11 @@ The screenshot run also understands these variables:
   its steps' names are `nc-…`, Create is `nc-next` on the Review step). `LOOMFOX_SCREENSHOT_COMPOSE=<text>` types into a channel's,
   your notes' or a DM's box first, so `@` or `/` opens its picker. After the clicks,
   `LOOMFOX_SCREENSHOT_WAKING=piper,wren:thinking` shows those bots woken in the open channel or
-  thread (starting up, or thinking for 12s) and `LOOMFOX_SCREENSHOT_PENDING=<text>` your post
-  sending there (`!<text>`: not sent); neither runs or posts anything. `LOOMFOX_SCREENSHOT_CHAT_BOTTOM=1`
+  thread (starting up, or thinking for 12s; `reed:6` reads dispatch run 6 and its live session,
+  for Working with Stop) and `LOOMFOX_SCREENSHOT_PENDING=<text>` your post
+  sending there (`!<text>`: not sent); neither runs or posts anything.
+  `LOOMFOX_SCREENSHOT_LOAD_DELAY=<ms>` holds a channel's read back to show its loading rows.
+  `LOOMFOX_SCREENSHOT_CHAT_BOTTOM=1`
   closes the channel's side panel and scrolls its stream to the bottom before the clicks
   (`=after`: after them). `skills:check` opens Skills and runs
   Check for updates, `skill:<name>` opens a skill's page, and `skill-add` opens Add skill

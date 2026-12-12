@@ -659,6 +659,8 @@ mod screenshot {
     /// - `LOOMFOX_SCREENSHOT_AGENTS=1` opens Agent settings.
     /// - `LOOMFOX_SCREENSHOT_WAKING=piper,wren:thinking` shows those bots woken in the open
     ///   channel (or its open thread), starting up or thinking for 12s; no run is started.
+    ///   `reed:6` reads dispatch run 6 and its live session instead (Working with Stop).
+    /// - `LOOMFOX_SCREENSHOT_LOAD_DELAY=ms` holds a channel's read back that long (loading rows).
     /// - `LOOMFOX_SCREENSHOT_CHAT_BOTTOM=1` closes the channel's side panel and scrolls its
     ///   stream to the bottom, before the clicks (`=after`: after them, once the page settled).
     /// - `LOOMFOX_SCREENSHOT_PENDING=text` shows your post `text` sending there (`!text`: not
