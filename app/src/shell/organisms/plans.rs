@@ -471,7 +471,10 @@ impl Shell {
                     .px_3()
                     .pb_3()
                     .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        "Each refresh's reading, newest first. Loomfox checks at most every 5 minutes, and when you press Refresh.",
+                        format!(
+                            "Each refresh's reading, newest first. Loomfox checks at most every {}, and when you press Refresh.",
+                            crate::shell::molecules::foxes::plural((plan_usage::REFRESH_SECS / 60) as usize, "minute", "minutes")
+                        ),
                     ))
                     .children(blocks),
             )

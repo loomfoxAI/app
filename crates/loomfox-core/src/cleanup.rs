@@ -21,7 +21,7 @@ pub const RULES_FILE: &str = "cleanup.toml";
 /// One line per cleared or kept worktree, in the Loomfox folder.
 pub const LOG_FILE: &str = "cleanup.jsonl";
 /// An own worktree counts as unchanged only once it is this old.
-const OWN_MIN_AGE_SECS: u64 = 86_400;
+pub const OWN_MIN_AGE_SECS: u64 = 86_400;
 /// Ignored folders that are rebuilt rather than kept: deleted with the worktree, never moved to
 /// the Trash.
 const REBUILT: [&str; 12] =
