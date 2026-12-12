@@ -55,8 +55,8 @@ tempfile = "3"
 [target.'cfg(target_os = "macos")'.dependencies]
 # The fox in the menu bar (status_item.rs); its clicks reach the app through a channel.
 tray-icon = "0.28.0"
-# The Dock icon's unread badge and the key being handled (platform/macos.rs) and the fox
+# The Dock icon's unread badge, the key being handled and the send sound (platform/macos.rs) and the fox
 # menu's two-line rows (status_item.rs); the same versions GPUI already builds.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAttributedString", "NSColor", "NSDockTile", "NSEvent", "NSFont", "NSResponder"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSAttributedString", "NSColor", "NSDockTile", "NSEvent", "NSFont", "NSResponder", "NSSound"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAttributedString", "NSRange", "NSString"] }

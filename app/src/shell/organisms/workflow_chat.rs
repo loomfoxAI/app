@@ -241,6 +241,7 @@ impl Shell {
         self.direct.run += 1;
         let run = self.direct.run;
         self.direct.busy = Some(format!("{who} is drafting…"));
+        crate::platform::play_sent_sound();
         self.direct.error = None;
         self.direct.created = None;
         cx.notify();
@@ -301,6 +302,7 @@ impl Shell {
         self.direct.run += 1;
         let run = self.direct.run;
         self.direct.busy = Some(format!("{who} is writing…"));
+        crate::platform::play_sent_sound();
         self.direct.error = None;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {

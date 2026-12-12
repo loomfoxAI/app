@@ -1,7 +1,7 @@
 //! macOS only: the Dock icon's badge, and which key AppKit is handling.
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSEventType, NSSound};
 use objc2_foundation::NSString;
 
 pub fn set_dock_badge(count: Option<usize>) {
@@ -26,4 +26,13 @@ pub fn handling_plain_return() -> bool {
     }
     let held = NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::Command | NSEventModifierFlags::Control;
     !event.modifierFlags().intersects(held)
+}
+
+/// The soft click a chat app makes when your message goes: the system's "Pop", quietly.
+pub fn play_sent_sound() {
+    let name = NSString::from_str("Pop");
+    if let Some(sound) = NSSound::soundNamed(&name) {
+        sound.setVolume(0.35);
+        sound.play();
+    }
 }

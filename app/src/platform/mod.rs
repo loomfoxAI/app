@@ -76,6 +76,14 @@ pub fn handling_plain_return() -> bool {
     false
 }
 
+/// The sound your message makes as it goes (macOS only; silent offscreen).
+pub fn play_sent_sound() {
+    #[cfg(target_os = "macos")]
+    if !cfg!(feature = "screenshot") {
+        macos::play_sent_sound();
+    }
+}
+
 /// The number on the Dock icon; None takes it off.
 #[cfg(target_os = "macos")]
 pub fn set_dock_badge(count: Option<usize>) {
