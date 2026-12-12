@@ -1,15 +1,18 @@
 //! A company's Connectors page in Companies mode: the connectors its bots can be given (the
-//! company's own, and its globe's with a switch for this company). Model tokens are on Spend; a
-//! service's own usage (credits, quota) isn't recorded anywhere yet, so it isn't shown. Add MCP
-//! server opens the custom server form and the built-in list ([`Shell::connector_parts`]).
+//! company's own, and its globe's with a switch for this company), and beside them Usage this
+//! month: each usable connector with a usage source (see `loomfox_core::connector_usage`), in its
+//! service's own unit. Model tokens are on Spend. Add MCP server opens the custom server form and
+//! the built-in list ([`Shell::connector_parts`]).
 //!
 //! The files are read off the UI thread ([`Shell::load_connectors`]) when the page opens and on
 //! every refresh while it is shown (which also follows each change made here); the page draws
 //! what was read last.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gpui::{AnyElement, Context, Div, FontWeight, Hsla, SharedString, div, prelude::*, px};
+use loomfox_core::connector_usage::{self, Source, Usage};
 use loomfox_core::worker::{self, Connector};
 
 use crate::data::CompanyView;
@@ -95,6 +98,40 @@ pub(in crate::shell) struct ConnectorsData {
     pub globe: Vec<Connector>,
     /// The globe's connectors switched on for this company, by id.
     pub shared: Vec<String>,
+    /// The usable connectors with a usage source, and what was last read for each (by id).
+    pub metered: Vec<(Connector, Source)>,
+    pub usage: BTreeMap<String, Usage>,
+}
+
+/// A usage reading older than this is read again when the page opens.
+const STALE_SECS: u64 = 60 * 60;
+
+/// An amount as people write it: "1,240", "742.5", "5.63".
+pub(in crate::shell) fn amount(n: f64) -> String {
+    let rounded = (n * 100.0).round() / 100.0;
+    let whole = rounded.trunc().abs() as u64;
+    let digits = whole.to_string();
+    let mut grouped = String::new();
+    for (ix, digit) in digits.chars().enumerate() {
+        if ix > 0 && (digits.len() - ix).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    let cents = ((rounded.abs() - whole as f64) * 100.0).round() as u64;
+    let sign = if rounded < 0.0 { "-" } else { "" };
+    match cents {
+        0 => format!("{sign}{grouped}"),
+        c if c.is_multiple_of(10) => format!("{sign}{grouped}.{}", c / 10),
+        c => format!("{sign}{grouped}.{c:02}"),
+    }
+}
+
+/// The bar's share: used of used plus left, or nothing when the service doesn't say what's left.
+pub(in crate::shell) fn share(usage: &Usage) -> Option<f32> {
+    let left = usage.left?;
+    let total = usage.used + left;
+    (total > 0.0).then(|| (usage.used / total).clamp(0.0, 1.0) as f32)
 }
 
 impl ConnectorsData {
@@ -106,7 +143,13 @@ impl ConnectorsData {
             .into_iter()
             .filter(|c| !own.iter().any(|o| o.id == c.id))
             .collect();
+        let metered = worker::usable_connectors(&company)
+            .into_iter()
+            .filter_map(|connector| connector_usage::source_of(&connector).map(|source| (connector, source)))
+            .collect();
         ConnectorsData {
+            metered,
+            usage: connector_usage::cached(&company),
             shared: worker::shared_on(&company),
             own,
             globe,
@@ -128,9 +171,52 @@ impl Shell {
             let data = read.await;
             let _ = this.update(cx, |this, cx| {
                 if this.current_company().is_some_and(|company| company.path == path) {
+                    // Readings never taken, or old, are read again (once at a time).
+                    let now = loomfox_core::time::now_secs();
+                    let stale: Vec<(String, Source)> = data
+                        .metered
+                        .iter()
+                        .filter(|(c, _)| data.usage.get(&c.id).is_none_or(|u| now.saturating_sub(u.checked) > STALE_SECS))
+                        .filter(|(c, _)| !this.co.usage_errors.contains_key(&(path.clone(), c.id.clone())))
+                        .map(|(c, source)| (c.id.clone(), *source))
+                        .collect();
                     this.co.connectors = Some(data);
+                    for (id, source) in stale {
+                        this.refresh_usage(id, source, cx);
+                    }
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Reads connector `id`'s usage from `source` off the UI thread, keeps it in the company's
+    /// cache, then reads the page again. A failure stays on its row until the next Refresh.
+    fn refresh_usage(&mut self, id: String, source: Source, cx: &mut Context<Self>) {
+        let Some(path) = self.current_company().map(|company| company.path.clone()) else { return };
+        let key = (path.clone(), id.clone());
+        if !self.co.usage_reading.insert(key.clone()) {
+            return;
+        }
+        self.co.usage_errors.remove(&key);
+        cx.notify();
+        let job = cx.background_spawn({
+            let path = path.clone();
+            async move {
+                let usage = connector_usage::read(source, loomfox_core::time::now_secs())?;
+                connector_usage::remember(&path, &id, &usage)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.co.usage_reading.remove(&key);
+                if let Err(error) = result {
+                    this.co.usage_errors.insert(key, error);
+                }
+                this.load_connectors(cx);
+                cx.notify();
             });
         })
         .detach();
@@ -173,7 +259,14 @@ impl Shell {
 
         let data = self.co.connectors.as_ref().filter(|data| data.company == company.path);
         let list = match data {
-            Some(data) => self.connectors_card(company, data, &mono, theme, cx).into_any_element(),
+            // Two columns, as on the board: the connectors, then their usage.
+            Some(data) => div()
+                .flex()
+                .items_start()
+                .gap_4()
+                .child(div().flex_1().min_w_0().child(self.connectors_card(company, data, &mono, theme, cx)))
+                .child(div().flex_1().min_w_0().child(self.usage_card(company, data, &mono, theme, cx)))
+                .into_any_element(),
             None => quiet("Loading…", theme),
         };
 
@@ -273,11 +366,116 @@ impl Shell {
         })
     }
 
+
+    /// Usage this month: each usable connector with a usage source, in its own unit, with a bar
+    /// of used against used plus left, when it was read, and Refresh.
+    fn usage_card(&self, company: &CompanyView, data: &ConnectorsData, mono: &SharedString, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let now = loomfox_core::time::now_secs();
+        let users = |id: &str| -> Vec<String> {
+            company.profiles.iter().filter(|p| p.connectors.iter().any(|c| c == id)).map(|p| p.name.clone()).collect()
+        };
+        let mut rows = Vec::new();
+        for (ix, (connector, source)) in data.metered.iter().enumerate() {
+            let key = (data.company.clone(), connector.id.clone());
+            let reading = self.co.usage_reading.contains(&key);
+            let error = self.co.usage_errors.get(&key);
+            // Only this month's reading counts; last month's is no use here.
+            let usage = data.usage.get(&connector.id).filter(|u| u.period == loomfox_core::time::month_of(now));
+            let figures = match usage {
+                Some(u) => div()
+                    .flex()
+                    .items_baseline()
+                    .gap_1()
+                    .font_family(mono.clone())
+                    .text_sm()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(brand::cream()).child(amount(u.used)))
+                    .child(div().text_color(theme.muted_foreground).child(match u.left {
+                        Some(left) => format!("used · {} {} left", amount(left), u.unit),
+                        None => format!("{} used", u.unit),
+                    }))
+                    .into_any_element(),
+                None => div().text_sm().text_color(theme.muted_foreground).child(if reading { "Reading…" } else { "Not read yet" }).into_any_element(),
+            };
+            let bar = usage.and_then(share).map(|fraction| {
+                div()
+                    .ml(px(36.0))
+                    .h(px(4.0))
+                    .rounded_full()
+                    .bg(brand::panel_raised())
+                    .child(div().h_full().rounded_full().bg(brand::fox_orange()).w(gpui::relative(fraction)))
+            });
+            let checked = match (reading, usage) {
+                (true, Some(_)) => "Reading…".to_string(),
+                (_, Some(u)) => format!("Checked {}", loomfox_core::time::ago(u.checked, now)),
+                _ => String::new(),
+            };
+            let id = connector.id.clone();
+            let source = *source;
+            let refresh = probed(
+                format!("usage-refresh-{ix}"),
+                div()
+                    .id(("usage-refresh", ix))
+                    .text_color(brand::apricot())
+                    .when(!reading, |this| {
+                        this.cursor_pointer().hover(|style| style.text_color(brand::cream())).on_click(cx.listener(move |this, _, _, cx| {
+                            this.refresh_usage(id.clone(), source, cx);
+                        }))
+                    })
+                    .when(reading, |this| this.opacity(0.5))
+                    .child("Refresh"),
+            );
+            let who = users(&connector.id);
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(tile(&connector.name, mono, theme))
+                            .child(div().flex_none().text_sm().font_weight(FontWeight::SEMIBOLD).child(connector.name.clone()))
+                            .child(div().min_w_0().truncate().text_xs().text_color(theme.muted_foreground).child(who.join(", ")))
+                            .child(div().ml_auto().flex_none().child(figures)),
+                    )
+                    .children(bar)
+                    .child(
+                        div()
+                            .ml(px(36.0))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .when(!checked.is_empty(), |this| this.child(checked).child("·"))
+                            .child(refresh),
+                    )
+                    .children(error.map(|error| div().ml(px(36.0)).text_xs().text_color(theme.destructive).child(error.clone())))
+                    .into_any_element(),
+            );
+        }
+        card("Usage this month", Some("Each connected service, in its own unit. Model tokens are on Spend.".into()), None, theme).child(if rows.is_empty() {
+            quiet("None of these connectors reports its usage. Higgsfield does, through its command line.", theme)
+        } else {
+            div().flex().flex_col().gap_4().children(rows).into_any_element()
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn amounts_group_and_the_bar_is_used_of_the_whole() {
+        assert_eq!((amount(1240.0), amount(742.5), amount(5.63), amount(2932.91), amount(0.0)), ("1,240".into(), "742.5".into(), "5.63".into(), "2,932.91".into(), "0".into()));
+        let usage = |used, left| Usage { used, left, unit: "credits".into(), period: "2026-12".into(), checked: 0 };
+        assert_eq!(share(&usage(25.0, Some(75.0))), Some(0.25));
+        assert_eq!(share(&usage(25.0, None)), None);
+        assert_eq!(share(&usage(0.0, Some(0.0))), None);
+    }
 
     #[test]
     fn a_connector_tile_shows_two_letters() {
