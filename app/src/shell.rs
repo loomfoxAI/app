@@ -1671,7 +1671,6 @@ impl Shell {
             (
                 &self.tasks.new_task.fox,
                 &self.tasks.new_task.agent,
-                self.tasks.new_task.more,
                 self.tasks.new_task.open.then(|| self.new_worktree_branch(cx)),
                 // Create from, and the branches it offers.
                 self.tasks.new_task.open.then_some((&self.tasks.new_task.base, &self.tasks.new_task.branches)),
@@ -1744,7 +1743,6 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        self.tasks.new_task.window_h = window.viewport_size().height;
         if self.onboarding.open && std::mem::take(&mut self.onboarding.needs_focus) {
             window.focus(&self.onboarding.focus, cx);
         }
