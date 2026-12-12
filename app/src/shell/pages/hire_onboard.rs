@@ -287,6 +287,16 @@ pub(in crate::shell) fn monogram(name: &str, style: usize, tint: usize) -> Optio
 }
 
 /// The four corner screws on the preview panel, as in the design.
+/// "Asks you before merging to main and spending past a limit.": the template's asks, in the
+/// labels Bot settings shows. None when it asks nothing.
+fn asks_line(keys: &[String]) -> Option<String> {
+    let labels: Vec<String> = keys
+        .iter()
+        .filter_map(|key| loomfox_core::worker::ASK_BEFORE.iter().find(|(id, _)| id == key).map(|(_, label)| label.to_lowercase()))
+        .collect();
+    (!labels.is_empty()).then(|| format!("Asks you before {}.", crate::shell::templates::companies::and_list(&labels)))
+}
+
 fn screws() -> impl Iterator<Item = gpui::Div> {
     [(true, true), (false, true), (true, false), (false, false)].into_iter().map(|(left, top)| {
         let screw = div().absolute().size(px(10.0)).rounded_full().bg(gpui::rgb(0x232326));
@@ -635,9 +645,7 @@ impl Shell {
                                 )
                             }),
                     )
-                    .child(
-                        div().text_xs().text_color(theme.muted_foreground).child("Asks you before merging and before spending past its budget."),
-                    ),
+                    .children(asks_line(&t.ask_before).map(|line| div().text_xs().text_color(theme.muted_foreground).child(line))),
             )
             .into_any_element()
     }
@@ -1188,5 +1196,16 @@ mod tests {
         for t in bots::templates() {
             assert!(!std::ptr::eq(template_icon(&t.icon), icons::BOT), "{} has icon {}", t.id, t.icon);
         }
+    }
+
+    #[test]
+    fn the_template_card_lists_what_it_asks_before() {
+        let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::asks_line(&keys(&["merge", "spend"])).as_deref(), Some("Asks you before merging to main and spending past a limit."));
+        assert_eq!(
+            super::asks_line(&keys(&["merge", "publish", "spend"])).as_deref(),
+            Some("Asks you before merging to main, publishing and spending past a limit.")
+        );
+        assert_eq!(super::asks_line(&keys(&["nonsense"])), None);
     }
 }
