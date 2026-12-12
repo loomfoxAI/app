@@ -31,8 +31,7 @@
 //! Your reply in a thread that @-mentions nobody goes to the bots in that thread
 //! ([`thread_bots`]): the ones who posted in it, else the ones called in it.
 //!
-//! A reply in a thread can also be shown in the channel ([`Post::also_in_channel`]); it calls
-//! the same people as any reply.
+//! A reply in a thread stays in its thread: the channel shows only posts outside threads.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -130,7 +129,8 @@ pub struct Post {
     /// Your post named nobody, so it went to every bot in the channel.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub to_all: bool,
-    /// A reply in a thread that is also shown in the channel.
+    /// Old posts only: a reply once also sent to the channel. Kept so they still load; it is
+    /// never set now, and the reply shows in its thread only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub also_in_channel: bool,
     /// A question to you from a run: the answers it offers, shown as buttons (see [`ask`]).
@@ -229,9 +229,9 @@ pub fn merge_skill_changes<'a>(changes: impl IntoIterator<Item = &'a SkillChange
 }
 
 impl Post {
-    /// Shown in the channel itself: not in a thread, or a reply also sent to the channel.
+    /// Shown in the channel itself: not in a thread. A reply stays in its thread.
     pub fn in_channel(&self) -> bool {
-        self.thread.is_none() || self.also_in_channel
+        self.thread.is_none()
     }
 }
 
@@ -631,20 +631,7 @@ pub fn post(
     thread: Option<&str>,
     live: Live,
 ) -> Result<Posted, String> {
-    post_with(company, channel, sender, text, thread, false, live)
-}
-
-/// [`post`], with a reply in a thread also shown in the channel when `also_in_channel`.
-pub fn post_with(
-    company: &Company,
-    channel: &Channel,
-    sender: &Sender,
-    text: &str,
-    thread: Option<&str>,
-    also_in_channel: bool,
-    live: Live,
-) -> Result<Posted, String> {
-    post_full(company, channel, sender, text, thread, also_in_channel, &[], live)
+    post_full(company, channel, sender, text, thread, &[], live)
 }
 
 /// A run's question to you, posted like [`post`] with the answers it offers as `choices`
@@ -670,7 +657,7 @@ pub fn ask(
     if choices.iter().any(|choice| choice.chars().any(char::is_control) || choice.chars().count() > 80) {
         return Err("Keep each answer to one line of at most 80 characters.".into());
     }
-    post_full(company, channel, sender, text, thread, false, &choices, live)
+    post_full(company, channel, sender, text, thread, &choices, live)
 }
 
 /// The most answers a question offers.
@@ -683,7 +670,6 @@ fn post_full(
     sender: &Sender,
     text: &str,
     thread: Option<&str>,
-    also_in_channel: bool,
     choices: &[String],
     live: Live,
 ) -> Result<Posted, String> {
@@ -761,7 +747,7 @@ fn post_full(
         usd_micros: None,
         lead: lead.clone(),
         to_all,
-        also_in_channel: also_in_channel && thread.is_some(),
+        also_in_channel: false,
         choices: choices.to_vec(),
         run: match sender {
             Sender::Run(run) => Some(run.n),
@@ -1451,18 +1437,23 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_can_also_be_shown_in_the_channel() {
+    fn a_reply_stays_in_its_thread_even_an_old_one_sent_to_the_channel() {
         let (_dir, company) = company();
         let channel = create(&company.path, &new("launch", &[])).unwrap();
         let first = post(&company, &channel, &Sender::You, "Plan?", None, &[]).unwrap().post;
-        let quiet = post(&company, &channel, &Sender::You, "in the thread", Some(&first.id), &[]).unwrap().post;
-        let loud = post_with(&company, &channel, &Sender::You, "everyone sees", Some(&first.id), true, &[]).unwrap().post;
-        // Outside a thread the flag means nothing.
-        let top = post_with(&company, &channel, &Sender::You, "top", None, true, &[]).unwrap().post;
-        assert!(first.in_channel() && !quiet.in_channel() && loud.in_channel() && !top.also_in_channel);
-        let shown: Vec<String> = posts(&channel).into_iter().filter(Post::in_channel).map(|p| p.text).collect();
-        assert_eq!(shown, ["Plan?", "everyone sees", "top"]);
+        let reply = post(&company, &channel, &Sender::You, "in the thread", Some(&first.id), &[]).unwrap().post;
+        assert!(first.in_channel() && !reply.in_channel() && !reply.also_in_channel);
+        // A reply written when "Also send to #channel" existed still loads, in its thread only.
+        let old = format!(r#"{{"id":"p0old","ts":"2026-12-01T00:00:00Z","by":"GOD","text":"everyone sees","thread":"{}","also_in_channel":true}}"#, first.id);
+        let mut file = std::fs::OpenOptions::new().append(true).open(channel.dir.join("messages.jsonl")).unwrap();
+        writeln!(file, "{old}").unwrap();
+        let all = posts(&channel);
+        let loaded = all.iter().find(|p| p.id == "p0old").unwrap();
+        assert!(loaded.also_in_channel && loaded.thread.as_deref() == Some(first.id.as_str()) && !loaded.in_channel());
+        let shown: Vec<String> = all.iter().filter(|p| p.in_channel()).map(|p| p.text.clone()).collect();
+        assert_eq!(shown, ["Plan?"]);
     }
+
 
     #[test]
     fn a_run_asks_you_with_choices_and_your_answer_finds_its_message() {

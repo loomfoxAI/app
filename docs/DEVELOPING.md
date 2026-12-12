@@ -205,9 +205,9 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     done (`task_update`, called where `task` logs those to the activity feed), for tasks of the
     channel's project and tasks its posts name. "Needs you" is not posted: it is read off a
     session's state, not logged when it happens.
-  - A post in a thread has `thread`; `also_in_channel = true` (from "Also send to #channel")
-    shows the reply in the channel too. `Post::in_channel()` says whether a post is shown there.
-  - `post_with(…, also_in_channel, …)` posts; `post` is the same without "also in channel".
+  - A post in a thread has `thread` and stays in its thread; `Post::in_channel()` (no `thread`)
+    says whether a post is shown in the channel. Old replies with `also_in_channel = true` (the
+    removed "Also send to #channel") still load and show in their thread only.
   - `invite(company, channel, bot)` adds a hired bot to `members` once.
   - Approvals asked in a channel (`channel` in the approval: `approval request --channel`,
     `worker create --channel` from a bot, or by default the channel whose post woke the

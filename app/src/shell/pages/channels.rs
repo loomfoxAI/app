@@ -199,7 +199,6 @@ pub(in crate::shell) struct Pending {
     pub id: u64,
     pub channel: String,
     pub thread: Option<String>,
-    pub also: bool,
     pub text: String,
     pub failed: bool,
 }
@@ -276,8 +275,6 @@ pub(in crate::shell) struct ChannelUi {
     pub panel: Option<ChannelPanel>,
     /// The @ picker's highlighted row (↑↓ move it).
     pub pick: usize,
-    /// A reply in the thread is also sent to the channel.
-    pub also: bool,
     pub invite_menu: bool,
     pub more_menu: bool,
     /// Your notes show only what is pinned.
@@ -333,7 +330,6 @@ impl ChannelUi {
             new: None,
             panel: None,
             pick: 0,
-            also: false,
             invite_menu: false,
             select: TextSelection::new(),
             more_menu: false,
@@ -847,8 +843,7 @@ impl Shell {
         }
         let text = input.read(cx).text().trim().to_string();
         let thread = if in_thread { self.ch.thread.clone() } else { None };
-        let also = in_thread && self.ch.also;
-        self.post_text(key, text, thread, also, Some(input), cx);
+        self.post_text(key, text, thread, Some(input), cx);
     }
 
     /// Takes the @ picker's `pick` for the word being typed in the composer (or the thread's box).
@@ -1318,7 +1313,7 @@ impl Shell {
                 true
             },
             Some(Ok(_)) => {
-                self.post_text(NOTES.to_string(), text.trim().to_string(), None, false, Some(clear), cx);
+                self.post_text(NOTES.to_string(), text.trim().to_string(), None, Some(clear), cx);
                 true
             },
         }
@@ -1333,7 +1328,6 @@ impl Shell {
         key: String,
         text: String,
         thread: Option<String>,
-        also: bool,
         clear: Option<Entity<TextInput>>,
         cx: &mut Context<Self>,
     ) {
@@ -1385,7 +1379,7 @@ impl Shell {
         self.ch.pending_seq += 1;
         let mine = self.ch.pending_seq;
         if shown {
-            self.ch.pending.push(Pending { id: mine, channel: key.clone(), thread: thread.clone(), also, text: text.clone(), failed: false });
+            self.ch.pending.push(Pending { id: mine, channel: key.clone(), thread: thread.clone(), text: text.clone(), failed: false });
         }
         if shown && let Some(input) = &clear {
             input.update(cx, |input, cx| input.prefill("", cx));
@@ -1407,7 +1401,7 @@ impl Shell {
                 return Ok::<_, String>((key, posted.post, Vec::new(), failed, Vec::new()));
             }
             let item = channel::get(&company_path, &key).ok_or_else(|| format!("#{key} is gone."))?;
-            let posted = channel::post_with(&company, &item, &Sender::You, &text, thread.as_deref(), also, &live)?;
+            let posted = channel::post(&company, &item, &Sender::You, &text, thread.as_deref(), &live)?;
             let mut woke = Vec::new();
             let mut failed = Vec::new();
             for id in &asked {
@@ -1458,7 +1452,6 @@ impl Shell {
                         };
                         this.ch.heads_up = busy_line(&names).map(|line| (in_thread, line));
                         if clear.is_some() {
-                            this.ch.also = false;
                             crate::platform::play_sent_sound();
                         }
                         let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
@@ -2241,9 +2234,6 @@ impl Shell {
             let open_thread = move |root: String| {
                 move |this: &mut Shell, _: &gpui::ClickEvent, _: &mut Window, cx: &mut Context<Shell>| {
                     cx.stop_propagation();
-                    if this.ch.thread.as_ref() != Some(&root) {
-                        this.ch.also = false;
-                    }
                     this.ch.thread = Some(root.clone());
                     this.direct.side = None;
                     cx.notify();
@@ -2960,7 +2950,7 @@ impl Shell {
                 let (name, text) = (item.name.clone(), post.text.clone());
                 menu = menu.item(MenuItem::new(format!("# {}", item.name)).on_select(cx.listener(move |this, _, _, cx| {
                     this.ch.send_menu = None;
-                    this.post_text(name.clone(), text.clone(), None, false, None, cx);
+                    this.post_text(name.clone(), text.clone(), None, None, cx);
                 })));
             }
             let skill_name = loomfox_core::notes_skill::parse(&post.text).map(|(name, _)| name.to_string());
@@ -3533,7 +3523,7 @@ impl Shell {
                 None => (false, text),
             };
             self.ch.pending_seq += 1;
-            self.ch.pending.push(Pending { id: self.ch.pending_seq, channel, thread: thread.clone(), also: false, text: text.to_string(), failed });
+            self.ch.pending.push(Pending { id: self.ch.pending_seq, channel, thread: thread.clone(), text: text.to_string(), failed });
         }
         if thread.is_some() { &self.ch.thread_scroll } else { &self.ch.scroll }.yours();
         // A bot on a real run (`id:7`) gets its run's start and live session from the next read.
@@ -3560,7 +3550,7 @@ impl Shell {
         let pending = self.ch.pending.remove(ix);
         let input = if pending.thread.is_some() { self.ch.reply.clone() } else { self.ch.composer.clone() };
         let draft = input.read(cx).text();
-        self.post_text(pending.channel, pending.text, pending.thread, pending.also, Some(input.clone()), cx);
+        self.post_text(pending.channel, pending.text, pending.thread, Some(input.clone()), cx);
         if !draft.is_empty() {
             input.update(cx, |input, cx| input.prefill(&draft, cx));
         }
@@ -3738,9 +3728,6 @@ impl Shell {
                     .children(footer),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if this.ch.thread.as_ref() != Some(&root) {
-                    this.ch.also = false;
-                }
                 this.ch.thread = Some(root.clone());
                 cx.notify();
             }));
@@ -3931,7 +3918,7 @@ impl Shell {
                         .rounded_full()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.post_text(key.clone(), text.clone(), Some(root.clone()), false, None, cx);
+                            this.post_text(key.clone(), text.clone(), Some(root.clone()), None, cx);
                         })),
                 )
                 .into_any_element()
@@ -3946,9 +3933,6 @@ impl Shell {
                     .rounded_full()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        if this.ch.thread.as_ref() != Some(&root) {
-                            this.ch.also = false;
-                        }
                         this.ch.thread = Some(root.clone());
                         this.direct.side = None;
                         let handle = this.ch.reply.focus_handle(cx);
@@ -4349,21 +4333,6 @@ impl Shell {
                     })),
             )
         });
-        let also = (in_thread && !notes).then(|| {
-            probed(
-                "ch-also",
-                Checkbox::new("ch-also", self.ch.also).label(format!("Also send to #{}", self.shown_key().unwrap_or_default())).on_toggle({
-                    let this = cx.entity().downgrade();
-                    move |on, _, cx| {
-                        let on = *on;
-                        let _ = this.update(cx, |this, cx| {
-                            this.ch.also = on;
-                            cx.notify();
-                        });
-                    }
-                }),
-            )
-        });
         // + attaches files: they go into the channel's folder and the post names them.
         let attach = probed(
             format!("{place}-attach"),
@@ -4531,7 +4500,6 @@ impl Shell {
                             .child(mic)
                             .child(at)
                             .children(slash_button)
-                            .when_some(also, |this, also| this.child(also))
                             .when(!in_thread, |this| {
                                 let hint: SharedString = if !attached.is_empty() {
                                     attached_words(attached).into()
