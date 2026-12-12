@@ -620,6 +620,9 @@ impl Shell {
         let view = &pane.tabs[ix];
         let selected = ix == pane.active;
         let (title, status, mark) = (self.tab_bar_title(view, path, cx), view.status(cx), view.mark(cx));
+        let face = view.terminal().zip(self.current_company()).map(|(terminal, company)| {
+            self.terminal_face(company, view.fox.as_deref(), terminal.read(cx), loomfox_core::time::now_secs())
+        });
         let waiting = view.terminal().map_or(0, |terminal| terminal.read(cx).waiting_mail());
         let bar = matches!(target, Some(Target::Strip(pane, at)) if pane == id && at == ix);
         let dragged = DraggedTab { path: path.to_path_buf(), pane: id, ix, title: title.clone(), mark: mark.clone() };
@@ -675,7 +678,11 @@ impl Shell {
             )
             .on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
             .tooltip(move |_, cx| cx.new(|_| card.clone()).into())
-            .when_some(status, |this, status| this.child(status_icon(status, format!("tab-{id}-{ix}"), cx)))
+            // A session's tab shows its own state's shape, as its sidebar row does.
+            .when_some(status, |this, status| match &face {
+                Some((glyph, _)) => this.child(crate::shell::glyph_mark(*glyph, 12.0, format!("tab-{id}-{ix}"), theme, cx)),
+                None => this.child(status_icon(status, format!("tab-{id}-{ix}"), cx)),
+            })
             .child(tab_mark(&mark, theme))
             .child(
                 div()

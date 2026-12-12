@@ -283,6 +283,26 @@ fn same_session(a: &Path, b: &Path) -> bool {
 }
 
 impl Shell {
+    /// A terminal tab's own state ([`session_face`]): an agent's from its session file, a
+    /// terminal's from its program; paused while its bot is.
+    pub(in crate::shell) fn terminal_face(
+        &self,
+        company: &CompanyView,
+        fox: Option<&str>,
+        view: &crate::shell::organisms::terminal_view::TerminalView,
+        now: u64,
+    ) -> (Glyph, String) {
+        let state = matches!(view.launch(), Launch::Agent(_))
+            .then(|| view.session_path())
+            .flatten()
+            .and_then(|file| company.home.sessions.iter().find(|open| same_session(&open.session.file, file)))
+            .map(|open| &open.state);
+        let paused = fox
+            .and_then(|fox| company.profile(fox))
+            .is_some_and(|fox| fox.paused_reason.is_some() || crate::shell::templates::companies::over_budget(fox));
+        session_face(state, view.status(), view.exit(), view.failed_exit_code(), view.status_detail(), paused, now)
+    }
+
     /// Project `ix`'s open sessions: every terminal tab in a folder of the project, in the order
     /// they opened, each with who runs it and its own state.
     pub(in crate::shell) fn session_rows(&self, ix: usize, cx: &App) -> Vec<SessionRow> {
@@ -302,19 +322,7 @@ impl Shell {
                     Launch::Agent(spec) => Some((spec.id.clone(), spec.name.clone())),
                     Launch::Shell => view.front_agent().map(|spec| (spec.id.clone(), spec.name.clone())),
                 };
-                // An agent's own session file says where it stands; a terminal's program does.
-                let state = matches!(view.launch(), Launch::Agent(_))
-                    .then(|| view.session_path())
-                    .flatten()
-                    .and_then(|file| company.home.sessions.iter().find(|open| same_session(&open.session.file, file)))
-                    .map(|open| &open.state);
-                let paused = tab
-                    .fox
-                    .as_deref()
-                    .and_then(|fox| company.profile(fox))
-                    .is_some_and(|fox| fox.paused_reason.is_some() || crate::shell::templates::companies::over_budget(fox));
-                let (glyph, words) =
-                    session_face(state, view.status(), view.exit(), view.failed_exit_code(), view.status_detail(), paused, now);
+                let (glyph, words) = self.terminal_face(company, tab.fox.as_deref(), view, now);
                 out.push(SessionRow { path: path.clone(), pane, ix, fox: tab.fox.clone(), agent, glyph, words, opened: view.opened() });
             }
         }

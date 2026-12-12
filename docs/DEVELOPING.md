@@ -390,8 +390,16 @@ UTC times:
   `"how":"closed"` (through `run_end`, which also ends its dispatch as closed by you). A session
   that had already ended gets a second exit line saying `closed`, with the first one's code;
   the last exit line is the one read. `{"event":"closed"}`, from older files, reads the same
-  (`usage::Session::closed`): the session reads Closed by you (`TaskState::Closed`), quiet and
-  not running, until it works again. A program that had failed keeps "Failed (exit N)".
+  (`usage::Session::closed`). A closed session is unlinked from its task
+  (`task_state::linked`): it no longer speaks for the task, the task's status (To do, Doing,
+  Review, Done) never changes because of it, and the task's Runs list leaves it out (its cost
+  still counts). Its history keeps it, as "Ended". A program that had failed keeps
+  "Failed (exit N)".
+- A task is formed from any number of sessions, by any bots and you. Each session has its own
+  state (`task_state::for_session`, `data::SessionView`): Working, Monitoring, Needs you, Idle,
+  No update, After restart, Interrupted, Stopped without reporting, Failed, Paused, and Done once
+  its agent ran `loomfox done` or its program exited cleanly. A task's own status is Companies
+  mode's; a session's state never carries it.
 - The app writes `start`. `exit` is written once, by `loomfox_core::run_end`, which also ends
   the session's dispatch. Agents append `status` lines through hook mode.
 
@@ -595,8 +603,8 @@ Integration tests run `/bin/sh` and check:
   would go to and in which project, and Go to Needs you, Home, Bots. A Give someone a task row
   also ends every non-empty result list.
 - **Left panel** (`organisms/code_sidebar.rs`, the canvas Code page's worktrees board):
-  - **Header**: "Projects ⌄" opens the view menu (Worktree cards / Task list, Collapse all
-    projects, Show hidden projects, Show archived worktrees); the bell opens Activity (its badge
+  - **Header**: "Projects ⌄" opens the view menu (Collapse all projects, Show hidden
+    projects); the bell opens Activity (its badge
     counts what needs you); the folder-plus opens Add project: Clone from GitHub…, Open a folder…
     (⇧⌘O), New empty project… (⇧⌘N), New group.
   - **New empty project** (`organisms/project_forms.rs`): a name only (bots build the rest); it
@@ -610,17 +618,20 @@ Integration tests run `/bin/sh` and check:
     Add a project… (New empty project, joining the group), Collapse all, Ungroup. A group stays when
     its last project leaves; only Ungroup removes it. Projects outside any group follow the
     groups.
-  - **Project rows**: chevron, tile, name and, closed, the roll-up of its worktrees' states
+  - **Project rows**: chevron, tile, name and, closed, the roll-up of its sessions' states
     (needs you first, quiet last; `roll_up`). On hover: ⋯ (Project settings, Change icon, Move to
     group › each group / No group / New group…, Hide from sidebar or Show in sidebar, Remove
     project…) and + (New worktree). Right-click opens the same menu. Dragging a project onto
     another puts it in that place and that project's group.
-  - **Open project**: You ("{branch} · {agent or shell}"; a detached HEAD reads "detached at
-    {sha}"), then one card per bot worktree: face, name, role, "N tabs"; the branch in mono; then
-    a strip with each tab's state glyph and agent mark (a click opens that tab), or, with no tabs,
-    the task's state, title and age. ⋯ on a task card's hover: Assign to (You, then each bot;
-    a bot that can't take work shows why) and Mute / Unmute Notifications. With Task list on, a
-    project lists one line per worktree instead. "+ New worktree" ends the list.
+  - **Open project**: You (your checkout's branch; a detached HEAD reads "detached at {sha}"),
+    then one row per open session (`session_rows`): every terminal tab in one of the project's
+    folders, an agent's or a plain terminal's, in the order they opened. A row shows who runs it
+    (your face, or the bot's face and name), the agent's mark and name (or "Terminal"), and its
+    own state's shape and words ("Needs you: Allow Bash?", "Failed: exit 2") with the branch
+    it runs on, quiet, in mono. A click brings its tab up. A row lasts exactly as long as its
+    tab: closing it takes the row away and deletes nothing (folder, branch and task stay). Code
+    mode shows no tasks: no task titles, task states or task menus here; a task's sessions are
+    listed on its page in Companies. "+ New worktree" ends the list.
   - **Clone from GitHub** (`organisms/clone_github.rs`, lists from `loomfox_core::github` via
     `gh`): the GitHub org picker (starting on the org the company's projects come from, else your
     first organization), a search over its repositories (names starting with the query first),
@@ -684,10 +695,10 @@ Integration tests run `/bin/sh` and check:
   conversation's (the agent's OSC title or prompt), falling back to the task's title.
   Each tab is a **live terminal**:
   - **Tab contents**: a status icon, a shell or agent mark, the title and ×. The title is the program's OSC title, else the program name.
-  - **Status** comes from the session record and the process (see "Session records"). Working
-    is a spinning amber ring, ready an emerald check circle, needs you an orange question, failed
-    a red dot and idle a dim dot; the left panel's tab chips use the same task-state glyphs. Green
-    only ever means done. On needs you, the header shows the agent's message.
+  - **Status** is the session's own state (see "Session records"), drawn with the same
+    task-state glyph as its left panel row: an agent's from its session file, a terminal's from
+    its program; once the program exits with its tab open, Done (exit 0), Failed (exit N) or
+    Interrupted (a signal). Tabs that aren't terminals keep their plain status dot. On needs you, the header shows the agent's message.
   - **× kills the process** and closes the tab.
   - **`+`** opens the new-tab menu (see "The + menu" below). Agents start through `$SHELL -lc`,
     so they are found on the user's PATH even when the app was opened from Finder. If one is
