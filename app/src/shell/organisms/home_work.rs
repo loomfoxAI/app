@@ -230,9 +230,23 @@ pub(in crate::shell) fn task_state(
         Some(run) if task.status != TaskStatus::Done => run.state.clone().held_by(&holds),
         _ => {
             let updated = loomfox_core::time::parse_rfc3339(&task.updated).unwrap_or(0).max(run.map_or(0, |run| run.last));
-            loomfox_core::task_state::for_task(task.status, &[], &holds, updated, 0, now)
+            // You closed its last session: it says so, not "No update" for hours.
+            let closed = (task.status == TaskStatus::Doing).then(|| closed_since(company, task)).flatten();
+            match closed {
+                Some(since) => loomfox_core::task_state::TaskState::Closed { since }.held_by(&holds),
+                None => loomfox_core::task_state::for_task(task.status, &[], &holds, updated, 0, now),
+            }
         },
     }
+}
+
+/// When you closed the last session of `task` (found by its row, else by its short id), if you
+/// did.
+fn closed_since(company: &CompanyView, task: &TaskRow) -> Option<u64> {
+    let same = |other: &TaskRow| std::ptr::eq(other, task) || (task.id.is_some() && other.id == task.id);
+    let row = company.task_rows().find(|row| row.task.as_ref().is_some_and(same))?;
+    let project = company.projects.get(row.project)?;
+    company.home.closed.get(&(project.id.clone(), task.key.clone())).copied()
 }
 
 /// [`task_state`] of a task by its short id ("KTS-4"), wherever it is in the company.

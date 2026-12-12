@@ -289,14 +289,26 @@ impl Shell {
         }
         let path = row.path.clone();
         let muted = self.is_muted(&path);
-        menu.separator()
-            .item(MenuItem::new(if muted { "Unmute Notifications" } else { "Mute Notifications" }).on_select(cx.listener(
+        let mut menu = menu.separator().item(
+            MenuItem::new(if muted { "Unmute Notifications" } else { "Mute Notifications" }).on_select(cx.listener({
+                let path = path.clone();
                 move |this, _, _, cx| {
                     this.tasks.assign_menu = None;
                     this.toggle_mute(&path, cx);
+                }
+            })),
+        );
+        // Let the worktree go from its own row: the discard dialog removes its folder and its
+        // branch, and asks again when there are changes or commits to lose.
+        if row.task.as_ref().is_some_and(|task| !matches!(task.status, TaskStatus::Done | TaskStatus::Discarded)) {
+            menu = menu.separator().item(MenuItem::new("Discard task…").destructive(true).on_select(cx.listener(
+                move |this, _, _, cx| {
+                    this.tasks.assign_menu = None;
+                    this.open_discard(path.clone(), cx);
                 },
-            )))
-            .into_any_element()
+            )));
+        }
+        menu.into_any_element()
     }
 
     /// Assigns the task at `path` to `to` (None: You). A started task with a live agent asks

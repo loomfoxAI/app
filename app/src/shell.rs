@@ -898,6 +898,10 @@ impl Shell {
             if !path.is_dir() {
                 continue;
             }
+            // One you closed (the host may still list it while its program exits): not a tab.
+            if info.meta["session"].as_str().is_some_and(|file| loomfox_core::usage::closed_by_you(Path::new(file))) {
+                continue;
+            }
             let fox = info.meta["fox"].as_str().map(str::to_string);
             let launch = match info.meta["launch"].as_str() {
                 None | Some("shell") => Launch::Shell,
