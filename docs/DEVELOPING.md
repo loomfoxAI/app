@@ -256,6 +256,18 @@ Reads the `~/loomfox` folder described in `~/loomfox/README.md`:
     in the channel's folder or its project's; a click shows it in its folder. A workflow that
     works in the channel lists its steps in the panel with where each stands in its latest run
     (Done, Working, waiting, …; nothing for a step not reached).
+  - Attaching (the attach-images and attach-preview boards): + picks files, a drop on the box
+    adds them, and ⌘V with a picture on the clipboard and no text saves it as
+    `pasted-….png` in the temp folder and adds it (`paste_picture`). Pictures the app can draw
+    (`is_image`: png, jpg, gif, webp, bmp; not HEIC) show as 88px thumbnails with their name
+    and ✕, then a dashed Add tile; other files stay chips. The line under the box says "3
+    images · 1 file · drop more or paste ⌘V". A thumbnail opens the preview over the channel
+    (and over notes): the name, "1 of 3 · 255 KB · 3024 × 4032" (`image_facts`: the file's
+    size and its header's dimensions), Replace (pick a file in its place), Remove, ✕ Esc, the
+    picture fit in 760×560 with ‹ › (← →), and the box's pictures to pick from. Sending is
+    unchanged: the files are copied into the channel's folder and the post names them. Not
+    built, as nothing backs them: upload progress (copying happens on send), a size limit and
+    Retry, Edit / Rotate / Crop, and alt text (a post has nowhere to keep it).
   - `task_ids(text)` finds task ids (`ALX-11`) in a post, in order and once each. The channel
     shows a card for each one the company has, under the first post in view that names it
     (a later "depends on ALX-11" shows no second card; `card_owners`). While the task's state
