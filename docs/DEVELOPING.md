@@ -883,9 +883,10 @@ Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key 
 organization from its own environment and the key never lands in a file. A key in more than one
 organization needs `DEVIN_ORG_ID` set.
 
-**Connectors & finance** (`pages/connectors.rs`, the company's Connectors page) has three cards
-in one column and an Add MCP server button (the month's tokens are on Spend; the board's Usage
-this month card has no source, as there is no `finance/usage.jsonl`):
+**Connectors** (`pages/connectors.rs`) is the connectors list and an Add MCP server button. Model
+tokens are on Spend. The board's Usage this month card (each service in its own units, like
+Higgsfield credits) has no source: nothing records a service's credits or quota, and there is no
+`finance/usage.jsonl`, so the page leaves it out.
 
 - **Connectors**: the company's own servers (`companies/{c}/connectors.toml`), each with the
   bots that have it, Share and Remove, then the globe's (`globes/{account}/connectors.toml`, the
@@ -901,21 +902,9 @@ this month card has no source, as there is no `finance/usage.jsonl`):
   variables) or signs in through the agent.
 - **Add MCP server** opens a card with the custom server form (a name, and a command or an
   https:// URL) and the built-in list. Probes: `connectors-add-mcp`, `connectors-share-N`,
-  `connectors-remove-N`, `connectors-shared-N`, `pricing-edit`, `pricing-input`,
-  `pricing-output`.
-- **Pricing for buyers** reads `finance/pricing.toml` (`loomfox_core::finance`):
-  `input_per_m` and `output_per_m` in credits per 1M tokens and `[[package]]` tables (`name`,
-  `credits`, `what`) for one-time packages. Edit sets or clears the two prices
-  (`finance::set_prices`, which keeps the packages and the rest of the file); a price that isn't
-  a number 0 or more is refused, and reads as not set when hand-written (the other price and
-  the packages still read). A file that doesn't parse is left alone: Edit says to fix it first and doesn't
-  open, and a save that finds it broken closes the editor.
-  The editor is tied to the company it was opened in.
-- **Hosting** reads `finance/subscription/plan.toml`: `runs_on` (`"this-mac"`, the default, or
-  `"loomfox"` for Loomfox servers), `plan` and `billing`. A missing or broken file reads as this
-  Mac and no plan.
-- The page never reads a file while drawing: `Shell::load_connectors` reads the connectors,
-  pricing and plan files off the UI thread when the page opens (also on switching to Companies
+  `connectors-remove-N`, `connectors-shared-N`.
+- The page never reads a file while drawing: `Shell::load_connectors` reads the connectors
+  files off the UI thread when the page opens (also on switching to Companies
   or to another company) and on every refresh while it is shown, which follows each change made
   on it. Until the first read lands the cards say Loading….
 
@@ -1146,11 +1135,11 @@ address and title).
 - **Companies pages**:
   - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
     from your own sessions count only in the total; they have no row. Connectors shows no usage.
-  - Connectors & finance: Loomfox can't tell whether a server's sign-in is done (the agent holds
-    it), so a row says which bots have it (given / no bot), not "connected". Nothing charges a
-    buyer: the prices, packages and plan are what the company says, Market isn't open, and
-    there is no count of buyers' copies running, so Hosting leaves Buyers out. Packages and the
-    plan are edited in their files; the page edits only the two prices. Globe connectors are
+  - Connectors: Loomfox can't tell whether a server's sign-in is done (the agent holds it), so a
+    row says which bots have it (given / no bot), not "connected". A service's own usage
+    (credits, quota) isn't recorded, so the page shows none. The buyer prices
+    (`finance/pricing.toml`) and the plan (`finance/subscription/plan.toml`) have no page now;
+    `loomfox_core::finance` still reads them. Globe connectors are
     added by sharing a company's (or in the globe's `connectors.toml`); the globe has no page of
     its own for them. Hire a bot still offers only the company's own connectors.
   - Storefront is only the Pro paywall (design board 25) with the Market waitlist in place of
