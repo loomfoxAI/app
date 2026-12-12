@@ -1774,8 +1774,8 @@ fn skills_are_given_and_taken_and_worker_show_lists_them() {
 fn a_bot_asks_for_a_connector_and_your_approval_gives_it() {
     let env = Env::new();
     assert!(env.ok(&["connector", "list"]).contains("notion"));
-    // Only a bot asks.
-    assert!(env.fails(&["connector", "request", "notion", "--access", "read", "--why", "x"], 1).contains("Only a bot"));
+    // Connectors go to bots: asking as you names the bot.
+    assert!(env.fails(&["connector", "request", "notion", "--access", "read", "--why", "x"], 1).contains("--for WORKER"));
     let agent = session_file(&env, "claude", "ren");
     let as_agent = |args: &[&str]| {
         let mut command = env.cmd(args);
@@ -1795,4 +1795,31 @@ fn a_bot_asks_for_a_connector_and_your_approval_gives_it() {
     let fox = std::fs::read_to_string(env.company().join("foxes/ren/fox.toml")).unwrap();
     assert!(fox.contains("notion") && fox.contains("ask"), "{fox}");
     assert!(env.ok(&["connector", "list"]).contains("(the company has it)"));
+}
+
+#[test]
+fn your_own_session_asks_for_a_bots_connector_as_you_and_you_decide() {
+    let env = Env::new();
+    let yours = session_file(&env, "claude", "");
+    let as_you = |args: &[&str]| env.cmd(args).env("LOOMFOX_SESSION", &yours).output().unwrap();
+    let out = as_you(&["connector", "request", "notion", "--access", "read", "--why", "x"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--for WORKER"));
+    let out = as_you(&["--json", "connector", "request", "notion", "--access", "read", "--why", "Ren reads the notes.", "--for", "ren"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let asked: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((asked["requested_by"].as_str(), asked["requested_by_name"].as_str()), (Some("GOD"), Some("You")));
+    assert_eq!(asked["connector"], serde_json::json!({ "id": "notion", "worker": "ren", "access": "read" }));
+    assert_eq!(asked["status"], "pending", "it waits in Needs you");
+    // The agent in your session still can't decide it.
+    let n = asked["number"].to_string();
+    assert_eq!(as_you(&["approval", "approve", &n]).status.code(), Some(3));
+    env.ok(&["approval", "approve", &n]);
+    assert!(std::fs::read_to_string(env.company().join("foxes/ren/fox.toml")).unwrap().contains("notion"));
+    // A session file Loomfox can't read doesn't ask as you.
+    let unknown = env.cmd(&["connector", "request", "notion", "--access", "read", "--why", "x", "--for", "ren"])
+        .env("LOOMFOX_SESSION", env.home.join("no-such-session.jsonl"))
+        .output()
+        .unwrap();
+    assert_eq!(unknown.status.code(), Some(3));
 }
