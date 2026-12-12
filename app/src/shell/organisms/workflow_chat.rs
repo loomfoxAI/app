@@ -6,7 +6,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, SharedString, StyledText, Window, div, prelude::*, px};
 use loomfox_core::workflow::{self, Workflow};
 use loomfox_core::workflow_chat::{self, Turn};
 
@@ -458,7 +458,11 @@ impl Shell {
                                             this.child(div().text_xs().font_family(mono.clone()).text_color(brand::apricot()).child("updated the draft"))
                                         }),
                                 )
-                                .child(div().w_full().min_w_0().text_sm().line_height(px(21.0)).child(turn.text.clone()))
+                                .child(div().w_full().min_w_0().text_sm().line_height(px(21.0)).child(crate::shell::organisms::selectable_text::text(
+                                    &self.ch.select,
+                                    format!("turn-{ix}"),
+                                    StyledText::new(SharedString::from(turn.text.clone())),
+                                )))
                                 .children(chips),
                         ),
                 )
@@ -541,7 +545,12 @@ impl Shell {
                 ScrollArea::new("dm-scroll")
                     .flex_1()
                     .min_h_0()
-                    .child(div().w_full().min_w_0().flex().flex_col().gap_4().px(px(pad * 4.0)).py_4().children(body)),
+                    .child(crate::shell::organisms::selectable_text::area(
+                        &self.ch.select,
+                        if narrow { "dm-side" } else { "dm" },
+                        div().w_full().min_w_0().flex().flex_col().gap_4().px(px(pad * 4.0)).py_4().children(body),
+                        cx,
+                    )),
             )
             .child(
                 div()

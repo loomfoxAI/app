@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::time::SystemTime;
 
 use gpui::{Animation, AnimationExt, AnyElement, App, Context, Entity, Focusable, FontWeight, HighlightStyle, SharedString, StyledText, Window, div, img, prelude::*, px};
+use crate::shell::organisms::selectable_text::{self, TextSelection};
 use loomfox_agents::catalog::AgentSpec;
 use loomfox_core::channel::{self, Channel, NewChannel, Outcome, Post, Unmentioned};
 use loomfox_core::fox::GOD;
@@ -281,6 +282,8 @@ pub(in crate::shell) struct ChannelUi {
     /// Your posts the channel doesn't have yet: sending, or not sent.
     /// A one-second tick redraws the live lines ("Thinking · 12s") while any shows.
     pub ticking: bool,
+    /// Text selected in a message list (channel, thread, notes or a DM), for ⌘C.
+    pub select: TextSelection,
 }
 
 impl ChannelUi {
@@ -328,6 +331,7 @@ impl ChannelUi {
             pick: 0,
             also: false,
             invite_menu: false,
+            select: TextSelection::new(),
             more_menu: false,
             pinned_only: false,
             ticking: false,
@@ -2312,7 +2316,7 @@ impl Shell {
                     .flex_1()
                     .min_h_0()
                     // Few posts sit at the bottom, by the composer, as in a chat.
-                    .child(div().flex().flex_col().gap_3().px_6().py_4().children(body)),
+                    .child(selectable_text::area(&self.ch.select, "ch-stream", div().flex().flex_col().gap_3().px_6().py_4().children(body), cx)),
             )
             .child(
                 div()
@@ -2879,7 +2883,11 @@ impl Shell {
                         .flex_col()
                         .gap_1()
                         .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(answer.by_name.clone()))
-                        .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
+                        .child(div().text_sm().line_height(px(21.0)).child(selectable_text::text(
+                            &self.ch.select,
+                            format!("pin-{}", answer.id),
+                            StyledText::new(SharedString::from(answer.text.clone())),
+                        )))
                         .child(self.answer_actions(answer, &format!("top-{n}"), &pinned, theme, cx)),
                 );
                 // It slides from the note it answers (the answer shows inside that note's row).
@@ -2946,7 +2954,11 @@ impl Shell {
                         .flex_col()
                         .gap_1()
                         .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(line))
-                        .child(div().text_sm().line_height(px(21.0)).child(answer.text.clone()))
+                        .child(div().text_sm().line_height(px(21.0)).child(selectable_text::text(
+                            &self.ch.select,
+                            format!("answer-{}", answer.id),
+                            StyledText::new(SharedString::from(answer.text.clone())),
+                        )))
                         .child(self.answer_actions(answer, &format!("{ix}-{k}"), &pinned, theme, cx))
                         .into_any_element()
                 })
@@ -3028,7 +3040,10 @@ impl Shell {
             .flex()
             .flex_col()
             .child(header)
-            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child(div().px_6().py_4().child(crate::shell::atoms::list_motion::motion_list_from(&list, body, 12.0, cx))))
+            .child(ScrollArea::new("nt-scroll").flex_1().min_h_0().child({
+                let notes = div().px_6().py_4().child(crate::shell::atoms::list_motion::motion_list_from(&list, body, 12.0, cx));
+                selectable_text::area(&self.ch.select, "nt", notes, cx)
+            }))
             .child(
                 div()
                     .flex_none()
@@ -3259,7 +3274,11 @@ impl Shell {
                             let tint = mention_ranges(&pending.text, &known)
                                 .into_iter()
                                 .map(|range| (range, HighlightStyle { color: Some(brand::fox_orange()), ..Default::default() }));
-                            StyledText::new(SharedString::from(pending.text.clone())).with_highlights(tint)
+                            selectable_text::text(
+                                &self.ch.select,
+                                format!("pending-{}", pending.id),
+                                StyledText::new(SharedString::from(pending.text.clone())).with_highlights(tint),
+                            )
                         }))
                         .child(div().mt_0p5().child(status)),
                 ),
@@ -3472,7 +3491,11 @@ impl Shell {
                             .children(session.map(|n| div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(format!("session {n}"))))
                             .child(div().text_xs().font_family(self.mono.clone()).text_color(theme.muted_foreground).child(clock(when))),
                     )
-                    .child(div().text_sm().line_height(px(21.0)).child(StyledText::new(text).with_highlights(highlights)))
+                    .child(div().text_sm().line_height(px(21.0)).child(selectable_text::text(
+                        &self.ch.select,
+                        format!("post-{}", post.id),
+                        StyledText::new(text).with_highlights(highlights),
+                    )))
                     .when(!pictures.is_empty(), |this| this.child(div().mt_2().flex().flex_wrap().gap_2().children(pictures)))
                     .when(!chips.is_empty(), |this| this.child(div().mt_2().flex().flex_wrap().gap_2().children(chips)))
                     .children(cards)
@@ -3800,7 +3823,12 @@ impl Shell {
                             })),
                     )),
             )
-            .child(ScrollArea::new("ch-thread-scroll").track_scroll(&self.ch.thread_scroll).flex_1().min_h_0().child(div().flex().flex_col().gap_3().px_3().py_3().children(rows)))
+            .child(ScrollArea::new("ch-thread-scroll").track_scroll(&self.ch.thread_scroll).flex_1().min_h_0().child(selectable_text::area(
+                &self.ch.select,
+                "ch-thread",
+                div().flex().flex_col().gap_3().px_3().py_3().children(rows),
+                cx,
+            )))
             .child(
                 div()
                     .flex_none()
