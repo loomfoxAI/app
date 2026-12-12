@@ -1082,6 +1082,32 @@ fn approvals_are_requested_by_agents_and_decided_only_by_you() {
 /// done with a memory merge, and `@company` held for your approval. The user's own agent
 /// settings are never touched.
 #[test]
+fn a_session_of_yours_mails_any_bot_as_your_session_without_asking() {
+    let env = Env::new();
+    env.booking();
+    env.stub("claude", "sleep 60");
+    let task = env.json(&["task", "create", "--project", "booking", "--title", "Look around"]);
+    let mine = env.json(&["task", "start", task["id"].as_str().unwrap(), "--agent", "claude"]);
+    let file = mine["session_file"].as_str().unwrap().to_string();
+    let rens = env.json(&["task", "create", "--project", "booking", "--title", "Calendar", "--fox", "ren"]);
+    env.json(&["task", "start", rens["id"].as_str().unwrap(), "--agent", "claude"]);
+    let as_mine = |args: &[&str]| -> Value {
+        let mut all = vec!["--json"];
+        all.extend_from_slice(args);
+        let output = env.cmd(&all).env("LOOMFOX_SESSION", &file).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    // Straight to a bot, as you could: no approval.
+    let sent = as_mine(&["send", "--to", "worker:ren", "--subject", "Hi", "--body", "Can you check the calendar?"]);
+    assert!(sent.get("approval").is_none(), "{sent}");
+    // Everyone at once still asks, and the card says it's your session, not you.
+    let held = as_mine(&["send", "--to", "@company", "--body", "Freeze."]);
+    let filed = env.json(&["approval", "show", &held["approval"].to_string()]);
+    assert_eq!(filed["requested_by"], format!("dispatch:{}", mine["dispatch"]), "{filed}");
+}
+
+#[test]
 fn dispatches_mail_each_other_and_done_merges_memory() {
     let env = Env::new();
     env.booking();
@@ -1923,7 +1949,8 @@ fn closing_a_session_ends_its_run_as_closed_by_you() {
     assert_eq!(loomfox_core::run_end::exit_line(&file), Some((None, Some("closed".into()))));
     let session = loomfox_core::usage::read_session(&file, "booking").unwrap();
     assert_eq!(session.exit_how.as_deref(), Some("closed"));
-    assert_eq!(session.outcome(), "closed");
+    assert!(session.closed, "the same mark as closing its tab");
+    assert_eq!(session.outcome(), "closed by you");
     host.close();
 }
 

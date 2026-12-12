@@ -1235,10 +1235,26 @@ impl Shell {
             .map(|at| crate::activity::ago(at as i64, crate::activity::now()))
             .unwrap_or_default();
         let id = ix * 1000 + k;
+        let hover = format!("trow-hover-{id}");
+        let menu_open = self.tasks.assign_menu.as_ref() == Some(&path);
+        // A task's row: ⋯ on hover, as on its card (Assign to, Mute, Discard).
+        let menu = row.task.as_ref().map(|task| {
+            let trigger = probed(format!("trow-menu-{}", task.key), row_button(("trow-menu-trigger", id), ELLIPSIS, &hover, menu_open));
+            div()
+                .id(("trow-menu-wrap", id))
+                .absolute()
+                .top(px(4.0))
+                .right(px(4.0))
+                .when(!menu_open, |this| this.invisible().group_hover(SharedString::from(hover.clone()), |s| s.visible()))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(self.assign_menu(id, row, trigger.into_any_element(), theme, cx))
+        });
         row_probe(
             format!("trow-{ix}-{k}-{}", glyph.name()),
             div()
                 .id(("left-trow", id))
+                .group(SharedString::from(hover.clone()))
+                .relative()
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -1266,7 +1282,8 @@ impl Shell {
                                 .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(age)),
                         )
                         .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(branch)),
-                ),
+                )
+                .children(menu),
         )
         .into_any_element()
     }

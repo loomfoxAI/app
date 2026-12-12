@@ -311,6 +311,8 @@ pub struct Session {
     /// How it ended, as its exit line says ([`crate::run_end::How::word`]): `closed` (by you),
     /// `host_lost`, `folder_gone`, ...; None when the line doesn't say.
     pub exit_how: Option<String>,
+    /// You ended it on purpose (closed its tab, or dismissed it), and no work came after.
+    pub closed: bool,
     /// The last status its hooks reported (`working`, `needs_you`, …).
     pub status: Option<String>,
     pub detail: Option<String>,
@@ -320,10 +322,14 @@ pub struct Session {
 impl Session {
     /// How a run that isn't live any more ended, from its reconciled exit line ([`crate::run_end`]):
     /// "failed (exit N)" for a non-zero exit, "failed" when its agent said the turn failed,
-    /// "closed" when you closed it, "stopped" when a signal ended it mid-turn, "interrupted" when
+    /// "closed by you" when you closed it (the `closed` mark, or an exit line saying so),
+    /// "stopped" when a signal ended it mid-turn, "interrupted" when
     /// it went with the host or its folder, "completed" after a clean exit or a finished turn, else
     /// "ended" (no exit line yet: never "blocked" on a question nobody is left to ask).
     pub fn outcome(&self) -> String {
+        if self.closed || (self.exited && self.exit_how.as_deref() == Some("closed")) {
+            return "closed by you".to_string();
+        }
         let status = self.status.as_deref();
         match self.exit_code {
             Some(code) if code != 0 => return format!("failed (exit {code})"),
@@ -333,7 +339,6 @@ impl Session {
         let turn_ended = matches!(status, Some("ready") | Some("idle"));
         match (self.exited, self.exit_how.as_deref()) {
             (false, _) => "ended",
-            (true, Some("closed")) => "closed",
             (true, Some("host_lost") | Some("folder_gone") | Some("spawn_failed")) if !turn_ended => "interrupted",
             (true, _) if self.exit_code.is_none() && matches!(status, Some("working") | Some("needs_you")) => "stopped",
             (true, _) => "completed",
@@ -369,7 +374,13 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
             Some("status") => {
                 session.status = str_of("status");
                 session.detail = str_of("detail");
+                // Work after you closed it (you wrote to it again) opens it again; a hook's last
+                // word as it goes down doesn't.
+                if matches!(session.status.as_deref(), Some("working") | Some("needs_you")) {
+                    session.closed = false;
+                }
             },
+            Some("closed") => session.closed = true,
             Some("transcript") => {
                 if let Some(path) = str_of("path").map(PathBuf::from)
                     && !session.transcripts.contains(&path)
@@ -381,11 +392,21 @@ pub fn read_session(file: &Path, project: &str) -> Option<Session> {
                 session.exited = true;
                 session.exit_code = value.get("code").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok());
                 session.exit_how = str_of("how");
+                // An exit Loomfox recorded as closed by you is the same mark.
+                if session.exit_how.as_deref() == Some("closed") {
+                    session.closed = true;
+                }
             },
             _ => {},
         }
     }
     started.then_some(session)
+}
+
+/// Whether you closed the session in `file` (its tab, or dismissed it) with no work after: an
+/// app that starts doesn't bring it back as a tab.
+pub fn closed_by_you(file: &Path) -> bool {
+    read_session(file, "").is_some_and(|session| session.closed)
 }
 
 /// Every session of the company's projects.
@@ -1194,12 +1215,22 @@ mod tests {
         assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":0}"#]), (Some(0), "completed".into()));
         assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "completed".into()));
         assert_eq!(run(&[working, r#"{"ts":"t","event":"exit","code":null}"#]), (None, "stopped".into()));
+        // You closed it: not stopped, however it went down; work after it opens it again.
+        let closed = r#"{"ts":"t","event":"closed"}"#;
+        let hangup = r#"{"ts":"t","event":"exit","code":null}"#;
+        assert_eq!(run(&[working, closed, hangup]), (None, "closed by you".into()));
+        assert_eq!(run(&[working, closed, ready, hangup]), (None, "closed by you".into()), "a hook's last word keeps it closed");
+        assert_eq!(run(&[ready, closed, working]).1, "ended");
+        std::fs::write(dir.path().join("c.jsonl"), [r#"{"ts":"2026-12-03T14:00:00Z","event":"start","agent":"claude"}"#, working, closed].join("\n")).unwrap();
+        assert!(closed_by_you(&dir.path().join("c.jsonl")));
+        assert!(!closed_by_you(&dir.path().join("s.jsonl")));
+        assert!(!closed_by_you(&dir.path().join("missing.jsonl")));
         assert_eq!(run(&[failed]), (None, "failed".into()));
         // A question its program can no longer ask is not "blocked": it ended.
         assert_eq!(run(&[asking]), (None, "ended".into()));
         assert_eq!(run(&[ready]), (None, "ended".into()));
         // The reconciled end says how.
-        assert_eq!(run(&[asking, r#"{"ts":"t","event":"exit","code":null,"how":"closed"}"#]), (None, "closed".into()));
+        assert_eq!(run(&[asking, r#"{"ts":"t","event":"exit","code":null,"how":"closed"}"#]), (None, "closed by you".into()));
         assert_eq!(run(&[working, r#"{"ts":"t","event":"exit","code":null,"how":"host_lost"}"#]), (None, "interrupted".into()));
         assert_eq!(run(&[ready, r#"{"ts":"t","event":"exit","code":null,"how":"host_lost"}"#]), (None, "completed".into()));
     }

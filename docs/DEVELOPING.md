@@ -386,6 +386,10 @@ UTC times:
   ran. `how` says how it ended when Loomfox knows: `exited`, `closed` (by you: a tab closed, a
   task discarded, a workflow stopped), `host_lost` (the host died, the computer restarted, or
   Loomfox quit with the program in it), `folder_gone`, `spawn_failed`.
+- `{"event":"closed"}` is written when you close a tab (before the hang-up) or dismiss a
+  session from Needs you. It and an exit with `"how":"closed"` are one mark
+  (`usage::Session::closed`): the session reads Closed by you (`TaskState::Closed`), quiet and
+  not running, until it works again.
 - The app writes `start`. `exit` is written once, by `loomfox_core::run_end`, which also ends
   the session's dispatch. Agents append `status` lines through hook mode.
 

@@ -45,6 +45,9 @@ loomfox task start KTS-12 --project website --agent claude
 - More for a running bot: `loomfox send --to dispatch:7 --body "…"`. It arrives at the end
   of its current turn; `--interrupt` stops the turn and delivers now, for when it is going
   the wrong way.
+- A session the user runs as themselves (no bot) messages any bot or session without asking,
+  as "You · session N". Messaging every session at once (`@company`) or more than 20 messages
+  a minute still waits for the user's approval.
 - For a chain that should run again on a schedule, make it a workflow (Workflows in the app):
   its runs use this same loop, each step a dispatch whose `done` starts the next.
 
