@@ -380,6 +380,9 @@ pub(in crate::shell) struct CompaniesUi {
     pub spend_saved: Option<String>,
     /// The Connectors page's files, as last read.
     pub connectors: Option<crate::shell::pages::connectors::ConnectorsData>,
+    /// Connector usage being read, and what went wrong reading it: (company, connector id).
+    pub usage_reading: std::collections::HashSet<(PathBuf, String)>,
+    pub usage_errors: std::collections::HashMap<(PathBuf, String), String>,
     /// Reply… on the Project page's Needs you: the waiting session's file and the answer.
     pub project_answer: Option<(PathBuf, Entity<TextInput>)>,
     /// What happened to the last answer sent from the Project page.

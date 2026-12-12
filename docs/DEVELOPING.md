@@ -883,10 +883,22 @@ Codex gets `bearer_token_env_var` and `env_http_headers`, so each reads the key 
 organization from its own environment and the key never lands in a file. A key in more than one
 organization needs `DEVIN_ORG_ID` set.
 
-**Connectors** (`pages/connectors.rs`) is the connectors list and an Add MCP server button. Model
-tokens are on Spend. The board's Usage this month card (each service in its own units, like
-Higgsfield credits) has no source: nothing records a service's credits or quota, and there is no
-`finance/usage.jsonl`, so the page leaves it out.
+**Connectors** (`pages/connectors.rs`) is the connectors list, Usage this month beside it, and an
+Add MCP server button. Model tokens are on Spend.
+
+- **Usage this month** lists each usable connector with a usage source
+  (`loomfox_core::connector_usage`), in its service's own unit: used, left, a bar of used against
+  used plus left, when it was read, and Refresh. A connector declares its source with
+  `usage = "higgsfield"` in its `[[connector]]` table; one whose id or list entry is `higgsfield`
+  needs none. Connectors without a source aren't listed; with none at all, the card says so.
+  - Higgsfield is read through its CLI, which keeps its own sign-in (no key passes through
+    Loomfox): `higgsfield account status --json` (`credits` left) and `higgsfield account
+    transactions --json` paged back to the month's start (used = credits out less refunds;
+    `grant`s aren't use). `LOOMFOX_HIGGSFIELD` names another program to run in its place.
+  - YouTube has no source: its API quota has no endpoint that reports use.
+  - Readings are cached, numbers only, in `companies/{c}/connectors/usage.json` by connector id
+    (`used`, `left`, `unit`, `period`, `checked`). Opening the page reads again any never read or
+    older than an hour, off the UI thread; a failed read shows on its row until Refresh.
 
 - **Connectors**: the company's own servers (`companies/{c}/connectors.toml`), each with the
   bots that have it, Share and Remove, then the globe's (`globes/{account}/connectors.toml`, the
@@ -1136,8 +1148,8 @@ address and title).
   - Spend shows the month's model tokens beside the dollars, for each bot and in total. Tokens
     from your own sessions count only in the total; they have no row. Connectors shows no usage.
   - Connectors: Loomfox can't tell whether a server's sign-in is done (the agent holds it), so a
-    row says which bots have it (given / no bot), not "connected". A service's own usage
-    (credits, quota) isn't recorded, so the page shows none. The buyer prices
+    row says which bots have it (given / no bot), not "connected". Usage this month covers only
+    services with a source (Higgsfield so far). The buyer prices
     (`finance/pricing.toml`) and the plan (`finance/subscription/plan.toml`) have no page now;
     `loomfox_core::finance` still reads them. Globe connectors are
     added by sharing a company's (or in the globe's `connectors.toml`); the globe has no page of

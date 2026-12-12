@@ -201,6 +201,9 @@ pub struct Connector {
     /// Shown as "asks before writes".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asks_before_writes: bool,
+    /// Where its usage is read from (`higgsfield`); see [`crate::connector_usage`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub usage: String,
 }
 
 /// How a session reaches a connector.
