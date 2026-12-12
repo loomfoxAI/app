@@ -1394,6 +1394,9 @@ impl Shell {
                     Outcome::Sent(_) => {},
                 }
             }
+            // A post to every bot can fail the same way for each: say it once.
+            let mut seen = std::collections::HashSet::new();
+            failed.retain(|line| seen.insert(line.clone()));
             Ok((key, posted.post, woke, failed, busy))
         });
         cx.spawn(async move |this, cx| {
@@ -1411,6 +1414,7 @@ impl Shell {
                         if let Some(input) = &clear {
                             input.update(cx, |input, cx| input.prefill("", cx));
                             this.ch.also = false;
+                            crate::platform::play_sent_sound();
                         }
                         let thread = post.thread.clone().unwrap_or_else(|| post.id.clone());
                         for (worker, n) in woke {
@@ -1570,7 +1574,7 @@ impl Shell {
             members,
             goal_menu: false,
             project_menu: false,
-            unmentioned: Unmentioned::Lead,
+            unmentioned: Unmentioned::Everyone,
             task_updates: false,
             error: None,
         });
@@ -1802,6 +1806,7 @@ impl Shell {
             .flex_col()
             .gap_1p5()
             .child(label("When nobody is @-mentioned"))
+            .child(radio("nch-everyone", form.unmentioned == Unmentioned::Everyone, None, "Every bot in the channel gets it".into(), Unmentioned::Everyone, cx))
             .child(radio("nch-nobody", form.unmentioned == Unmentioned::Nobody, None, "Nobody answers. Bots only act when called.".into(), Unmentioned::Nobody, cx));
         // The lead is picked when you post (see `channel::pick_lead`), so this choice is there
         // before anyone is hired.
@@ -3175,7 +3180,12 @@ impl Shell {
                     // Named nobody: it went to the lead (see `channel::lead`).
                     .when_some(post.lead.as_ref(), |this, lead| {
                         let lead = company.profile(lead).map(|fox| fox.name.clone()).unwrap_or_else(|| lead.clone());
-                        this.child(probed(format!("ch-lead-{ix}"), relay_line(&post.id, lead, arrived, theme, cx)))
+                        this.child(probed(format!("ch-lead-{ix}"), relay_line(&post.id, format!("{lead} will hand this out"), arrived, theme, cx)))
+                    })
+                    // Named nobody: it went to every bot in the channel.
+                    .when(post.to_all, |this| {
+                        let names: Vec<String> = post.mentions.iter().map(|id| company.profile(id).map(|fox| fox.name.clone()).unwrap_or_else(|| id.clone())).collect();
+                        this.child(probed(format!("ch-all-{ix}"), relay_line(&post.id, format!("Sent to {}", and_list(&names)), arrived, theme, cx)))
                     })
                     .children(footer),
             )
@@ -3792,6 +3802,27 @@ impl Shell {
                 .child("+")
                 .on_click(cx.listener(move |this, _, _, cx| this.channel_attach(in_thread, cx))),
         );
+        // The mic starts the system's dictation into this box: speak, and the words (Korean
+        // too) land in the box; ↵ sends as usual. Click again, Esc or Fn ends it.
+        let mic = probed(
+            format!("{place}-mic"),
+            div()
+                .id(if in_thread { "ch-thread-mic" } else { "ch-mic" })
+                .flex_none()
+                .p_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
+                .child(icon(crate::tokens::icons::MIC).size(px(14.0)).text_color(theme.muted_foreground))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let input = if in_thread { this.ch.reply.clone() } else { this.ch.composer.clone() };
+                    let handle = input.focus_handle(cx);
+                    window.focus(&handle, cx);
+                    // After the focus lands, so the words go to this box.
+                    window.defer(cx, |_, _| crate::platform::start_dictation());
+                })),
+        );
         let attached = if in_thread { &self.ch.reply_files } else { &self.ch.files };
         let images = attached.iter().filter(|file| is_image(file)).count();
         // Pictures as thumbnails (click to preview), then a tile to add more.
@@ -3920,6 +3951,7 @@ impl Shell {
                             .items_center()
                             .gap_2()
                             .child(attach)
+                            .child(mic)
                             .child(at)
                             .children(slash_button)
                             .when_some(also, |this, also| this.child(also))
@@ -3990,6 +4022,7 @@ pub(in crate::shell) fn who_answers(company: &CompanyView, channel: &channel::Ch
     let called = match thread {
         Some(root) => channel::thread_bots(posts, root, hired),
         None if channel.unmentioned == Unmentioned::Lead => company.lead(channel.project.as_deref()).map(|fox| vec![fox.id.clone()]).unwrap_or_default(),
+        None if channel.unmentioned == Unmentioned::Everyone => channel.members.iter().filter(|id| hired(id)).cloned().collect(),
         None => Vec::new(),
     };
     if called.is_empty() { Answers::Nobody } else { Answers::Bots(called) }
@@ -4070,8 +4103,16 @@ fn capitalize(word: &str) -> String {
 
 /// "→ <lead> will hand this out" under a post that named nobody. On a post that just came it
 /// types in and its arrow nudges 2px once; under Reduce Motion it only fades in.
-fn relay_line(id: &str, lead: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
-    let words = format!("{lead} will hand this out");
+/// "Fern", "Fern and Wren", "Fern, Wren and Pip".
+fn and_list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn relay_line(id: &str, words: String, arrived: bool, theme: &Theme, cx: &App) -> AnyElement {
     let line = |arrow_nudge: f32, words: String| {
         div()
             .flex()
@@ -4158,8 +4199,11 @@ mod tests {
     #[test]
     fn the_composer_says_who_answers() {
         let company = studio();
-        let general = Channel { name: "general".into(), ..Channel::default() };
-        let video = Channel { name: "episode-15".into(), project: Some("weekly-video".into()), ..Channel::default() };
+        let general = Channel { name: "general".into(), unmentioned: Unmentioned::Lead, ..Channel::default() };
+        let video = Channel { name: "episode-15".into(), project: Some("weekly-video".into()), unmentioned: Unmentioned::Lead, ..Channel::default() };
+        // The default: every bot in the channel that is hired.
+        let all = Channel { name: "all".into(), members: vec!["wren".into(), "piper".into(), "gone".into()], ..Channel::default() };
+        assert_eq!(who_answers(&company, &all, &[], None, "ship it"), Answers::Bots(vec!["wren".into(), "piper".into()]));
         let quiet = Channel { unmentioned: Unmentioned::Nobody, ..general.clone() };
         let bots = |ids: &[&str]| Answers::Bots(ids.iter().map(|id| id.to_string()).collect());
         assert_eq!(who_answers(&company, &general, &[], None, "ship it"), bots(&["morgan"]), "the CEO, with no project");
