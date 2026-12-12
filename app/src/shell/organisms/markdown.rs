@@ -557,11 +557,25 @@ struct Colors {
     link: Hsla,
     code_bg: Hsla,
     links: Links,
+    /// Small headings with no rule under them, for text set inside a card.
+    compact: bool,
 }
 
 /// Markdown text shown in place (a card, not a file): the same blocks as the viewer's preview.
 /// Links to the web still open; there is no folder for relative file links.
+// No caller on this branch since the Skills page moved to the compact form; kept as the
+// plain-heading variant for other in-place text.
+#[allow(dead_code)]
 pub fn render_text(text: &str, prefix: &str, cx: &gpui::App) -> Vec<AnyElement> {
+    render_in_place(text, prefix, false, cx)
+}
+
+/// [`render_text`] with headings sized for a card (18px, then 14px) and no rule under them.
+pub fn render_text_compact(text: &str, prefix: &str, cx: &gpui::App) -> Vec<AnyElement> {
+    render_in_place(text, prefix, true, cx)
+}
+
+fn render_in_place(text: &str, prefix: &str, compact: bool, cx: &gpui::App) -> Vec<AnyElement> {
     let theme = cx.theme();
     let colors = Colors {
         fg: theme.foreground,
@@ -570,6 +584,7 @@ pub fn render_text(text: &str, prefix: &str, cx: &gpui::App) -> Vec<AnyElement> 
         link: brand::apricot(),
         code_bg: brand::panel_raised(),
         links: Links { dir: PathBuf::new(), root: None, view: None },
+        compact,
     };
     render_blocks(&parse(text), prefix, &colors, &crate::tokens::fonts::mono(cx))
 }
@@ -583,18 +598,20 @@ fn render_blocks(blocks: &[Block], prefix: &str, colors: &Colors, mono: &SharedS
             let inline = |spans: &[Span]| spans_element(id.clone(), spans, colors, mono);
             match block {
                 Block::Heading(level, spans) => {
-                    let size = match level {
-                        1 => 26.0,
-                        2 => 21.0,
-                        3 => 17.0,
-                        _ => 15.0,
+                    let size = match (colors.compact, level) {
+                        (true, 1 | 2) => 18.0,
+                        (true, _) => 14.0,
+                        (false, 1) => 26.0,
+                        (false, 2) => 21.0,
+                        (false, 3) => 17.0,
+                        (false, _) => 15.0,
                     };
                     div()
                         .pt(px(if *level <= 2 { 10.0 } else { 6.0 }))
                         .text_size(px(size))
                         .line_height(px(size * 1.3))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .when(*level <= 2, |this| this.pb_1().border_b_1().border_color(colors.border))
+                        .when(*level <= 2 && !colors.compact, |this| this.pb_1().border_b_1().border_color(colors.border))
                         .child(inline(spans))
                         .into_any_element()
                 },
@@ -691,6 +708,7 @@ impl Render for MarkdownView {
                 root: self.root.clone(),
                 view: Some(cx.entity().downgrade()),
             },
+            compact: false,
         };
         let toggle = |id: &'static str, label: &'static str, on: bool, preview: bool, cx: &mut Context<Self>| {
             Button::new(id, label)
