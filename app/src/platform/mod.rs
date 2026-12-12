@@ -84,6 +84,14 @@ pub fn play_sent_sound() {
     }
 }
 
+/// Starts the system's dictation into the focused text box (macOS only; nothing offscreen).
+pub fn start_dictation() {
+    #[cfg(target_os = "macos")]
+    if !cfg!(feature = "screenshot") {
+        macos::start_dictation();
+    }
+}
+
 /// The number on the Dock icon; None takes it off.
 #[cfg(target_os = "macos")]
 pub fn set_dock_badge(count: Option<usize>) {

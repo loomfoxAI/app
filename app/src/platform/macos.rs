@@ -36,3 +36,16 @@ pub fn play_sent_sound() {
         sound.play();
     }
 }
+
+/// Starts the system's dictation into the focused text box, as Edit › Start Dictation does.
+/// macOS asks for the microphone the first time; the words come in through the box's input
+/// method, like typed text.
+pub fn start_dictation() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: a valid selector; nil target and sender send it up the responder chain, which
+    // AppKit's NSApplication answers.
+    unsafe {
+        app.sendAction_to_from(objc2::sel!(startDictation:), None, None);
+    }
+}

@@ -3802,6 +3802,27 @@ impl Shell {
                 .child("+")
                 .on_click(cx.listener(move |this, _, _, cx| this.channel_attach(in_thread, cx))),
         );
+        // The mic starts the system's dictation into this box: speak, and the words (Korean
+        // too) land in the box; ↵ sends as usual. Click again, Esc or Fn ends it.
+        let mic = probed(
+            format!("{place}-mic"),
+            div()
+                .id(if in_thread { "ch-thread-mic" } else { "ch-mic" })
+                .flex_none()
+                .p_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(theme.muted_foreground)
+                .hover(|this| this.text_color(theme.foreground).bg(theme.accent))
+                .child(icon(crate::tokens::icons::MIC).size(px(14.0)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let input = if in_thread { this.ch.reply.clone() } else { this.ch.composer.clone() };
+                    let handle = input.focus_handle(cx);
+                    window.focus(&handle, cx);
+                    // After the focus lands, so the words go to this box.
+                    window.defer(cx, |_, _| crate::platform::start_dictation());
+                })),
+        );
         let attached = if in_thread { &self.ch.reply_files } else { &self.ch.files };
         let images = attached.iter().filter(|file| is_image(file)).count();
         // Pictures as thumbnails (click to preview), then a tile to add more.
@@ -3930,6 +3951,7 @@ impl Shell {
                             .items_center()
                             .gap_2()
                             .child(attach)
+                            .child(mic)
                             .child(at)
                             .children(slash_button)
                             .when_some(also, |this, also| this.child(also))
